@@ -7111,7 +7111,10 @@ internal sealed partial class CpuBackend
                 ? ((total + 4 * threads - 1) / (4 * threads), Math.Min(m, DescribedTileRows))
                 : GroupTile(total, rowBytes, GroupBytes);
 
-        public int Span(int k) => plan.Mode == DescribedMode.Double ? DescribedDoubleSpan : plan.Mode == DescribedMode.Single && plan.Wide != WideRead.Codes ? DescribedSingleSpan : k;
+        // (Codes through their table: all of k a pass, eight rows of x as well as four, so RowGroups' eight-row pass, which
+        // takes half a span, takes all of it: their kernels read a row's groups whole.)
+        public int Span(int k) => plan.Mode == DescribedMode.Double ? DescribedDoubleSpan
+            : plan.Mode == DescribedMode.Single ? plan.Wide != WideRead.Codes ? DescribedSingleSpan : 2 * k : k;
 
         public LaneInput Prepare(int lane, float[] x, int m, int k)
         {
@@ -7312,10 +7315,10 @@ internal sealed partial class CpuBackend
             }
         }
 
-        // The float32 lane over values it reads as they are (16-bit or float32): eight rows of x a pass, each stored value
-        // made float32 once for the eight (DescribedSingleEight), or (the 128-bit twin) once for each four of them, its sums
-        // in the same order: every width the same bits.
-        public bool Eights => plan.Mode == DescribedMode.Single && plan.Wide != WideRead.Codes;
+        // The float32 lane: eight rows of x a pass, each stored value made float32 once for the eight (DescribedSingleEight;
+        // codes through their table, DescribedCodesEight, a row's sum the four-row kernel's), or (the 128-bit twin) once for
+        // each four of them, its sums in the same order: every width the same bits.
+        public bool Eights => plan.Mode == DescribedMode.Single;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public void Eight(byte* row, int i, int p0, int p1, float* y, int plain)
@@ -7355,6 +7358,21 @@ internal sealed partial class CpuBackend
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private void EightBy<TI>(byte* row, int i, int p0, int p1, float* y, int plain) where TI : struct, IInstructions
         {
+            if (plan.Wide == WideRead.Codes)
+            {
+                // Codes through their table: a pass takes all of the row (Span), its groups whole.
+                Tail(row);
+                if (narrow)
+                {
+                    DescribedCodesFour128<TI>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, out y[0], out y[1], out y[2], out y[3]);
+                    DescribedCodesFour128<TI>(plan, row, tail, full, groups, chunks, x + (i + 4) * xRow, xRow, out y[4], out y[5], out y[6], out y[7]);
+                    return;
+                }
+
+                DescribedCodesEight<TI>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, y);
+                return;
+            }
+
             if (narrow)
             {
                 DescribedSingleEight<TI, Yes>(plan, row + (nint)p0 * plan.Bytes, x + (nint)i * k + p0, k, p1 - p0, y, plain);
@@ -10065,6 +10083,54 @@ internal sealed partial class CpuBackend
         y1 = Vector256.Sum(a1);
         y2 = Vector256.Sum(a2);
         y3 = Vector256.Sum(a3);
+    }
+
+    // DescribedCodesFour for eight rows of x (`stride` apart, written to y[0..7]): each 8 codes' numbers gathered once for the
+    // eight rows, where four rows a pass gathered them twice as often; each row's sum one accumulator taking the same terms
+    // in the same order as the four-row kernel's: the same bits.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static unsafe void DescribedCodesEight<TI>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x, nint stride, float* y)
+        where TI : struct, IInstructions
+    {
+        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, c = plan.C;
+        float* table = plan.CodeValues;
+        bool plain = plan.Plain;
+        float* x1 = x + stride, x2 = x + 2 * stride, x3 = x + 3 * stride, x4 = x + 4 * stride, x5 = x + 5 * stride, x6 = x + 6 * stride, x7 = x + 7 * stride;
+        Vector256<float> a0 = default, a1 = default, a2 = default, a3 = default, a4 = default, a5 = default, a6 = default, a7 = default;
+        for (int g = 0; g < groups; g++)
+        {
+            int period = g / gpp, gp = g - period * gpp;
+            byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
+            plan.Factor<TI>(at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
+            for (int s = 0; s < spans; s++)
+            {
+                var codes = plan.Raw<TI>(at, gp * spans + s);
+                for (int e = 0; e < 4; e++)
+                {
+                    int lane = (32 * s + 8 * e) / c;
+                    var g8 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
+                    var w = plain ? g8 : TI.Fused(g8, TI.Broadcast(scale, lane), TI.Broadcast(min, lane));
+                    nint o = (nint)g * plan.GroupValues + 32 * s + 8 * e;
+                    a0 = TI.Fused(w, Vector256.Load(x + o), a0);
+                    a1 = TI.Fused(w, Vector256.Load(x1 + o), a1);
+                    a2 = TI.Fused(w, Vector256.Load(x2 + o), a2);
+                    a3 = TI.Fused(w, Vector256.Load(x3 + o), a3);
+                    a4 = TI.Fused(w, Vector256.Load(x4 + o), a4);
+                    a5 = TI.Fused(w, Vector256.Load(x5 + o), a5);
+                    a6 = TI.Fused(w, Vector256.Load(x6 + o), a6);
+                    a7 = TI.Fused(w, Vector256.Load(x7 + o), a7);
+                }
+            }
+        }
+
+        y[0] = Vector256.Sum(a0);
+        y[1] = Vector256.Sum(a1);
+        y[2] = Vector256.Sum(a2);
+        y[3] = Vector256.Sum(a3);
+        y[4] = Vector256.Sum(a4);
+        y[5] = Vector256.Sum(a5);
+        y[6] = Vector256.Sum(a6);
+        y[7] = Vector256.Sum(a7);
     }
 
     // DescribedCodesFour on 128-bit vectors (its 128-bit twin): each group's scales and minimums and each span's codes made
