@@ -28,6 +28,8 @@ internal abstract partial class Tests
         ("types: 32- and 64-bit machine formats written from float64 and read back without narrowing", TypesNoNarrowing),
         ("types: a type defined outside the library is read, written and multiplied through the interface alone", TypesOutside),
         ("types: a typed tensor holds its type's bytes and reads back through its type", TypesTypedTensors),
+        ("types: a stored tensor made a piece of rows at a time holds the bytes every built-in type writes whole, and reads back a piece at a time", TypesStoredPieces),
+        ("types: a stored tensor past 2 GiB (int64, float64, float32) is made, read back, looked up and multiplied by every lane, every output exact", TypesPastTwoGiB),
         ("types: safetensors tensors read as their dtypes' types, their bytes as stored", TypesSafetensors),
         ("types: a Qwen3 checkpoint in bfloat16 loads its projections and table as stored, or written as any type", TypesLoadTyped),
         ("types: norm gains and biases load as their checkpoint stores them (bfloat16 kept, never written as the weights' type), the logits and greedy text a float32 twin's", TypesStoredVectors),
@@ -835,6 +837,185 @@ internal abstract partial class Tests
 
         using var plain = Tensor.From([1f, 2f], [2], device);
         Check(plain.Type == F32.Type && !plain.Storage.Typed && plain.Storage.Description is null, "an operation's tensor is the device's own float32");
+    }
+
+    // Every built-in type's tensor of 1,064,960 values (past one piece's values or bytes, so made in two or more pieces of
+    // rows) written by Tensor.Stored a piece of rows at a time: the bytes the type writes the values as whole; the same made
+    // from those bytes and by a writer of rows; rows read back a piece at a time (ReadStoredRows) the same bytes; and a shape
+    // whose rows are inside a block (one piece) the same.
+    private static void TypesStoredPieces(Device device)
+    {
+        CpuOnly(device);
+        const int N = 520, K = 2048;
+        var random = new Random(9);
+        var values = new float[N * K];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = (float)(Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble()) * 0.02);
+        }
+
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            var whole = new byte[type.ByteCount(values.Length)];
+            type.Write(values, whole);
+            long rowBytes = type.ByteCount(K);
+            using (var written = Tensor.Stored(type, values, [N, K], device))
+            {
+                Check(written.ToBytes().AsSpan().SequenceEqual(whole), $"{type}: the bytes written a piece of rows at a time are the bytes written whole");
+                var rows = new byte[7 * rowBytes];
+                written.ReadStoredRows(300, 7, rows);
+                Check(rows.AsSpan().SequenceEqual(whole.AsSpan((int)(300 * rowBytes), rows.Length)), $"{type}: rows 300 to 306 read back as stored");
+            }
+
+            using (var copied = Tensor.Stored(type, whole, [N, K], device))
+            using (var byRows = Tensor.Stored(type, [N, K], (first, count, destination) => whole.AsSpan((int)(first * rowBytes), destination.Length).CopyTo(destination), device))
+            {
+                Check(copied.ToBytes().AsSpan().SequenceEqual(whole) && byRows.ToBytes().AsSpan().SequenceEqual(whole), $"{type}: made from its bytes, and by a writer of rows, the same bytes");
+            }
+
+            // Rows of 2 values: inside a block for most types (made and read as one piece), whole for the rest.
+            var few = values.AsSpan(0, 4096);
+            var fewBytes = new byte[type.ByteCount(few.Length)];
+            type.Write(few, fewBytes);
+            using var pairs = Tensor.Stored(type, few, [2048, 2], device);
+            var back = new byte[fewBytes.Length];
+            pairs.ReadStoredRows(0, 2048, back);
+            Check(pairs.ToBytes().AsSpan().SequenceEqual(fewBytes) && back.AsSpan().SequenceEqual(fewBytes), $"{type}: rows of 2 values, the bytes written whole");
+        }
+    }
+
+    // A stored tensor past what one array of bytes holds (2³¹ bytes and 64 rows more of 2048 values): made in place a piece
+    // of rows at a time, its last rows read back, its rows looked up (the table's gather and the embedding layer's) and
+    // multiplied by the device's stored product and by every lane of the described lane, at 1 and 5 rows of x. The weights
+    // are small integers and x integers whose every 32 values hold ±127 (the integer lanes' codes of x exact under a scale of
+    // one), so every output is its exact integer sum; outputs checked at the start, the middle and every row past 2 GiB.
+    private static void TypesPastTwoGiB(Device device)
+    {
+        CpuOnly(device);
+        const int K = 2048;
+        static int W(long row, int p) => (int)((row * 31 + p * 7) % 13) - 6;
+        foreach (var type in new IElementType[] { I64.Type, F64.Type, F32.Type })
+        {
+            int size = (int)type.ByteCount(1);
+            int n = (int)((1L << 31) / ((long)K * size)) + 64;
+            long bytes = (long)n * K * size;
+            var native = type.Native;
+            Tensor? owned = Tensor.Stored(type, [n, K], (first, count, destination) =>
+            {
+                for (int r = 0; r < count; r++)
+                {
+                    for (int p = 0; p < K; p++)
+                    {
+                        var at = destination.Slice((r * K + p) * size, size);
+                        int w = W(first + r, p);
+                        switch (native)
+                        {
+                            case NativeKind.Int64: System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(at, w); break;
+                            case NativeKind.Float64: System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(at, w); break;
+                            default: System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(at, w); break;
+                        }
+                    }
+                }
+            }, device);
+            var tensor = owned;
+            try
+            {
+                Check(tensor.Storage.ByteLength >= bytes && bytes > int.MaxValue && tensor.Storage.ElementCount == (long)n * K, $"{type}: {bytes} bytes held");
+                var last = new byte[3 * K * size];
+                tensor.ReadStoredRows(n - 3, 3, last);
+                var read = new double[3 * K];
+                type.Read(last, read);
+                Check(Enumerable.Range(0, 3 * K).All(q => read[q] == W(n - 3 + q / K, q % K)), $"{type}: its last rows read back as written");
+                bool refused = false;
+                try
+                {
+                    tensor.ToBytes();
+                }
+                catch (InvalidOperationException)
+                {
+                    refused = true;
+                }
+
+                Check(refused, $"{type}: ToBytes refuses bytes past one array");
+
+                int[] ids = [0, 1, n / 2, n - 65, n - 1];
+                using (var index = Tensor.Indices(ids, device))
+                using (var rows = tensor.EmbeddingLookup(index))
+                {
+                    var got = rows.ToArray();
+                    Check(Enumerable.Range(0, ids.Length * K).All(q => got[q] == W(ids[q / K], q % K)), $"{type}: its rows looked up (the gather) as written");
+                }
+
+                // Outputs checked: the first rows, the middle and every row past 2 GiB.
+                int past = (int)((1L << 31) / ((long)K * size));
+                int[] columns = [.. new[] { 0, 1, 2, n / 2 }.Concat(Enumerable.Range(past - 1, n - past + 1))];
+                var d = type.Description;
+                var lanes = CpuBackend.DescribedLanesOf(d, K);
+                foreach (int m in (int[])[1, 5])
+                {
+                    var x = new float[m * K];
+                    for (int i = 0; i < m; i++)
+                    {
+                        for (int p = 0; p < K; p++)
+                        {
+                            x[i * K + p] = p % 32 == 0 ? (i % 2 == 0 ? 127 : -127) : (i * 5 + p * 3) % 255 - 127;
+                        }
+                    }
+
+                    var expected = new double[m * columns.Length];
+                    for (int i = 0; i < m; i++)
+                    {
+                        for (int c = 0; c < columns.Length; c++)
+                        {
+                            double s = 0;
+                            for (int p = 0; p < K; p++)
+                            {
+                                s += (double)x[i * K + p] * W(columns[c], p);
+                            }
+
+                            expected[i * columns.Length + c] = s;
+                        }
+                    }
+
+                    void Outputs(float[] y, string by)
+                    {
+                        for (int i = 0; i < m; i++)
+                        {
+                            for (int c = 0; c < columns.Length; c++)
+                            {
+                                float got = y[(long)i * n + columns[c]];
+                                Check(got == expected[i * columns.Length + c], $"{type} by {by}, {m} rows: output ({i}, {columns[c]}) is {got:R}, the exact sum {expected[i * columns.Length + c]:R}");
+                            }
+                        }
+                    }
+
+                    for (int lane = 0; lane < lanes.Count; lane++)
+                    {
+                        var y = new float[(long)m * n];
+                        Check(CpuBackend.DescribedRowLane(lane, d, CpuBackend.D(tensor.Storage), tensor.Storage.Length, x, y, m, n, K), $"{type}: its {lanes[lane]} does not run here");
+                        Outputs(y, lanes[lane]);
+                    }
+
+                    using var input = Tensor.From(x, [m, K], device);
+                    using var product = Tensor.Empty([m, n], device);
+                    device.Backend.StoredMatMul(input.Storage, tensor.Storage, product.Storage, m, n, K);
+                    Outputs(product.ToArray(), "the stored product");
+                }
+
+                // The embedding layer's lookup (its rows read through the table's type one by one); the layer owns the table.
+                using var embedding = Embedding.FromWeights(tensor);
+                owned = null;
+                using var tokens = Tensor.From([.. ids.Select(i => (float)i)], [ids.Length], device);
+                using var looked = embedding.Forward(tokens);
+                var embedded = looked.ToArray();
+                Check(Enumerable.Range(0, ids.Length * K).All(q => embedded[q] == W(ids[q / K], q % K)), $"{type}: its rows looked up by the embedding layer as written");
+            }
+            finally
+            {
+                owned?.Dispose();
+                device.Backend.ReleaseCachedMemory();
+            }
+        }
     }
 
     // A safetensors file of float32 tensors written again with each tensor stored as `type` (safetensors' dtype `dtype`).

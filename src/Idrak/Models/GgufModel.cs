@@ -395,6 +395,13 @@ public static class GgufModel
             ? System.Runtime.InteropServices.MemoryMarshal.AsBytes(Read(name).AsSpan()).ToArray()
             : _file.ReadStored(_names[name].Gguf);
 
+        // A tensor read as the file stores it (TypeOf: its own type) a piece of rows at a time, its bytes as they lie (float32's
+        // ReadStored's bytes where the machine is little-endian, as the file is); any other read whole (false).
+        public bool ReadStoredRows(string name, int first, int count, Span<byte> destination) =>
+            _names[name] is { Expert: < 0, Offset: 0 } source && Permuted(source.Gguf) is null
+            && (BitConverter.IsLittleEndian || TypeOf(name).Native != NativeKind.Float32)
+            && _file.ReadStoredRows(source.Gguf, first, count, destination);
+
         public float[] Read(string name)
         {
             var source = _names[name];

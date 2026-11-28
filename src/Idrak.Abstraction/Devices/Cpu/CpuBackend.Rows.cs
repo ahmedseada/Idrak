@@ -1106,15 +1106,15 @@ internal sealed unsafe partial class CpuBackend
                 throw new NotSupportedException($"The CPU reads rows of {dim} values of {type.Name} whole groups of {d.UnitValues}: this table's rows are not.");
             }
 
+            // Each row's bytes from its own address (a table's bytes may pass what one span holds: a row's never do).
             long rowBytes = type.ByteCount(dim);
-            var bytes = new ReadOnlySpan<byte>(pt, (int)Math.Min(int.MaxValue, (long)table.Length * sizeof(float)));
             for (int i = 0; i < count; i++)
             {
                 long index = ids[i];
                 var target = new Span<float>(py + (long)i * dim, dim);
                 if (index >= 0 && index < vocabulary)
                 {
-                    ReadValues(type, bytes.Slice(checked((int)(index * rowBytes)), (int)rowBytes), target);
+                    ReadValues(type, new ReadOnlySpan<byte>((byte*)pt + index * rowBytes, checked((int)rowBytes)), target);
                 }
                 else
                 {

@@ -163,9 +163,10 @@ public abstract class Module : ITensorOwner
 
         // A deferred tensor (plan 23, C8b) is read from its source here, or stays unread on the device inside
         // DeferredTensors.StayDeferred.
-        // A tensor of a stored type moves as its stored bytes (never widened).
+        // A tensor of a stored type moves as its stored bytes (never widened), a piece of rows at a time (no array of its
+        // bytes whole, which a tensor past 2 GiB would not fit).
         var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device)
-            ?? (tensor.Storage.Typed ? Tensor.Stored(tensor.Type, tensor.ToBytes(), tensor.Shape, device) : Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad));
+            ?? (tensor.Storage.Typed ? Tensor.Stored(tensor.Type, tensor.Shape, tensor.ReadStoredRows, device) : Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad));
         tensor.Dispose();
         return moved;
     }

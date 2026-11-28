@@ -130,6 +130,31 @@ public sealed class SafeTensorsReader : IDisposable, ITensorStore
         return bytes;
     }
 
+    /// <inheritdoc cref="ITensorStore.ReadStoredRows"/>
+    /// <remarks>The rows' byte range alone is read (one positional read), straight into the destination.</remarks>
+    public bool ReadStoredRows(string name, int first, int count, Span<byte> destination)
+    {
+        var info = _tensors.TryGetValue(name, out var t) ? t : throw Missing(name);
+        if (info.Shape.Length == 0 || info.Shape[0] == 0)
+        {
+            return false;
+        }
+
+        long rowValues = info.Count / info.Shape[0], rowBytes = info.Type.ByteCount(rowValues);
+        if (info.Type.ByteCount(2 * rowValues) != 2 * rowBytes)
+        {
+            return false;                                                   // rows inside a block: read whole
+        }
+
+        if (first < 0 || count < 0 || (long)first + count > info.Shape[0] || destination.Length < rowBytes * count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' [{string.Join(", ", info.Shape)}] into {destination.Length} bytes.");
+        }
+
+        ReadBytes(_files[info.File].SafeFileHandle, destination[..(int)(rowBytes * count)], info.Offset + first * rowBytes);
+        return true;
+    }
+
     // Whether a tensor is stored as float32 values (read straight into floats).
     private static bool Floats(SafeTensorInfo info) => info.Type.Native == NativeKind.Float32;
 

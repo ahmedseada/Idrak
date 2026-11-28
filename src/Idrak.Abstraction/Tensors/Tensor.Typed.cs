@@ -32,7 +32,6 @@ public sealed partial class Tensor
     public static Tensor Stored(IElementType type, ReadOnlySpan<byte> stored, ReadOnlySpan<int> shape, Device? device = null)
     {
         ArgumentNullException.ThrowIfNull(type);
-        device ??= Device.Default;
         int count = ElementCount(shape);
         long bytes = type.ByteCount(count);
         if (stored.Length < bytes)
@@ -40,20 +39,189 @@ public sealed partial class Tensor
             throw new ArgumentException($"{count} values of {type.Name} take {bytes} bytes; {stored.Length} are given.", nameof(stored));
         }
 
-        var storage = device.Backend.Allocate(type, count, zeroed: false);
+        var rows = new CopiedRows(stored, StoredRows.Of(type, shape).RowBytes);
+        return StoredFrom(type, shape, device ?? Device.Default, ref rows);
+    }
+
+    /// <summary>
+    /// A tensor of <paramref name="shape"/> on <paramref name="device"/> of values of <paramref name="type"/> as the type
+    /// stores them, made in place a piece of its rows at a time: <paramref name="write"/> writes each piece's stored bytes
+    /// (rows of the outermost dimension) straight into the device's memory where it is the host's (the CPU's), else into a
+    /// buffer of the tensor's words uploaded once. So a stored tensor of any size one storage holds (2³¹ - 1 words, past what
+    /// one array of bytes or one span holds) is made with no copy of it whole: a checkpoint's bytes read, or a type's encoder
+    /// writing, a piece at a time. Where each row of the shape is whole groups of the type's blocks, each piece is whole rows
+    /// (at most a few MiB, its first byte on a word); else the tensor is one piece. No <see cref="TensorScope"/> captures it.
+    /// </summary>
+    /// <param name="type">The values' type.</param>
+    /// <param name="shape">The tensor's shape (its values, not its bytes).</param>
+    /// <param name="write">Writes rows [first, first + count) as the type stores them into the span given, exactly their bytes.</param>
+    /// <param name="device">Where it lives (the default device when null).</param>
+    /// <exception cref="ArgumentException">One piece would pass what one span holds (a row's bytes, or a tensor whose rows are not whole groups).</exception>
+    public static Tensor Stored(IElementType type, ReadOnlySpan<int> shape, StoredRowsWriter write, Device? device = null)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(write);
+        var rows = new WrittenRows(write);
+        return StoredFrom(type, shape, device ?? Device.Default, ref rows);
+    }
+
+    /// <summary>
+    /// Rows [<paramref name="first"/>, + <paramref name="count"/>) of the tensor's outermost dimension, as its type stores
+    /// them, into <paramref name="destination"/> (their bytes; where its rows are not whole groups of the type's blocks, only
+    /// all its rows at once): a stored tensor of any size read a piece at a time (<see cref="ToBytes"/> gives one array).
+    /// </summary>
+    /// <param name="first">The first row.</param>
+    /// <param name="count">The rows.</param>
+    /// <param name="destination">At least the rows' bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The rows are not the tensor's, or not whole groups of its type's blocks, or the destination is shorter than their bytes.</exception>
+    public void ReadStoredRows(int first, int count, Span<byte> destination)
+    {
+        ThrowIfDisposed();
+        var rows = StoredRows.Of(Type, _shape);
+        var (at, length) = rows.Bytes(first, count);
+        if (destination.Length < length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(destination), $"Rows [{first}, {first + count}) of {Type.Name} take {length} bytes; {destination.Length} are given.");
+        }
+
+        var storage = ReadStorage(out var scratch);
         try
         {
-            float[] words = ArrayPool<float>.Shared.Rent(Math.Max(1, storage.Length));
+            long w0 = at / sizeof(float), w1 = (at + length + sizeof(float) - 1) / sizeof(float);
+            int offset = (int)(at - w0 * sizeof(float));
+            if (storage is IHostStorage host)
+            {
+                MemoryMarshal.AsBytes(host.HostMemory.Slice((int)w0, (int)(w1 - w0))).Slice(offset, (int)length).CopyTo(destination);
+                return;
+            }
+
+            float[] words = ArrayPool<float>.Shared.Rent((int)Math.Max(1, w1 - w0));
             try
             {
-                var into = MemoryMarshal.AsBytes(words.AsSpan(0, storage.Length));
-                stored[..(int)bytes].CopyTo(into);
-                into[(int)bytes..].Clear();
-                device.Backend.Upload(words.AsSpan(0, storage.Length), storage);
+                Backend.DownloadRange(storage, (int)w0, words.AsSpan(0, (int)(w1 - w0)));
+                MemoryMarshal.AsBytes(words.AsSpan(0, (int)(w1 - w0))).Slice(offset, (int)length).CopyTo(destination);
             }
             finally
             {
                 ArrayPool<float>.Shared.Return(words);
+            }
+        }
+        finally
+        {
+            scratch?.Release();
+        }
+    }
+
+    // The bytes of a stored tensor's pieces: at most this many bytes of its rows, and this many of their values (the
+    // float32 values an encoder writes them from, read a piece at a time too).
+    private const long PieceBytes = 1L << 22, PieceValues = 1L << 20;
+
+    // How a stored tensor of a type and shape is cut into pieces of rows (its outermost dimension): whole rows a piece where
+    // each row is whole groups of the type's blocks (so every piece's bytes begin where a block does), a count of rows a
+    // piece that keeps each piece's first byte on a word; else one piece, the whole tensor.
+    private readonly record struct StoredRows(int Rows, bool Whole, long RowValues, long RowBytes, long Total, int Step)
+    {
+        public static StoredRows Of(IElementType type, ReadOnlySpan<int> shape)
+        {
+            int count = ElementCount(shape), rows = shape.Length > 0 ? shape[0] : 1;
+            long total = type.ByteCount(count), rowValues = rows > 0 ? count / rows : 0, rowBytes = type.ByteCount(rowValues);
+            if (count == 0 || rows <= 1 || type.ByteCount(2 * rowValues) != 2 * rowBytes)
+            {
+                return new StoredRows(rows, false, rowValues, rowBytes, total, Math.Max(1, rows));   // one piece: the whole tensor
+            }
+
+            long align = sizeof(float) / (long)System.Numerics.BigInteger.GreatestCommonDivisor(rowBytes, sizeof(float));
+            long step = Math.Max(1, Math.Min(PieceBytes / rowBytes, PieceValues / rowValues)) / align * align;
+            return new StoredRows(rows, true, rowValues, rowBytes, total, (int)Math.Min(rows, Math.Max(align, step)));
+        }
+
+        // The most bytes one piece takes.
+        public long MostPiece => Whole ? Step * RowBytes : Total;
+
+        // The byte range of rows [first, first + count): whole rows where the rows are pieces, else all of them at once.
+        public (long At, long Length) Bytes(int first, int count)
+        {
+            if (!Whole)
+            {
+                return first == 0 && count == Rows ? (0, Total)
+                    : throw new ArgumentOutOfRangeException(nameof(first), $"Its rows are not whole groups of its type's blocks: they are read all at once, not rows [{first}, {first + count}).");
+            }
+
+            if (first < 0 || count < 0 || (long)first + count > Rows)
+            {
+                throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of a tensor of {Rows}.");
+            }
+
+            return (first * RowBytes, count * RowBytes);
+        }
+    }
+
+    // A piece's rows written into the span given (exactly their bytes): a type parameter, so a span's rows (copied or
+    // encoded) need no delegate.
+    private interface IStoredRows
+    {
+        void Write(int first, int count, Span<byte> destination);
+    }
+
+    private readonly struct WrittenRows(StoredRowsWriter write) : IStoredRows
+    {
+        public void Write(int first, int count, Span<byte> destination) => write(first, count, destination);
+    }
+
+    private readonly ref struct CopiedRows(ReadOnlySpan<byte> stored, long rowBytes) : IStoredRows
+    {
+        private readonly ReadOnlySpan<byte> _stored = stored;
+
+        public void Write(int first, int count, Span<byte> destination) => _stored.Slice((int)(first * rowBytes), destination.Length).CopyTo(destination);
+    }
+
+    // Rows written by the type's encoder from their float32 values (each group's bytes made from its own values alone, so
+    // the same bytes a piece at a time as whole), into bytes cleared first.
+    private readonly ref struct EncodedRows(IElementType type, ReadOnlySpan<float> values, long rowValues) : IStoredRows
+    {
+        private readonly ReadOnlySpan<float> _values = values;
+
+        public void Write(int first, int count, Span<byte> destination)
+        {
+            destination.Clear();
+            type.Write(_values.Slice((int)(first * rowValues), (int)(count * rowValues)), destination);
+        }
+    }
+
+    // The tensor of a type and shape made in place, a piece of its rows at a time (StoredRows): each piece written into the
+    // host memory of a storage there (the CPU's), else into a buffer of the storage's words uploaded once (a device's); the
+    // bytes past the last value's, in the last word, cleared.
+    private static Tensor StoredFrom<TR>(IElementType type, ReadOnlySpan<int> shape, Device device, scoped ref TR rows)
+        where TR : IStoredRows, allows ref struct
+    {
+        var pieces = StoredRows.Of(type, shape);
+        if (pieces.MostPiece > int.MaxValue - sizeof(float))
+        {
+            throw new ArgumentException(pieces.Whole
+                ? $"A row of {pieces.RowValues} values of {type.Name} takes {pieces.RowBytes} bytes: past what one piece holds (2³¹ - 1 bytes)."
+                : $"{ElementCount(shape)} values of {type.Name} in rows that are not whole groups of its blocks take {pieces.Total} bytes: past what one piece holds (2³¹ - 1 bytes).", nameof(shape));
+        }
+
+        int count = ElementCount(shape);
+        var storage = device.Backend.Allocate(type, count, zeroed: false);
+        try
+        {
+            if (storage is IHostStorage host)
+            {
+                Fill(host.HostMemory, pieces, ref rows);
+            }
+            else
+            {
+                float[] words = ArrayPool<float>.Shared.Rent(Math.Max(1, storage.Length));
+                try
+                {
+                    Fill(words.AsSpan(0, storage.Length), pieces, ref rows);
+                    device.Backend.Upload(words.AsSpan(0, storage.Length), storage);
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(words);
+                }
             }
 
             return new Tensor(shape.ToArray(), storage, device, track: false);
@@ -62,6 +230,26 @@ public sealed partial class Tensor
         {
             storage.Release();
             throw;
+        }
+
+        static void Fill(Span<float> words, StoredRows pieces, scoped ref TR rows)
+        {
+            for (int first = 0; first < pieces.Rows; first += pieces.Step)
+            {
+                int count = Math.Min(pieces.Step, pieces.Rows - first);
+                var (at, length) = pieces.Bytes(first, count);
+                var into = MemoryMarshal.AsBytes(words.Slice((int)(at / sizeof(float)), (int)((length + sizeof(float) - 1) / sizeof(float))));
+                rows.Write(first, count, into[..(int)length]);
+            }
+
+            int last = (int)(pieces.Total / sizeof(float));
+            if (pieces.Total % sizeof(float) != 0)
+            {
+                MemoryMarshal.AsBytes(words.Slice(last, 1))[(int)(pieces.Total % sizeof(float))..].Clear();
+                last++;
+            }
+
+            words[last..].Clear();
         }
     }
 
@@ -82,24 +270,34 @@ public sealed partial class Tensor
             throw new ArgumentException($"{values.Length} values cannot fill a tensor of shape {FormatShape(shape)}.", nameof(values));
         }
 
-        byte[] stored = new byte[type.ByteCount(values.Length)];
-        type.Write(values, stored);
-        return Stored(type, stored, shape, device);
+        // Written a piece of rows at a time, straight into the device's memory where it is the host's: no array of the
+        // tensor's bytes whole (which a tensor past 2 GiB would not fit).
+        var rows = new EncodedRows(type, values, StoredRows.Of(type, shape).RowValues);
+        return StoredFrom(type, shape, device ?? Device.Default, ref rows);
     }
 
-    /// <summary>The tensor's values as its type stores them (<see cref="IElementType.ByteCount"/> bytes for its values).</summary>
+    /// <summary>
+    /// The tensor's values as its type stores them (<see cref="IElementType.ByteCount"/> bytes for its values), in one array:
+    /// a tensor whose bytes pass what one array holds is read a piece at a time (<see cref="ReadStoredRows"/>).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Its bytes pass what one array holds.</exception>
     public byte[] ToBytes()
     {
         ThrowIfDisposed();
+        long bytes = Type.ByteCount(Size);
+        if (bytes > Array.MaxLength)
+        {
+            throw new InvalidOperationException($"{Size} values of {Type.Name} take {bytes} bytes, past what one array holds: read them a piece of rows at a time (ReadStoredRows).");
+        }
+
         var storage = ReadStorage(out var scratch);
         try
         {
-            long bytes = Type.ByteCount(Size);
             float[] words = ArrayPool<float>.Shared.Rent(Math.Max(1, storage.Length));
             try
             {
                 Backend.Download(storage, words.AsSpan(0, storage.Length));
-                return MemoryMarshal.AsBytes(words.AsSpan(0, storage.Length))[..(int)bytes].ToArray();
+                return MemoryMarshal.AsBytes(words.AsSpan(0, (int)((bytes + sizeof(float) - 1) / sizeof(float))))[..(int)bytes].ToArray();
             }
             finally
             {
@@ -146,3 +344,13 @@ public sealed partial class Tensor
         }
     }
 }
+
+/// <summary>
+/// Writes rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of a stored tensor (its
+/// outermost dimension) as its type stores them into <paramref name="destination"/>, which is exactly their bytes
+/// (<see cref="Tensor.Stored(IElementType, ReadOnlySpan{int}, StoredRowsWriter, Device?)"/>).
+/// </summary>
+/// <param name="first">The first row.</param>
+/// <param name="count">The rows.</param>
+/// <param name="destination">Their bytes, to be written whole.</param>
+public delegate void StoredRowsWriter(int first, int count, Span<byte> destination);

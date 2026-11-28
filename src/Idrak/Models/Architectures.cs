@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Idrak.Layers;
@@ -455,20 +456,75 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
             Progress?.Read(storedName);
         }
 
+        // Made in place a piece of rows at a time (Tensor.Stored's writer): a tensor's bytes may pass what one array holds
+        // (int64's 151,936 x 2,048 token table is 2.49 GB), and no copy of them whole is made on the way.
         long start = Stopwatch.GetTimestamp();
-        byte[] bytes;
+        Tensor kept;
         if (target.Description == type.Description)
         {
-            bytes = reader.ReadStored(storedName);                          // the same bits, by the descriptions' value: as stored
+            // The same bits, by the descriptions' value: as stored, each piece read into the tensor's memory; a store that
+            // reads no part of a tensor's bytes gives them whole, once.
+            byte[]? whole = null;
+            kept = Tensor.Stored(target, [.. stored], (first, count, destination) =>
+            {
+                if (whole is null && reader.ReadStoredRows(storedName, first, count, destination))
+                {
+                    return;
+                }
+
+                whole ??= reader.ReadStored(storedName);
+                whole.AsSpan(checked((int)(first * (destination.Length / Math.Max(1L, count)))), destination.Length).CopyTo(destination);
+            }, device);
         }
         else
         {
-            bytes = new byte[target.ByteCount(values)];
-            target.Write(reader.Read(storedName), bytes);                   // written as the type asked, by its encoder
+            // Written as the type asked, by its encoder, a piece of rows at a time from their float32 values (each group's
+            // bytes from its own values alone: the same bytes as whole); a store that reads no part of a tensor gives its
+            // values whole, once.
+            long rowValues = values / Math.Max(1, stored[0]);
+            float[]? all = null;
+            float[]? piece = null;
+            try
+            {
+                kept = Tensor.Stored(target, [.. stored], (first, count, destination) =>
+                {
+                    int length = checked((int)(count * rowValues));
+                    if (all is null)
+                    {
+                        if (piece is null || piece.Length < length)
+                        {
+                            if (piece is not null)
+                            {
+                                ArrayPool<float>.Shared.Return(piece);
+                            }
+
+                            piece = ArrayPool<float>.Shared.Rent(Math.Max(1, length));
+                        }
+
+                        if (reader.ReadRows(storedName, first, count, piece.AsSpan(0, length)))
+                        {
+                            destination.Clear();
+                            target.Write(piece.AsSpan(0, length), destination);
+                            return;
+                        }
+                    }
+
+                    all ??= reader.Read(storedName);
+                    destination.Clear();
+                    target.Write(all.AsSpan(checked((int)(first * rowValues)), length), destination);
+                }, device);
+            }
+            finally
+            {
+                if (piece is not null)
+                {
+                    ArrayPool<float>.Shared.Return(piece);
+                }
+            }
         }
 
         _readTicks += Stopwatch.GetTimestamp() - start;
-        return Tensor.Stored(target, bytes, [.. stored], device);
+        return kept;
     }
 
     // A tensor read as stored (no transposition, no adapter adding to it): its rows are the store's rows.

@@ -157,6 +157,35 @@ public sealed class GgufFile : IDisposable
         return bytes;
     }
 
+    /// <summary>
+    /// Rows [<paramref name="first"/>, + <paramref name="count"/>) of the tensor <paramref name="name"/> (its outermost
+    /// dimension, ggml's last) as its type stores them into <paramref name="destination"/>: their bytes as they lie, one
+    /// positional read. False where its rows are not whole groups of its type's blocks (read whole then).
+    /// </summary>
+    public bool ReadStoredRows(string name, int first, int count, Span<byte> destination)
+    {
+        var (info, type) = Typed(name);
+        long rows = info.Dimensions.Length > 0 ? info.Dimensions[^1] : 1;
+        if (rows == 0)
+        {
+            return false;
+        }
+
+        long rowValues = info.Count / rows, rowBytes = type.ByteCount(rowValues);
+        if (type.ByteCount(2 * rowValues) != 2 * rowBytes)
+        {
+            return false;
+        }
+
+        if (first < 0 || count < 0 || first + count > rows || destination.Length < rowBytes * count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' ({rows} rows) into {destination.Length} bytes.");
+        }
+
+        ReadAt(destination[..(int)(rowBytes * count)], info.Offset + first * rowBytes);
+        return true;
+    }
+
     /// <summary>The tensor <paramref name="name"/> as float32 values (row-major, as stored; another type read through its type).</summary>
     /// <exception cref="NotSupportedException">The tensor's ggml type id is not one GGUF's table here holds.</exception>
     public float[] Read(string name)

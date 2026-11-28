@@ -36,6 +36,21 @@ public interface ITensorStore : IDisposable
     byte[] ReadStored(string name) => System.Runtime.InteropServices.MemoryMarshal.AsBytes(Read(name).AsSpan()).ToArray();
 
     /// <summary>
+    /// Rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the tensor
+    /// <paramref name="name"/> (its outermost dimension) as its type (<see cref="TypeOf"/>) stores them, into
+    /// <paramref name="destination"/> (exactly their bytes, each row whole groups of the type's blocks): so a stored tensor
+    /// of any size (past what one array holds) is read a piece at a time, straight into a stored tensor's memory
+    /// (<see cref="Tensor.Stored(IElementType, ReadOnlySpan{int}, StoredRowsWriter, Device?)"/>). Returns false, having
+    /// written nothing, when the store cannot read part of a tensor's stored bytes (the default): the caller reads them
+    /// whole (<see cref="ReadStored"/>).
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="first">The first row.</param>
+    /// <param name="count">The rows.</param>
+    /// <param name="destination">The rows' bytes.</param>
+    bool ReadStoredRows(string name, int first, int count, Span<byte> destination) => false;
+
+    /// <summary>
     /// Whether the tensors <paramref name="first"/> and <paramref name="second"/> have the same shape and the same float32
     /// values as <see cref="Read"/> gives them (each pair compared as <c>float.Equals</c> does: a NaN equals a NaN, 0 equals
     /// -0), for example a tied head checked against the embedding a checkpoint may repeat it as. The default reads both
