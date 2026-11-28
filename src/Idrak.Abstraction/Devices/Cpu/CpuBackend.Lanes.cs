@@ -3503,10 +3503,12 @@ internal sealed partial class CpuBackend
             return plan;
         }
 
-        // Its one-row kernel's plan: the same description with a chunk a step (natural), where its steps gather so.
+        // Its one-row kernel's plan: the same description with 32 values in order a step (natural), where its steps gather so:
+        // a chunk a step where its factors cover 32 values (C = 32, 8 steps a group), two chunks a step where they cover 16
+        // (C = 16, 4 steps a group: lanes 0-3 the first chunk's, 4-7 the second's; x's codes then in their order too).
         private void NaturalOf(TypeDescription d, bool exact)
         {
-            if (StepsGathered && C == 32 && T == 8 && Cg == 8)
+            if (StepsGathered && Cg == 8 && (C == 32 && T == 8 || C == 16 && T == 4 && OrderShuffles == null))
             {
                 var own = new DescribedPlan(d) { natural = true, exactHalves = exact };
                 if (own.Narrow())
@@ -6014,7 +6016,7 @@ internal sealed partial class CpuBackend
         private int StepValue(int s, int l) => Order[StepPosition(s, l)];
 
         // The period's position of StepValue.
-        private int StepPosition(int s, int l) => natural ? ((s / T) * Cg + s % T) * C + 4 * l : ((s / T) * Cg + l) * C + 4 * (s % T);
+        private int StepPosition(int s, int l) => natural ? ((s / T) * Cg + 32 / C * (s % T)) * C + 4 * l : ((s / T) * Cg + l) * C + 4 * (s % T);
 
         // The position index step s's lane l makes the index of (GatherSteps' planes): step s's lane l's, or (PairSteps) pair
         // s's: lane 2e entry e of step 2s, lane 2e + 1 entry e of step 2s + 1 (each the entry's first value's).
@@ -7650,8 +7652,8 @@ internal sealed partial class CpuBackend
             switch (p)
             {
                 case 1 when natural:
-                    // (The natural layout: each chunk's codes as rounded, chunk q at 32q.)
-                    for (int q = 0; q < 8; q++)
+                    // (The natural layout: each span's codes as rounded, span q at 32q: a chunk each, or two of 16.)
+                    for (int q = 0; q < spans; q++)
                     {
                         made[q].Store(to + 32 * q);
                     }
@@ -8585,20 +8587,24 @@ internal sealed partial class CpuBackend
     {
         public static bool ShiftsByLane => TI.ShiftsByLane;
 
-        public static nint Use<TS>(DescribedPlan plan) where TS : struct, DescribedPlan.IGatheredSteps => plan.PairSteps ? Groups<TS, Yes>(plan) : Groups<TS, No>(plan);
+        public static nint Use<TS>(DescribedPlan plan) where TS : struct, DescribedPlan.IGatheredSteps => plan.T == 4 ? Pairs<TS, Yes>(plan) : Pairs<TS, No>(plan);
 
-        private static nint Groups<TS, TP>(DescribedPlan plan) where TS : struct, DescribedPlan.IGatheredSteps where TP : struct, IFlag =>
+        private static nint Pairs<TS, TH>(DescribedPlan plan) where TS : struct, DescribedPlan.IGatheredSteps where TH : struct, IFlag =>
+            plan.PairSteps ? Groups<TS, Yes, TH>(plan) : Groups<TS, No, TH>(plan);
+
+        private static nint Groups<TS, TP, TH>(DescribedPlan plan) where TS : struct, DescribedPlan.IGatheredSteps where TP : struct, IFlag where TH : struct, IFlag =>
             plan.GroupsPerPeriod == 1
-                ? plan.Mins ? WithFactors<NaturalOneUse<TI, TS, Yes, Yes, TP>>(plan) : WithFactors<NaturalOneUse<TI, TS, No, Yes, TP>>(plan)
-                : plan.Mins ? WithFactors<NaturalOneUse<TI, TS, Yes, No, TP>>(plan) : WithFactors<NaturalOneUse<TI, TS, No, No, TP>>(plan);
+                ? plan.Mins ? WithFactors<NaturalOneUse<TI, TS, Yes, Yes, TP, TH>>(plan) : WithFactors<NaturalOneUse<TI, TS, No, Yes, TP, TH>>(plan)
+                : plan.Mins ? WithFactors<NaturalOneUse<TI, TS, Yes, No, TP, TH>>(plan) : WithFactors<NaturalOneUse<TI, TS, No, No, TP, TH>>(plan);
     }
 
-    private readonly unsafe struct NaturalOneUse<TI, TS, TM, TG, TP> : IFactorsUse
+    private readonly unsafe struct NaturalOneUse<TI, TS, TM, TG, TP, TH> : IFactorsUse
         where TI : struct, IInstructions where TS : struct, DescribedPlan.IGatheredSteps where TM : struct, IFlag where TG : struct, IFlag where TP : struct, IFlag
+        where TH : struct, IFlag
     {
         public static nint Use<TF>() where TF : struct, IFactors
         {
-            delegate*<DescribedPlan, byte*, nint, int, byte*, int, int, int, int, sbyte*, float*, float*, void> kernel = &NaturalOne<TI, TF, TS, TM, TG, TP>;
+            delegate*<DescribedPlan, byte*, nint, int, byte*, int, int, int, int, sbyte*, float*, float*, void> kernel = &NaturalOne<TI, TF, TS, TM, TG, TP, TH>;
             return (nint)kernel;
         }
     }
@@ -9104,9 +9110,11 @@ internal sealed partial class CpuBackend
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     // TG: one group a period (its steps then the period's first 8, constants to the JIT). TP: its steps made two at once
-    // (DescribedPlan.PairSteps: pair step q makes steps 2q and 2q + 1).
-    private static unsafe void NaturalOne<TI, TF, TS, TM, TG, TP>(DescribedPlan plan, byte* rows, nint rowBytes, int count, byte* tail, int tailBytes, int full, int groups, int chunks, sbyte* x, float* lanes, float* y)
+    // (DescribedPlan.PairSteps: pair step q makes steps 2q and 2q + 1). TH: factors a 16 values (C = 16): 4 steps a group,
+    // step s chunks 2s and 2s + 1 (lanes 0-3, 4-7), their sums put in lane c by LaneHalves; the same integer sum a chunk.
+    private static unsafe void NaturalOne<TI, TF, TS, TM, TG, TP, TH>(DescribedPlan plan, byte* rows, nint rowBytes, int count, byte* tail, int tailBytes, int full, int groups, int chunks, sbyte* x, float* lanes, float* y)
         where TI : struct, IInstructions where TF : struct, IFactors where TS : struct, DescribedPlan.IGatheredSteps where TM : struct, IFlag where TG : struct, IFlag where TP : struct, IFlag
+        where TH : struct, IFlag
     {
         bool mins = typeof(TM) == typeof(Yes);
         int gpp = plan.GroupsPerPeriod, groupValues = plan.GroupValues, laneFloats = plan.LaneFloats, periodBytes = plan.PeriodBytes;
@@ -9117,12 +9125,42 @@ internal sealed partial class CpuBackend
             Vector256<float> f = default;
             for (int g = 0; g < groups; g++)
             {
-                int period = typeof(TG) == typeof(Yes) ? g : g / gpp, gp = g - period * gpp, first = typeof(TG) == typeof(Yes) ? 0 : gp * 8;
+                int period = typeof(TG) == typeof(Yes) ? g : g / gpp, gp = g - period * gpp, first = typeof(TG) == typeof(Yes) ? 0 : gp * (typeof(TH) == typeof(Yes) ? 4 : 8);
                 byte* at = period < full ? row + (nint)period * periodBytes : tail;
                 var words = (Vector256<uint>*)at;                                       // (a natural plan's steps load from the period)
                 sbyte* xg = x + (nint)g * groupValues;
                 float* lg = lanes + (nint)g * laneFloats;
                 Vector256<int> d0, d1, d2, d3, d4, d5, d6, d7;
+                if (typeof(TH) == typeof(Yes))
+                {
+                    if (typeof(TP) == typeof(Yes))
+                    {
+                        TS.Pair<TI>(plan, words, first / 2, out var h0, out var h1);
+                        d0 = TI.Dot(default, h0, Vector256.Load(xg));
+                        d1 = TI.Dot(default, h1, Vector256.Load(xg + 32));
+                        TS.Pair<TI>(plan, words, first / 2 + 1, out var h2, out var h3);
+                        d2 = TI.Dot(default, h2, Vector256.Load(xg + 64));
+                        d3 = TI.Dot(default, h3, Vector256.Load(xg + 96));
+                    }
+                    else
+                    {
+                        d0 = TI.Dot(default, TS.Step<TI>(plan, words, first), Vector256.Load(xg));
+                        d1 = TI.Dot(default, TS.Step<TI>(plan, words, first + 1), Vector256.Load(xg + 32));
+                        d2 = TI.Dot(default, TS.Step<TI>(plan, words, first + 2), Vector256.Load(xg + 64));
+                        d3 = TI.Dot(default, TS.Step<TI>(plan, words, first + 3), Vector256.Load(xg + 96));
+                    }
+
+                    var ih = LaneHalves<TI>(d0, d1, d2, d3) + Vector256.Load((int*)(lg + 8));
+                    TF.Read<TI>(plan, at, gp, Math.Min(8, chunks - g * 8), out var hs, out var hm);
+                    f = TI.Fused(Vector256.ConvertToSingle(ih), hs * Vector256.Load(lg), f);
+                    if (mins)
+                    {
+                        f = TI.Fused(hm, Vector256.Load(lg + 16), f);
+                    }
+
+                    continue;
+                }
+
                 if (typeof(TP) == typeof(Yes))
                 {
                     int q = first / 2;
@@ -9173,6 +9211,18 @@ internal sealed partial class CpuBackend
         {
             new ReadOnlySpan<byte>(row + (nint)full * periodBytes, tailBytes).CopyTo(new Span<byte>(tail, tailBytes));
         }
+    }
+
+    // Lane c: the sum of chunk c's 4 lanes, chunk 2j in d_j's lanes 0-3 and chunk 2j + 1 in its lanes 4-7 (32-bit integers,
+    // exactly: wrapping adds): pairs of lanes by 32-bit unpacks, then 64-bit (chunks 0, 2, 4, 6 in the lower half, 1, 3, 5,
+    // 7 in the upper), then the chunks in order by one permute.
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static Vector256<int> LaneHalves<TI>(Vector256<int> d0, Vector256<int> d1, Vector256<int> d2, Vector256<int> d3) where TI : struct, IInstructions
+    {
+        var a0 = TI.UnpackLow(d0.AsUInt32(), d1.AsUInt32()) + TI.UnpackHigh(d0.AsUInt32(), d1.AsUInt32());
+        var a1 = TI.UnpackLow(d2.AsUInt32(), d3.AsUInt32()) + TI.UnpackHigh(d2.AsUInt32(), d3.AsUInt32());
+        var b = TI.UnpackLow(a0.AsUInt64(), a1.AsUInt64()).AsUInt32() + TI.UnpackHigh(a0.AsUInt64(), a1.AsUInt64()).AsUInt32();
+        return TI.Permute(b.AsInt32(), Vector256.Create(0, 4, 1, 5, 2, 6, 3, 7));
     }
 
     // Lane c: the sum of d_c's 8 lanes (32-bit integers, exactly: wrapping adds, every sum within them): pairs of lanes by
