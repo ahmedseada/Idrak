@@ -468,7 +468,7 @@ internal abstract partial class Tests
     // The hashes LaneBits makes, recorded (the CPU's lanes give these bits on any CPU): the described lane's from commit
     // 3f1c53e2 (each type's described and stored bits), the operations' from the new design; the float32 lane's 16-bit
     // reads by 8 rows of x or more (bfloat16, 16-bit integers plus 0.5) recorded again when it took eight rows a pass, its
-    // sums one a row.
+    // sums one a row; 32- and 64-bit integers' recorded again when they took the float64 lane, not their byte planes.
     private static readonly Dictionary<string, string> LaneBitsRecorded = new(StringComparer.Ordinal)
     {
         ["16-bit integers described"] = "0AD092E40E7B6807",
@@ -477,7 +477,7 @@ internal abstract partial class Tests
         ["16-bit integers stored"] = "31418B4D8B89086B",
         ["3-bit codes in two planes, offset -4, an E8M0 scale a 32 values described"] = "C5324487544045EC",
         ["3-bit codes in two planes, offset -4, an E8M0 scale a 32 values stored"] = "29A6BA49DF85CA69",
-        ["32-bit integers described"] = "98069D2D957CA29D",
+        ["32-bit integers described"] = "DA09BF3B475D17EE",
         ["32-bit integers stored"] = "63B5B7D922004311",
         ["int8 groups of 128, a float32 scale after them described"] = "D8D3076262B3A5FC",
         ["int8 groups of 128, a float32 scale after them stored"] = "3E92BA4EA2B77000",
@@ -501,7 +501,7 @@ internal abstract partial class Tests
         ["q4_k stored"] = "882CDABBE2B2BC5E",
         ["q6_k described"] = "71B0B16E2747CB5B",
         ["q6_k stored"] = "00ED6D2AADE10493",
-        ["int64 (no row scales) described"] = "D7B50979F241C3B2",
+        ["int64 (no row scales) described"] = "6B129AD54A3B69CB",
         ["int64 (no row scales) stored"] = "59711973EE997480",
 
         // The fallbacks' types (LaneBitsFallbacks), recorded from commit d7adc2d3's lanes.

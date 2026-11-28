@@ -3140,7 +3140,8 @@ internal sealed partial class CpuBackend
     }
 
     // How the float lanes make a stored value: a 16-bit float by its bits, a 16-bit integer, a float32 as it is, codes of up
-    // to 8 bits through a table of their numbers (float32); a float64 as it is, a 64-bit or 32-bit integer (float64).
+    // to 8 bits through a table of their numbers (float32); a float64 as it is, a 64-bit or 32-bit integer, two's complement
+    // or unsigned (float64).
     internal enum WideRead : byte
     {
         Half,
@@ -3150,6 +3151,8 @@ internal sealed partial class CpuBackend
         Double,
         Long,
         Int,
+        ULong,
+        UInt,
     }
 
     /// <summary>
@@ -3553,7 +3556,13 @@ internal sealed partial class CpuBackend
         private bool natural;
 
         // A code of one plane of 2, 4 or 8 whole bytes a value, no scales: the integer lane over its byte planes where the code
-        // is an integer with no offset, else a float lane.
+        // is a 16-bit integer with no offset, else a float lane: float32 where its values fit float32, float64 where they do
+        // not (an integer of 32 or 64 bits, as WideValues has it). An integer of more than 16 bits is not taken by its byte
+        // planes: their sums, each exact, are weighted by the planes' powers (2^8p) and added in float32 at the end, and for
+        // a two's complement code the top planes of every negative code (0xFF bytes, the top one -1) give terms 2^24 or 2^56
+        // times the sum's own size that cancel: measured (lane bench --ref, 1x2048->2048, codes of normal values times 6),
+        // each output's error over its terms' magnitudes up to 4.6e-2 for 32-bit codes and 2.6e8 for 64-bit ones, where the
+        // float64 lane's is 5e-9.
         private bool Wide64()
         {
             var d = D;
@@ -3568,7 +3577,7 @@ internal sealed partial class CpuBackend
             Signed = code.Signed;
             Period = 32;
             PeriodBytes = 32 * bytes;
-            if (code.Kind == NumberKind.Integer && d.CodeOffset == 0)
+            if (code.Kind == NumberKind.Integer && d.CodeOffset == 0 && plane.Bits == 16)
             {
                 Mode = DescribedMode.Integer;
                 P = bytes;
@@ -3621,13 +3630,13 @@ internal sealed partial class CpuBackend
                     Mode = DescribedMode.Double;
                     Wide = WideRead.Double;
                     return true;
-                case (NumberKind.Integer, 64) when code.Signed:
+                case (NumberKind.Integer, 64):
                     Mode = DescribedMode.Double;
-                    Wide = WideRead.Long;
+                    Wide = code.Signed ? WideRead.Long : WideRead.ULong;
                     return true;
-                case (NumberKind.Integer, 32) when code.Signed:
+                case (NumberKind.Integer, 32):
                     Mode = DescribedMode.Double;
-                    Wide = WideRead.Int;
+                    Wide = code.Signed ? WideRead.Int : WideRead.UInt;
                     return true;
                 default:
                     return false;
@@ -9427,6 +9436,54 @@ internal sealed partial class CpuBackend
         public double One(byte* at) => *(int*)at;
     }
 
+    // A 64-bit unsigned integer, rounded once to float64: its high 32 bits under the bits of 2^84, its low under 2^52, the
+    // high's float64 less 2^84 + 2^52 (exact) plus the low's (the one rounding).
+    private readonly unsafe struct ULongRead : IDoubleRead
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public Vector256<double> Four(byte* at)
+        {
+            var v = Vector256.Load((ulong*)at);
+            var high = (Vector256.ShiftRightLogical(v, 32) | Vector256.Create(19342813113834066795298816.0).AsUInt64()).AsDouble();
+            var low = ((v & Vector256.Create(0xFFFFFFFFUL)) | Vector256.Create(4503599627370496.0).AsUInt64()).AsDouble();
+            return (high - Vector256.Create(19342813118337666422669312.0)) + low;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public Vector128<double> Two(byte* at)
+        {
+            var v = Vector128.Load((ulong*)at);
+            var high = (Vector128.ShiftRightLogical(v, 32) | Vector128.Create(19342813113834066795298816.0).AsUInt64()).AsDouble();
+            var low = ((v & Vector128.Create(0xFFFFFFFFUL)) | Vector128.Create(4503599627370496.0).AsUInt64()).AsDouble();
+            return (high - Vector128.Create(19342813118337666422669312.0)) + low;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public double One(byte* at) => *(ulong*)at;
+    }
+
+    // A 32-bit unsigned integer, exactly: each zero-extended to 64 bits under the bits of 2^52, less 2^52.
+    private readonly unsafe struct UIntRead : IDoubleRead
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public Vector256<double> Four(byte* at)
+        {
+            var v = Vector128.Load((uint*)at);
+            var wide = Vector256.IsHardwareAccelerated ? Vector256.WidenLower(v.ToVector256Unsafe()) : Vector256.Create(Vector128.WidenLower(v), Vector128.WidenUpper(v));
+            return (wide | Vector256.Create(4503599627370496.0).AsUInt64()).AsDouble() - Vector256.Create(4503599627370496.0);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public Vector128<double> Two(byte* at)
+        {
+            var wide = Vector128.WidenLower(Vector128.CreateScalarUnsafe(*(ulong*)at).AsUInt32());
+            return (wide | Vector128.Create(4503599627370496.0).AsUInt64()).AsDouble() - Vector128.Create(4503599627370496.0);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public double One(byte* at) => *(uint*)at;
+    }
+
     // A read plus the code offset.
     private readonly unsafe struct DoubleOffset<TR>(TR read, double offset) : IDoubleRead where TR : struct, IDoubleRead
     {
@@ -9453,6 +9510,12 @@ internal sealed partial class CpuBackend
                 break;
             case WideRead.Int:
                 DoubleFourBy<IntRead, TI>(new IntRead(), 4, plan.Offset, narrow, row, x, stride, count, out y0, out y1, out y2, out y3);
+                break;
+            case WideRead.ULong:
+                DoubleFourBy<ULongRead, TI>(new ULongRead(), 8, plan.Offset, narrow, row, x, stride, count, out y0, out y1, out y2, out y3);
+                break;
+            case WideRead.UInt:
+                DoubleFourBy<UIntRead, TI>(new UIntRead(), 4, plan.Offset, narrow, row, x, stride, count, out y0, out y1, out y2, out y3);
                 break;
             default:
                 DoubleFourBy<DoubleRead, TI>(new DoubleRead(), 8, plan.Offset, narrow, row, x, stride, count, out y0, out y1, out y2, out y3);
@@ -9490,6 +9553,8 @@ internal sealed partial class CpuBackend
     {
         WideRead.Long => (float)DoubleOneBy<LongRead, TI>(new LongRead(), 8, plan.Offset, row, x, k),
         WideRead.Int => (float)DoubleOneBy<IntRead, TI>(new IntRead(), 4, plan.Offset, row, x, k),
+        WideRead.ULong => (float)DoubleOneBy<ULongRead, TI>(new ULongRead(), 8, plan.Offset, row, x, k),
+        WideRead.UInt => (float)DoubleOneBy<UIntRead, TI>(new UIntRead(), 4, plan.Offset, row, x, k),
         _ => (float)DoubleOneBy<DoubleRead, TI>(new DoubleRead(), 8, plan.Offset, row, x, k),
     };
 
