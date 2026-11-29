@@ -19,6 +19,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] HipGroup =
     [
         ("hip runtime: library names per system; the system's search (the driver's runtime) first, ROCm's folders on Linux only, no SDK's folder anywhere; a missing runtime gives a reason and no exception", HipMissingRuntime),
+        ("hip devices: named hip:N, parsed like the others, listed (with the reason when there are none)", HipDeviceNames),
         ("hip limits: the block size and the limits' plausibility come from what the device reports", HipBlockSize),
         ("hip architecture: the target string is read from the device properties by content; runtime versions read as major.minor.patch", HipArchitecture),
         ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
@@ -99,6 +100,35 @@ internal abstract partial class Tests
         Integrated = false,
         PciAddress = "",
     };
+
+    internal static void HipDeviceNames(Device device)
+    {
+        _ = device;
+        var kind = HipDevices.Kind;
+        var all = Idrak.Gpu.BuiltInDevices.All.Kinds;
+        int count = kind.Devices.Count;
+        Check(kind.Name == "hip" && kind.Display == "HIP" && kind.Type == DeviceType.Hip && count == HipBackend.DeviceCount && all.Contains(kind), "the HIP kind, walked with the built-in kinds");
+        Check(count > 0 ? kind.UnavailableReason is null : kind.UnavailableReason is { Length: > 0 }, $"none found: {kind.UnavailableReason}");
+        for (int i = 0; i < count; i++)
+        {
+            var hip = DeviceNamed($"hip:{i}", all);
+            Check(hip.Type == DeviceType.Hip && hip.Kind == "hip" && hip.Ordinal == i && hip.ToString() == $"hip:{i}" && hip.IsGpu, $"hip:{i}");
+            Check(DeviceNamed($"HIP:{i}", all) == hip && hip.Found.Listed && ReferenceEquals(kind.Devices[i], hip), $"hip:{i} is case-insensitive and listed (tested in plain runs)");
+        }
+
+        try
+        {
+            DeviceNamed($"hip:{count}", all);
+            Check(false, $"hip:{count} does not exist");
+        }
+        catch (InvalidOperationException e)
+        {
+            Check(count == 0 ? e.Message.StartsWith($"HIP is not available: {kind.UnavailableReason}", StringComparison.Ordinal)
+                    : e.Message.Contains($"HIP device {count} does not exist", StringComparison.Ordinal),
+                $"hip:{count} refused naming why: {e.Message}");
+            Console.WriteLine($"    hip:{count}: {e.Message}");
+        }
+    }
 
     internal static void HipBlockSize(Device device)
     {

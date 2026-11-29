@@ -13,7 +13,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanGroup =
     [
-        ("vulkan: devices are found (or the reason why not), each with its type and UUID", VulkanDevices),
+        ("vulkan: devices are found (or the reason why not), each with its type and UUID, listed unless a software driver or a GPU CUDA drives", VulkanDevices),
         ("vulkan: uploads and downloads round-trip (1, odd and multi-megabyte sizes, ranges), mapped and through staging", VulkanRoundTrip),
         ("vulkan: memory is pooled, counted and limited by ComputeResources.GpuMemoryLimit", VulkanMemory),
         ("vulkan: thousands of small storages share pages under a low allocation cap (IDRAK_VULKAN_MAX_ALLOCATIONS), intact, freed and reused", VulkanSubAllocation),
@@ -138,16 +138,33 @@ internal abstract partial class Tests
     {
         CpuOnly(device);                                                 // checked once, from the CPU's pass
 
+        var kind = Idrak.Gpu.Vulkan.VulkanDevices.Kind;
+        Check(kind.Name == "vulkan" && kind.Type == DeviceType.Vulkan && kind.Display == "Vulkan" && kind.Devices.Count == VulkanBackend.DeviceCount,
+            "the Vulkan kind finds every device its probe reports");
+        Check(Idrak.Gpu.BuiltInDevices.All.Kinds.Select(k => k.Name).SequenceEqual(["cpu", "cuda", "vulkan", "hip"]), "walked after CUDA");
         if (VulkanBackend.DeviceCount == 0)
         {
-            Check(VulkanBackend.UnavailableReason.Length > 0, "a reason when there is no device");
-            Skip($"no Vulkan device: {VulkanBackend.UnavailableReason} (the reason checked)");
+            Check(VulkanBackend.UnavailableReason.Length > 0 && kind.UnavailableReason == VulkanBackend.UnavailableReason, "a reason when there is no device");
+            Skip($"no Vulkan device: {VulkanBackend.UnavailableReason} (the kind and the reason checked)");
         }
 
+        Check(kind.UnavailableReason is null, "no reason when devices are found");
         for (int i = 0; i < VulkanBackend.DeviceCount; i++)
         {
+            var d = kind.Devices[i];
             var (type, uuid) = VulkanBackend.DeviceKind(i);
-            Console.WriteLine($"    vulkan:{i}: type {type}, uuid {uuid}");
+            bool software = type == 4;                                   // VK_PHYSICAL_DEVICE_TYPE_CPU
+            bool drivenElsewhere = Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(uuid, [Idrak.Gpu.Cuda.CudaDevices.Kind]) is not null;
+            Check(d.Found.Listed == !(software || drivenElsewhere) && d.Found.Uuid == uuid && ReferenceEquals(kind.Devices[i], d), $"vulkan:{i} listing");
+            Check(!software || d.Found.Note == "software driver: by name only", $"vulkan:{i}: a CPU-type device is reached by name");
+            Check(DeviceNamed($"vulkan:{i}", Idrak.Gpu.BuiltInDevices.All.Kinds) == d && DeviceNamed($"VULKAN:{i}", Idrak.Gpu.BuiltInDevices.All.Kinds) == d
+                  && d.Type == DeviceType.Vulkan && d.IsGpu && d.ToString() == $"vulkan:{i}", $"vulkan:{i} by name");
+            Check(d.Found.Name.Length > 0 && d.Found.Driver is { Length: > 0 }, $"vulkan:{i}: its name and driver read without opening it");
+            var backend = (VulkanBackend)d.Backend;
+            Check(d.Found.IsOpen && d.Name.Contains("Vulkan", StringComparison.Ordinal) && d.Name.StartsWith(d.Found.Name, StringComparison.Ordinal), $"vulkan:{i} opened, named");
+            Check(backend.MaxStorageBytes >= 1 << 27, $"maxStorageBufferRange {backend.MaxStorageBytes} (at least 128 MiB)");
+            Console.WriteLine($"    vulkan:{i}: {d.Name}; type {type}, uuid {uuid}, {(backend.UnifiedMemory ? "mapped" : "staging")} copies, " +
+                $"storages up to {backend.MaxStorageBytes >> 20} MiB{(d.Found.Listed ? "" : $", not listed ({d.Found.Note})")}");
         }
     }
 

@@ -352,6 +352,25 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
     }
 
+    /// <summary>
+    /// What the driver reports of device <paramref name="ordinal"/> without a context (cuDeviceGetName, cuDeviceTotalMem,
+    /// cuDriverGetVersion): its name, its memory and the CUDA version the driver supports; empty values where it reports none.
+    /// </summary>
+    internal static (string Name, long? MemoryBytes, string? Driver) Probed(int ordinal)
+    {
+        if ((uint)ordinal >= (uint)DeviceCount || cuDeviceGet(out int device, ordinal) != 0)
+        {
+            return ("", null, null);
+        }
+
+        byte* name = stackalloc byte[256];
+        string text = cuDeviceGetName(name, 256, device) == 0 ? Marshal.PtrToStringAnsi((IntPtr)name) ?? "" : "";
+        long? memory = cuDeviceTotalMem(out nuint bytes, device) == 0 ? (long)bytes : null;
+        string? driver = cuDriverGetVersion(out int version) == 0
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"CUDA {version / 1000}.{version % 1000 / 10} driver") : null;
+        return (text, memory, driver);
+    }
+
     private static (int, string) ProbeDriver()
     {
         if (Environment.GetEnvironmentVariable("IDRAK_DISABLE_CUDA") is "1" or "true")

@@ -347,6 +347,9 @@ internal sealed unsafe partial class VulkanBackend : Backend
     /// <summary>Device <paramref name="ordinal"/>'s reported facts, without starting it.</summary>
     internal static VulkanDeviceFacts FactsOf(int ordinal) => Probe.Value.Devices[ordinal].Facts;
 
+    /// <summary>Device <paramref name="ordinal"/>'s name and driver as reported, without starting it.</summary>
+    internal static (string Name, string Driver) NameOf(int ordinal) => (Probe.Value.Devices[ordinal].DeviceName, Probe.Value.Devices[ordinal].Driver);
+
     /// <summary>
     /// A second backend on device <paramref name="ordinal"/> (for tests: staging copies even where memory is shared; pushed
     /// descriptors or descriptor sets whatever the device's choice; a given staging buffer or page size).

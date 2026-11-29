@@ -13,13 +13,19 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] AbstractionGroup =
     [
         ("abstractions: a custom ITokenSampler (greedy, on the host, not recordable) plugged into TextGenerator gives the built-in sampler's top-1 text, with and without the KV cache, and its request carries the generator's tokenizer", CustomSampler),
-        ("abstractions: Idrak.Abstraction and Idrak name no GPU device, and Idrak.Gpu references Idrak.Abstraction alone", LibraryDevicesFirst),
+        ("abstractions: Idrak.Abstraction and Idrak name no GPU device, Idrak.Gpu references Idrak.Abstraction alone, and its devices (cuda, vulkan, hip) follow the CPU in BuiltInDevices, in that order", LibraryDevicesFirst),
     ];
 
     internal static void LibraryDevicesFirst(Device device)
     {
         _ = device;
         var gpu = System.Reflection.Assembly.Load("Idrak.Gpu");
+        var kinds = Idrak.Gpu.BuiltInDevices.All.Kinds;
+        Check(kinds.Select(k => k.Name).SequenceEqual(["cpu", "cuda", "vulkan", "hip"]) && ReferenceEquals(kinds[0], CpuDevices.Kind)
+              && ReferenceEquals(Device.Cpu, CpuDevices.Kind.Devices[0]), $"the built-in kinds: {string.Join(", ", kinds.Select(k => k.Name))}");
+        Check(kinds.Skip(1).All(k => k.GetType().Assembly == gpu) && kinds.Skip(1).All(k => k.GetType().BaseType == typeof(object)),
+            "the GPU kinds come from Idrak.Gpu, each a class of its own (no base class)");
+        Check(kinds.Select(k => k.Type).SequenceEqual([DeviceType.Cpu, DeviceType.Cuda, DeviceType.Vulkan, DeviceType.Hip]), "each kind's device type");
         var references = typeof(Device).Assembly.GetReferencedAssemblies().Select(a => a.Name).ToArray();
         Check(!references.Any(r => r!.StartsWith("Idrak", StringComparison.Ordinal)), $"Idrak.Abstraction references: {string.Join(", ", references)}");
         references = typeof(Sequential).Assembly.GetReferencedAssemblies().Select(a => a.Name).ToArray();

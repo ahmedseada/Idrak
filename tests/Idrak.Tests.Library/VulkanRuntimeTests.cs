@@ -5,18 +5,101 @@ using System.Text.RegularExpressions;
 using Idrak;
 using Idrak.Gpu.Vulkan;
 
-// The Vulkan runtime chooses by what the device reports or what is measured on it, never by vendor or card: memory paths
-// and sizes come from the reported heaps and limits, and the runtime policy (descriptor mode, batch size, batches in flight) is measured at start and kept per device and driver.
+// The Vulkan runtime chooses by what the device reports or what is measured on it, never by vendor or card: devices
+// another kind reaches are found by UUID, memory paths and sizes come from the reported heaps and limits, and the runtime
+// policy (descriptor mode, batch size, batches in flight) is measured at start and kept per device and driver.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanRuntimeGroup =
     [
+        ("vulkan runtime: a GPU another provider reaches (same UUID) is found by UUID (first match; none for an empty or unknown UUID)", VulkanSameGpuByUuid),
         ("vulkan runtime: devices are numbered by what they report (type, then UUID), whatever order the loader lists them in", VulkanDeviceOrder),
         ("vulkan runtime: mapped memory, staging and page sizes come from the reported heaps and limits", VulkanSizesFromReport),
         ("vulkan runtime: storage memory candidates come from the reported heaps (host memory only on shared-memory devices, listed a second time on it when larger than their own); the cost model favors device reads", VulkanMappedByDeviceType),
         ("vulkan runtime: descriptor mode, batch size and batches in flight are measured at start, cached per device and driver, overridable", VulkanRuntimeMeasured),
         ("vulkan runtime: no vendor ids or card names in the code of src/Idrak.Gpu/Vulkan (comments may say where something was measured)", VulkanNoVendorNames),
     ];
+
+    // A kind whose devices report the UUIDs given (never opened).
+    private sealed class FakeUuidKind(string name, params Guid?[] uuids) : IDeviceKind
+    {
+        private Device[]? _devices;
+
+        public string Name => name;
+
+        public string Display => name.ToUpperInvariant();
+
+        public string Summary => "a test kind whose devices report the UUIDs given";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public IReadOnlyList<Device> Devices => _devices ??= [.. uuids.Select((uuid, i) => new Device(this, new FakeUuidFound(i, uuid)))];
+
+        public string? UnavailableReason => null;
+
+        public string? Fix => null;
+
+        public string Why => "A test kind.";
+    }
+
+    private sealed class FakeUuidFound(int ordinal, Guid? uuid) : IFoundDevice
+    {
+        public int Ordinal => ordinal;
+
+        public string Name => "fake";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public Guid? Uuid => uuid;
+
+        public long? MemoryBytes => null;
+
+        public string? Driver => null;
+
+        public bool Listed => false;
+
+        public string? Note => null;
+
+        public bool IsOpen => false;
+
+        public Backend Open() => throw new NotSupportedException();
+
+        public Backend? OpenSeparate(SeparateBackendOptions options) => null;
+    }
+
+    internal static void VulkanSameGpuByUuid(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                      // checked once
+        }
+
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid(), c = Guid.NewGuid();
+        IDeviceKind[] others = [new FakeUuidKind("first", a, null, b), new FakeUuidKind("second", c, b)];
+        Check(Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(b, others) == ("FIRST", "first:2"), "the first kind reaching the GPU names it");
+        Check(Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(c, others) == ("SECOND", "second:0"), "a later kind's device");
+        Check(Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(Guid.NewGuid(), others) is null, "an unknown UUID: driven by nobody else");
+        Check(Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(Guid.Empty, others) is null && Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(null, others) is null, "no UUID: never matched");
+        Check(Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(a, []) is null, "no other kind");
+
+        // The CUDA kind reports its devices' UUIDs (none without its driver), and a Vulkan device it reaches is listed by
+        // name only, whatever its vendor.
+        var cuda = Idrak.Gpu.Cuda.CudaDevices.Kind;
+        Check(cuda.Devices.Count == 0 || cuda.Devices[0].Found.Uuid is not null, "CUDA devices report a UUID");
+        var vulkan = Idrak.Gpu.Vulkan.VulkanDevices.Kind;
+        for (int i = 0; i < vulkan.Devices.Count; i++)
+        {
+            var found = vulkan.Devices[i].Found;
+            Check(found.Uuid == VulkanBackend.DeviceKind(i).Uuid, $"vulkan:{i} reports its deviceUUID");
+            var driver = Idrak.Gpu.Vulkan.VulkanDevices.DrivenBy(found.Uuid, [cuda]);
+            Check(driver is null || (!found.Listed && found.Note == $"driven by CUDA as {driver.Value.Device}: by name only"),
+                $"vulkan:{i}: driven by CUDA, so by name only");
+            if (driver is not null)
+            {
+                Console.WriteLine($"    vulkan:{i} ({found.Name}): driven by CUDA as {driver.Value.Device}");
+            }
+        }
+    }
 
     internal static void VulkanDeviceOrder(Device device)
     {

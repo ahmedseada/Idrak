@@ -139,7 +139,7 @@ public static class DeviceName
             {
                 int count = kind.Devices.Count;
                 return count == 0
-                    ? $"{kind.Display} is not available: {kind.UnavailableReason ?? "no device found"}."
+                    ? $"{kind.Display} is not available: {(kind.UnavailableReason ?? "no device found").TrimEnd('.')}."
                     : $"{kind.Display} device {ordinal} does not exist; {count} device(s) found ({kind.Name}:0{(count > 1 ? $" to {kind.Name}:{count - 1}" : "")}).";
             }
         }
