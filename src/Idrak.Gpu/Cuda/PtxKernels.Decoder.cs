@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.Text;
 
 namespace Idrak.Gpu.Cuda;
@@ -11,7 +12,7 @@ internal static partial class PtxKernels
     /// <summary>Threads of a <c>softmax_ce_rows_f32</c> block (a vocabulary-wide row: more loads in flight than <see cref="RowThreads"/>).</summary>
     public const int SoftmaxCrossEntropyThreads = RowThreads * 4;
 
-    public static readonly string[] DecoderNames =["rms_norm_f32", "rms_norm_backward_f32", "rope_f32", "rms_norm_affine_f32", "gated_act_f32", "gated_act_bwd_f32", "add_rms_norm_affine_f32", "rms_norm_rope_f32", "rms_norm_rope2_f32", "softmax_ce_rows_f32", "norm_rope_heads_f32"];
+    public static readonly string[] DecoderNames =["rms_norm_f32", "rms_norm_backward_f32", "rope_f32", "rms_norm_affine_f32", "gated_act_f32", "gated_act_bwd_f32", "add_rms_norm_affine_f32", "rms_norm_affine_f32_v4", "add_rms_norm_affine_f32_v4", "rms_norm_rope_f32", "rms_norm_rope2_f32", "softmax_ce_rows_f32", "norm_rope_heads_f32"];
 
     private static void BuildDecoder(StringBuilder sb)
     {
@@ -111,65 +112,15 @@ internal static partial class PtxKernels
             st.global.f32 [%rd5], %f4;
             """), maxThreads: SoftmaxCrossEntropyThreads);
 
-        RowBlock(sb, "rms_norm_affine_f32", ["x", "gain", "y"], [("u32", "cols"), ("f32", "eps"), ("f32", "offset")],
-            RowStart + $"""
-            add.u64 %rd2, %b_x, %rd1;
-            add.u64 %rd3, %b_y, %rd1;
-            sub.u64 %rd6, %rd3, %rd2;
-            cvt.rn.f32.u32 %f10, %s_cols;
-            mov.f32 %f1, {Zero};
-            """ + "\n" + StridedLoop("RS", "%rd2", "%s_cols", "fma.rn.f32 %f1, %f2, %f2, %f1;") + "\n"
-            + BlockReduce("RSUM", "%f1", "add", Zero) + "\n" + """
-            div.rn.f32 %f1, %f1, %f10;
-            add.f32 %f1, %f1, %s_eps;
-            sqrt.rn.f32 %f1, %f1;
-            rcp.rn.f32 %f1, %f1;
-            """ + "\n" + StridedLoop("RW", "%rd2", "%s_cols", """
-            mul.wide.u32 %rd8, %r6, 4;
-            add.u64 %rd8, %rd8, %b_gain;
-            ld.global.f32 %f3, [%rd8];
-            add.f32 %f3, %f3, %s_offset;
-            mul.f32 %f2, %f2, %f1;
-            mul.f32 %f2, %f2, %f3;
-            add.u64 %rd7, %rd5, %rd6;
-            st.global.f32 [%rd7], %f2;
-            """));
+        // y = x · inv · (gain + offset): normalization and gain in one pass (inference), one block per row, its values
+        // held in registers (RegisterNorm).
+        sb.AppendLine(".extern .shared .align 4 .b8 norm_chunks[];");
+        RegisterNorm(sb, "rms_norm_affine_f32", residual: false);
+        RegisterNorm(sb, "rms_norm_affine_f32", residual: false, vector: true);
 
         // sum = a + b (the residual addition, kept), y = sum · inv · (gain + offset): one block per row.
-        RowBlock(sb, "add_rms_norm_affine_f32", ["a", "b", "sum", "gain", "y"], [("u32", "cols"), ("f32", "eps"), ("f32", "offset")],
-            RowStart + $"""
-            add.u64 %rd2, %b_a, %rd1;
-            add.u64 %rd3, %b_b, %rd1;
-            add.u64 %rd4, %b_sum, %rd1;
-            add.u64 %rd9, %b_y, %rd1;
-            sub.u64 %rd6, %rd3, %rd2;
-            sub.u64 %rd10, %rd4, %rd2;
-            sub.u64 %rd11, %rd9, %rd2;
-            cvt.rn.f32.u32 %f10, %s_cols;
-            mov.f32 %f1, {Zero};
-            """ + "\n" + StridedLoop("AS", "%rd2", "%s_cols", """
-            add.u64 %rd7, %rd5, %rd6;
-            ld.global.f32 %f3, [%rd7];
-            add.f32 %f2, %f2, %f3;
-            add.u64 %rd7, %rd5, %rd10;
-            st.global.f32 [%rd7], %f2;
-            fma.rn.f32 %f1, %f2, %f2, %f1;
-            """) + "\n" + BlockReduce("RSUM", "%f1", "add", Zero) + "\n" + """
-            div.rn.f32 %f1, %f1, %f10;
-            add.f32 %f1, %f1, %s_eps;
-            sqrt.rn.f32 %f1, %f1;
-            rcp.rn.f32 %f1, %f1;
-            """ + "\n" + StridedLoop("AW", "%rd4", "%s_cols", """
-            mul.wide.u32 %rd8, %r6, 4;
-            add.u64 %rd8, %rd8, %b_gain;
-            ld.global.f32 %f3, [%rd8];
-            add.f32 %f3, %f3, %s_offset;
-            mul.f32 %f2, %f2, %f1;
-            mul.f32 %f2, %f2, %f3;
-            sub.u64 %rd7, %rd5, %rd4;
-            add.u64 %rd7, %rd7, %rd9;
-            st.global.f32 [%rd7], %f2;
-            """));
+        RegisterNorm(sb, "add_rms_norm_affine_f32", residual: true);
+        RegisterNorm(sb, "add_rms_norm_affine_f32", residual: true, vector: true);
 
         // RMS normalization with gain of each head's vector, then the rotary embedding (as rope_f32) in one pass: rows
         // are batch·steps·heads vectors of cols values; the row's position is positions[(row / heads) % steps].
@@ -642,4 +593,244 @@ internal static partial class PtxKernels
             mul.f32 %f17, %f17, %f19;
             ACT_DONE:
             """;
+
+    /// <summary>Columns a lane of <see cref="RegisterNorm"/>'s kernels holds of a chunk (adjacent; their loads issued together).</summary>
+    public const int NormValues = 4;
+
+    /// <summary>Columns of one chunk of <see cref="RegisterNorm"/>'s sum of squares: a warp's 32 lanes of NormValues.</summary>
+    public const int NormChunk = 32 * NormValues;
+
+    // A row's RMS norm with gain (with `residual`, of the residual sum a + b, which it stores) holding the row in
+    // registers: one block a row of any whole number of warps (the launch's: at most 32), its sum of squares in one order
+    // whatever the block: the row in chunks of NormChunk columns, chunk c's lane l holding columns c · NormChunk + 4l + u
+    // (u = 0 .. 3, loads issued before any is used, the gain's with them), its squares added in column order, the lanes'
+    // sums by a butterfly (every lane the same bits), the chunk's sum kept in shared memory (dynamic: 4 bytes a chunk),
+    // then the chunks' sums: lane l's chunks l, l + 32, ... in order, the lanes' by a butterfly. Warp w of W takes chunks
+    // w, w + W, ...; scale = 1 / sqrt(squares / cols + eps), y = v · scale · (gain + offset). Where one round of the warps
+    // covers the row the outputs come from the registers; else each round's values are read again (a sum this lane
+    // stored). `vector` (the kernel named with "_v4"): a lane's four columns read and written as one 16-byte access (rows
+    // of whole fours, every pointer 16-byte aligned: the caller's).
+    private static void RegisterNorm(StringBuilder sb, string name, bool residual, bool vector = false)
+    {
+        const int U = NormValues;
+        var inv = CultureInfo.InvariantCulture;
+        string[] pointers = residual ? ["a", "b", "sum", "gain", "y"] : ["x", "gain", "y"];
+        sb.AppendLine(inv, $".visible .entry {name}{(vector ? "_v4" : "")}(");
+        AppendParameters(sb, pointers, [("u32", "cols"), ("f32", "eps"), ("f32", "offset")]);
+        sb.AppendLine(")");
+        sb.AppendLine("{");
+        sb.AppendLine("    .reg .pred %p<8>;");
+        sb.AppendLine(inv, $"    .reg .pred %q<{U}>;");
+        sb.AppendLine("    .reg .b32 %r<24>;");
+        sb.AppendLine(inv, $"    .reg .b32 %c<{U}>;");
+        sb.AppendLine("    .reg .f32 %f<12>;");
+        sb.AppendLine(inv, $"    .reg .f32 %v<{U}>;");
+        sb.AppendLine(inv, $"    .reg .f32 %w<{U}>;");
+        sb.AppendLine(inv, $"    .reg .f32 %g<{U}>;");
+        sb.AppendLine("    .reg .b64 %rd<16>;");
+        sb.AppendLine(inv, $"    .reg .b64 %o<{U}>;");
+        var b = new StringBuilder();
+        b.AppendLine("mov.u32 %r1, %ctaid.x;");
+        b.AppendLine("ld.param.u32 %r2, [p_n];");
+        b.AppendLine("setp.ge.u32 %p0, %r1, %r2;");
+        b.AppendLine("@%p0 bra DONE;");
+        b.AppendLine("ld.param.u32 %r3, [p_cols];");
+        b.AppendLine("ld.param.f32 %f9, [p_eps];");
+        b.AppendLine("ld.param.f32 %f10, [p_offset];");
+        b.AppendLine("mov.u32 %r4, %tid.x;");
+        b.AppendLine("mov.u32 %r5, %ntid.x;");
+        b.AppendLine("and.b32 %r8, %r4, 31;");                          // lane
+        b.AppendLine("shr.u32 %r9, %r4, 5;");                           // warp
+        b.AppendLine("shr.u32 %r12, %r5, 5;");                          // warps
+        b.AppendLine(inv, $"add.u32 %r6, %r3, {NormChunk - 1};");
+        b.AppendLine(inv, $"div.u32 %r6, %r6, {NormChunk};");           // chunks
+        b.AppendLine("mov.u32 %r10, norm_chunks;");
+        b.AppendLine("mul.wide.u32 %rd1, %r1, %r3;");
+        b.AppendLine("shl.b64 %rd1, %rd1, 2;");
+
+        // The row's pointers (rd2: x or a, rd3: b, rd4: sum, rd5: gain, not offset by the row, rd6: y).
+        string[] regs = residual ? ["%rd2", "%rd3", "%rd4", "%rd5", "%rd6"] : ["%rd2", "%rd5", "%rd6"];
+        for (int i = 0; i < pointers.Length; i++)
+        {
+            b.AppendLine(inv, $"ld.param.u64 {regs[i]}, [p_{pointers[i]}];");
+            b.AppendLine(inv, $"cvta.to.global.u64 {regs[i]}, {regs[i]};");
+            if (pointers[i] != "gain")
+            {
+                b.AppendLine(inv, $"add.u64 {regs[i]}, {regs[i]}, %rd1;");
+            }
+        }
+
+        // Chunk %r7's columns of this lane: c = %r7 · NormChunk + 4 · lane + u, inside the row or not, and their offsets.
+        void Columns()
+        {
+            b.AppendLine(inv, $"mul.lo.u32 %r11, %r7, {NormChunk};");
+            b.AppendLine(inv, $"mad.lo.u32 %r11, %r8, {U}, %r11;");
+            for (int u = 0; u < U; u++)
+            {
+                b.AppendLine(inv, $"add.u32 %c{u}, %r11, {u};");
+                b.AppendLine(inv, $"setp.lt.u32 %q{u}, %c{u}, %r3;");
+                b.AppendLine(inv, $"mul.wide.u32 %o{u}, %c{u}, 4;");
+            }
+        }
+
+        // The chunk's values (v: x, or a and b; again: the sums stored) and gains, 0 past the row.
+        void Load(bool again)
+        {
+            if (vector)
+            {
+                for (int u = 0; u < U; u++)
+                {
+                    b.AppendLine(inv, $"mov.f32 %v{u}, {Zero};");
+                    b.AppendLine(inv, $"mov.f32 %w{u}, {Zero};");
+                    b.AppendLine(inv, $"mov.f32 %g{u}, {Zero};");
+                }
+
+                b.AppendLine(inv, $"add.u64 %rd8, {(residual && again ? "%rd4" : "%rd2")}, %o0;");
+                b.AppendLine("@%q0 ld.global.v4.f32 {%v0, %v1, %v2, %v3}, [%rd8];");
+                if (residual && !again)
+                {
+                    b.AppendLine("add.u64 %rd8, %rd3, %o0;");
+                    b.AppendLine("@%q0 ld.global.v4.f32 {%w0, %w1, %w2, %w3}, [%rd8];");
+                }
+
+                b.AppendLine("add.u64 %rd8, %rd5, %o0;");
+                b.AppendLine("@%q0 ld.global.nc.v4.f32 {%g0, %g1, %g2, %g3}, [%rd8];");
+                return;
+            }
+
+            for (int u = 0; u < U; u++)
+            {
+                b.AppendLine(inv, $"mov.f32 %v{u}, {Zero};");
+                b.AppendLine(inv, $"mov.f32 %w{u}, {Zero};");
+                b.AppendLine(inv, $"mov.f32 %g{u}, {Zero};");
+                b.AppendLine(inv, $"add.u64 %rd8, {(residual && again ? "%rd4" : "%rd2")}, %o{u};");
+                b.AppendLine(inv, $"@%q{u} ld.global.f32 %v{u}, [%rd8];");
+                if (residual && !again)
+                {
+                    b.AppendLine(inv, $"add.u64 %rd8, %rd3, %o{u};");
+                    b.AppendLine(inv, $"@%q{u} ld.global.f32 %w{u}, [%rd8];");
+                }
+
+                b.AppendLine(inv, $"add.u64 %rd8, %rd5, %o{u};");
+                b.AppendLine(inv, $"@%q{u} ld.global.nc.f32 %g{u}, [%rd8];");
+            }
+        }
+
+        // y = v · scale · (gain + offset) of the chunk's columns.
+        void Store()
+        {
+            for (int u = 0; u < U; u++)
+            {
+                b.AppendLine(inv, $"add.f32 %g{u}, %g{u}, %f10;");
+                b.AppendLine(inv, $"mul.f32 %v{u}, %v{u}, %f1;");
+                b.AppendLine(inv, $"mul.f32 %v{u}, %v{u}, %g{u};");
+                if (!vector)
+                {
+                    b.AppendLine(inv, $"add.u64 %rd8, %rd6, %o{u};");
+                    b.AppendLine(inv, $"@%q{u} st.global.f32 [%rd8], %v{u};");
+                }
+            }
+
+            if (vector)
+            {
+                b.AppendLine("add.u64 %rd8, %rd6, %o0;");
+                b.AppendLine("@%q0 st.global.v4.f32 [%rd8], {%v0, %v1, %v2, %v3};");
+            }
+        }
+
+        // Each chunk of this warp: its values, the residual sums stored, its squares into shared memory.
+        b.AppendLine("mov.u32 %r7, %r9;");
+        b.AppendLine("SQUARES:");
+        b.AppendLine("setp.ge.u32 %p1, %r7, %r6;");
+        b.AppendLine("@%p1 bra SQUARES_END;");
+        Columns();
+        Load(again: false);
+        b.AppendLine(inv, $"mov.f32 %f1, {Zero};");
+        for (int u = 0; u < U; u++)
+        {
+            if (residual)
+            {
+                b.AppendLine(inv, $"add.f32 %v{u}, %v{u}, %w{u};");
+                if (!vector)
+                {
+                    b.AppendLine(inv, $"add.u64 %rd8, %rd4, %o{u};");
+                    b.AppendLine(inv, $"@%q{u} st.global.f32 [%rd8], %v{u};");
+                }
+            }
+
+            b.AppendLine(inv, $"fma.rn.f32 %f1, %v{u}, %v{u}, %f1;");
+        }
+
+        if (residual && vector)
+        {
+            b.AppendLine("add.u64 %rd8, %rd4, %o0;");
+            b.AppendLine("@%q0 st.global.v4.f32 [%rd8], {%v0, %v1, %v2, %v3};");
+        }
+
+        foreach (int offset in new[] { 16, 8, 4, 2, 1 })
+        {
+            b.AppendLine(inv, $"shfl.sync.bfly.b32 %f2, %f1, {offset}, 31, 0xffffffff;");
+            b.AppendLine("add.f32 %f1, %f1, %f2;");
+        }
+
+        b.AppendLine("setp.eq.u32 %p2, %r8, 0;");
+        b.AppendLine("shl.b32 %r13, %r7, 2;");
+        b.AppendLine("add.u32 %r13, %r13, %r10;");
+        b.AppendLine("@%p2 st.shared.f32 [%r13], %f1;");
+        b.AppendLine("add.u32 %r7, %r7, %r12;");
+        b.AppendLine("bra SQUARES;");
+        b.AppendLine("SQUARES_END:");
+        b.AppendLine("bar.sync 0;");
+
+        // The chunks' sums (every warp alike): lane l adds chunks l, l + 32, ... in order, then the lanes' by a butterfly.
+        b.AppendLine(inv, $"mov.f32 %f1, {Zero};");
+        b.AppendLine("mov.u32 %r13, %r8;");
+        b.AppendLine("shl.b32 %r14, %r8, 2;");
+        b.AppendLine("add.u32 %r14, %r14, %r10;");
+        b.AppendLine("CHUNKS:");
+        b.AppendLine("setp.ge.u32 %p3, %r13, %r6;");
+        b.AppendLine("@%p3 bra CHUNKS_END;");
+        b.AppendLine("ld.shared.f32 %f2, [%r14];");
+        b.AppendLine("add.f32 %f1, %f1, %f2;");
+        b.AppendLine("add.u32 %r13, %r13, 32;");
+        b.AppendLine("add.u32 %r14, %r14, 128;");
+        b.AppendLine("bra CHUNKS;");
+        b.AppendLine("CHUNKS_END:");
+        foreach (int offset in new[] { 16, 8, 4, 2, 1 })
+        {
+            b.AppendLine(inv, $"shfl.sync.bfly.b32 %f2, %f1, {offset}, 31, 0xffffffff;");
+            b.AppendLine("add.f32 %f1, %f1, %f2;");
+        }
+
+        b.AppendLine("cvt.rn.f32.u32 %f3, %r3;");
+        b.AppendLine("div.rn.f32 %f1, %f1, %f3;");
+        b.AppendLine("add.f32 %f1, %f1, %f9;");
+        b.AppendLine("sqrt.rn.f32 %f1, %f1;");
+        b.AppendLine("rcp.rn.f32 %f1, %f1;");
+
+        // One round (every chunk a warp's first): the values and gains are the registers' (its chunk's columns again).
+        b.AppendLine("setp.gt.u32 %p4, %r6, %r12;");
+        b.AppendLine("@%p4 bra AGAIN;");
+        b.AppendLine("setp.ge.u32 %p5, %r9, %r6;");
+        b.AppendLine("@%p5 bra DONE;");
+        b.AppendLine("mov.u32 %r7, %r9;");
+        Columns();
+        Store();
+        b.AppendLine("bra DONE;");
+        b.AppendLine("AGAIN:");
+        b.AppendLine("mov.u32 %r7, %r9;");
+        b.AppendLine("ROUND:");
+        b.AppendLine("setp.ge.u32 %p5, %r7, %r6;");
+        b.AppendLine("@%p5 bra DONE;");
+        Columns();
+        Load(again: true);
+        Store();
+        b.AppendLine("add.u32 %r7, %r7, %r12;");
+        b.AppendLine("bra ROUND;");
+        AppendBody(sb, b.ToString());
+        sb.AppendLine("DONE:");
+        sb.AppendLine("    ret;");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
 }

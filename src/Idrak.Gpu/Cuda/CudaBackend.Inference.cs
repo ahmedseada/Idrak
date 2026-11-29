@@ -259,8 +259,13 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // 1, then 8 and its doublings below any int capacity: at most 29.
     private const int DecodeChunksLength = 32;
 
-    public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset) =>
-        LaunchRows(K("rms_norm_affine_f32"), rows, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows));
+    public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
+    {
+        if (!LaunchNorm(K(Whole(cols, x, gain, y) ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
+        {
+            base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
+        }
+    }
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind) =>
         Launch1D(K("gated_act_f32"), n, P(gate), P(up), P(y), U(kind), U(n));
@@ -356,8 +361,53 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     public override void SoftmaxCrossEntropyRowsKernel(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale) =>
         LaunchRows(K("softmax_ce_rows_f32"), rows, PtxKernels.SoftmaxCrossEntropyThreads, P(logits), P(targets), P(weights), P(losses), U(vocabulary), F(scale), U(rows));
 
-    public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset) =>
-        LaunchRows(K("add_rms_norm_affine_f32"), rows, P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows));
+    public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
+    {
+        if (!LaunchNorm(K(Whole(cols, a, b, sum, gain, y) ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols,
+            P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
+        {
+            base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
+        }
+    }
+
+    // A register-held norm (PtxKernels.RegisterNorm): its sums the same bits whatever its block, so the block is the warps
+    // that hold the row in one round (a warp a chunk, the outputs from the registers), within the device's threads a block
+    // (whole warps of the kernel's 32 lanes): a choice the device's limits give, not a timing (a launch of about a
+    // microsecond times as the host's launches do). Its dynamic shared memory holds a chunk's sum of squares a chunk; a row
+    // of more chunks than a block may declare goes through the host.
+    private bool LaunchNorm(IntPtr function, int rows, int cols, params ReadOnlySpan<ulong> args)
+    {
+        const int Lanes = 32;
+        long chunks = ((long)cols + PtxKernels.NormChunk - 1) / PtxKernels.NormChunk;
+        if (4 * chunks > _limits.SharedPerBlock)
+        {
+            return false;
+        }
+
+        int most = Math.Max(Lanes, Math.Min(_limits.MaxThreadsPerBlock, 32 * Lanes) / Lanes * Lanes);
+        t_sharedBytes = (uint)(4 * chunks);
+        LaunchRows(function, rows, (int)Math.Clamp(chunks * Lanes, Lanes, most), args);
+        return true;
+    }
+
+    // Whether a norm's rows are whole fours of columns and every operand 16-byte aligned: the "_v4" kernels' 16-byte accesses.
+    private static bool Whole(int cols, params ReadOnlySpan<Storage> operands)
+    {
+        if (cols % PtxKernels.NormValues != 0)
+        {
+            return false;
+        }
+
+        foreach (var operand in operands)
+        {
+            if (P(operand) % 16 != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved) =>
