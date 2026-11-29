@@ -56,7 +56,23 @@ internal sealed unsafe partial class CudaBackend
     /// The described lane's plan of <paramref name="description"/> (compiled once and held by the description, in its CUDA
     /// plan slot: <see cref="CudaTypePlan"/>), or null where it does not read it.
     /// </summary>
-    internal static DescribedPlan? DescribedOf(TypeDescription? description) => description is null ? null : CudaTypePlan.Of(description).Plan;
+    /// <remarks>Null too where this device's proof refused the type (<see cref="RefuseType"/>).</remarks>
+    internal DescribedPlan? DescribedOf(TypeDescription? description) =>
+        description is not null && CudaTypePlan.Of(description) is { Plan: { } plan } typePlan && !Kept(typePlan).Refused ? plan : null;
+
+    /// <summary>The described lane no longer reads <paramref name="description"/> on this device (its proof refused it): its products go through the host.</summary>
+    public override bool RefuseType(TypeDescription description)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        var typePlan = CudaTypePlan.Of(description);
+        if (typePlan.Plan is null)
+        {
+            return false;
+        }
+
+        Kept(typePlan).Refused = true;
+        return true;
+    }
 
     /// <summary>Why the described lane does not read <paramref name="description"/>, or null where it does (diagnostics, tests).</summary>
     internal static string? DescribedReason(TypeDescription? description) =>

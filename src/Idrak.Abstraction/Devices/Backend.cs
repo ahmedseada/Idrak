@@ -552,6 +552,42 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     private ConcurrentDictionary<string, bool>? _fellBack;
 
+    // The operations this device's proof refused (DeviceProof: its results differed from the CPU's), one bit each by
+    // operation index, or null while none is: a refused operation takes its default path (the host, its composed path,
+    // or the caller's) from NameScoped, and while any is refused no call takes the fast path (ResolveKernels).
+    private ulong[]? _refused;
+
+    /// <summary>
+    /// Refuses the operation at <paramref name="operation"/> (an <see cref="Operation.Index"/>) on this device: from the
+    /// next call on it takes its default path (the host fallback, its composed path, or the caller's own path), as a
+    /// device without a kernel of its own for it does. What a device's proof (<see cref="DeviceProof"/>) does with an
+    /// operation whose results differ from the CPU's. A void operation with no default keeps running its kernel.
+    /// </summary>
+    internal void Refuse(int operation)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(operation);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(operation, OperationIndex.Count);
+        lock (_refusing)
+        {
+            var bits = Volatile.Read(ref _refused) is { } now ? (ulong[])now.Clone() : new ulong[(OperationIndex.Count + 63) / 64];
+            bits[operation >> 6] |= 1UL << (operation & 63);
+            Volatile.Write(ref _refused, bits);
+        }
+
+        KernelsChanged();
+    }
+
+    private readonly Lock _refusing = new();
+
+    // Whether the device's proof refused the operation (Refuse).
+    internal bool Refused(int operation) => Volatile.Read(ref _refused) is { } bits && (bits[operation >> 6] & (1UL << (operation & 63))) != 0;
+
+    /// <summary>
+    /// What this device's kernels are, for what is recorded about them (its proof, <see cref="DeviceProof"/>): a record
+    /// made with other kernels is not read. By default the informational version of the assembly defining the backend.
+    /// </summary>
+    public virtual string KernelsIdentity => ProofRecords.Build(GetType().Assembly);
+
     // Whether this device has a kernel of its own for the operation (a refused one falls back only then).
     private bool OwnsKernel(int operation) => (_ownKernels ??= Operations.Kernels.OwnKernels(this)).Has(operation);
 
@@ -630,14 +666,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     }
 
     // Resolves the slots; stores them unless Kernels changed meanwhile (then the next call resolves again). With every
-    // slot empty and no trace the slots are dropped, so calls take the fast path again; or, on a
+    // slot empty, no trace and no refused operation the slots are dropped, so calls take the fast path again; or, on a
     // device whose refused kernels fall back, replaced by s_guardedKernels, so calls take NameGuarded (unless the device
     // guards its moves: then every call is an operation, NameScoped, which runs NameGuarded inside it).
     private Delegate?[] ResolveKernels(Delegate?[] unresolved)
     {
         ThrowIfDisposed();                                                 // a disposed backend's sentinel is never resolved
         var slots = Operations.Kernels.Resolve(this);
-        bool direct = Array.TrueForAll(slots, k => k is null) && Volatile.Read(ref _trace) is null;
+        bool direct = Array.TrueForAll(slots, k => k is null) && Volatile.Read(ref _trace) is null && Volatile.Read(ref _refused) is null;
         var kept = !direct ? slots : !RefusedKernelsFallBack ? null : _moves is null ? s_guardedKernels : slots;
         Interlocked.CompareExchange(ref _kernels, kept, unresolved);
         return slots;
@@ -683,6 +719,18 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// may make its capabilities from the CPU's. Default: no.
     /// </summary>
     public virtual bool Reads(TypeDescription description)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        return false;
+    }
+
+    /// <summary>
+    /// Stops this device's own stored product reading <paramref name="description"/> where it lives: from then on
+    /// <see cref="Reads"/> is false for it and its products go through the host (each call copies the weight to the CPU),
+    /// as a type it never read. What a device's proof (<see cref="DeviceProof"/>) does with a type whose stored product
+    /// differs from the CPU's. False where there is nothing to stop (the device reads no type of its own). Default: false.
+    /// </summary>
+    public virtual bool RefuseType(TypeDescription description)
     {
         ArgumentNullException.ThrowIfNull(description);
         return false;
@@ -751,7 +799,8 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual IHostStaging? CreateHostStaging(int slots, int slotFloats) => null;
 
     /// <summary>
-    /// Copies the first <paramref name="count"/> values of <paramref name="source"/> (on this backend) into
+    /// Copies the first <paramref name="count"/> words of <paramref name="source"/> (on this backend: a float32 storage's
+    /// values; a typed storage whole, its <see cref="Storage.Length"/> words) into
     /// <paramref name="destination"/>, on this backend or any other (plan 23: a copy between the devices of two ranks). The
     /// default copies inside the device when both are this backend, else through host memory (a download, then an upload
     /// to the destination's device: the path every machine has); a backend that reaches another device's memory
@@ -769,7 +818,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
         if (ReferenceEquals(destination.Backend, this))
         {
-            Copy(source, destination, count);
+            Copy(source, destination, CpuBackend.NativeFloats(source) ? count : WholeValues(source, count));     // Copy counts values
             Synchronize();
             return;
         }
@@ -810,6 +859,30 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         {
             System.Buffers.ArrayPool<float>.Shared.Return(host);
         }
+    }
+
+    // The values a typed storage's count words hold: it is copied whole.
+    private static int WholeValues(Storage source, int count) => count == source.Length
+        ? checked((int)source.ElementCount)
+        : throw new ArgumentException($"A copy of {count} of the {source.Length} words of a storage of {source.Type.Name}: a typed storage is copied whole.", nameof(count));
+
+    /// <summary>
+    /// The bytes a device's own copy of <paramref name="n"/> values from <paramref name="x"/> into <paramref name="y"/>
+    /// moves (<see cref="Copy"/> counts values, as the CPU's does): n words of float32 values; where either storage is
+    /// typed with other bits, the stored bytes of n values when both hold one type (<see cref="IElementType.ByteCount"/>:
+    /// whole groups of its blocks, as they are); -1 where the copy converts (x's values written in y's type), which the
+    /// host does (the default <see cref="Copy"/>).
+    /// </summary>
+    protected static long CopiedBytes(Storage x, Storage y, int n)
+    {
+        ArgumentNullException.ThrowIfNull(x);
+        ArgumentNullException.ThrowIfNull(y);
+        if (CpuBackend.NativeFloats(x) && CpuBackend.NativeFloats(y))
+        {
+            return (long)n * sizeof(float);
+        }
+
+        return x.Typed && y.Typed && x.Type.Description == y.Type.Description ? x.Type.ByteCount(n) : -1;
     }
 
     private void CheckCopy(Storage source, Storage destination, int count)
@@ -973,7 +1046,10 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         Cpu.CpuBackend.Instance.Fill(h[y], n, value);
     }
 
-    /// <summary>y[i] = x[i] for i &lt; n (a copy within the device).</summary>
+    /// <summary>
+    /// y[i] = x[i] for i &lt; n (a copy within the device): n values, a typed storage's as its type stores them (the stored
+    /// bytes of n values where both hold one type; x's values written in y's type where they differ).
+    /// </summary>
     public virtual void Copy(Storage x, Storage y, int n)
     {
         using var h = new HostCall(this, nameof(Copy));

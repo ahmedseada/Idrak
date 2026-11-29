@@ -300,6 +300,8 @@ def generate():
     d.append("// fallback (the CPU backend's own operation on the storages mirrored to the CPU, HostCall), a composition of other")
     d.append("// operations, or none (false, or it throws that the device has no kernel for it).")
     d.append("// On a device that guards its moves (an IOffloadingBackend) every call takes the second path, inside an operation scope.")
+    d.append("// An operation the device's proof refused (Refuse: its results differed from the CPU's) runs its default from")
+    d.append("// NameScoped, and while any is refused every call takes that path.")
     d.append("// On a device that builds its kernels when first used (BuildsKernelsWhenUsed: a driver may refuse one, throwing a")
     d.append("// KernelUnavailableException) a refused kernel falls back: an operation with a host fallback runs NameOnHost, a")
     d.append("// composed one NameComposed (each a copy of its default body), one with no kernel returns its \"none\" value so the")
@@ -345,6 +347,18 @@ def generate():
         fallback_call = f"{op}OnHost({arguments})" if default == "Host" else f"{op}Composed({arguments})" if composed else "default"
         where = "the host" if default == "Host" else "its composed path" if composed else "the caller's path"
         d.append(f"        Traced(OperationIndex.{op});")
+        # An operation the device's proof refused (DeviceProof: its results differed from the CPU's) takes its default
+        # path: the host, its composed path, or the caller's ("none"); a void one with no default runs its kernel.
+        if not (returns == "void" and default == "None"):
+            d.append(f"        if (Refused(OperationIndex.{op}))")
+            d.append("        {")
+            if returns == "void":
+                d.append(f"            {fallback_call};")
+                d.append("            return;")
+            else:
+                d.append(f"            return {fallback_call};")
+            d.append("        }")
+            d.append("")
         choose(d, returns, guarded, own, "        ", last=True)
         d.append("    }")
         # The call on a device whose refused kernels fall back: the device's kernel, and a refused one's fallback (only

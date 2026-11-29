@@ -256,14 +256,18 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void Copy(Storage x, Storage y, int n)
     {
-        if (!Fit(x, y))
+        // n values: a typed storage's stored bytes, copied as words where they fill whole words; a conversion between
+        // types, or bytes ending inside a word, the host's.
+        long bytes = CopiedBytes(x, y, n);
+        if (bytes < 0 || bytes % sizeof(float) != 0 || !Fit(x, y))
         {
             base.Copy(x, y, n);
             return;
         }
 
+        int words = checked((int)(bytes / sizeof(float)));
         Span<byte> b = stackalloc byte[4];
-        Grid("copy", n, [x, y], new Push(b).I(n).Bytes);
+        Grid("copy", words, [x, y], new Push(b).I(words).Bytes);
     }
 
     public override void UnaryKernel(UnaryOp op, Storage x, Storage y, int n)

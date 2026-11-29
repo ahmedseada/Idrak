@@ -37,6 +37,11 @@ public sealed class Device : IEquatable<Device>
     private string? _text;
     private Backend? _backend;
 
+    // While the device's proof runs as it opens: its backend, handed to the proof's own reads of the device (none
+    // hands it out otherwise); a refusal of the whole device, kept for the process.
+    private Backend? _proving;
+    private DeviceException? _refusal;
+
     /// <summary>A device of <paramref name="kind"/>, as its probe found it; a kind makes each of its devices once.</summary>
     public Device(IDeviceKind kind, IFoundDevice found)
     {
@@ -83,6 +88,13 @@ public sealed class Device : IEquatable<Device>
     public string Name => Backend.Name;
 
     /// <summary>
+    /// What the device's proof found (<see cref="DeviceProof"/>): run as the device opened (IDRAK_DEVICE_PROOF, the open
+    /// proof by default) or read from its record, or the last proof <see cref="DeviceProof.Run"/> ran; null before the
+    /// device is opened, for the CPU, and with IDRAK_DEVICE_PROOF=off.
+    /// </summary>
+    public ProofReport? Proof { get; internal set; }
+
+    /// <summary>
     /// True for a GPU (a device with its own memory and kernels), false for the CPU. For questions such as "does a model
     /// on this device use GPU memory"; which kernels a device has is the backend's to answer.
     /// </summary>
@@ -105,7 +117,11 @@ public sealed class Device : IEquatable<Device>
         }
     }
 
-    /// <summary>The device's backend (the device contract: memory, copies and kernels), opened on first use.</summary>
+    /// <summary>
+    /// The device's backend (the device contract: memory, copies and kernels), opened on first use: a device of any kind
+    /// but the CPU's proves itself as it opens (<see cref="Proof"/>).
+    /// </summary>
+    /// <exception cref="DeviceException">The device's proof refused it (its basic copy or product differs from the CPU's).</exception>
     public Backend Backend => Volatile.Read(ref _backend) ?? Open();
 
     private Backend Open()
@@ -117,7 +133,32 @@ public sealed class Device : IEquatable<Device>
                 return open;
             }
 
+            if (_proving is { } proving)
+            {
+                return proving;                                    // the proof's own read of the device, on this thread
+            }
+
+            if (_refusal is { } refused)
+            {
+                throw refused;
+            }
+
             var backend = _found.Open();
+            _proving = backend;
+            try
+            {
+                Proof = DeviceProof.Opened(this, backend);         // its record, or the proof IDRAK_DEVICE_PROOF asks for
+            }
+            catch (DeviceException e)
+            {
+                _refusal = e;
+                throw;
+            }
+            finally
+            {
+                _proving = null;
+            }
+
             Volatile.Write(ref _backend, backend);
             lock (s_openedGate)
             {

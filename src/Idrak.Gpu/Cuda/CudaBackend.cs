@@ -982,10 +982,17 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     public override void Copy(Storage x, Storage y, int n)
     {
+        long bytes = CopiedBytes(x, y, n);                                 // n values: a typed storage's stored bytes
+        if (bytes < 0)
+        {
+            base.Copy(x, y, n);                                            // one type's values written in another's: the host's
+            return;
+        }
+
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         MakeCurrent();
         using var use = UseStream();
-        Check(cuMemcpyDtoDAsync(P(y), P(x), (nuint)n * sizeof(float), _stream), nameof(cuMemcpyDtoDAsync));
+        Check(cuMemcpyDtoDAsync(P(y), P(x), (nuint)bytes, _stream), nameof(cuMemcpyDtoDAsync));
     }
 
     public override void UnaryKernel(UnaryOp op, Storage x, Storage y, int n)

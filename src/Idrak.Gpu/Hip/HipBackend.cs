@@ -425,10 +425,17 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     public override void Copy(Storage x, Storage y, int n)
     {
+        long bytes = CopiedBytes(x, y, n);                                 // n values: a typed storage's stored bytes
+        if (bytes < 0)
+        {
+            base.Copy(x, y, n);                                            // one type's values written in another's: the host's
+            return;
+        }
+
         if (n > 0 && !ReferenceEquals(x, y))
         {
             MakeCurrent();
-            Check(hipMemcpyAsync((void*)P(y), (void*)P(x), (nuint)n * sizeof(float), MemcpyDeviceToDevice, _stream), nameof(hipMemcpyAsync));
+            Check(hipMemcpyAsync((void*)P(y), (void*)P(x), (nuint)bytes, MemcpyDeviceToDevice, _stream), nameof(hipMemcpyAsync));
         }
     }
 

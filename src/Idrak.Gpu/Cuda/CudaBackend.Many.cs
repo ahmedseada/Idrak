@@ -137,7 +137,7 @@ internal sealed unsafe partial class CudaBackend
 
     // CUDA reads a stored type where its described lane has a plan of it (the type's CUDA plan slot); any other type's
     // product goes through the host.
-    public override bool Reads(TypeDescription description) => CudaTypePlan.Of(description).Plan is not null;
+    public override bool Reads(TypeDescription description) => CudaTypePlan.Of(description) is { Plan: not null } plan && !Kept(plan).Refused;
 
     // The fused epilogues are candidates, not defaults: each shape measures, once and on the real operands, the products
     // followed by the pass of its own (GatedActivation, AddRmsNormAffine: 0) against the described lane's fused pass by each

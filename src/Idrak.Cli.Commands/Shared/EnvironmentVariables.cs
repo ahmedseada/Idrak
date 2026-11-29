@@ -180,6 +180,7 @@ internal static class EnvironmentVariables
         new("IDRAK_CPU_PARALLEL_ELEMENTS", Cpu, "measured", "Overrides the element-wise parallel cut-over (tests and benchmarks)", OnDevice),
         new("IDRAK_CPU_VECTORS", Cpu, "auto", "The vector paths of the CPU's kernels: auto, native, portable or scalar (ComputeResources.CpuVectors; every path gives the same results)", OnDevice),
         new("IDRAK_MEMORY_REFRESH_MS", Cpu, "250", "How long a reading of the system's memory is kept before it is read again, in ms; 0: read on every call", OnDevice),
+        new("IDRAK_DEVICE_PROOF", Devices, "open", "How a device proves itself when it is opened (DeviceProof): open (a few seeded cases of its operations against the CPU's results, recorded under the cache folder's tuning/proof so a warm start reads the record), full (every case, odd shapes and timings), off (no proof) or throw (as open, and a case that differs stops the device instead of sending its operation to the host); idrak devices --prove runs the full proof on demand", OnDevice),
         new("IDRAK_REFUSED_KERNELS", Devices, "fall back", "throw: a kernel the driver refuses reaches the caller instead of falling back (to find the fault)", OnDevice),
 
         new("IDRAK_VULKAN_KERNELS", Vulkan, "on", "0 or false: every operation through the host fallback (to compare or isolate a kernel)", OnDevice),

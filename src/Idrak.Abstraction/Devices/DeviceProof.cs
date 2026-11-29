@@ -1,0 +1,1033 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Abstraction.Operations;
+using Idrak.Abstraction.Types;
+
+namespace Idrak.Abstraction.Devices;
+
+/// <summary>How much of <see cref="DeviceProof"/> runs.</summary>
+public enum ProofDepth
+{
+    /// <summary>
+    /// The proof a device runs when it is opened: each case once on a few thousand values at most, the float32 product
+    /// timed, the typed cases for the types handed in (the stored product of each type the device reads; as a device
+    /// opens, float32 and int32), recorded so a warm start reads the record.
+    /// </summary>
+    Open,
+
+    /// <summary>Every case, every type handed in, odd shapes beside the open proof's, each case timed on the device and the CPU (on demand).</summary>
+    Full,
+}
+
+/// <summary>What one case of a device's proof found.</summary>
+public enum ProofOutcome
+{
+    /// <summary>The device's results agree with the CPU's: bit for bit where the case asks it, else within the operation's tolerance.</summary>
+    Agrees,
+
+    /// <summary>The device has no kernel of its own for the operation (or does not read the type where it lives): it runs on the host already.</summary>
+    OnHost,
+
+    /// <summary>The device's results differ from the CPU's: the operation is refused on the device (it takes its host or composed path).</summary>
+    Differs,
+
+    /// <summary>The operation was refused on the device before the case ran (an earlier proof, its record): it runs its default path.</summary>
+    Refused,
+
+    /// <summary>The device's operation threw: the operation is refused on the device as one that differs.</summary>
+    Failed,
+}
+
+/// <summary>One case of a device's proof: its operation, the type it ran with, what it found and, when timed, each side's time per call.</summary>
+/// <param name="Operation">The operation (<see cref="Operation.Name"/>; "Copy" and "Move" for the device's copies).</param>
+/// <param name="Type">The stored type the case ran with (<see cref="IElementType.Name"/>), or null for float32 values.</param>
+/// <param name="Outcome">What it found.</param>
+/// <param name="Difference">How the device's results differ (the first element, how many, by how much), or why it failed; null when they agree.</param>
+/// <param name="DeviceMs">The device's settled time per call in ms (<see cref="Faster"/>), when timed.</param>
+/// <param name="CpuMs">The CPU's settled time per call in ms, when timed.</param>
+public sealed record ProvedCase(string Operation, string? Type, ProofOutcome Outcome, string? Difference, double? DeviceMs, double? CpuMs);
+
+/// <summary>What a device's proof found: each case, the operations it refused, and whether the whole device was refused.</summary>
+/// <param name="Device">The device ("cuda:0").</param>
+/// <param name="Depth">How much ran.</param>
+/// <param name="Cases">Each case, in the order they ran.</param>
+/// <param name="Refused">
+/// The operations refused on the device (they take their host or composed path), each with that path ("Gather → host"),
+/// and the types whose stored product the device no longer reads ("StoredMatMul (float4_e2m1) → host").
+/// </param>
+/// <param name="DeviceRefused">Why the whole device was refused (a basic copy or product differs), or null.</param>
+/// <param name="Recorded">Whether the report was read from the device's record (a warm start) rather than run.</param>
+/// <param name="Milliseconds">How long the proof (or reading its record) took.</param>
+public sealed record ProofReport(string Device, ProofDepth Depth, IReadOnlyList<ProvedCase> Cases, IReadOnlyList<string> Refused, string? DeviceRefused, bool Recorded, double Milliseconds)
+{
+    /// <summary>The cases whose results agree.</summary>
+    public int Agreeing => Cases.Count(c => c.Outcome == ProofOutcome.Agrees);
+
+    /// <summary>The cases whose results differ or whose operation threw.</summary>
+    public IReadOnlyList<ProvedCase> Differing => [.. Cases.Where(c => c.Outcome is ProofOutcome.Differs or ProofOutcome.Failed)];
+
+    /// <summary>
+    /// One line for a listing: "12 agree", "2 differ: Gather → host, StridedCopy → host" (the cases that differ now or
+    /// differed before, their operations refused), "refused: …", with ", recorded" after a report read from the record.
+    /// </summary>
+    public string Summary
+    {
+        get
+        {
+            int differing = Cases.Count(c => c.Outcome is ProofOutcome.Differs or ProofOutcome.Failed or ProofOutcome.Refused);
+            string text = DeviceRefused is { } why ? "refused: " + why
+                : differing > 0 ? string.Create(CultureInfo.InvariantCulture, $"{differing} differ: {string.Join(", ", Refused)}")
+                : string.Create(CultureInfo.InvariantCulture, $"{Agreeing} agree");
+            return Recorded ? text + ", recorded" : text;
+        }
+    }
+}
+
+/// <summary>
+/// One case of a device's proof (<see cref="DeviceProof"/>): an operation run on the device and on the CPU on the same
+/// seeded inputs, the results compared.
+/// </summary>
+public interface IProofCase
+{
+    /// <summary>The operation it proves (<see cref="Operation.Name"/>; "Copy" and "Move" for the device's copies).</summary>
+    string Operation { get; }
+
+    /// <summary>Whether it runs once for each stored type (a stored product, a move of stored words) rather than once on float32 values.</summary>
+    bool Typed { get; }
+
+    /// <summary>
+    /// Runs the case on <paramref name="device"/> and on the CPU: <paramref name="type"/> for a typed case, the inputs drawn
+    /// from <paramref name="seed"/>; at <see cref="ProofDepth.Full"/> on odd shapes too, and timed.
+    /// </summary>
+    /// <param name="device">The device's backend.</param>
+    /// <param name="type">The stored type of a typed case; null otherwise.</param>
+    /// <param name="seed">The seed of its inputs.</param>
+    /// <param name="depth">How much of the case runs.</param>
+    ProvedCase Run(Backend device, IElementType? type, int seed, ProofDepth depth);
+}
+
+/// <summary>
+/// Proves a device: each case (<see cref="Cases"/>) runs an operation on the device and on the CPU backend on the same
+/// seeded inputs and compares the results (<see cref="Comparisons.Difference(ReadOnlySpan{float}, ReadOnlySpan{float}, float)"/>):
+/// copies, gathers, permutes and integer paths bit for bit, the rest within each operation's tolerance; a stored
+/// tensor's words, type and bytes must survive an upload, a copy inside the device and a move to the CPU (no widening).
+/// An operation whose results differ (or that throws) is refused on the device (<see cref="Backend.Refuse"/>): it then
+/// takes its host or composed path; a type whose stored product differs is no longer read by the device
+/// (<see cref="Backend.RefuseType"/>: its products go through the host, its layers to the CPU). When the basic copy,
+/// move or float32 product differs, the whole device is refused.
+/// </summary>
+/// <remarks>
+/// A device runs the open proof when it is opened (<see cref="Device.Backend"/>; the CPU's kind never), unless
+/// IDRAK_DEVICE_PROOF says otherwise: open (the default), full, off, or throw (a case that differs stops the device). Its
+/// report is <see cref="Device.Proof"/>. The proof is recorded under the cache folder (tuning/proof, a file a device and
+/// depth, keyed by its UUID or name, its driver and its kernels' and the CPU's builds; IDRAK_TUNING_CACHE=0 keeps none):
+/// a warm start reads the record, refuses what it refused, and runs nothing.
+/// </remarks>
+public static class DeviceProof
+{
+    // The types a device proves as it opens: float32's stored product (where it reads float32 weights as stored) and
+    // the moves of float32 and int32 words.
+    private static readonly IElementType[] s_openTypes = [F32.Type, I32.Type];
+
+    // Idrak.Abstraction's own types, each referenced directly: the full proof's when none are handed in, and the types
+    // a record's refused stored products are named among.
+    private static readonly IElementType[] s_ownTypes =
+    [
+        F32.Type, BF16.Type, F16.Type, F64.Type, F8E4M3.Type, F8E5M2.Type, F4E2M1.Type, F8E8M0.Type,
+        I8.Type, U8.Type, I16.Type, U16.Type, I32.Type, U32.Type, I64.Type, U64.Type, I4.Type, U2.Type, Bool.Type,
+    ];
+
+    /// <summary>Every case, in the order they run: the basic copy first, the products last.</summary>
+    public static IReadOnlyList<IProofCase> Cases { get; } = Array.AsReadOnly<IProofCase>(
+    [
+        ProofCases.Copy, ProofCases.Move, ProofCases.Fill, ProofCases.Unary, ProofCases.Binary, ProofCases.Affine,
+        ProofCases.SumRows, ProofCases.Softmax, ProofCases.RmsNorm, ProofCases.Gather, ProofCases.Permute, ProofCases.StridedCopy,
+        ProofCases.MatMul, ProofCases.StoredMatMul,
+    ]);
+
+    /// <summary>
+    /// Runs the proof on <paramref name="device"/> (never read from its record): every case at <paramref name="depth"/>,
+    /// the typed ones for each type of <paramref name="types"/> (none handed in: float32 and int32 at the open depth,
+    /// Idrak.Abstraction's own types at the full one) that applies: at the open depth the stored product of each type the
+    /// device reads (<see cref="Backend.Reads"/>), every type at the full one. Refuses each operation (or stored type)
+    /// that differs, records a full proof's report, and keeps it as <see cref="Device.Proof"/>.
+    /// </summary>
+    /// <param name="device">The device; the CPU proves nothing (every case agrees with itself).</param>
+    /// <param name="depth">How much runs.</param>
+    /// <param name="types">The stored types to prove, or null.</param>
+    /// <param name="progress">Each case as it is proved, or null.</param>
+    /// <exception cref="DeviceException">The whole device was refused (its basic copy, move or float32 product differs).</exception>
+    public static ProofReport Run(Device device, ProofDepth depth, ITypeProvider? types, IProgress<ProvedCase>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        var report = Prove(device, device.Backend, depth, types?.Types, progress, record: depth == ProofDepth.Full);
+        device.Proof = report;
+        return report.DeviceRefused is { } why ? throw Refusal(device, why) : report;
+    }
+
+    /// <summary>The proof IDRAK_DEVICE_PROOF asks for when a device is opened: its depth, or null for none; and whether a difference throws.</summary>
+    /// <exception cref="InvalidOperationException">The setting is none of open, full, off and throw.</exception>
+    internal static (ProofDepth? Depth, bool Throws) Setting(string? setting)
+    {
+        string text = setting?.Trim() ?? "";
+        return text.Length == 0 || text.Equals("open", StringComparison.OrdinalIgnoreCase) || text == "1" ? (ProofDepth.Open, false)
+            : text.Equals("full", StringComparison.OrdinalIgnoreCase) ? (ProofDepth.Full, false)
+            : text.Equals("throw", StringComparison.OrdinalIgnoreCase) ? (ProofDepth.Open, true)
+            : TuningFiles.IsOff(text) ? (null, false)
+            : throw new InvalidOperationException($"IDRAK_DEVICE_PROOF is '{text}': open, full, off or throw.");
+    }
+
+    /// <summary>
+    /// The proof a device runs as it opens (<see cref="Device"/>, on <paramref name="backend"/>, the device's backend not
+    /// yet handed out): its record when one matches, else the proof IDRAK_DEVICE_PROOF asks for; null when it asks for
+    /// none or the device is the CPU.
+    /// </summary>
+    /// <exception cref="DeviceException">The whole device was refused, or (IDRAK_DEVICE_PROOF=throw) a case differs.</exception>
+    internal static ProofReport? Opened(Device device, Backend backend)
+    {
+        if (ReferenceEquals(device.DeviceKind, CpuDevices.Kind) || backend is CpuBackend)
+        {
+            return null;
+        }
+
+        var (depth, throws) = Setting(Environment.GetEnvironmentVariable("IDRAK_DEVICE_PROOF"));
+        if (depth is not { } asked)
+        {
+            return null;
+        }
+
+        var report = Recorded(device, backend, asked) ?? Prove(device, backend, asked, null, null, record: true);
+        device.Proof = report;                                             // kept with a refusal too
+        if (report.DeviceRefused is { } why)
+        {
+            throw Refusal(device, why);
+        }
+
+        if (throws && report.Differing is [var first, ..])
+        {
+            throw new DeviceException(device.Kind, $"{device} differs from the CPU (IDRAK_DEVICE_PROOF=throw): {first.Operation}{(first.Type is { } t ? " (" + t + ")" : "")}: {first.Difference}");
+        }
+
+        return report;
+    }
+
+    private static DeviceException Refusal(Device device, string why) =>
+        new(device.Kind, $"{device} was refused by its proof: {why}. IDRAK_DEVICE_PROOF=off opens it unproved.");
+
+    // Runs every case; refuses what differs (the basic cases refuse the device); records the report.
+    private static ProofReport Prove(Device device, Backend backend, ProofDepth depth, IReadOnlyList<IElementType>? handed, IProgress<ProvedCase>? progress, bool record)
+    {
+        long start = Stopwatch.GetTimestamp();
+        var types = handed ?? (depth == ProofDepth.Open ? s_openTypes : s_ownTypes);
+        var cases = new List<ProvedCase>();
+        var typesRefused = new List<string>();
+        string? deviceRefused = null;
+        int seed = 0x5eed;
+        foreach (var proof in Cases)
+        {
+            foreach (var type in Types(proof, backend, depth, types))
+            {
+                var proved = Safely(proof, backend, type, seed++, depth);
+                cases.Add(proved);
+                progress?.Report(proved);
+                if (proved.Outcome is ProofOutcome.Differs or ProofOutcome.Failed)
+                {
+                    if (proof.Typed && type is not null && proof is ProofCase { Basic: false } && backend.RefuseType(type.Description))
+                    {
+                        // a stored type the device no longer reads: its products through the host, the operation kept
+                        typesRefused.Add(TypeRefusal(proof.Operation, type.Name));
+                        Telemetry.DeviceFailed(new DeviceFailed(device.Kind, proof.Operation, $"{device}: {Described(proved)}", RetriedOnHost: true,
+                            Hint: $"its proof refused reading {type.Name} where it lives: its products go through the host"));
+                    }
+                    else if (proof is ProofCase { Op: { } op, Basic: false })
+                    {
+                        backend.Refuse(op.Index);
+                        Telemetry.DeviceFailed(new DeviceFailed(device.Kind, op.Name, $"{device}: {Described(proved)}", RetriedOnHost: true,
+                            Hint: "its proof refused the operation: it takes its " + PathOf(op) + " path"));
+                    }
+                    else
+                    {
+                        deviceRefused ??= Described(proved);
+                    }
+                }
+            }
+        }
+
+        var report = new ProofReport(device.ToString(), depth, cases, [.. Refusals(backend), .. typesRefused], deviceRefused, Recorded: false,
+            Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        if (record)
+        {
+            ProofRecords.Save(device, backend, report);
+        }
+
+        return report;
+    }
+
+    // The types a case runs with: none (null once) for an untyped case; for the stored product the types the device
+    // reads (the open proof) or every type (the full proof: an unread one runs on the host); for a move int32 and the
+    // types read (open), every type (full).
+    private static IEnumerable<IElementType?> Types(IProofCase proof, Backend backend, ProofDepth depth, IReadOnlyList<IElementType> types)
+    {
+        if (!proof.Typed)
+        {
+            yield return null;
+            yield break;
+        }
+
+        bool moves = proof is ProofCase { Basic: true };
+        if (moves && !types.Any(t => ReferenceEquals(t, I32.Type)))
+        {
+            yield return I32.Type;
+        }
+
+        foreach (var type in types)
+        {
+            if (depth == ProofDepth.Full || backend.Reads(type.Description) || (moves && (ReferenceEquals(type, I32.Type) || ReferenceEquals(type, F32.Type))))
+            {
+                yield return type;
+            }
+        }
+    }
+
+    // A case's run, a throw kept as its failure.
+    private static ProvedCase Safely(IProofCase proof, Backend backend, IElementType? type, int seed, ProofDepth depth)
+    {
+        try
+        {
+            using var handled = DeviceException.Handled();
+            return proof.Run(backend, type, seed, depth);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return new ProvedCase(proof.Operation, type?.Name, ProofOutcome.Failed, e.GetType().Name + ": " + e.Message, null, null);
+        }
+    }
+
+    private static string Described(ProvedCase proved) =>
+        $"{proved.Operation}{(proved.Type is { } t ? " (" + t + ")" : "")} {(proved.Outcome == ProofOutcome.Failed ? "failed" : "differs")}: {proved.Difference}";
+
+    // The path a refused operation takes.
+    private static string PathOf(Operation op) => op.Fallback switch
+    {
+        KernelSource.Host => "host",
+        KernelSource.Composed => "composed",
+        _ => "caller's",
+    };
+
+    // The operations refused on the device, each with its path ("Gather → host").
+    internal static IReadOnlyList<string> Refusals(Backend backend) =>
+        [.. Ops.All.Where(op => backend.Refused(op.Index)).Select(op => op.Name + " → " + PathOf(op))];
+
+    private static string TypeRefusal(string operation, string type) => $"{operation} ({type}) → host";
+
+    // The device's record of a proof at the depth when it matches its identity: its refusals applied (a stored type's
+    // named among the types a proof as the device opens knows: the record's own names, read where it is read), its
+    // report kept.
+    private static ProofReport? Recorded(Device device, Backend backend, ProofDepth depth)
+    {
+        long start = Stopwatch.GetTimestamp();
+        if (ProofRecords.Load(device, backend, depth) is not { } recorded)
+        {
+            return null;
+        }
+
+        var typesRefused = new List<string>();
+        foreach (var proved in recorded.Cases)
+        {
+            if (proved.Outcome is not (ProofOutcome.Differs or ProofOutcome.Failed)
+                || Cases.OfType<ProofCase>().FirstOrDefault(c => c.Operation == proved.Operation) is not { Basic: false } proof)
+            {
+                continue;
+            }
+
+            if (proof.Typed && s_ownTypes.FirstOrDefault(t => t.Name == proved.Type) is { } type && backend.RefuseType(type.Description))
+            {
+                typesRefused.Add(TypeRefusal(proved.Operation, type.Name));
+            }
+            else if (proof.Op is { } op)
+            {
+                backend.Refuse(op.Index);
+            }
+        }
+
+        return recorded with { Refused = [.. Refusals(backend), .. typesRefused], Recorded = true, Milliseconds = Stopwatch.GetElapsedTime(start).TotalMilliseconds };
+    }
+}
+
+// The proof's records: one text file a device under the cache folder's tuning/proof.
+internal static class ProofRecords
+{
+    private const string Header = "idrak-proof 1";
+
+    // The folder, or null when IDRAK_TUNING_CACHE turns the cache off (a path it names holds a proof folder).
+    internal static string? Folder()
+    {
+        string? setting = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");
+        if (TuningFiles.IsOff(setting))
+        {
+            return null;
+        }
+
+        return setting is { Length: > 0 } && setting is not "1" && !string.Equals(setting, "true", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(setting, "proof")
+            : Path.Combine(ComputeResources.CacheFolder, "tuning", "proof");
+    }
+
+    // What the record belongs to: the device (its UUID, else its kind, ordinal and name), its driver, its kernels and the
+    // CPU's build (the reference the device was proved against).
+    internal static (string Device, string Driver, string Kernels) Identity(Device device, Backend backend)
+    {
+        var found = device.Found;
+        string name = found.Uuid is { } uuid ? $"{device} {uuid:D}" : $"{device} {found.Name}";
+        return (name, found.Driver ?? "", $"{backend.KernelsIdentity}; cpu {Build(typeof(DeviceProof).Assembly)}");
+    }
+
+    // An assembly's build: its informational version and its module's id (a new id for every change of its code).
+    internal static string Build(Assembly assembly) =>
+        $"{assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? assembly.GetName().Version?.ToString() ?? ""} {assembly.ManifestModule.ModuleVersionId:N}";
+
+    private static string? File(Device device, ProofDepth depth)
+    {
+        if (Folder() is not { } folder)
+        {
+            return null;
+        }
+
+        var found = device.Found;
+        string key = (found.Uuid is { } uuid ? $"{device.Kind}-{uuid:N}" : $"{device.Kind}-{device.Ordinal}-{found.Name}") + (depth == ProofDepth.Open ? "-open" : "-full");
+        var name = new StringBuilder(key.Length);
+        foreach (char ch in key)
+        {
+            name.Append(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' ? ch : '_');
+        }
+
+        return Path.Combine(folder, name + ".txt");
+    }
+
+    internal static ProofReport? Load(Device device, Backend backend, ProofDepth depth)
+    {
+        try
+        {
+            if (File(device, depth) is not { } path || !System.IO.File.Exists(path))
+            {
+                return null;
+            }
+
+            var (who, driver, kernels) = Identity(device, backend);
+            var lines = System.IO.File.ReadAllLines(path);
+            if (lines.Length < 6 || lines[0] != Header || lines[1] != "device: " + who || lines[2] != "driver: " + driver || lines[3] != "kernels: " + kernels
+                || lines[4] != "depth: " + depth)
+            {
+                return null;
+            }
+
+            string? refused = lines[5].StartsWith("refused: ", StringComparison.Ordinal) ? lines[5]["refused: ".Length..] : null;
+            var cases = new List<ProvedCase>();
+            foreach (var line in lines.Skip(refused is null ? 5 : 6))
+            {
+                var parts = line.Split('\t');
+                if (parts is not ["case", var op, var type, var outcome, var deviceMs, var cpuMs, var difference] || !Enum.TryParse<ProofOutcome>(outcome, out var o))
+                {
+                    return null;
+                }
+
+                cases.Add(new ProvedCase(op, type == "-" ? null : type, o, difference == "-" ? null : difference, Number(deviceMs), Number(cpuMs)));
+            }
+
+            return new ProofReport(device.ToString(), depth, cases, [], refused, Recorded: true, 0);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static double? Number(string text) =>
+        text != "-" && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : null;
+
+    internal static void Save(Device device, Backend backend, ProofReport report)
+    {
+        try
+        {
+            if (File(device, report.Depth) is not { } path)
+            {
+                return;
+            }
+
+            var (who, driver, kernels) = Identity(device, backend);
+            var text = new StringBuilder();
+            text.Append(Header).Append('\n').Append("device: ").Append(who).Append('\n').Append("driver: ").Append(driver).Append('\n')
+                .Append("kernels: ").Append(kernels).Append('\n').Append("depth: ").Append(report.Depth).Append('\n');
+            if (report.DeviceRefused is { } refused)
+            {
+                text.Append("refused: ").Append(Line(refused)).Append('\n');
+            }
+
+            foreach (var c in report.Cases)
+            {
+                text.Append(CultureInfo.InvariantCulture, $"case\t{c.Operation}\t{c.Type ?? "-"}\t{c.Outcome}\t{Ms(c.DeviceMs)}\t{Ms(c.CpuMs)}\t{(c.Difference is { } d ? Line(d) : "-")}\n");
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var held = TuningFiles.Lock(path);
+            string temporary = path + "." + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + ".tmp";
+            System.IO.File.WriteAllText(temporary, text.ToString());
+            System.IO.File.Move(temporary, path, overwrite: true);
+        }
+        catch (IOException)
+        {
+            // a cache that cannot be written: the next start proves the device again
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static string Ms(double? ms) => ms is { } value ? value.ToString("R", CultureInfo.InvariantCulture) : "-";
+
+    // A text on one line of a record, with no tab.
+    private static string Line(string text) => text.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+}
+
+// The cases: one operation each, run on the device and the CPU on the same seeded inputs. Shapes: the open proof's (at
+// most 4K values an operand), then the full proof's odd ones.
+internal sealed class ProofCase(string operation, Operation? op, bool basic, bool typed, bool timedOpen, Func<ProofTrial, IElementType?, int, ProofSetup?> setup) : IProofCase
+{
+    public string Operation { get; } = operation;
+
+    public bool Typed { get; } = typed;
+
+    // The operation a difference refuses (null: Copy, which only refuses the device).
+    internal Operation? Op { get; } = op;
+
+    // Whether a difference refuses the whole device (the copies and the float32 product).
+    internal bool Basic { get; } = basic;
+
+    public ProvedCase Run(Backend device, IElementType? type, int seed, ProofDepth depth)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (Op is { } op && device.Refused(op.Index))
+        {
+            return new ProvedCase(Operation, type?.Name, ProofOutcome.Refused, null, null, null);
+        }
+
+        if (Op is { } own && own.Fallback == KernelSource.Host && !device.OwnKernels.Contains(own)
+            || ReferenceEquals(Op, Ops.StoredMatMul) && type is not null && !device.Reads(type.Description))
+        {
+            return new ProvedCase(Operation, type?.Name, ProofOutcome.OnHost, null, null, null);
+        }
+
+        string? difference = null;
+        double? deviceMs = null, cpuMs = null;
+        int shapes = depth == ProofDepth.Open ? 1 : int.MaxValue;
+        for (int shape = 0; shape < shapes && difference is null; shape++)
+        {
+            using var trial = new ProofTrial(device, seed + shape * 7919);
+            if (setup(trial, type, shape) is not { } made)
+            {
+                break;
+            }
+
+            made.Run(true);
+            made.Run(false);
+            device.Synchronize();
+            foreach (var (output, count, tolerance, label) in made.Outputs)
+            {
+                if (trial.Compare(output, count, tolerance) is { } differs)
+                {
+                    difference = $"{made.Shape}{(label is null ? "" : " " + label)}: {differs}";
+                    break;
+                }
+            }
+
+            if (difference is null && made.Check?.Invoke() is { } failed)
+            {
+                difference = $"{made.Shape}: {failed}";
+            }
+
+            if (difference is null && (depth == ProofDepth.Full || timedOpen) && shape == 0)
+            {
+                (double d, double c) = Faster.Time(() => made.Run(true), () => made.Run(false), device.Synchronize);
+                (deviceMs, cpuMs) = (d, c);
+            }
+        }
+
+        return new ProvedCase(Operation, type?.Name, difference is null ? ProofOutcome.Agrees : ProofOutcome.Differs, difference, deviceMs, cpuMs);
+    }
+}
+
+// What a case's shape runs: the operation on one side (true: the device), the outputs compared (a null tolerance: bit
+// for bit; a negative one: a product's, |tolerance| of the CPU output's root mean square, at least 1, so a sum's error is
+// weighed against the size of its terms rather than of its result), and a check of its own run after them (the stored
+// words' type and bytes).
+internal sealed record ProofSetup(string Shape, Action<bool> Run, (ProofPair Output, int Count, float? Tolerance, string? Label)[] Outputs, Func<string?>? Check = null);
+
+// A storage on the device and its twin on the CPU.
+internal readonly record struct ProofPair(Storage Device, Storage Cpu)
+{
+    public Storage On(bool device) => device ? Device : Cpu;
+}
+
+// One shape's storages and inputs: the same seeded values on both sides; every storage released at the end.
+internal sealed class ProofTrial(Backend device, int seed) : IDisposable
+{
+    private readonly List<Storage> _made = [];
+
+    public Backend Device { get; } = device;
+
+    public Backend Cpu => CpuBackend.Instance;
+
+    public Random Random { get; } = new(seed);
+
+    public Backend On(bool device) => device ? Device : Cpu;
+
+    public ProofPair Floats(int n, float low = -1f, float high = 1f)
+    {
+        var values = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            values[i] = low + (float)Random.NextDouble() * (high - low);
+        }
+
+        return Uploaded(values);
+    }
+
+    // Random 32-bit words (NaN patterns among them): what a copy must keep bit for bit.
+    public ProofPair Words(int n)
+    {
+        var words = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            words[i] = Random.Next(int.MinValue, int.MaxValue) ^ (Random.Next(2) << 31);
+        }
+
+        return Uploaded(MemoryMarshal.Cast<int, float>(words));
+    }
+
+    public ProofPair Zeros(int n) => new(Keep(Device.Allocate(n, zeroed: true)), Keep(Cpu.Allocate(n, zeroed: true)));
+
+    // n int32 indices in [0, bound).
+    public ProofPair Indices(int n, int bound)
+    {
+        var ids = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            ids[i] = Random.Next(bound);
+        }
+
+        var pair = new ProofPair(Keep(Device.Allocate(I32.Type, n, zeroed: false)), Keep(Cpu.Allocate(I32.Type, n, zeroed: false)));
+        Device.Upload(MemoryMarshal.Cast<int, float>(ids), pair.Device);
+        Cpu.Upload(MemoryMarshal.Cast<int, float>(ids), pair.Cpu);
+        return pair;
+    }
+
+    // count values of type stored (written from seeded values where the type writes them, else seeded bytes), as words.
+    public int[] StoredWords(IElementType type, int count)
+    {
+        long bytes = type.ByteCount(count);
+        var stored = new byte[(bytes + 3) / 4 * 4];
+        if (type.Unwritable is null)
+        {
+            var values = new float[count];
+            for (int i = 0; i < count; i++)
+            {
+                values[i] = (float)(Random.NextDouble() * 2 - 1);
+            }
+
+            type.Write(values, stored.AsSpan(0, (int)bytes));
+        }
+        else
+        {
+            Random.NextBytes(stored.AsSpan(0, (int)bytes));
+        }
+
+        return MemoryMarshal.Cast<byte, int>(stored).ToArray();
+    }
+
+    // A typed storage on both sides holding words.
+    public ProofPair Stored(IElementType type, int count, int[] words)
+    {
+        var pair = new ProofPair(Keep(Device.Allocate(type, count, zeroed: false)), Keep(Cpu.Allocate(type, count, zeroed: false)));
+        Device.Upload(MemoryMarshal.Cast<int, float>(words.AsSpan()), pair.Device);
+        Cpu.Upload(MemoryMarshal.Cast<int, float>(words.AsSpan()), pair.Cpu);
+        return pair;
+    }
+
+    public Storage Keep(Storage storage)
+    {
+        _made.Add(storage);
+        return storage;
+    }
+
+    private ProofPair Uploaded(ReadOnlySpan<float> values)
+    {
+        var pair = new ProofPair(Keep(Device.Allocate(values.Length, zeroed: false)), Keep(Cpu.Allocate(values.Length, zeroed: false)));
+        Device.Upload(values, pair.Device);
+        Cpu.Upload(values, pair.Cpu);
+        return pair;
+    }
+
+    // The first count values of the device's output against the CPU's: within tolerance, or (null) word for word.
+    public string? Compare(ProofPair output, int count, float? tolerance)
+    {
+        var device = new float[count];
+        var cpu = new float[count];
+        output.Device.Backend.Download(output.Device, device);
+        output.Cpu.Backend.Download(output.Cpu, cpu);
+        return tolerance switch
+        {
+            null => Words(cpu, device),
+            < 0 => OfRms(cpu, device, -tolerance.Value),
+            { } within => Comparisons.Difference(cpu, device, within),
+        };
+    }
+
+    // A product's outputs: each within tolerance · max(1, rms(expected), |expected|); else the first that is not.
+    public static string? OfRms(ReadOnlySpan<float> expected, ReadOnlySpan<float> actual, float tolerance)
+    {
+        double squares = 0;
+        foreach (float e in expected)
+        {
+            squares += (double)e * e;
+        }
+
+        float scale = (float)Math.Max(1.0, Math.Sqrt(squares / Math.Max(1, expected.Length)));
+        int first = -1, count = 0;
+        float largest = 0f;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            float difference = MathF.Abs(expected[i] - actual[i]);
+            if (!(difference <= tolerance * MathF.Max(scale, MathF.Abs(expected[i]))) && !(float.IsNaN(expected[i]) && float.IsNaN(actual[i])))
+            {
+                first = first < 0 ? i : first;
+                count++;
+                largest = float.IsNaN(difference) || float.IsNaN(largest) ? float.NaN : MathF.Max(largest, difference);
+            }
+        }
+
+        return count == 0 ? null
+            : string.Create(CultureInfo.InvariantCulture,
+                $"element {first} is {actual[first]:G9}, expected {expected[first]:G9} (tolerance {tolerance:G3} of the outputs' rms {scale:G4}); {count} of {expected.Length} differ, by up to {largest:G9}");
+    }
+
+    // Null when the words are equal; else the first that differs and how many do.
+    public static string? Words(ReadOnlySpan<float> expected, ReadOnlySpan<float> actual)
+    {
+        var e = MemoryMarshal.Cast<float, int>(expected);
+        var a = MemoryMarshal.Cast<float, int>(actual);
+        int first = -1, count = 0;
+        for (int i = 0; i < e.Length; i++)
+        {
+            if (e[i] != a[i])
+            {
+                first = first < 0 ? i : first;
+                count++;
+            }
+        }
+
+        return count == 0 ? null
+            : string.Create(CultureInfo.InvariantCulture, $"word {first} is 0x{a[first]:x8}, expected 0x{e[first]:x8} (bit for bit); {count} of {e.Length} differ");
+    }
+
+    public void Dispose()
+    {
+        foreach (var storage in _made)
+        {
+            storage.Release();
+        }
+
+        _made.Clear();
+    }
+}
+
+// The cases themselves.
+internal static class ProofCases
+{
+    private const float Exact = 0f;
+
+    // The basic copy: random words (NaN patterns among them) copied inside the device, bit for bit.
+    public static readonly ProofCase Copy = new("Copy", null, basic: true, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        int n = shape switch { 0 => 4096, 1 => 4099, 2 => 65537, _ => -1 };
+        if (n < 0)
+        {
+            return null;
+        }
+
+        var x = t.Words(n);
+        var y = t.Zeros(n);
+        return new ProofSetup($"{n}", side => t.On(side).Copy(x.On(side), y.On(side), n), [(y, n, null, null)]);
+    });
+
+    // No widening: a stored type's words uploaded, copied inside the device and moved to the CPU keep their words, their
+    // type and their bytes.
+    public static readonly ProofCase Move = new("Move", null, basic: true, typed: true, timedOpen: false, static (t, type, shape) =>
+    {
+        type ??= F32.Type;
+        int unit = type.Description.UnitValues;
+        int count = shape switch { 0 => unit * Math.Max(1, 1024 / unit), 1 => unit * Math.Max(1, 1024 / unit) + Math.Max(1, unit / 2) + 1, _ => -1 };
+        if (count < 0)
+        {
+            return null;
+        }
+
+        var words = t.StoredWords(type, count);
+        int n = words.Length;
+        var uploaded = t.Keep(t.Device.Allocate(type, count, zeroed: false));
+        var copied = t.Keep(t.Device.Allocate(type, count, zeroed: true));      // the bytes past the last value (in its word) stay zero, as the source's
+        var moved = t.Keep(t.Cpu.Allocate(type, count, zeroed: false));
+        var host = t.Cpu.Allocate(type, count, zeroed: false);
+        t.Keep(host);
+        t.Cpu.Upload(MemoryMarshal.Cast<int, float>(words.AsSpan()), host);
+        return new ProofSetup($"{count} values ({n} words)", side =>
+        {
+            if (side)
+            {
+                t.Device.Upload(MemoryMarshal.Cast<int, float>(words.AsSpan()), uploaded);
+                t.Device.Copy(uploaded, copied, count);                    // Copy counts values: a typed storage's stored bytes
+                t.Device.CopyTo(copied, moved, n);                         // CopyTo counts words: the storage whole
+            }
+        }, [(new ProofPair(uploaded, host), n, null, "uploaded"), (new ProofPair(copied, host), n, null, "copied"), (new ProofPair(moved, host), n, null, "moved")],
+        () =>
+        {
+            long bytes = (type.ByteCount(count) + 3) / 4 * 4;
+            foreach (var (storage, where) in new[] { (uploaded, "on the device"), (copied, "copied"), (moved, "moved to the CPU") })
+            {
+                if (!ReferenceEquals(storage.Type, type) || storage.ElementCount != count || storage.ByteLength != bytes)
+                {
+                    return string.Create(CultureInfo.InvariantCulture,
+                        $"{where}: {storage.Type.Name}, {storage.ElementCount} values in {storage.ByteLength} bytes; {type.Name}, {count} values in {bytes} bytes expected");
+                }
+            }
+
+            return null;
+        });
+    });
+
+    public static readonly ProofCase Fill = new("Fill", Ops.Fill, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        int n = shape switch { 0 => 4096, 1 => 1023, 2 => 65539, _ => -1 };
+        if (n < 0)
+        {
+            return null;
+        }
+
+        var y = t.Zeros(n);
+        return new ProofSetup($"{n}", side => t.On(side).Fill(y.On(side), n, -0.3713f), [(y, n, null, null)]);
+    });
+
+    private static readonly UnaryOp[] s_unary = [UnaryOp.Sigmoid, UnaryOp.Tanh, UnaryOp.Relu, UnaryOp.Square, UnaryOp.Exp, UnaryOp.Gelu, UnaryOp.Silu, UnaryOp.Sqrt];
+
+    public static readonly ProofCase Unary = new("Unary", Ops.Unary, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        int n = shape switch { 0 => 512, 1 => 4099, _ => -1 };
+        if (n < 0)
+        {
+            return null;
+        }
+
+        var x = t.Floats(n, -4f, 4f);
+        var xs = t.Floats(n, 0f, 8f);
+        var outputs = s_unary.Select(_ => t.Zeros(n)).ToArray();
+        return new ProofSetup($"{n}", side =>
+        {
+            for (int i = 0; i < s_unary.Length; i++)
+            {
+                t.On(side).Unary(s_unary[i], (s_unary[i] == UnaryOp.Sqrt ? xs : x).On(side), outputs[i].On(side), n);
+            }
+        }, [.. s_unary.Select((op, i) => (outputs[i], n, (float?)1e-5f, (string?)op.ToString()))]);
+    });
+
+    private static readonly BinaryOp[] s_binary = [BinaryOp.Add, BinaryOp.Sub, BinaryOp.Mul, BinaryOp.Maximum, BinaryOp.Minimum];
+
+    public static readonly ProofCase Binary = new("Binary", Ops.Binary, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        int n = shape switch { 0 => 1024, 1 => 4099, _ => -1 };
+        if (n < 0)
+        {
+            return null;
+        }
+
+        var a = t.Floats(n, -2f, 2f);
+        var b = t.Floats(n, -2f, 2f);
+        var outputs = s_binary.Select(_ => t.Zeros(n)).ToArray();
+        return new ProofSetup($"{n}", side =>
+        {
+            for (int i = 0; i < s_binary.Length; i++)
+            {
+                t.On(side).Binary(s_binary[i], a.On(side), b.On(side), outputs[i].On(side), n);
+            }
+        }, [.. s_binary.Select((op, i) => (outputs[i], n, (float?)1e-6f, (string?)op.ToString()))]);
+    });
+
+    public static readonly ProofCase Affine = new("Affine", Ops.Affine, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        int n = shape switch { 0 => 4096, 1 => 4099, _ => -1 };
+        if (n < 0)
+        {
+            return null;
+        }
+
+        var x = t.Floats(n, -2f, 2f);
+        var y = t.Zeros(n);
+        return new ProofSetup($"{n}", side => t.On(side).Affine(x.On(side), y.On(side), n, 1.7f, -0.3f), [(y, n, 1e-6f, null)]);
+    });
+
+    public static readonly ProofCase SumRows = new("SumRows", Ops.SumRows, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        var (rows, cols) = shape switch { 0 => (64, 64), 1 => (7, 1031), 2 => (513, 3), _ => (-1, -1) };
+        if (rows < 0)
+        {
+            return null;
+        }
+
+        var x = t.Floats(rows * cols);
+        var y = t.Zeros(cols);
+        return new ProofSetup($"{rows}x{cols}", side => t.On(side).SumRows(x.On(side), y.On(side), rows, cols), [(y, cols, 1e-4f, null)]);
+    });
+
+    public static readonly ProofCase Softmax = new("Softmax", Ops.Softmax, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        var (rows, cols) = shape switch { 0 => (32, 64), 1 => (7, 1031), 2 => (3, 4097), _ => (-1, -1) };
+        if (rows < 0)
+        {
+            return null;
+        }
+
+        var x = t.Floats(rows * cols, -8f, 8f);
+        var y = t.Zeros(rows * cols);
+        var log = t.Zeros(rows * cols);
+        return new ProofSetup($"{rows}x{cols}", side =>
+        {
+            t.On(side).Softmax(x.On(side), y.On(side), rows, cols, log: false);
+            t.On(side).Softmax(x.On(side), log.On(side), rows, cols, log: true);
+        }, [(y, rows * cols, 1e-5f, "softmax"), (log, rows * cols, 1e-5f, "log")]);
+    });
+
+    public static readonly ProofCase RmsNorm = new("RmsNorm", Ops.RmsNorm, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        var (rows, cols) = shape switch { 0 => (32, 64), 1 => (7, 1031), _ => (-1, -1) };
+        if (rows < 0)
+        {
+            return null;
+        }
+
+        var x = t.Floats(rows * cols, -3f, 3f);
+        var y = t.Zeros(rows * cols);
+        var inv = t.Zeros(rows);
+        return new ProofSetup($"{rows}x{cols}", side => t.On(side).RmsNorm(x.On(side), y.On(side), inv.On(side), rows, cols, 1e-6f),
+            [(y, rows * cols, 1e-5f, "y"), (inv, rows, 1e-5f, "inv")]);
+    });
+
+    // A permute of a [5, 7, 9] tensor's values (and, at the full depth, a rank-4 one, added into y), bit for bit.
+    public static readonly ProofCase Permute = new("Permute", Ops.Permute, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        (int[] dims, int[] strides, bool accumulate) = shape switch
+        {
+            0 => (new[] { 9, 5, 7 }, new[] { 1, 63, 9 }, false),                                // [5, 7, 9] permuted (2, 0, 1)
+            1 => (new[] { 13, 3, 11, 7 }, new[] { 1, 1001, 13, 143 }, true),                    // [3, 7, 11, 13] permuted (3, 0, 2, 1), added
+            _ => (Array.Empty<int>(), Array.Empty<int>(), false),
+        };
+        if (dims.Length == 0)
+        {
+            return null;
+        }
+
+        int n = dims.Aggregate(1, (a, d) => a * d);
+        var x = t.Floats(n, -2f, 2f);
+        var y = accumulate ? t.Floats(n, -2f, 2f) : t.Zeros(n);
+        return new ProofSetup(string.Join("x", dims) + (accumulate ? " added" : ""), side => t.On(side).Permute(x.On(side), y.On(side), dims, strides, accumulate),
+            [(y, n, accumulate ? 1e-6f : null, null)]);
+    });
+
+    // An embedding lookup: rows of a float32 table by int32 indices, bit for bit.
+    public static readonly ProofCase Gather = new("Gather", Ops.Gather, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        var (vocabulary, dim, count) = shape switch { 0 => (64, 64, 48), 1 => (1031, 257, 77), _ => (-1, -1, -1) };
+        if (vocabulary < 0)
+        {
+            return null;
+        }
+
+        var table = t.Floats(vocabulary * dim, -2f, 2f);
+        var ids = t.Indices(count, vocabulary);
+        var y = t.Zeros(count * dim);
+        return new ProofSetup($"{count} of {vocabulary}x{dim}", side => t.On(side).Gather(table.On(side), ids.On(side), y.On(side), count, dim, vocabulary),
+            [(y, count * dim, null, null)]);
+    });
+
+    // A permute (and, at the full depth, a slice with an offset and a broadcast) of random words, bit for bit.
+    public static readonly ProofCase StridedCopy = new("StridedCopy", Ops.StridedCopy, basic: false, typed: false, timedOpen: false, static (t, _, shape) =>
+    {
+        (int[] dims, long[] strides, long offset, int source) = shape switch
+        {
+            0 => (new[] { 8, 32, 16 }, new long[] { 512, 1, 32 }, 0L, 4096),                     // [8, 16, 32] permuted (0, 2, 1)
+            1 => (new[] { 13, 3, 11, 7 }, new long[] { 1, 1001, 13, 143 }, 0L, 3003),            // [3, 7, 11, 13] permuted (3, 0, 2, 1)
+            2 => (new[] { 5, 9, 17 }, new long[] { 0, 40, 2 }, 3L, 400),                          // a broadcast, a strided slice past an offset
+            _ => (Array.Empty<int>(), Array.Empty<long>(), -1L, 0),
+        };
+        if (offset < 0)
+        {
+            return null;
+        }
+
+        int n = dims.Aggregate(1, (a, d) => a * d);
+        var x = t.Words(source);
+        var y = t.Zeros(n);
+        return new ProofSetup(string.Join("x", dims), side => t.On(side).StridedCopy(x.On(side), offset, dims, strides, y.On(side)), [(y, n, null, null)]);
+    });
+
+    // The float32 product (both layouts at the full depth, and an accumulating one).
+    public static readonly ProofCase MatMul = new("BatchedMatMul", Ops.BatchedMatMul, basic: true, typed: false, timedOpen: true, static (t, _, shape) =>
+    {
+        var (m, n, k, transA, transB, beta) = shape switch
+        {
+            0 => (64, 64, 64, false, false, 0f),
+            1 => (7, 131, 97, false, true, 0f),
+            2 => (33, 65, 129, true, false, 0.5f),
+            _ => (-1, -1, -1, false, false, 0f),
+        };
+        if (m < 0)
+        {
+            return null;
+        }
+
+        var a = t.Floats(m * k);
+        var b = t.Floats(k * n);
+        var c = t.Floats(m * n);
+        return new ProofSetup($"{m}x{n}x{k}{(transA ? " transA" : "")}{(transB ? " transB" : "")}{(beta != 0 ? " beta" : "")}",
+            side => t.On(side).MatMul(a.On(side), b.On(side), c.On(side), m, n, k, transA, transB, beta), [(c, m * n, -1e-4f, null)]);
+    });
+
+    // The device's own stored product of a type: y = x · Wᵀ, W stored as the type (the same words on both sides), within
+    // 4 % of the outputs' rms: a lane that rounds x to 8-bit integers for an integer dot product (as integer codes are
+    // read) is off by about 1 % of it, a misread block by far more.
+    public static readonly ProofCase StoredMatMul = new("StoredMatMul", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
+    {
+        type ??= F32.Type;
+        int unit = type.Description.UnitValues;
+        int k = (int)(Math.Max(256, unit) / unit * (long)unit);
+        var (m, n) = shape switch { 0 => (4, 4096 / k), 1 => (1, 37), 2 => (7, 37), _ => (-1, -1) };
+        if (m < 0)
+        {
+            return null;
+        }
+
+        n = Math.Max(1, n);
+        var x = t.Floats(m * k);
+        var weight = t.Stored(type, n * k, t.StoredWords(type, n * k));
+        var y = t.Zeros(m * n);
+        return new ProofSetup($"{m}x{n}x{k}", side => t.On(side).StoredMatMul(x.On(side), weight.On(side), y.On(side), m, n, k), [(y, m * n, -4e-2f, null)]);
+    });
+}

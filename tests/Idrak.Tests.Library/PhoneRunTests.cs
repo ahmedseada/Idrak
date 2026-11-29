@@ -223,7 +223,7 @@ internal abstract partial class Tests
     // otherwise, on request (the dispatcher's seam of a refused kernel, on the CPU).
     internal sealed class RefusingBackend(string kind) : Backend
     {
-        public bool Refuse;
+        public bool RefusesKernels;
         public readonly List<string> FellBackTo = [];
 
         protected override bool BuildsKernelsWhenUsed => true;
@@ -266,7 +266,7 @@ internal abstract partial class Tests
 
         public override void SoftmaxKernel(Storage x, Storage y, int rows, int cols, bool log)
         {
-            if (Refuse)
+            if (RefusesKernels)
             {
                 using (DeviceException.Handled())
                 {
@@ -279,7 +279,7 @@ internal abstract partial class Tests
 
         public override bool MatMulBiasKernel(Storage a, Storage b, Storage bias, Storage c, int m, int n, int k)
         {
-            if (Refuse)
+            if (RefusesKernels)
             {
                 using (DeviceException.Handled())
                 {
@@ -292,7 +292,7 @@ internal abstract partial class Tests
 
         public override void FillKernel(Storage y, int n, float value)
         {
-            if (Refuse)
+            if (RefusesKernels)
             {
                 throw new DeviceException(Kind, "injected: another device error in Fill");
             }
@@ -309,7 +309,7 @@ internal abstract partial class Tests
             return;
         }
 
-        var refusing = new RefusingBackend("refusing") { Refuse = true };
+        var refusing = new RefusingBackend("refusing") { RefusesKernels = true };
         float[] values = [1f, 2f, 3f, -1f, 0f, 1f, 0.5f, 7f, -3f];
         var x = refusing.Allocate(values.Length, zeroed: false);
         var y = refusing.Allocate(values.Length, zeroed: true);

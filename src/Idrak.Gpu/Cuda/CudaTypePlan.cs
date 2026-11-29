@@ -102,6 +102,15 @@ internal sealed class CudaTypePlan
         /// <summary>The rate the device measured for the type's product (values a second), or null before it is measured.</summary>
         public double? Rate { get; set; }
 
+        /// <summary>Whether the device's proof refused the type's described lane (its products differed from the CPU's): the device no longer reads it.</summary>
+        public bool Refused
+        {
+            get => Volatile.Read(ref _refused);
+            set => Volatile.Write(ref _refused, value);
+        }
+
+        private bool _refused;
+
         /// <summary>The kernels loaded for (<paramref name="align"/>, <paramref name="pairs"/>): found (and what, null when they could not load) or not yet.</summary>
         public bool TryFunctions(int align, bool pairs, out object? functions)
         {

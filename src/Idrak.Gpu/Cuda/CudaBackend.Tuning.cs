@@ -128,6 +128,9 @@ internal sealed unsafe partial class CudaBackend
         $"CUDA {_driverVersion}; {TuningCache.DriverRelease()}",
         TuningCache.LibraryBuild(PtxKernels.SourceFor(_shapes)));
 
+    /// <summary>The library build and its kernels' hash, as the tuning file's identity names them: a proof made with other kernels is not read.</summary>
+    public override string KernelsIdentity => TuningIdentity.Library;
+
     /// <summary>The cache file of this GPU, or null when the cache is off (tests and diagnostics).</summary>
     internal string? TuningFile
     {

@@ -15,6 +15,8 @@ namespace Idrak.Abstraction.Devices;
 // fallback (the CPU backend's own operation on the storages mirrored to the CPU, HostCall), a composition of other
 // operations, or none (false, or it throws that the device has no kernel for it).
 // On a device that guards its moves (an IOffloadingBackend) every call takes the second path, inside an operation scope.
+// An operation the device's proof refused (Refuse: its results differed from the CPU's) runs its default from
+// NameScoped, and while any is refused every call takes that path.
 // On a device that builds its kernels when first used (BuildsKernelsWhenUsed: a driver may refuse one, throwing a
 // KernelUnavailableException) a refused kernel falls back: an operation with a host fallback runs NameOnHost, a
 // composed one NameComposed (each a copy of its default body), one with no kernel returns its "none" value so the
@@ -49,6 +51,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Fill);
+        if (Refused(OperationIndex.Fill))
+        {
+            FillOnHost(y, n, value);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             FillGuarded(y, n, value);
@@ -105,6 +113,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Unary);
+        if (Refused(OperationIndex.Unary))
+        {
+            UnaryOnHost(op, x, y, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             UnaryGuarded(op, x, y, n);
@@ -161,6 +175,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.UnaryBackward);
+        if (Refused(OperationIndex.UnaryBackward))
+        {
+            UnaryBackwardOnHost(op, x, y, dy, dx, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             UnaryBackwardGuarded(op, x, y, dy, dx, n);
@@ -217,6 +237,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Binary);
+        if (Refused(OperationIndex.Binary))
+        {
+            BinaryOnHost(op, a, b, c, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             BinaryGuarded(op, a, b, c, n);
@@ -276,6 +302,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ExtremumBackward);
+        if (Refused(OperationIndex.ExtremumBackward))
+        {
+            ExtremumBackwardOnHost(op, a, b, dy, da, db, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ExtremumBackwardGuarded(op, a, b, dy, da, db, n);
@@ -332,6 +364,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Pow);
+        if (Refused(OperationIndex.Pow))
+        {
+            PowOnHost(x, y, n, exponent);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             PowGuarded(x, y, n, exponent);
@@ -388,6 +426,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.PowBackward);
+        if (Refused(OperationIndex.PowBackward))
+        {
+            PowBackwardOnHost(x, dy, dx, n, exponent);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             PowBackwardGuarded(x, dy, dx, n, exponent);
@@ -444,6 +488,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Clamp);
+        if (Refused(OperationIndex.Clamp))
+        {
+            ClampOnHost(x, y, n, min, max);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ClampGuarded(x, y, n, min, max);
@@ -500,6 +550,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ClampBackward);
+        if (Refused(OperationIndex.ClampBackward))
+        {
+            ClampBackwardOnHost(x, dy, dx, n, min, max);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ClampBackwardGuarded(x, dy, dx, n, min, max);
@@ -556,6 +612,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LeakyRelu);
+        if (Refused(OperationIndex.LeakyRelu))
+        {
+            LeakyReluOnHost(x, y, n, slope);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             LeakyReluGuarded(x, y, n, slope);
@@ -612,6 +674,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LeakyReluBackward);
+        if (Refused(OperationIndex.LeakyReluBackward))
+        {
+            LeakyReluBackwardOnHost(x, dy, dx, n, slope);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             LeakyReluBackwardGuarded(x, dy, dx, n, slope);
@@ -668,6 +736,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Where);
+        if (Refused(OperationIndex.Where))
+        {
+            WhereOnHost(condition, a, b, y, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             WhereGuarded(condition, a, b, y, n);
@@ -724,6 +798,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.WhereBackward);
+        if (Refused(OperationIndex.WhereBackward))
+        {
+            WhereBackwardOnHost(condition, dy, da, db, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             WhereBackwardGuarded(condition, dy, da, db, n);
@@ -780,6 +860,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Affine);
+        if (Refused(OperationIndex.Affine))
+        {
+            AffineOnHost(x, y, n, alpha, beta);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AffineGuarded(x, y, n, alpha, beta);
@@ -836,6 +922,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Axpy);
+        if (Refused(OperationIndex.Axpy))
+        {
+            AxpyOnHost(x, y, n, alpha);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AxpyGuarded(x, y, n, alpha);
@@ -892,6 +984,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.MulAdd);
+        if (Refused(OperationIndex.MulAdd))
+        {
+            MulAddOnHost(a, b, c, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             MulAddGuarded(a, b, c, n);
@@ -948,6 +1046,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AddRowVector);
+        if (Refused(OperationIndex.AddRowVector))
+        {
+            AddRowVectorOnHost(a, v, c, rows, cols);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AddRowVectorGuarded(a, v, c, rows, cols);
@@ -1004,6 +1108,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SumRows);
+        if (Refused(OperationIndex.SumRows))
+        {
+            SumRowsOnHost(x, y, rows, cols);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SumRowsGuarded(x, y, rows, cols);
@@ -1060,6 +1170,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Sum);
+        if (Refused(OperationIndex.Sum))
+        {
+            SumOnHost(x, result, n, scale);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SumGuarded(x, result, n, scale);
@@ -1116,6 +1232,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AxpyAt);
+        if (Refused(OperationIndex.AxpyAt))
+        {
+            AxpyAtOnHost(x, y, offset, alpha);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AxpyAtGuarded(x, y, offset, alpha);
@@ -1172,6 +1294,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AddBroadcastScalar);
+        if (Refused(OperationIndex.AddBroadcastScalar))
+        {
+            AddBroadcastScalarOnHost(s, y, n, scale);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AddBroadcastScalarGuarded(s, y, n, scale);
@@ -1231,6 +1359,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.MatMulMany);
+        if (Refused(OperationIndex.MatMulMany))
+        {
+            MatMulManyComposed(a, m, k, products);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             MatMulManyGuarded(a, m, k, products);
@@ -1285,6 +1419,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.MatMulBias);
+        if (Refused(OperationIndex.MatMulBias))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? MatMulBiasGuarded(a, b, bias, c, m, n, k) : MatMulBiasKernel(a, b, bias, c, m, n, k);
     }
 
@@ -1327,6 +1466,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SumColumns);
+        if (Refused(OperationIndex.SumColumns))
+        {
+            SumColumnsOnHost(x, offset, ld, y, rows, cols);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SumColumnsGuarded(x, offset, ld, y, rows, cols);
@@ -1383,6 +1528,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AddDropout);
+        if (Refused(OperationIndex.AddDropout))
+        {
+            AddDropoutComposed(residual, x, output, n, p, seed);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AddDropoutGuarded(residual, x, output, n, p, seed);
@@ -1439,6 +1590,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.BatchedMatMul);
+        if (Refused(OperationIndex.BatchedMatMul))
+        {
+            BatchedMatMulOnHost(a, b, c, batch, m, n, k, transA, transB, beta);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             BatchedMatMulGuarded(a, b, c, batch, m, n, k, transA, transB, beta);
@@ -1495,6 +1652,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Softmax);
+        if (Refused(OperationIndex.Softmax))
+        {
+            SoftmaxOnHost(x, y, rows, cols, log);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SoftmaxGuarded(x, y, rows, cols, log);
@@ -1553,6 +1716,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SoftmaxBackward);
+        if (Refused(OperationIndex.SoftmaxBackward))
+        {
+            SoftmaxBackwardOnHost(y, dy, dx, rows, cols, log);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SoftmaxBackwardGuarded(y, dy, dx, rows, cols, log);
@@ -1609,6 +1778,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ArgMax);
+        if (Refused(OperationIndex.ArgMax))
+        {
+            ArgMaxOnHost(x, y, rows, cols);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ArgMaxGuarded(x, y, rows, cols);
@@ -1673,6 +1848,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LogSoftmaxTopK);
+        if (Refused(OperationIndex.LogSoftmaxTopK))
+        {
+            LogSoftmaxTopKOnHost(x, values, indices, rows, cols, k);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             LogSoftmaxTopKGuarded(x, values, indices, rows, cols, k);
@@ -1732,6 +1913,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ClassMatch);
+        if (Refused(OperationIndex.ClassMatch))
+        {
+            ClassMatchOnHost(predictions, targets, y, rows, cols, threshold);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ClassMatchGuarded(predictions, targets, y, rows, cols, threshold);
@@ -1788,6 +1975,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.NormStats);
+        if (Refused(OperationIndex.NormStats))
+        {
+            NormStatsOnHost(x, mean, variance, invStd, outer, groups, inner, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             NormStatsGuarded(x, mean, variance, invStd, outer, groups, inner, eps);
@@ -1844,6 +2037,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.NormApply);
+        if (Refused(OperationIndex.NormApply))
+        {
+            NormApplyOnHost(x, mean, invStd, y, outer, groups, inner);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             NormApplyGuarded(x, mean, invStd, y, outer, groups, inner);
@@ -1900,6 +2099,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.NormBackward);
+        if (Refused(OperationIndex.NormBackward))
+        {
+            NormBackwardOnHost(dxhat, xhat, sum1, sum2, invStd, dx, outer, groups, inner);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             NormBackwardGuarded(dxhat, xhat, sum1, sum2, invStd, dx, outer, groups, inner);
@@ -1958,6 +2163,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GroupScaleShift);
+        if (Refused(OperationIndex.GroupScaleShift))
+        {
+            GroupScaleShiftOnHost(x, scale, shift, y, n, groups, inner, accumulate);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             GroupScaleShiftGuarded(x, scale, shift, y, n, groups, inner, accumulate);
@@ -2014,6 +2225,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GroupReduce);
+        if (Refused(OperationIndex.GroupReduce))
+        {
+            GroupReduceOnHost(a, b, sumA, sumAB, outer, groups, inner);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             GroupReduceGuarded(a, b, sumA, sumAB, outer, groups, inner);
@@ -2073,6 +2290,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.WeightNorm);
+        if (Refused(OperationIndex.WeightNorm))
+        {
+            WeightNormOnHost(gain, direction, weight, rows, columns);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             WeightNormGuarded(gain, direction, weight, rows, columns);
@@ -2132,6 +2355,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.WeightNormBackward);
+        if (Refused(OperationIndex.WeightNormBackward))
+        {
+            WeightNormBackwardOnHost(gain, direction, dweight, dgain, ddirection, rows, columns);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             WeightNormBackwardGuarded(gain, direction, dweight, dgain, ddirection, rows, columns);
@@ -2188,6 +2417,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.InvSqrt);
+        if (Refused(OperationIndex.InvSqrt))
+        {
+            InvSqrtOnHost(x, y, n, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             InvSqrtGuarded(x, y, n, eps);
@@ -2244,6 +2479,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Gather);
+        if (Refused(OperationIndex.Gather))
+        {
+            GatherOnHost(table, indices, y, count, dim, vocabulary);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             GatherGuarded(table, indices, y, count, dim, vocabulary);
@@ -2300,6 +2541,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.OneHot);
+        if (Refused(OperationIndex.OneHot))
+        {
+            OneHotOnHost(indices, y, count, classes);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             OneHotGuarded(indices, y, count, classes);
@@ -2356,6 +2603,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ScatterAdd);
+        if (Refused(OperationIndex.ScatterAdd))
+        {
+            ScatterAddOnHost(dy, indices, dtable, count, dim, vocabulary);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ScatterAddGuarded(dy, indices, dtable, count, dim, vocabulary);
@@ -2412,6 +2665,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Im2Col);
+        if (Refused(OperationIndex.Im2Col))
+        {
+            Im2ColOnHost(x, cols, in g);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             Im2ColGuarded(x, cols, in g);
@@ -2468,6 +2727,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Col2Im);
+        if (Refused(OperationIndex.Col2Im))
+        {
+            Col2ImOnHost(dcols, dx, in g);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             Col2ImGuarded(dcols, dx, in g);
@@ -2524,6 +2789,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.MaxPool);
+        if (Refused(OperationIndex.MaxPool))
+        {
+            MaxPoolOnHost(x, y, argmax, in g);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             MaxPoolGuarded(x, y, argmax, in g);
@@ -2580,6 +2851,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.MaxPoolBackward);
+        if (Refused(OperationIndex.MaxPoolBackward))
+        {
+            MaxPoolBackwardOnHost(dy, argmax, dx, count);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             MaxPoolBackwardGuarded(dy, argmax, dx, count);
@@ -2639,6 +2916,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.MaxPoolBackward2);
+        if (Refused(OperationIndex.MaxPoolBackward2))
+        {
+            MaxPoolBackward2Composed(dy, argmax, dx, in g);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             MaxPoolBackward2Guarded(dy, argmax, dx, in g);
@@ -2699,6 +2982,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Convolution);
+        if (Refused(OperationIndex.Convolution))
+        {
+            ConvolutionComposed(x, weight, bias, y, in g, filters, groups, activation);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ConvolutionGuarded(x, weight, bias, y, in g, filters, groups, activation);
@@ -2757,6 +3046,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ConvolutionBackwardInput);
+        if (Refused(OperationIndex.ConvolutionBackwardInput))
+        {
+            ConvolutionBackwardInputComposed(dy, weight, dx, in g, filters, groups);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ConvolutionBackwardInputGuarded(dy, weight, dx, in g, filters, groups);
@@ -2814,6 +3109,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ConvolutionBackwardWeight);
+        if (Refused(OperationIndex.ConvolutionBackwardWeight))
+        {
+            ConvolutionBackwardWeightComposed(x, dy, dweight, in g, filters, groups);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ConvolutionBackwardWeightGuarded(x, dy, dweight, in g, filters, groups);
@@ -2874,6 +3175,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AvgPool);
+        if (Refused(OperationIndex.AvgPool))
+        {
+            AvgPoolOnHost(x, y, in g, countIncludePad, padBottom, padRight);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AvgPoolGuarded(x, y, in g, countIncludePad, padBottom, padRight);
@@ -2933,6 +3240,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AvgPoolBackward);
+        if (Refused(OperationIndex.AvgPoolBackward))
+        {
+            AvgPoolBackwardOnHost(dy, dx, in g, countIncludePad, padBottom, padRight);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AvgPoolBackwardGuarded(dy, dx, in g, countIncludePad, padBottom, padRight);
@@ -3000,6 +3313,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ResizeNormalize);
+        if (Refused(OperationIndex.ResizeNormalize))
+        {
+            ResizeNormalizeOnHost(x, coefficients, values, y, planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ResizeNormalizeGuarded(x, coefficients, values, y, planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
@@ -3062,6 +3381,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Interpolate2d);
+        if (Refused(OperationIndex.Interpolate2d))
+        {
+            Interpolate2dOnHost(x, y, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             Interpolate2dGuarded(x, y, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
@@ -3118,6 +3443,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Interpolate2dBackward);
+        if (Refused(OperationIndex.Interpolate2dBackward))
+        {
+            Interpolate2dBackwardOnHost(dy, dx, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             Interpolate2dBackwardGuarded(dy, dx, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
@@ -3178,6 +3509,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AdaptiveAvgPool);
+        if (Refused(OperationIndex.AdaptiveAvgPool))
+        {
+            AdaptiveAvgPoolOnHost(x, y, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AdaptiveAvgPoolGuarded(x, y, planes, height, width, outHeight, outWidth);
@@ -3234,6 +3571,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AdaptiveAvgPoolBackward);
+        if (Refused(OperationIndex.AdaptiveAvgPoolBackward))
+        {
+            AdaptiveAvgPoolBackwardOnHost(dy, dx, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AdaptiveAvgPoolBackwardGuarded(dy, dx, planes, height, width, outHeight, outWidth);
@@ -3293,6 +3636,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AdaptiveMaxPool);
+        if (Refused(OperationIndex.AdaptiveMaxPool))
+        {
+            AdaptiveMaxPoolOnHost(x, y, argmax, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AdaptiveMaxPoolGuarded(x, y, argmax, planes, height, width, outHeight, outWidth);
@@ -3353,6 +3702,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AdaptiveMaxPoolBackward);
+        if (Refused(OperationIndex.AdaptiveMaxPoolBackward))
+        {
+            AdaptiveMaxPoolBackwardComposed(dy, argmax, dx, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AdaptiveMaxPoolBackwardGuarded(dy, argmax, dx, planes, height, width, outHeight, outWidth);
@@ -3414,6 +3769,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.CtcLoss);
+        if (Refused(OperationIndex.CtcLoss))
+        {
+            CtcLossOnHost(logProbs, targets, losses, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             CtcLossGuarded(logProbs, targets, losses, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
@@ -3474,6 +3835,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.CtcLossBackward);
+        if (Refused(OperationIndex.CtcLossBackward))
+        {
+            CtcLossBackwardOnHost(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             CtcLossBackwardGuarded(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
@@ -3530,6 +3897,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LstmCell);
+        if (Refused(OperationIndex.LstmCell))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? LstmCellGuarded(projected, recurrent, cell, hidden, output, gates, cells, step, steps, batch, hiddenSize) : LstmCellKernel(projected, recurrent, cell, hidden, output, gates, cells, step, steps, batch, hiddenSize);
     }
 
@@ -3570,6 +3942,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LstmCellBackward);
+        if (Refused(OperationIndex.LstmCellBackward))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? LstmCellBackwardGuarded(gates, cells, dOutput, dHidden, dCell, dGates, dStep, step, previous, steps, batch, hiddenSize) : LstmCellBackwardKernel(gates, cells, dOutput, dHidden, dCell, dGates, dStep, step, previous, steps, batch, hiddenSize);
     }
 
@@ -3610,6 +3987,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GruCell);
+        if (Refused(OperationIndex.GruCell))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? GruCellGuarded(projected, recurrent, hiddenBias, hidden, output, gates, step, steps, batch, hiddenSize) : GruCellKernel(projected, recurrent, hiddenBias, hidden, output, gates, step, steps, batch, hiddenSize);
     }
 
@@ -3650,6 +4032,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GruCellBackward);
+        if (Refused(OperationIndex.GruCellBackward))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? GruCellBackwardGuarded(gates, output, dOutput, dHidden, dGates, dRecurrent, dStep, step, previous, steps, batch, hiddenSize) : GruCellBackwardKernel(gates, output, dOutput, dHidden, dGates, dRecurrent, dStep, step, previous, steps, batch, hiddenSize);
     }
 
@@ -3690,6 +4077,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LstmStep);
+        if (Refused(OperationIndex.LstmStep))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? LstmStepGuarded(projected, weights, cell, output, gates, cells, step, previous, steps, batch, hiddenSize) : LstmStepKernel(projected, weights, cell, output, gates, cells, step, previous, steps, batch, hiddenSize);
     }
 
@@ -3728,6 +4120,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LstmStepBackward);
+        if (Refused(OperationIndex.LstmStepBackward))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? LstmStepBackwardGuarded(gates, cells, dOutput, weightsT, dCell, dGates, step, next, previous, steps, batch, hiddenSize) : LstmStepBackwardKernel(gates, cells, dOutput, weightsT, dCell, dGates, step, next, previous, steps, batch, hiddenSize);
     }
 
@@ -3764,6 +4161,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GruStep);
+        if (Refused(OperationIndex.GruStep))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? GruStepGuarded(projected, weights, hiddenBias, output, gates, step, previous, steps, batch, hiddenSize) : GruStepKernel(projected, weights, hiddenBias, output, gates, step, previous, steps, batch, hiddenSize);
     }
 
@@ -3802,6 +4204,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GruStepBackward);
+        if (Refused(OperationIndex.GruStepBackward))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? GruStepBackwardGuarded(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, step, next, previous, steps, batch, hiddenSize) : GruStepBackwardKernel(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, step, next, previous, steps, batch, hiddenSize);
     }
 
@@ -3839,6 +4246,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LstmSequence);
+        if (Refused(OperationIndex.LstmSequence))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? LstmSequenceGuarded(projected, weights, cell, output, gates, cells, steps, batch, hiddenSize, reverse) : LstmSequenceKernel(projected, weights, cell, output, gates, cells, steps, batch, hiddenSize, reverse);
     }
 
@@ -3876,6 +4288,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LstmSequenceBackward);
+        if (Refused(OperationIndex.LstmSequenceBackward))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? LstmSequenceBackwardGuarded(gates, cells, dOutput, weightsT, dCell, dGates, steps, batch, hiddenSize, reverse) : LstmSequenceBackwardKernel(gates, cells, dOutput, weightsT, dCell, dGates, steps, batch, hiddenSize, reverse);
     }
 
@@ -3911,6 +4328,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GruSequence);
+        if (Refused(OperationIndex.GruSequence))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? GruSequenceGuarded(projected, weights, hiddenBias, output, gates, steps, batch, hiddenSize, reverse) : GruSequenceKernel(projected, weights, hiddenBias, output, gates, steps, batch, hiddenSize, reverse);
     }
 
@@ -3947,6 +4369,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GruSequenceBackward);
+        if (Refused(OperationIndex.GruSequenceBackward))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? GruSequenceBackwardGuarded(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, steps, batch, hiddenSize, reverse) : GruSequenceBackwardKernel(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, steps, batch, hiddenSize, reverse);
     }
 
@@ -3995,6 +4422,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.BoxIouLoss);
+        if (Refused(OperationIndex.BoxIouLoss))
+        {
+            BoxIouLossOnHost(predicted, target, losses, count, overlap, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             BoxIouLossGuarded(predicted, target, losses, count, overlap, eps);
@@ -4055,6 +4488,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.BoxIouLossBackward);
+        if (Refused(OperationIndex.BoxIouLossBackward))
+        {
+            BoxIouLossBackwardOnHost(predicted, target, lossGrads, dPredicted, count, overlap, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             BoxIouLossBackwardGuarded(predicted, target, lossGrads, dPredicted, count, overlap, eps);
@@ -4115,6 +4554,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SigmoidFocalLoss);
+        if (Refused(OperationIndex.SigmoidFocalLoss))
+        {
+            SigmoidFocalLossOnHost(logits, targets, losses, count, alpha, gamma);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SigmoidFocalLossGuarded(logits, targets, losses, count, alpha, gamma);
@@ -4171,6 +4616,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SigmoidFocalLossBackward);
+        if (Refused(OperationIndex.SigmoidFocalLossBackward))
+        {
+            SigmoidFocalLossBackwardOnHost(logits, targets, lossGrads, dLogits, count, alpha, gamma);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SigmoidFocalLossBackwardGuarded(logits, targets, lossGrads, dLogits, count, alpha, gamma);
@@ -4230,6 +4681,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Permute);
+        if (Refused(OperationIndex.Permute))
+        {
+            PermuteOnHost(x, y, outShape, inStrides, accumulate);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             PermuteGuarded(x, y, outShape, inStrides, accumulate);
@@ -4286,6 +4743,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SumAxis);
+        if (Refused(OperationIndex.SumAxis))
+        {
+            SumAxisOnHost(x, y, outer, dim, inner, scale, accumulate);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SumAxisGuarded(x, y, outer, dim, inner, scale, accumulate);
@@ -4342,6 +4805,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.BroadcastAxis);
+        if (Refused(OperationIndex.BroadcastAxis))
+        {
+            BroadcastAxisOnHost(dy, dx, outer, dim, inner, scale);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             BroadcastAxisGuarded(dy, dx, outer, dim, inner, scale);
@@ -4398,6 +4867,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SgdStep);
+        if (Refused(OperationIndex.SgdStep))
+        {
+            SgdStepOnHost(p, g, v, n, lr, momentum);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SgdStepGuarded(p, g, v, n, lr, momentum);
@@ -4454,6 +4929,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AdamStep);
+        if (Refused(OperationIndex.AdamStep))
+        {
+            AdamStepOnHost(p, g, m, v, n, lr, beta1, beta2, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AdamStepGuarded(p, g, m, v, n, lr, beta1, beta2, eps);
@@ -4510,6 +4991,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SumSquares);
+        if (Refused(OperationIndex.SumSquares))
+        {
+            SumSquaresOnHost(x, total, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SumSquaresGuarded(x, total, n);
@@ -4561,6 +5048,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.FusedAdamW);
+        if (Refused(OperationIndex.FusedAdamW))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? FusedAdamWGuarded(tensors, ref cache, maxNorm, lr, decay, beta1, beta2, eps, zeroGradients) : FusedAdamWKernel(tensors, ref cache, maxNorm, lr, decay, beta1, beta2, eps, zeroGradients);
     }
 
@@ -4606,6 +5098,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ClipFactor);
+        if (Refused(OperationIndex.ClipFactor))
+        {
+            ClipFactorOnHost(sumSquares, factor, maxNorm);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ClipFactorGuarded(sumSquares, factor, maxNorm);
@@ -4662,6 +5160,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Dropout);
+        if (Refused(OperationIndex.Dropout))
+        {
+            DropoutOnHost(x, y, n, p, seed);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             DropoutGuarded(x, y, n, p, seed);
@@ -4718,6 +5222,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.DropoutBackward);
+        if (Refused(OperationIndex.DropoutBackward))
+        {
+            DropoutBackwardOnHost(dy, dx, n, p, seed);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             DropoutBackwardGuarded(dy, dx, n, p, seed);
@@ -4774,6 +5284,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ScaleMaskSoftmax);
+        if (Refused(OperationIndex.ScaleMaskSoftmax))
+        {
+            ScaleMaskSoftmaxOnHost(x, mask, y, rows, cols, maskRows, scale);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ScaleMaskSoftmaxGuarded(x, mask, y, rows, cols, maskRows, scale);
@@ -4830,6 +5346,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LayerNormFused);
+        if (Refused(OperationIndex.LayerNormFused))
+        {
+            LayerNormFusedOnHost(x, gamma, beta, y, rows, cols, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             LayerNormFusedGuarded(x, gamma, beta, y, rows, cols, eps);
@@ -4886,6 +5408,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LayerNormTrain);
+        if (Refused(OperationIndex.LayerNormTrain))
+        {
+            LayerNormTrainOnHost(x, gamma, beta, y, stats, rows, cols, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             LayerNormTrainGuarded(x, gamma, beta, y, stats, rows, cols, eps);
@@ -4944,6 +5472,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.LayerNormBackward);
+        if (Refused(OperationIndex.LayerNormBackward))
+        {
+            LayerNormBackwardOnHost(x, gamma, dy, stats, dx, dgamma, dbeta, rows, cols);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             LayerNormBackwardGuarded(x, gamma, dy, stats, dx, dgamma, dbeta, rows, cols);
@@ -5000,6 +5534,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.BiasGelu);
+        if (Refused(OperationIndex.BiasGelu))
+        {
+            BiasGeluOnHost(x, bias, y, n, cols);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             BiasGeluGuarded(x, bias, y, n, cols);
@@ -5056,6 +5596,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.RmsNorm);
+        if (Refused(OperationIndex.RmsNorm))
+        {
+            RmsNormOnHost(x, y, inv, rows, cols, eps);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             RmsNormGuarded(x, y, inv, rows, cols, eps);
@@ -5112,6 +5658,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.RmsNormBackward);
+        if (Refused(OperationIndex.RmsNormBackward))
+        {
+            RmsNormBackwardOnHost(dy, y, inv, dx, rows, cols);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             RmsNormBackwardGuarded(dy, y, inv, dx, rows, cols);
@@ -5172,6 +5724,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.Rope);
+        if (Refused(OperationIndex.Rope))
+        {
+            RopeOnHost(x, y, cos, sin, positions, rows, heads, steps, dim, half, interleaved, sign);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             RopeGuarded(x, y, cos, sin, positions, rows, heads, steps, dim, half, interleaved, sign);
@@ -5228,6 +5786,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.RmsNormAffine);
+        if (Refused(OperationIndex.RmsNormAffine))
+        {
+            RmsNormAffineOnHost(x, gain, y, rows, cols, eps, offset);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             RmsNormAffineGuarded(x, gain, y, rows, cols, eps, offset);
@@ -5284,6 +5848,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AddRmsNormAffine);
+        if (Refused(OperationIndex.AddRmsNormAffine))
+        {
+            AddRmsNormAffineOnHost(a, b, sum, gain, y, rows, cols, eps, offset);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AddRmsNormAffineGuarded(a, b, sum, gain, y, rows, cols, eps, offset);
@@ -5343,6 +5913,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.RmsNormRope);
+        if (Refused(OperationIndex.RmsNormRope))
+        {
+            RmsNormRopeOnHost(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             RmsNormRopeGuarded(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
@@ -5402,6 +5978,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.RmsNormRopePair);
+        if (Refused(OperationIndex.RmsNormRopePair))
+        {
+            RmsNormRopePairComposed(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             RmsNormRopePairGuarded(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
@@ -5454,6 +6036,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.NormRopeHeads);
+        if (Refused(OperationIndex.NormRopeHeads))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? NormRopeHeadsGuarded(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride) : NormRopeHeadsKernel(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride);
     }
 
@@ -5500,6 +6087,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SoftmaxCrossEntropyRows);
+        if (Refused(OperationIndex.SoftmaxCrossEntropyRows))
+        {
+            SoftmaxCrossEntropyRowsOnHost(logits, targets, weights, losses, rows, vocabulary, scale);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SoftmaxCrossEntropyRowsGuarded(logits, targets, weights, losses, rows, vocabulary, scale);
@@ -5556,6 +6149,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GatedActivation);
+        if (Refused(OperationIndex.GatedActivation))
+        {
+            GatedActivationOnHost(gate, up, y, n, kind);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             GatedActivationGuarded(gate, up, y, n, kind);
@@ -5612,6 +6211,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.GatedActivationBackward);
+        if (Refused(OperationIndex.GatedActivationBackward))
+        {
+            GatedActivationBackwardOnHost(gate, up, dy, dgate, dup, n, kind, flags);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             GatedActivationBackwardGuarded(gate, up, dy, dgate, dup, n, kind, flags);
@@ -5675,6 +6280,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionDecode);
+        if (Refused(OperationIndex.AttentionDecode))
+        {
+            AttentionDecodeOnHost(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionDecodeGuarded(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -5735,6 +6346,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionTiledBackward);
+        if (Refused(OperationIndex.AttentionTiledBackward))
+        {
+            AttentionTiledBackwardOnHost(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionTiledBackwardGuarded(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -5786,6 +6403,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionSegmented);
+        if (Refused(OperationIndex.AttentionSegmented))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? AttentionSegmentedGuarded(q, keys, values, y, logSumExp, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant) : AttentionSegmentedKernel(q, keys, values, y, logSumExp, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
     }
 
@@ -5821,6 +6443,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionRows);
+        if (Refused(OperationIndex.AttentionRows))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? AttentionRowsGuarded(q, keys, values, position, y, starts, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant) : AttentionRowsKernel(q, keys, values, position, y, starts, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -5852,6 +6479,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionSegmentedBackward);
+        if (Refused(OperationIndex.AttentionSegmentedBackward))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? AttentionSegmentedBackwardGuarded(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant) : AttentionSegmentedBackwardKernel(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
     }
 
@@ -5899,6 +6531,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionTiled);
+        if (Refused(OperationIndex.AttentionTiled))
+        {
+            AttentionTiledComposed(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionTiledGuarded(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -5972,6 +6610,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionSpans);
+        if (Refused(OperationIndex.AttentionSpans))
+        {
+            AttentionSpansOnHost(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionSpansGuarded(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
@@ -6037,6 +6681,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionSpansStrided);
+        if (Refused(OperationIndex.AttentionSpansStrided))
+        {
+            AttentionSpansStridedComposed(q, qOffset, k, kOffset, v, vOffset, qRow, kRow, starts, ends, y, batch, heads, kvHeads, headsPerTable, rows, dim, scale);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionSpansStridedGuarded(q, qOffset, k, kOffset, v, vOffset, qRow, kRow, starts, ends, y, batch, heads, kvHeads, headsPerTable, rows, dim, scale);
@@ -6142,6 +6792,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionSpansBackward);
+        if (Refused(OperationIndex.AttentionSpansBackward))
+        {
+            AttentionSpansBackwardOnHost(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionSpansBackwardGuarded(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
@@ -6198,6 +6854,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.DecoderMask);
+        if (Refused(OperationIndex.DecoderMask))
+        {
+            DecoderMaskOnHost(position, mask, rows, capacity);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             DecoderMaskGuarded(position, mask, rows, capacity);
@@ -6254,6 +6916,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.KeyValueWrite);
+        if (Refused(OperationIndex.KeyValueWrite))
+        {
+            KeyValueWriteOnHost(source, cache, position, heads, steps, capacity, dim);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             KeyValueWriteGuarded(source, cache, position, heads, steps, capacity, dim);
@@ -6324,6 +6992,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.SampleRows);
+        if (Refused(OperationIndex.SampleRows))
+        {
+            SampleRowsOnHost(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             SampleRowsGuarded(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
@@ -6385,6 +7059,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.PenalizeRows);
+        if (Refused(OperationIndex.PenalizeRows))
+        {
+            PenalizeRowsOnHost(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             PenalizeRowsGuarded(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
@@ -6441,6 +7121,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.HistoryPush);
+        if (Refused(OperationIndex.HistoryPush))
+        {
+            HistoryPushOnHost(ids, history, length, rows, capacity);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             HistoryPushGuarded(ids, history, length, rows, capacity);
@@ -6506,6 +7192,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.RouteTopK);
+        if (Refused(OperationIndex.RouteTopK))
+        {
+            RouteTopKOnHost(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             RouteTopKGuarded(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
@@ -6569,6 +7261,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ExpertGatedPair);
+        if (Refused(OperationIndex.ExpertGatedPair))
+        {
+            ExpertGatedPairOnHost(x, offsets, experts, hidden, rows, k, n, activation);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ExpertGatedPairGuarded(x, offsets, experts, hidden, rows, k, n, activation);
@@ -6636,6 +7334,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.ExpertMatMul);
+        if (Refused(OperationIndex.ExpertMatMul))
+        {
+            ExpertMatMulOnHost(x, offsets, experts, y, rows, k, n);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             ExpertMatMulGuarded(x, offsets, experts, y, rows, k, n);
@@ -6702,6 +7406,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.StridedCopy);
+        if (Refused(OperationIndex.StridedCopy))
+        {
+            StridedCopyOnHost(x, offset, shape, strides, y);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             StridedCopyGuarded(x, offset, shape, strides, y);
@@ -6765,6 +7475,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.BatchedMatMulStrided);
+        if (Refused(OperationIndex.BatchedMatMulStrided))
+        {
+            BatchedMatMulStridedOnHost(a, aLayout, b, bLayout, c, batch, m, n, k, transA, transB, beta);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             BatchedMatMulStridedGuarded(a, aLayout, b, bLayout, c, batch, m, n, k, transA, transB, beta);
@@ -6827,6 +7543,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionTiledStrided);
+        if (Refused(OperationIndex.AttentionTiledStrided))
+        {
+            AttentionTiledStridedOnHost(q, qLayout, keys, keysLayout, values, valuesLayout, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionTiledStridedGuarded(q, qLayout, keys, keysLayout, values, valuesLayout, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -6887,6 +7609,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.AttentionTiledStridedBackward);
+        if (Refused(OperationIndex.AttentionTiledStridedBackward))
+        {
+            AttentionTiledStridedBackwardOnHost(q, qLayout, keys, keysLayout, values, valuesLayout, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             AttentionTiledStridedBackwardGuarded(q, qLayout, keys, keysLayout, values, valuesLayout, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -6946,6 +7674,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.StoredMatMul);
+        if (Refused(OperationIndex.StoredMatMul))
+        {
+            StoredMatMulOnHost(x, weight, y, m, n, k);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             StoredMatMulGuarded(x, weight, y, m, n, k);
@@ -7009,6 +7743,12 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.KeyValueWriteStrided);
+        if (Refused(OperationIndex.KeyValueWriteStrided))
+        {
+            KeyValueWriteStridedOnHost(source, sourceLayout, cache, position, heads, steps, capacity, dim);
+            return;
+        }
+
         if (RefusedKernelsFallBack)
         {
             KeyValueWriteStridedGuarded(source, sourceLayout, cache, position, heads, steps, capacity, dim);
@@ -7062,6 +7802,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.StoredMatMulMany);
+        if (Refused(OperationIndex.StoredMatMulMany))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? StoredMatMulManyGuarded(x, m, k, products) : StoredMatMulManyKernel(x, m, k, products);
     }
 
@@ -7102,6 +7847,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.StoredMatMulGatedPair);
+        if (Refused(OperationIndex.StoredMatMulGatedPair))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? StoredMatMulGatedPairGuarded(activation, x, m, k, products, hidden) : StoredMatMulGatedPairKernel(activation, x, m, k, products, hidden);
     }
 
@@ -7149,6 +7899,11 @@ public abstract partial class Backend
     {
         using var operation = EnterOperation();
         Traced(OperationIndex.StoredMatMulAddRmsNorm);
+        if (Refused(OperationIndex.StoredMatMulAddRmsNorm))
+        {
+            return default;
+        }
+
         return RefusedKernelsFallBack ? StoredMatMulAddRmsNormGuarded(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset) : StoredMatMulAddRmsNormKernel(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset);
     }
 
