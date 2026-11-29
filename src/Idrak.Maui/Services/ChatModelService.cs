@@ -174,7 +174,7 @@ public sealed class ChatModelService : IChatModelService
 
     private static string Prepared(string path) => NotOnTheNewDesign.Yet<ICheckpointFormat>($"{path}: a checkpoint format found by the path").Prepare(path);
 
-    internal static Device DeviceOf(string device) => IdrakMauiSettings.IsAuto(device) ? Device.Default : Device.Parse(device);
+    internal static Device DeviceOf(string device) => IdrakMauiSettings.IsAuto(device) ? Device.Default : DeviceInformation.Named(device);
 
     // What the device can take now (its own report: free memory and the pool's reusable blocks), within the limit the
     // settings set for its kind; and which of the two bounds it.

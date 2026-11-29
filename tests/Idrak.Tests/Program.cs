@@ -40,6 +40,10 @@
 using Idrak.Gpu.Cuda;
 using Idrak.Tests.Runner;
 
+// The device kinds the runner walks for IDRAK_DEVICES and --list-devices: the library's (cpu, cuda, vulkan, hip), then the
+// test kinds (minimal, staging), reached by name only. Each name is found by comparing each kind's own name.
+IDeviceKind[] kinds = [.. Idrak.Gpu.BuiltInDevices.All.Kinds, Tests.MinimalKind, DesktopTests.StagingKind];
+
 if (args is ["--sandbox-child", var sandboxScenario])
 {
     return DesktopTests.SandboxChild(sandboxScenario);                                  // a child of the interactive sandbox test (plan 1 of Craft, X part 6b)
@@ -73,7 +77,7 @@ if (args is ["--cluster-child", var clusterScenario, .. var clusterArguments])
 
 if (args is ["--list-devices"])
 {
-    return Tests.ListDevices();
+    return Tests.ListDevices(kinds);
 }
 
 if (args is ["--bench-cpu"])
@@ -175,9 +179,8 @@ if (args is ["--list"])
 string runHeader = $"Idrak tests: {System.Runtime.InteropServices.RuntimeInformation.OSDescription} "
                    + $"({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}), {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}";
 
-// Every device Device lists (the CPU), unless IDRAK_DEVICES names its own: each name found by walking the kinds the
-// runner knows (the CPU's and the test kinds, reached by name only), comparing each kind's own name.
-IDeviceKind[] kinds = [CpuDevices.Kind, Tests.MinimalKind, DesktopTests.StagingKind];
+// Every listed device of the kinds (the CPU, each CUDA GPU, each Vulkan GPU CUDA does not drive, each HIP GPU), unless
+// IDRAK_DEVICES names its own: each name found by walking the kinds, comparing each kind's own name.
 List<Device>? devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
     ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => Tests.DeviceNamed(name, kinds)).Distinct()]
     : null;

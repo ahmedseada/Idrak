@@ -134,7 +134,7 @@ internal sealed class CompletionCommand : Command
         {
             all = option switch
             {
-                "--device" => DeviceListing.Backends.SelectMany(b => Enumerable.Range(0, b.Count).Select(i => $"{b.Kind}:{i}")).Prepend("cpu"),
+                "--device" => DeviceListing.Backends(Machine.Kinds.Kinds).SelectMany(b => Enumerable.Range(0, b.Count).Select(i => $"{b.Kind}:{i}")).Prepend("cpu"),
                 "--format" => ["text", "json", "csv", "md"],
                 "--color" => ["auto", "always", "never"],
                 "--kv" => ["float32"],

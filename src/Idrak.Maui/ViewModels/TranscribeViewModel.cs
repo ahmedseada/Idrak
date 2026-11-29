@@ -1347,7 +1347,7 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
     private static ISpeechRecognizer LoadRecognizer(string key)
     {
         int bar = key.IndexOf('|', StringComparison.Ordinal);
-        return Idrak.Audio.SpeechModels.Load(key[(bar + 1)..], new SpeechModelOptions { Device = Device.Parse(key[..bar]) });
+        return Idrak.Audio.SpeechModels.Load(key[(bar + 1)..], new SpeechModelOptions { Device = DeviceInformation.Named(key[..bar]) });
     }
 
     private Device ChosenDevice()
@@ -1359,7 +1359,7 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
 
         try
         {
-            return Device.Parse(_app.Device);
+            return DeviceInformation.Named(_app.Device);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException or ArgumentException or NotSupportedException)
         {

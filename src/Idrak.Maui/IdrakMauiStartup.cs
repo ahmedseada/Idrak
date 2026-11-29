@@ -117,7 +117,7 @@ public static class IdrakMauiStartup
 
         try
         {
-            Device.Default = Device.Parse(device);
+            Device.Default = DeviceInformation.Named(device);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException or ArgumentException or OverflowException)
         {

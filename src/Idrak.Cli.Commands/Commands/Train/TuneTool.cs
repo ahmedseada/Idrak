@@ -1557,13 +1557,14 @@ internal sealed class TuneTool(ToolConsole console)
         return pairs;
     }
 
-    private static Device Gpu() => Device.Default.IsGpu ? Device.Default : throw new ArgumentException("--gpu: no GPU was found.");
+    private static Device Gpu() => Device.Default.IsGpu ? Device.Default
+        : Health.Machine.Listed().FirstOrDefault(d => d.IsGpu) ?? throw new ArgumentException("--gpu: no GPU was found.");
 
     private static Device ParseDevice(string name)
     {
         try
         {
-            return Device.Parse(name);
+            return Health.Machine.Named(name);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException)
         {

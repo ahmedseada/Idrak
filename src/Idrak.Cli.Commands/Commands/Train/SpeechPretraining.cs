@@ -240,7 +240,7 @@ internal static class SpeechPretraining
     private static ICtcSpeechModel Teacher(CommandContext context)
     {
         string path = context.Option("--teacher")!;
-        var device = context.Option("--teacher-device") is { } td ? Idrak.Abstraction.Device.Parse(td) : context.Device;
+        var device = context.Option("--teacher-device") is { } td ? Health.Machine.Named(td) : context.Device;
         var recognizer = SpeechModels.Load(path, new SpeechModelOptions { Device = device });
         if (recognizer is ICtcSpeechModel ctc)
         {

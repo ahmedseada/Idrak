@@ -118,7 +118,7 @@ internal sealed class MemoryCommand : Command
     // The chosen device, or every device; the memory each has (null when the library does not report it).
     private static List<(string Name, long? Bytes)> Devices(CommandContext context)
     {
-        var devices = context.Option("--device") is not null || context.Config.Get("device") is not null ? [context.Device] : Device.Available.ToList();
+        var devices = context.Option("--device") is not null || context.Config.Get("device") is not null ? [context.Device] : Health.Machine.Listed().ToList();
         return [.. devices.Select(d => (d.ToString(), Total(d)))];
     }
 

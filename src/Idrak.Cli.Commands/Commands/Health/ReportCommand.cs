@@ -231,7 +231,7 @@ internal sealed class ReportCommand : Command
         using var progress = new ProgressLine(context, "bench", devices.Count * sizes.Length);
         foreach (var info in devices)
         {
-            var device = Device.Parse(info.Device);
+            var device = Machine.Named(info.Device);
             foreach (int n in sizes)
             {
                 progress.Label = $"bench {info.Device} {n}x{n}x{n}";

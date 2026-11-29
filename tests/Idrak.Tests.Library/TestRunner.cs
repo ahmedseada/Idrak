@@ -73,7 +73,7 @@ public sealed class TestRunOptions
     /// <summary>Texts a test's name must contain one of (ignoring case); null or empty runs every test (<c>IDRAK_FILTER</c>, split at "|").</summary>
     public IReadOnlyList<string>? Filters { get; init; }
 
-    /// <summary>The devices, in order; null for every device found (<see cref="Device.Available"/>), with a line when CUDA is not there (<c>IDRAK_DEVICES</c>).</summary>
+    /// <summary>The devices, in order; null for every listed device of the library's kinds (<c>IDRAK_DEVICES</c>).</summary>
     public IReadOnlyList<Device>? Devices { get; init; }
 
     /// <summary>Seconds a test may run before it is reported as hung (<c>IDRAK_TIMEOUT</c>, default 300).</summary>
@@ -222,11 +222,11 @@ public static class TestRunner
             Report(header);
         }
 
-        // Every device Device lists (the CPU), unless the run names its own.
+        // Every listed device of the library's kinds (BuiltInDevices), unless the run names its own.
         var devices = options.Devices?.ToList();
         if (devices is null)
         {
-            devices = [.. Device.Available];
+            devices = global::Tests.ListedDevices(Idrak.Gpu.BuiltInDevices.All.Kinds);
         }
 
         long total = (long)selected.Count * devices.Count, done = 0;

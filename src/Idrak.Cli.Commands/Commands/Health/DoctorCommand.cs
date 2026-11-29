@@ -195,11 +195,13 @@ internal sealed class DoctorCommand : Command
 
     private static void Backends(List<Check> checks)
     {
-        foreach (var backend in DeviceListing.Backends)
+        // The fix and why of each kind come from the kind itself (IDeviceKind.Fix, IDeviceKind.Why).
+        foreach (var backend in DeviceListing.Backends(Machine.Kinds.Kinds))
         {
+            string why = backend.Why ?? Messages.T("This backend adds devices of its kind.");
             if (backend.Count > 0)
             {
-                checks.Add(new("backend", backend.Display, Status.Ok, Messages.T("{0} device(s) found", backend.Count), null, Why(backend.Kind)));
+                checks.Add(new("backend", backend.Display, Status.Ok, Messages.T("{0} device(s) found", backend.Count), null, why));
                 continue;
             }
 
@@ -208,7 +210,8 @@ internal sealed class DoctorCommand : Command
             // nothing to fix, so information rather than a warning.
             bool disabled = Environment.GetEnvironmentVariable($"IDRAK_DISABLE_{backend.Kind.ToUpperInvariant()}") is "1" or "true"
                 || reason.Contains("is not used on", StringComparison.Ordinal);
-            checks.Add(new("backend", backend.Display, disabled ? Status.Info : Status.Warn, Messages.T("none found: {0}", reason), disabled ? null : Fix(backend.Kind), Why(backend.Kind)));
+            checks.Add(new("backend", backend.Display, disabled ? Status.Info : Status.Warn, Messages.T("none found: {0}", reason),
+                disabled ? null : backend.Fix ?? Messages.T("install what the {0} backend needs", backend.Kind), why));
         }
 
         if (OperatingSystem.IsLinux())
@@ -236,29 +239,13 @@ internal sealed class DoctorCommand : Command
         return [.. folders.Where(Directory.Exists).SelectMany(f => Directory.EnumerateFiles(f, "*.json")).Order(StringComparer.Ordinal)];
     }
 
-    private static string Fix(string kind) => kind switch
-    {
-        "cuda" => Messages.T("install a GPU driver with CUDA support (only for GPUs that have it); the other backends work without it"),
-        "vulkan" => Messages.T("install the Vulkan loader (libvulkan.so.1, vulkan-1.dll) and the GPU's Vulkan driver"),
-        "hip" => Messages.T("install the AMD graphics driver (Windows) or ROCm's runtime (Linux; ROCM_PATH finds it)"),
-        _ => Messages.T("install what the {0} backend needs", kind),
-    };
-
-    private static string Why(string kind) => kind switch
-    {
-        "cuda" => Messages.T("CUDA drives GPUs through their CUDA driver; without it those GPUs can still run through Vulkan."),
-        "vulkan" => Messages.T("Vulkan compute runs Idrak's generated kernels on most GPUs (and on phones); it needs the loader and a driver."),
-        "hip" => Messages.T("HIP drives AMD GPUs through the graphics driver's runtime, with Idrak's own kernels (no SDK); without it those GPUs can still run through Vulkan."),
-        _ => Messages.T("This backend adds devices of its kind."),
-    };
-
     private static void Devices(CommandContext context, List<Check> checks)
     {
         foreach (var d in Machine.Devices(context))
         {
             if (d.Error is not null)
             {
-                string disable = d.Kind is "cuda" or "vulkan" or "hip" ? Messages.T(", or leave the backend out with {0}", $"IDRAK_DISABLE_{d.Kind.ToUpperInvariant()}=1") : "";
+                string disable = d.IsGpu ? Messages.T(", or leave the backend out with {0}", $"IDRAK_DISABLE_{d.Kind.ToUpperInvariant()}=1") : "";
                 checks.Add(new("device", d.Device, d.Listed ? Status.Fail : Status.Warn, Messages.T("cannot start: {0}", d.Error),
                     Messages.T("update the device's driver{0}", disable), Messages.T("A device that is found but cannot start fails every model placed on it."))
                 {

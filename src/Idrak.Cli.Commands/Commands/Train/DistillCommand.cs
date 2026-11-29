@@ -580,7 +580,7 @@ internal sealed class DistillCommand : Command
     {
         try
         {
-            return Device.Parse(name);
+            return Health.Machine.Named(name);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException or ArgumentException)
         {

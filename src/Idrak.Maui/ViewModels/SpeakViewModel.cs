@@ -1033,7 +1033,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
     private static ISpeechSynthesizer LoadSynthesizer(string key)
     {
         int bar = key.IndexOf('|', StringComparison.Ordinal);
-        var synthesizer = SpeechSynthesisModels.Load(key[(bar + 1)..], new SpeechSynthesisLoadOptions { Device = Device.Parse(key[..bar]) });
+        var synthesizer = SpeechSynthesisModels.Load(key[(bar + 1)..], new SpeechSynthesisLoadOptions { Device = DeviceInformation.Named(key[..bar]) });
         return new VoicedSynthesizer(synthesizer);
     }
 
@@ -1046,7 +1046,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
 
         try
         {
-            return Device.Parse(_app.Device);
+            return DeviceInformation.Named(_app.Device);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException or ArgumentException or NotSupportedException)
         {

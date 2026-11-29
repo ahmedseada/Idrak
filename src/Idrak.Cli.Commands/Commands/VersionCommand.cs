@@ -67,12 +67,12 @@ internal sealed class VersionCommand : Command
     internal static List<(string Device, string Driver)> Drivers()
     {
         var drivers = new List<(string, string)>();
-        foreach (var d in DeviceListing.All().Where(d => d.Kind != "cpu"))
+        foreach (var d in DeviceListing.All(Health.Machine.Kinds.Kinds).Where(d => d.IsGpu))
         {
             drivers.Add((d.Device, d.Error is not null ? $"cannot start: {d.Error}" : d.Driver ?? d.Name));
         }
 
-        foreach (var b in DeviceListing.Backends.Where(b => b.Count == 0))
+        foreach (var b in DeviceListing.Backends(Health.Machine.Kinds.Kinds).Where(b => b.Count == 0))
         {
             drivers.Add(($"{b.Kind}", $"none found: {b.UnavailableReason}"));
         }

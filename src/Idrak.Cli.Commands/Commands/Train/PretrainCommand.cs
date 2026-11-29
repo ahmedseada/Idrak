@@ -245,7 +245,7 @@ internal sealed class PretrainCommand : Command
 
             // A teacher (not kept in checkpoints: given again on resume).
             using var teacherModel = context.Option("--teacher") is { } teacherPath
-                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = context.Option("--teacher-device") is { } td ? Idrak.Abstraction.Device.Parse(td) : device, Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader })
+                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = context.Option("--teacher-device") is { } td ? Health.Machine.Named(td) : device, Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader })
                 : null;
             using var teacher = teacherModel is null ? null : DistillationTeachers.FromModel(teacherModel, context.IntOption("--top-k", 0), options.BatchTokens, options.Images);
             if (teacher is not null)

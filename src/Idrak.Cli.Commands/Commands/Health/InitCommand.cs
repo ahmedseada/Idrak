@@ -46,10 +46,10 @@ internal sealed class InitCommand : Command
         var aliases = new JsonObject();
         if (!context.Flag("--yes"))
         {
-            var names = DeviceListing.All().Where(d => d.Error is null).Select(d => d.Device).ToList();
+            var names = DeviceListing.All(Machine.Kinds.Kinds).Where(d => d.Error is null).Select(d => d.Device).ToList();
             context.ConsoleOutput.WriteLine($"Devices: {string.Join(", ", names)}");
             device = Terminal.Ask(context, "Default device?", device);
-            Device.Parse(device);                                                // a usage mistake shows now, not at the next command
+            Machine.Named(device);                                               // a usage mistake shows now, not at the next command
             cache = Terminal.Ask(context, "Cache folder?", cache);
             while (Terminal.Ask(context, "Model alias as NAME=MODEL (empty to finish)?", "") is { Length: > 0 } alias)
             {

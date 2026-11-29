@@ -19,7 +19,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] HipGroup =
     [
         ("hip runtime: library names per system; the system's search (the driver's runtime) first, ROCm's folders on Linux only, no SDK's folder anywhere; a missing runtime gives a reason and no exception", HipMissingRuntime),
-        ("hip devices: named hip:N, parsed like the others, listed (with the reason when there are none)", HipDeviceNames),
+        ("hip devices: named hip:N, parsed like the others, listed in --list-devices (with the reason when there are none)", HipDeviceNames),
         ("hip limits: the block size and the limits' plausibility come from what the device reports", HipBlockSize),
         ("hip architecture: the target string is read from the device properties by content; runtime versions read as major.minor.patch", HipArchitecture),
         ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
@@ -128,6 +128,24 @@ internal abstract partial class Tests
                 $"hip:{count} refused naming why: {e.Message}");
             Console.WriteLine($"    hip:{count}: {e.Message}");
         }
+
+        // The device listing (DeviceListing, as --list-devices prints it) has a HIP row: each device, or why there is none.
+        var saved = Console.Out;
+        var text = new StringWriter();
+        Console.SetOut(text);
+        try
+        {
+            ListDevices(all);
+        }
+        finally
+        {
+            Console.SetOut(saved);
+        }
+
+        string listing = text.ToString();
+        Check(count == 0 ? listing.Contains("| hip:-", StringComparison.Ordinal) && listing.Contains("none found:", StringComparison.Ordinal)
+                : listing.Contains("| hip:0", StringComparison.Ordinal),
+            $"--list-devices shows HIP: {listing}");
     }
 
     internal static void HipBlockSize(Device device)

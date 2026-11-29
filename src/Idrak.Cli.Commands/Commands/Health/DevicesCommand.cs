@@ -28,7 +28,7 @@ internal sealed class DevicesCommand : Command
         Columns: Memory (the device's memory; the CPU: what the process may use), CUs (compute units; the CPU: logical
         processors), Lanes (subgroup, warp or wavefront size; the CPU: float lanes per vector), Width (threads per
         workgroup of the kernels, chosen from the device's limits), In a plain run (yes: listed
-        by Device.Available and tested by a plain test run; by name: only when named).
+        and tested by a plain test run; by name: only when named).
 
         Examples:
           idrak devices
@@ -39,7 +39,7 @@ internal sealed class DevicesCommand : Command
     public override int Run(CommandContext context)
     {
         var devices = Machine.Devices(context);
-        var missing = context.Option("--device") is null ? DeviceListing.Backends.Where(b => b.Count == 0).ToList() : [];
+        var missing = context.Option("--device") is null ? DeviceListing.Backends(Machine.Kinds.Kinds).Where(b => b.Count == 0).ToList() : [];
         string yes = Messages.T("yes"), no = Messages.T("no");
         var rows = devices.Select(d => (IReadOnlyList<string>)
         [
@@ -54,7 +54,7 @@ internal sealed class DevicesCommand : Command
         {
             ["default"] = Device.Default.ToString(),
             ["devices"] = new JsonArray([.. devices.Select(d => (JsonNode)Machine.Json(d))]),
-            ["backends"] = new JsonArray([.. DeviceListing.Backends.Select(b => (JsonNode)Machine.Json(b))]),
+            ["backends"] = new JsonArray([.. DeviceListing.Backends(Machine.Kinds.Kinds).Select(b => (JsonNode)Machine.Json(b))]),
         });
         // The listing itself succeeds whatever a device reports; a device asked for by name that cannot start fails.
         static string Joined(string? first, string? second) => first is null ? second ?? "" : second is { Length: > 0 } ? $"{first}; {second}" : first;

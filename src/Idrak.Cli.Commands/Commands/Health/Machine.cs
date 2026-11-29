@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Devices;
 using Idrak.Cli.Shared;
 using Idrak.Diagnostics;
 
@@ -78,6 +79,8 @@ internal static class Machine
         ["backend"] = b.Display,
         ["count"] = b.Count,
         ["unavailable"] = b.UnavailableReason,
+        ["fix"] = b.Fix,
+        ["why"] = b.Why,
     };
 
     /// <summary>"16.0 GB", or "-" when unknown.</summary>
@@ -88,5 +91,31 @@ internal static class Machine
 
     /// <summary>The devices the command looks at: all of them, or only <c>--device</c> when given.</summary>
     public static IReadOnlyList<DeviceInfo> Devices(CommandContext context) =>
-        context.Option("--device") is not null ? [DeviceListing.Describe(context.Device)] : DeviceListing.All();
+        context.Option("--device") is not null ? [DeviceListing.Describe(context.Device)] : DeviceListing.All(Kinds.Kinds);
+
+    /// <summary>The device kinds the tool knows, in the order it walks them: the library's (cpu, cuda, vulkan, hip).</summary>
+    public static IDeviceKinds Kinds => Gpu.BuiltInDevices.All;
+
+    /// <summary>
+    /// The device <paramref name="text"/> names ("cuda:1", "vulkan", "cpu"), found by walking <see cref="Kinds"/> and
+    /// comparing each kind's own name, ignoring case: every option and setting that names a device reads it here.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No kind has it: the refusal says why (no such kind, none found, no such number).</exception>
+    /// <exception cref="FormatException">The text after ':' is not a number.</exception>
+    public static Device Named(string text)
+    {
+        var (name, ordinal) = DeviceName.Split(text);
+        foreach (var kind in Kinds.Kinds)
+        {
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
+        }
+
+        throw new InvalidOperationException(DeviceName.Unknown(text, Kinds.Kinds));
+    }
+
+    /// <summary>The devices a plain run uses: every listed device of every kind, in the kinds' order (the CPU first).</summary>
+    public static IReadOnlyList<Device> Listed() => [.. Kinds.Kinds.SelectMany(k => k.Devices).Where(d => d.Found.Listed)];
 }

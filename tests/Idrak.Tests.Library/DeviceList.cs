@@ -2,18 +2,29 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak;
+using Idrak.Diagnostics;
 using Idrak.Gpu.Vulkan;
 
-// --list-devices: every device the library can run on (the CPU), whether a plain test run includes it, and how to run the
-// tests on one of them.
+// --list-devices: every device of the kinds the runner walks (the CPU, each CUDA, Vulkan and HIP device, the test kinds),
+// as DeviceListing describes them, whether a plain test run includes it, each kind that found none with why, and how to
+// run the tests on one of them.
 internal abstract partial class Tests
 {
-    internal static int ListDevices()
+    /// <summary>The devices a plain run tests: every listed device of <paramref name="kinds"/>, in their order (the CPU first).</summary>
+    internal static List<Device> ListedDevices(IEnumerable<IDeviceKind> kinds) => [.. kinds.SelectMany(k => k.Devices).Where(d => d.Found.Listed)];
+
+    internal static int ListDevices(IReadOnlyList<IDeviceKind> kinds)
     {
-        var rows = new List<(string Device, string Kind, string Name, string Tested, string Note)>
+        var rows = new List<(string Device, string Kind, string Name, string Tested, string Note)>();
+        foreach (var d in DeviceListing.All(kinds))
         {
-            ("cpu", "CPU", Describe(Device.Cpu), "yes", Device.Default == Device.Cpu ? "default device" : ""),
-        };
+            rows.Add((d.Device, d.Backend, d.Error is null ? d.Name : $"cannot start: {d.Error}", d.Listed ? "yes" : "by name", d.IsDefault ? "default device" : d.Note ?? ""));
+        }
+
+        foreach (var b in DeviceListing.Backends(kinds).Where(b => b.Count == 0))
+        {
+            rows.Add(($"{b.Kind}:-", b.Display, $"none found: {b.UnavailableReason}", "-", ""));
+        }
 
         string[] header = ["Device", "Backend", "Name", "In a plain run", "Note"];
         int[] widths =

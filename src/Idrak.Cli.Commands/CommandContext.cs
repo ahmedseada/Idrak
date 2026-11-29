@@ -207,7 +207,7 @@ internal sealed class CommandContext : IDisposable
     public string CacheFolder => Option("--cache") ?? Config.Get("cache") ?? ComputeResources.CacheFolder;
 
     /// <summary>The device from <c>--device</c> or the config, else <see cref="Device.Default"/>.</summary>
-    public Device Device => _device ??= (Option("--device") ?? Config.Get("device")) is { } name ? Device.Parse(name) : Device.Default;
+    public Device Device => _device ??= (Option("--device") ?? Config.Get("device")) is { } name ? Commands.Health.Machine.Named(name) : Device.Default;
 
     /// <summary>Whether <paramref name="flag"/> was given.</summary>
     public bool Flag(string flag) => _flags.Contains(flag);

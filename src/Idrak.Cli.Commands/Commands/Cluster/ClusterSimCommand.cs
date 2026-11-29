@@ -655,7 +655,7 @@ internal sealed class ClusterSimCommand : Command
 
     // The device the profile is reported for: rank 0's physical device.
     private static Device ClusterDevice(ClusterTopology topology, ClusterOptions options) =>
-        Device.Parse(options.Simulation.CarveFrom ?? topology.Nodes[0].Devices[0].Device);
+        Health.Machine.Named(options.Simulation.CarveFrom ?? topology.Nodes[0].Devices[0].Device);
 
     /// <summary>The exit code of a simulated run, naming every rank that failed.</summary>
     internal static int Outcome(CommandContext context, ClusterRunResult result, int[] codes)

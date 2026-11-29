@@ -12,11 +12,32 @@ namespace Idrak.Maui;
 /// <summary>The devices as the library sees them in the app's process, over <see cref="DeviceListing"/> (<see cref="IDeviceInformation"/>).</summary>
 public sealed class DeviceInformation : IDeviceInformation
 {
+    /// <summary>The device kinds the app knows, in the order it walks them: the library's (cpu, cuda, vulkan, hip).</summary>
+    internal static IDeviceKinds Kinds => Gpu.BuiltInDevices.All;
+
+    /// <summary>
+    /// The device <paramref name="text"/> names ("cuda:1", "vulkan", "cpu"), found by walking <see cref="Kinds"/> and
+    /// comparing each kind's own name, ignoring case: every setting of the app that names a device reads it here.
+    /// </summary>
+    internal static Device Named(string text)
+    {
+        var (name, ordinal) = DeviceName.Split(text);
+        foreach (var kind in Kinds.Kinds)
+        {
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
+        }
+
+        throw new InvalidOperationException(DeviceName.Unknown(text, Kinds.Kinds));
+    }
+
     /// <inheritdoc />
     public DeviceReport Read(IReadOnlyList<string>? devices = null)
     {
         long start = Stopwatch.GetTimestamp();
-        var infos = devices is null ? DeviceListing.All() : [.. devices.Select(d => DeviceListing.Describe(Device.Parse(d)))];
+        var infos = devices is null ? DeviceListing.All(Kinds.Kinds) : [.. devices.Select(d => DeviceListing.Describe(Named(d)))];
         var details = new List<DeviceDetails>(infos.Count);
         foreach (var info in infos)
         {
@@ -27,12 +48,12 @@ public sealed class DeviceInformation : IDeviceInformation
         var facts = new ProcessFacts(RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture.ToString(), RuntimeInformation.FrameworkDescription,
             Environment.ProcessorCount, Device.Cpu.Backend.Hardware.MemoryBytes ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes, process.WorkingSet64, GC.GetTotalMemory(forceFullCollection: false),
             ComputeResources.CacheFolder, ComputeResources.MaxCpuThreads);
-        return new DeviceReport(details, DeviceListing.Backends, facts, Device.Default.ToString(), Stopwatch.GetElapsedTime(start));
+        return new DeviceReport(details, DeviceListing.Backends(Kinds.Kinds), facts, Device.Default.ToString(), Stopwatch.GetElapsedTime(start));
     }
 
     private static DeviceDetails Details(DeviceInfo info)
     {
-        var device = Device.Parse(info.Device);
+        var device = Named(info.Device);
         MemoryUsage? memory = null;
         int choices = 0;
         try

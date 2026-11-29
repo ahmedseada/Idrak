@@ -3,12 +3,14 @@
 
 namespace Idrak.Diagnostics;
 
-/// <summary>One kind of device beyond the CPU (CUDA, Vulkan, HIP) and how many were found.</summary>
+/// <summary>One kind of device beyond the CPU (CUDA, Vulkan, HIP, a test's) and how many were found.</summary>
 /// <param name="Kind">The name in device names ("vulkan" in "vulkan:0").</param>
 /// <param name="Display">The name in messages ("Vulkan").</param>
 /// <param name="Count">Devices found (0 when the driver or runtime is missing).</param>
 /// <param name="UnavailableReason">Why none were found, when none were; otherwise null.</param>
-public sealed record BackendInfo(string Kind, string Display, int Count, string? UnavailableReason);
+/// <param name="Fix">What to install or change when none were found (<see cref="IDeviceKind.Fix"/>), or null.</param>
+/// <param name="Why">Why the kind matters (<see cref="IDeviceKind.Why"/>), or null.</param>
+public sealed record BackendInfo(string Kind, string Display, int Count, string? UnavailableReason, string? Fix = null, string? Why = null);
 
 /// <summary>
 /// What a device reports about itself, for device listings and diagnostics (read-only; nothing here changes what the
@@ -28,11 +30,14 @@ public sealed record DeviceInfo
     /// <summary>The device's own name, with its driver where the backend adds it; "" when it could not start.</summary>
     public required string Name { get; init; }
 
-    /// <summary>Whether <see cref="Idrak.Abstraction.Device.Available"/> (and so a plain test run) lists it; false: reached by name only.</summary>
+    /// <summary>Whether a plain run lists it (<see cref="IFoundDevice.Listed"/>); false: reached by name only.</summary>
     public bool Listed { get; init; }
 
     /// <summary>Whether it is <see cref="Idrak.Abstraction.Device.Default"/>.</summary>
     public bool IsDefault { get; init; }
+
+    /// <summary>Whether it is a GPU (<see cref="Idrak.Abstraction.Device.IsGpu"/>): a device with its own memory and kernels.</summary>
+    public bool IsGpu { get; init; }
 
     /// <summary>Why it is not listed or not chosen by default, when the backend says.</summary>
     public string? Note { get; init; }
@@ -74,33 +79,41 @@ public sealed record DeviceInfo
 /// </summary>
 public static class DeviceListing
 {
-    /// <summary>The device kinds beyond the CPU: none, since listing device providers is not on the new design yet.</summary>
-    public static IReadOnlyList<BackendInfo> Backends => [];
-
     /// <summary>
-    /// Every device (<see cref="Device.Available"/>: the CPU), starting each one's backend; one that fails to start is
-    /// returned with <see cref="DeviceInfo.Error"/> set.
+    /// The kinds of <paramref name="kinds"/> beyond the CPU's, in their order, with how many devices each found (and why
+    /// none, with the kind's fix and why).
     /// </summary>
-    public static IReadOnlyList<DeviceInfo> All() => [.. Device.Available.Select(Describe)];
-
-    // The devices listed so far in this process (the first listing of each is its cold start).
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> s_listed = new(StringComparer.Ordinal);
+    public static IReadOnlyList<BackendInfo> Backends(IEnumerable<IDeviceKind> kinds)
+    {
+        ArgumentNullException.ThrowIfNull(kinds);
+        return [.. kinds.Where(k => !ReferenceEquals(k, CpuDevices.Kind)).Select(k => new BackendInfo(k.Name, k.Display, k.Devices.Count,
+            k.Devices.Count == 0 ? k.UnavailableReason ?? "no device found" : null, k.Fix, k.Why))];
+    }
 
     /// <summary>
-    /// What <paramref name="device"/> reports (starting its backend). Reported to telemetry (<see cref="DeviceListed"/>,
-    /// <see cref="TelemetryLevel.Devices"/>): the time to start the backend and to read what it reports, the first listing
-    /// of each device in the process (cold) apart from the later ones (warm).
+    /// Every device of every kind of <paramref name="kinds"/>, listed or reached by name only, in the kinds' order,
+    /// opening each one's backend; one that fails to open is returned with <see cref="DeviceInfo.Error"/> set.
+    /// </summary>
+    public static IReadOnlyList<DeviceInfo> All(IEnumerable<IDeviceKind> kinds)
+    {
+        ArgumentNullException.ThrowIfNull(kinds);
+        return [.. kinds.SelectMany(k => k.Devices).Select(Describe)];
+    }
+
+    /// <summary>
+    /// What <paramref name="device"/> reports (opening its backend). Reported to telemetry (<see cref="DeviceListed"/>,
+    /// <see cref="TelemetryLevel.Devices"/>): the time to open the backend and to read what it reports, a device whose
+    /// backend was not open yet (cold) apart from one already open (warm).
     /// </summary>
     public static DeviceInfo Describe(Device device)
     {
         ArgumentNullException.ThrowIfNull(device);
         if (!Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
-            s_listed.TryAdd(device.ToString(), true);
             return DescribeTimed(device, out _, out _);
         }
 
-        bool cold = s_listed.TryAdd(device.ToString(), true);
+        bool cold = !device.Found.IsOpen;
         var info = DescribeTimed(device, out var start, out var describe);
         Telemetry.DeviceListed(new DeviceListed(info.Device, start, describe, cold, info.Error));
         return info;
@@ -115,10 +128,12 @@ public static class DeviceListing
         {
             Device = device.ToString(),
             Kind = device.Kind,
-            Backend = device.Type == DeviceType.Cpu ? "CPU" : device.Kind,
+            Backend = device.DeviceKind.Display,
             Name = "",
-            Listed = true,
+            Listed = device.Found.Listed,
             IsDefault = isDefault,
+            IsGpu = device.IsGpu,
+            Note = isDefault ? null : device.Found.Note,
         };
 
         Backend backend;

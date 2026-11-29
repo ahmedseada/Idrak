@@ -220,7 +220,7 @@ internal sealed class BenchCommand : Command
     private static List<BenchRun> Runs(CommandContext context, string? model)
     {
         List<Device> devices = context.Option("--devices") is not { } list ? [context.Device]
-            : list.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) ? [.. Device.Available]
+            : list.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) ? [.. Health.Machine.Listed()]
             : [.. list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(ParseDevice).Distinct()];
         if (devices.Count == 0)
         {
@@ -234,7 +234,7 @@ internal sealed class BenchCommand : Command
     {
         try
         {
-            return Device.Parse(name);
+            return Health.Machine.Named(name);
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or NotSupportedException)
         {
