@@ -3149,6 +3149,7 @@ internal sealed partial class CpuBackend
         Short,
         Single,
         Codes,
+        Table,
         Double,
         Long,
         Int,
@@ -3760,6 +3761,14 @@ internal sealed partial class CpuBackend
             for (int c = 0; c < count; c++)
             {
                 CodeValues[c] = (float)numbers[c];
+            }
+
+            // A code of one byte a value, in order, with no factors: the float32 lane's own kernels read it as they read
+            // 16-bit values, 8 bytes widened by one load then their numbers through the table (TableRead: each the number
+            // the codes kernels make), with no span made and no factor read.
+            if (Mode == DescribedMode.Single && d is { Values: 1, Bytes: 1, Planes: [{ Offset: 0, Group: 1, Bits: 8, Places: null, Radix: 0, Stream: false }], Scales: null or [], Mins: null or [] })
+            {
+                Wide = WideRead.Table;
             }
 
             if (Mode == DescribedMode.Integer)
@@ -9630,6 +9639,21 @@ internal sealed partial class CpuBackend
         public float One(byte* at) => DescribedPlan.HalfBits(Vector256.Create((int)*(ushort*)at), h).ToScalar();
     }
 
+    // A code of one byte read through the table of its numbers (the plan's CodeValues, its offset in them).
+    private readonly unsafe struct TableRead(float* table) : ISingleRead
+    {
+        public static int Bytes => 1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public Vector256<float> Eight<TI>(byte* at) where TI : struct, IInstructions => TI.Gather(table, TI.Widen(at));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public Vector128<float> Four<TI>(byte* at) where TI : struct, IInstructions => Vector128.Create(table[at[0]], table[at[1]], table[at[2]], table[at[3]]);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public float One(byte* at) => table[*at];
+    }
+
     // A 16-bit integer (two's complement where signed).
     private readonly unsafe struct ShortRead(bool signed) : ISingleRead
     {
@@ -9986,7 +10010,7 @@ internal sealed partial class CpuBackend
         return Vector256.Sum((a + b) + (c + d)) + t;
     }
 
-    // The described float32 lane over values of 2 or 4 bytes: four rows of x by `count` values of a stored row, dispatched on
+    // The described float32 lane over values of 1, 2 or 4 bytes: four rows of x by `count` values of a stored row, dispatched on
     // how a value reads (and whether the description adds a code offset); by the 128-bit kernel where `narrow` (the
     // 128-bit twin).
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -10010,6 +10034,9 @@ internal sealed partial class CpuBackend
                 break;
             case WideRead.Short:
                 SingleFourBy<ShortRead, TI>(new ShortRead(plan.D.Code.Signed), offset, narrow, row, x, stride, count, out y0, out y1, out y2, out y3);
+                break;
+            case WideRead.Table:
+                SingleFourBy<TableRead, TI>(new TableRead(plan.CodeValues), 0f, narrow, row, x, stride, count, out y0, out y1, out y2, out y3);
                 break;
             default:
                 SingleFourBy<SingleRead, TI>(new SingleRead(), offset, narrow, row, x, stride, count, out y0, out y1, out y2, out y3);
@@ -10053,6 +10080,7 @@ internal sealed partial class CpuBackend
             WideRead.Half when HalfVectors.Scales(plan.Half16) => SingleOneBy<ScaledHalfRead<No>, TI>(new ScaledHalfRead<No>(plan.Half16Vectors, plan.Half16), offset, row, x, k),
             WideRead.Half => SingleOneBy<HalfRead, TI>(new HalfRead(plan.Half16), offset, row, x, k),
             WideRead.Short => SingleOneBy<ShortRead, TI>(new ShortRead(plan.D.Code.Signed), offset, row, x, k),
+            WideRead.Table => SingleOneBy<TableRead, TI>(new TableRead(plan.CodeValues), 0f, row, x, k),
             _ => SingleOneBy<SingleRead, TI>(new SingleRead(), offset, row, x, k),
         };
     }
@@ -10085,6 +10113,9 @@ internal sealed partial class CpuBackend
                 return;
             case WideRead.Short:
                 SingleEightBy<ShortRead, TI, TH>(new ShortRead(plan.D.Code.Signed), offset, row, x, stride, count, y);
+                return;
+            case WideRead.Table:
+                SingleEightBy<TableRead, TI, TH>(new TableRead(plan.CodeValues), 0f, row, x, stride, count, y);
                 return;
             default:
                 SingleEightBy<SingleRead, TI, TH>(new SingleRead(), offset, row, x, stride, count, y);
