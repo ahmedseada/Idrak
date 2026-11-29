@@ -1125,7 +1125,8 @@ internal static class ProofCases
         type ??= F32.Type;
         int unit = type.Description.UnitValues;
         int k = (int)(Math.Max(256, unit) / unit * (long)unit);
-        var (m, n) = shape switch { 0 => (4, 4096 / k), 1 => (1, 37), 2 => (7, 37), _ => (-1, -1) };
+        // (Shape 3 a prompt's rows: the lanes a device keeps for more than a few rows, its tensor cores among them.)
+        var (m, n) = shape switch { 0 => (4, 4096 / k), 1 => (1, 37), 2 => (7, 37), 3 => (67, 131), _ => (-1, -1) };
         if (m < 0)
         {
             return null;

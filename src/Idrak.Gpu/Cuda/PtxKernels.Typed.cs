@@ -736,6 +736,59 @@ internal static partial class PtxKernels
 
     internal static string DescribedMmaName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_mma";
 
+    internal static string DescribedPackName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_pack";
+
+    // x's float32 rows packed to bfloat16 pairs for the tensor-core product (once a call): px [m, kp] (kp even), each pair
+    // (x[r, c], x[r, c + 1]) rounded to nearest even as one 32-bit word, the first value in its low half, zeros past k.
+    private static void DescribedPack(StringBuilder sb, DescribedPlan p, int align) => sb.AppendLine(CultureInfo.InvariantCulture, $$"""
+        .visible .entry {{DescribedPackName(p, align)}}(
+            .param .u64 p_x, .param .u64 p_px, .param .u32 p_m, .param .u32 p_k, .param .u32 p_kp
+        )
+        .maxntid 256, 1, 1
+        {
+            .reg .pred %p<4>;
+            .reg .b32 %r<12>;
+            .reg .f32 %f<4>;
+            .reg .b64 %rd<8>;
+            ld.param.u64 %rd1, [p_x];
+            ld.param.u64 %rd2, [p_px];
+            cvta.to.global.u64 %rd1, %rd1;
+            cvta.to.global.u64 %rd2, %rd2;
+            ld.param.u32 %r1, [p_m];
+            ld.param.u32 %r2, [p_k];
+            ld.param.u32 %r3, [p_kp];
+            mov.u32 %r4, %ctaid.x;
+            mov.u32 %r5, %tid.x;
+            mad.lo.u32 %r4, %r4, 256, %r5;
+            shr.u32 %r6, %r3, 1;
+            mul.lo.u32 %r7, %r6, %r1;
+            setp.ge.u32 %p0, %r4, %r7;
+            @%p0 bra DONE;
+            div.u32 %r8, %r4, %r6;
+            rem.u32 %r9, %r4, %r6;
+            shl.b32 %r9, %r9, 1;
+            mov.f32 %f1, 0f00000000;
+            mov.f32 %f2, 0f00000000;
+            mul.wide.u32 %rd3, %r8, %r2;
+            cvt.u64.u32 %rd4, %r9;
+            add.u64 %rd3, %rd3, %rd4;
+            shl.b64 %rd3, %rd3, 2;
+            add.u64 %rd3, %rd3, %rd1;
+            setp.lt.u32 %p1, %r9, %r2;
+            @%p1 ld.global.nc.f32 %f1, [%rd3];
+            add.u32 %r10, %r9, 1;
+            setp.lt.u32 %p2, %r10, %r2;
+            @%p2 ld.global.nc.f32 %f2, [%rd3+4];
+            cvt.rn.bf16x2.f32 %r11, %f2, %f1;
+            mul.wide.u32 %rd5, %r4, 4;
+            add.u64 %rd5, %rd5, %rd2;
+            st.global.b32 [%rd5], %r11;
+        DONE:
+            ret;
+        }
+
+        """);
+
     internal static string DescribedWidenName(DescribedPlan p, int align, bool pairs) => DescribedModuleName(p, align, pairs) + "_widen";
 
     // The factors' tables in shared memory (each factor's, 4 bytes an entry), 16-byte aligned; the code's table is the
@@ -832,6 +885,8 @@ internal static partial class PtxKernels
         {
             DescribedMma(sb, p, align, words.Length);
             names.Add(DescribedMmaName(p, align));
+            DescribedPack(sb, p, align);
+            names.Add(DescribedPackName(p, align));
         }
 
         if (p.Wide)
