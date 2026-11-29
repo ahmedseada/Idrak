@@ -213,11 +213,12 @@ internal sealed partial class CpuBackend
         s_neonLanes = AdvSimd.Arm64.IsSupported, s_dotProdLanes = s_neonLanes && Dp.IsSupported;
 
     // A lane id: its kind (DescribedLaneId) in the low 4 bits, its instruction set in the next 3, and in the
-    // top bit whether its four-row kernels run on 128-bit vectors (NarrowLane: the lane's 128-bit twin).
+    // top bit whether its kernels run on 128-bit vectors (NarrowLane: the lane's 128-bit twin).
     private static int LaneOf(int kind, Instructions with, bool narrow = false) => kind | (int)with << 4 | (narrow ? NarrowLane : 0);
 
-    // The lane id's bit of a 128-bit twin: the same kind, instructions and one-row kernels, its four-row kernels written on
-    // 128-bit vectors (four rows of x sharing each stored row's decode where 256-bit vectors are not accelerated too).
+    // The lane id's bit of a 128-bit twin: the same kind and instructions, its kernels written on 128-bit vectors, for any
+    // rows of x (four rows sharing each stored row's decode, and a row alone, where 256-bit vectors are not accelerated
+    // too: there a 256-bit kernel's operations are the runtime's methods, many left as calls).
     private const int NarrowLane = 0x80;
 
     private static int KindOf(int lane) => lane & 15;
@@ -235,7 +236,7 @@ internal sealed partial class CpuBackend
         Instructions.DotProd => DescribedLaneName + " by Arm's dot products (DotProd)",
         Instructions.DotProdWide => DescribedLaneName + " by Arm's dot products, two a step for codes past 127 (DotProd)",
         _ => DescribedLaneName,
-    }) + (NarrowOf(lane) ? ", four rows of x at a time on 128-bit vectors" : "") + (KindOf(lane) == DepositLaneId ? ", a row's codebook indices by bit deposit (BMI2)" : "")
+    }) + (NarrowOf(lane) ? ", on 128-bit vectors" : "") + (KindOf(lane) == DepositLaneId ? ", a row's codebook indices by bit deposit (BMI2)" : "")
         + (KindOf(lane) == ExactLaneId ? ", 16-bit float factors with no subnormal multiply operand" : "")
         + (KindOf(lane) == FloatLaneId ? ", 16-bit integers by the float32 lane" : "");
 
@@ -330,17 +331,16 @@ internal sealed partial class CpuBackend
         }
 
         /// <summary>
-        /// The lanes a product of <paramref name="m"/> rows of x takes as candidates: all of them from 4 rows, where its four
-        /// rows of x run together; below that the 256-bit lanes alone (a 128-bit twin's kernels for fewer rows are its 256-bit
-        /// lane's own).
+        /// The lanes a product of <paramref name="m"/> rows of x takes as candidates: all of them, the 128-bit twins at any
+        /// rows (their kernels for a row alone on 128-bit vectors too), but a lane whose one-row kernels alone differ
+        /// (DepositLaneId's) for a row of x alone.
         /// </summary>
         public LaneList ForRows(int m)
         {
             var kept = default(LaneList);
             for (int i = 0; i < Count; i++)
             {
-                // (A 128-bit twin from 4 rows; a lane whose one-row kernels alone differ, DepositLaneId's, for one row.)
-                if (!(NarrowOf(this[i]) && m < 4 || KindOf(this[i]) == DepositLaneId && m != 1))
+                if (!(KindOf(this[i]) == DepositLaneId && m != 1))
                 {
                     kept = kept.With(this[i]);
                 }
@@ -1785,16 +1785,15 @@ internal sealed partial class CpuBackend
         }
     }
 
-    // Where 256-bit vectors are not accelerated every Vector256 operation is a method the JIT inlines, and four rows' dot
-    // products inlined into one kernel pass its inlining budget, the rest left as calls (measured: 26-37 calls in a four-row
-    // kernel's code, none in a one-row kernel's). There the four-row kernels take a row at a time by their one-row kernels
-    // (the same operations in the same order, so the same bits), each compiled on its own budget (the integer lane's tiles
-    // dot one row of x at a time in their loop, so they take no such step). Every lane's 128-bit twin (NarrowLane) has four-row kernels
-    // written on 128-bit vectors (each 256-bit vector of the 256-bit kernel as its two halves, every operation the 256-bit
-    // one's on its half, and the halves' sums added as Vector256.Sum adds them: the same bits), whose operations are the
-    // CPU's own instructions wherever 128-bit vectors are accelerated: four rows of x share each stored row's decode there
-    // too (the integer lane's twins make a group's steps as its 256-bit kernels do, then dot each step's halves). The
-    // measured choice times the twins against the 256-bit lanes for four rows of x or more.
+    // Where 256-bit vectors are not accelerated every Vector256 operation is a method the JIT inlines, and a kernel's
+    // operations inlined into it pass its inlining budget, the rest left as calls (measured with the runtime's AVX2 off:
+    // 26-37 calls in a four-row kernel's code, 52 in q4_0's one-row kernel, even Vector128.Load among them). Every lane's
+    // 128-bit twin (NarrowLane) has kernels written on 128-bit vectors for any rows of x, four at a time and one alone (each
+    // 256-bit vector of the 256-bit kernel as its two halves, every operation the 256-bit one's on its half, and the halves'
+    // sums added as Vector256.Sum adds them: the same bits), whose operations are the CPU's own instructions wherever
+    // 128-bit vectors are accelerated: four rows of x share each stored row's decode there too (the integer lane's twins
+    // make a group's steps as its 256-bit kernels do, then dot each step's halves; a row of x alone by the same tile
+    // kernel). The measured choice times the twins against the 256-bit lanes at every shape.
 
     // The sum of a 256-bit lane set held as its two 128-bit halves, as Vector256.Sum adds them (the lower half's sum, then
     // the upper's: each half's lanes in pairs).
@@ -1917,7 +1916,7 @@ internal sealed partial class CpuBackend
     /// <summary>
     /// A product with candidate lanes (up to MostCandidates), timed on the real operands once per shape and the fastest kept
     /// for the shape (Chosen): a weight's product over its stored rows by the described lane (LaneCandidates), by the
-    /// portable instructions and by those the CPU has, and their 128-bit twins for 4 rows of x or more.
+    /// portable instructions and by those the CPU has, and their 128-bit twins.
     /// </summary>
     private interface ILaneChoice
     {
@@ -2102,7 +2101,7 @@ internal sealed partial class CpuBackend
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"described ({d.Values} values in {d.Bytes} bytes) {m}x{k}->{n}");
 
     // The most candidates a product's measuring takes: the described lane by the portable instructions and by each
-    // instruction set the CPU has that it takes, with the 128-bit twins for 4 rows of x or more.
+    // instruction set the CPU has that it takes, with their 128-bit twins.
     private const int MostCandidates = 16;
 
     // The fastest of the product's candidates, timed once on the real operands, each against the fastest so far (each run
@@ -2260,7 +2259,7 @@ internal sealed partial class CpuBackend
     }
 
     // A weight's candidates as a choice of lanes (Chosen): the described lane by the portable instructions and by each
-    // instruction set the CPU has that its plan takes, the 128-bit twins among them for 4 rows of x or more
+    // instruction set the CPU has that its plan takes, the 128-bit twins among them
     // (LaneList.ForRows); its product by any of them.
     private readonly struct LaneCandidates(DescribedFormat described, TypeDescription description, StoredLane lane, float[] x, float[] y, int m, int n, int k)
         : ILaneChoice
@@ -7342,8 +7341,9 @@ internal sealed partial class CpuBackend
         public int Unmeasured => DescribedLaneId;
 
         // (A lane whose instructions shift lanes by their own counts reads a row of x alone by the plan's natural one, its x
-        // laid out so: Prepare's natural layout, its own preparation.)
-        public int InputOf(int lane) => plan.Natural is not null && ShiftsLanes(InstructionsOf(lane)) ? 1 : 0;
+        // laid out so: Prepare's natural layout, its own preparation; a 128-bit twin's a row of x alone by its tile kernel,
+        // x in the plan's own layout.)
+        public int InputOf(int lane) => plan.Natural is not null && ShiftsLanes(InstructionsOf(lane)) && !NarrowOf(lane) ? 1 : 0;
 
         /// <summary>The plan's spans by how their codes are made (DescribedPlan.SpanKinds; tests).</summary>
         public (int Runs, int Windows, int Streams, int Codebook, int OneByOne) Spans() => plan.SpanKinds();
@@ -7752,11 +7752,12 @@ internal sealed partial class CpuBackend
         }
 
         // The integer lane's rows by its plan's one-row kernel, which takes them all in one call (its loop over the rows
-        // inside, each row's last period copied into `tail` as Tail copies it); any other's a row at a time.
+        // inside, each row's last period copied into `tail` as Tail copies it); any other's a row at a time, and the integer
+        // lane's 128-bit twin's by its tile kernel (RowsEach).
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private void RowsBy<TI>(byte* rows, nint rowBytes, int count, int i, float* y) where TI : struct, IInstructions
         {
-            if (plan.Mode == DescribedMode.Integer)
+            if (plan.Mode == DescribedMode.Integer && !narrow)
             {
                 var kernel = deposit ? one.DepositKernel<TI>((int)with) : one.OneKernel<TI>((int)with);
                 if (kernel != null)
@@ -7769,12 +7770,34 @@ internal sealed partial class CpuBackend
             RowsEach<TI>(rows, rowBytes, count, i, y);
         }
 
+        // The integer lane's 128-bit twin over a row of x alone: its tile kernel (each step's halves dotted with x's: no
+        // 256-bit vector in its dot products) over up to MostGroupRows stored rows a call, the row's sums in whole cache
+        // lines, each output written where it goes (a tile of one row of x writes made[c]). Each pair's operations the
+        // one-row kernel's, in its order: the same bits.
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private void TwinRows<TI>(byte* rows, nint rowBytes, int count, int i, float* y) where TI : struct, IInstructions
+        {
+            byte* room = stackalloc byte[32 * MostGroupRows + LineBytes - 1];
+            byte* sums = (byte*)LineAbove((nint)room);
+            for (int c0 = 0; c0 < count; c0 += MostGroupRows)
+            {
+                int columns = Math.Min(MostGroupRows, count - c0);
+                Tile(rows + c0 * rowBytes, rowBytes, columns, i, 1, sums, y + c0);
+            }
+        }
+
         // Rows one at a time (every lane's but the integer lane's rows kernels), out of RowsBy's line: the integer lane's
         // path through RowsBy stays a test and a call (inlined with every way of reading a row, RowsBy grew past what its
         // callers inline: TQ1_0's generation 123.6 -> 119.1 tokens/s when the codes kernels' calls grew there).
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         private void RowsEach<TI>(byte* rows, nint rowBytes, int count, int i, float* y) where TI : struct, IInstructions
         {
+            if (plan.Mode == DescribedMode.Integer && narrow)
+            {
+                TwinRows<TI>(rows, rowBytes, count, i, y);
+                return;
+            }
+
             for (int c = 0; c < count; c++)
             {
                 y[c] = SingleBy<TI>(rows + c * rowBytes, i);
@@ -7790,16 +7813,22 @@ internal sealed partial class CpuBackend
                     Tail(row);
                     return IntegerOne<TI>(row, i);
                 case DescribedMode.Double:
-                    return DescribedDoubleOne<TI>(plan, row, (double*)x + (nint)i * k, k);
+                    return DescribedDoubleOne<TI>(plan, narrow, row, (double*)x + (nint)i * k, k);
                 default:
                     if (plan.Wide == WideRead.Codes)
                     {
                         Tail(row);
+                        if (narrow)
+                        {
+                            return plan.Plain ? DescribedCodesOne128<TI, Yes>(plan, row, tail, full, groups, chunks, x + i * xRow)
+                                : DescribedCodesOne128<TI, No>(plan, row, tail, full, groups, chunks, x + i * xRow);
+                        }
+
                         return plan.Plain ? DescribedCodesOne<TI, Yes>(plan, row, tail, full, groups, chunks, x + i * xRow)
                             : DescribedCodesOne<TI, No>(plan, row, tail, full, groups, chunks, x + i * xRow);
                     }
 
-                    return DescribedSingleOne<TI>(plan, row, x + (nint)i * k, k);
+                    return DescribedSingleOne<TI>(plan, narrow, row, x + (nint)i * k, k);
             }
         }
 
@@ -9950,18 +9979,21 @@ internal sealed partial class CpuBackend
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static unsafe float DescribedDoubleOne<TI>(DescribedPlan plan, byte* row, double* x, int k) where TI : struct, IInstructions => plan.Wide switch
+    private static unsafe float DescribedDoubleOne<TI>(DescribedPlan plan, bool narrow, byte* row, double* x, int k) where TI : struct, IInstructions => plan.Wide switch
     {
-        WideRead.Long => (float)DoubleOneBy<LongRead, TI>(new LongRead(), 8, plan.Offset, row, x, k),
-        WideRead.Int => (float)DoubleOneBy<IntRead, TI>(new IntRead(), 4, plan.Offset, row, x, k),
-        WideRead.ULong => (float)DoubleOneBy<ULongRead, TI>(new ULongRead(), 8, plan.Offset, row, x, k),
-        WideRead.UInt => (float)DoubleOneBy<UIntRead, TI>(new UIntRead(), 4, plan.Offset, row, x, k),
-        _ => (float)DoubleOneBy<DoubleRead, TI>(new DoubleRead(), 8, plan.Offset, row, x, k),
+        WideRead.Long => (float)DoubleOneBy<LongRead, TI>(new LongRead(), 8, plan.Offset, narrow, row, x, k),
+        WideRead.Int => (float)DoubleOneBy<IntRead, TI>(new IntRead(), 4, plan.Offset, narrow, row, x, k),
+        WideRead.ULong => (float)DoubleOneBy<ULongRead, TI>(new ULongRead(), 8, plan.Offset, narrow, row, x, k),
+        WideRead.UInt => (float)DoubleOneBy<UIntRead, TI>(new UIntRead(), 4, plan.Offset, narrow, row, x, k),
+        _ => (float)DoubleOneBy<DoubleRead, TI>(new DoubleRead(), 8, plan.Offset, narrow, row, x, k),
     };
 
+    // (The 128-bit twin's by DoubleOne128.)
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static unsafe double DoubleOneBy<TR, TI>(TR read, int bytes, double offset, byte* row, double* x, int k) where TR : struct, IDoubleRead where TI : struct, IInstructions =>
-        offset == 0 ? DoubleOne<TR, TI>(read, bytes, row, x, k) : DoubleOne<DoubleOffset<TR>, TI>(new DoubleOffset<TR>(read, offset), bytes, row, x, k);
+    private static unsafe double DoubleOneBy<TR, TI>(TR read, int bytes, double offset, bool narrow, byte* row, double* x, int k) where TR : struct, IDoubleRead where TI : struct, IInstructions =>
+        offset == 0
+            ? narrow ? DoubleOne128<TR, TI>(read, bytes, row, x, k) : DoubleOne<TR, TI>(read, bytes, row, x, k)
+            : narrow ? DoubleOne128<DoubleOffset<TR>, TI>(new DoubleOffset<TR>(read, offset), bytes, row, x, k) : DoubleOne<DoubleOffset<TR>, TI>(new DoubleOffset<TR>(read, offset), bytes, row, x, k);
 
     // Four rows of x (float64, `stride` apart: widened once a call) by `count` values of `bytes` bytes each: 8 values a step
     // made float64 in registers (TR), each multiplied with the four rows' matching values in float64 FMAs; two sums a row,
@@ -10086,6 +10118,43 @@ internal sealed partial class CpuBackend
         return Vector256.Sum((a + b) + (c + d)) + t;
     }
 
+    // DoubleOne on 128-bit vectors (its 128-bit twin): each 4 values made as two halves of 2 (TR.Two), each of the four sums
+    // a register a half, added as DoubleOne adds them (SumOf): the same bits.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static unsafe double DoubleOne128<TR, TI>(TR read, int bytes, byte* row, double* x, int k) where TR : struct, IDoubleRead where TI : struct, IInstructions
+    {
+        Vector128<double> al = default, au = default, bl = default, bu = default, cl = default, cu = default, dl = default, du = default;
+        int p = 0;
+        for (; p + 16 <= k; p += 16)
+        {
+            byte* at = row + (nint)p * bytes;
+            double* xp = x + p;
+            al = TI.Fused(read.Two(at), Vector128.Load(xp), al);
+            au = TI.Fused(read.Two(at + 2 * bytes), Vector128.Load(xp + 2), au);
+            bl = TI.Fused(read.Two(at + 4 * bytes), Vector128.Load(xp + 4), bl);
+            bu = TI.Fused(read.Two(at + 6 * bytes), Vector128.Load(xp + 6), bu);
+            cl = TI.Fused(read.Two(at + 8 * bytes), Vector128.Load(xp + 8), cl);
+            cu = TI.Fused(read.Two(at + 10 * bytes), Vector128.Load(xp + 10), cu);
+            dl = TI.Fused(read.Two(at + 12 * bytes), Vector128.Load(xp + 12), dl);
+            du = TI.Fused(read.Two(at + 14 * bytes), Vector128.Load(xp + 14), du);
+        }
+
+        for (; p + 4 <= k; p += 4)
+        {
+            byte* at = row + (nint)p * bytes;
+            al = TI.Fused(read.Two(at), Vector128.Load(x + p), al);
+            au = TI.Fused(read.Two(at + 2 * bytes), Vector128.Load(x + p + 2), au);
+        }
+
+        double t = 0;
+        for (; p < k; p++)
+        {
+            t = Math.FusedMultiplyAdd(read.One(row + (nint)p * bytes), x[p], t);
+        }
+
+        return SumOf((al + bl) + (cl + dl), (au + bu) + (cu + du)) + t;
+    }
+
     // The described float32 lane over values of 1, 2 or 4 bytes: four rows of x by `count` values of a stored row, dispatched on
     // how a value reads (and whether the description adds a code offset); by the 128-bit kernel where `narrow` (the
     // 128-bit twin).
@@ -10146,24 +10215,27 @@ internal sealed partial class CpuBackend
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static unsafe float DescribedSingleOne<TI>(DescribedPlan plan, byte* row, float* x, int k) where TI : struct, IInstructions
+    private static unsafe float DescribedSingleOne<TI>(DescribedPlan plan, bool narrow, byte* row, float* x, int k) where TI : struct, IInstructions
     {
         float offset = (float)plan.D.CodeOffset;
         return plan.Wide switch
         {
-            WideRead.Half when plan.Half16 is { Shift: 16, Times: 1f, Special: 0, SignShift: 16 } => SingleOneBy<HighHalfRead, TI>(new HighHalfRead(), offset, row, x, k),
-            WideRead.Half when HalfVectors.Scales(plan.Half16) && plan.Half16Vectors.Plain(row, k) => SingleOneBy<ScaledHalfRead<Yes>, TI>(new ScaledHalfRead<Yes>(plan.Half16Vectors, plan.Half16), offset, row, x, k),
-            WideRead.Half when HalfVectors.Scales(plan.Half16) => SingleOneBy<ScaledHalfRead<No>, TI>(new ScaledHalfRead<No>(plan.Half16Vectors, plan.Half16), offset, row, x, k),
-            WideRead.Half => SingleOneBy<HalfRead, TI>(new HalfRead(plan.Half16), offset, row, x, k),
-            WideRead.Short => SingleOneBy<ShortRead, TI>(new ShortRead(plan.D.Code.Signed), offset, row, x, k),
-            WideRead.Table => SingleOneBy<TableRead, TI>(new TableRead(plan.CodeValues), 0f, row, x, k),
-            _ => SingleOneBy<SingleRead, TI>(new SingleRead(), offset, row, x, k),
+            WideRead.Half when plan.Half16 is { Shift: 16, Times: 1f, Special: 0, SignShift: 16 } => SingleOneBy<HighHalfRead, TI>(new HighHalfRead(), offset, narrow, row, x, k),
+            WideRead.Half when HalfVectors.Scales(plan.Half16) && plan.Half16Vectors.Plain(row, k) => SingleOneBy<ScaledHalfRead<Yes>, TI>(new ScaledHalfRead<Yes>(plan.Half16Vectors, plan.Half16), offset, narrow, row, x, k),
+            WideRead.Half when HalfVectors.Scales(plan.Half16) => SingleOneBy<ScaledHalfRead<No>, TI>(new ScaledHalfRead<No>(plan.Half16Vectors, plan.Half16), offset, narrow, row, x, k),
+            WideRead.Half => SingleOneBy<HalfRead, TI>(new HalfRead(plan.Half16), offset, narrow, row, x, k),
+            WideRead.Short => SingleOneBy<ShortRead, TI>(new ShortRead(plan.D.Code.Signed), offset, narrow, row, x, k),
+            WideRead.Table => SingleOneBy<TableRead, TI>(new TableRead(plan.CodeValues), 0f, narrow, row, x, k),
+            _ => SingleOneBy<SingleRead, TI>(new SingleRead(), offset, narrow, row, x, k),
         };
     }
 
+    // (The 128-bit twin's by SingleOne128.)
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static unsafe float SingleOneBy<TR, TI>(TR read, float offset, byte* row, float* x, int k) where TR : struct, ISingleRead where TI : struct, IInstructions =>
-        offset == 0f ? SingleOne<TR, TI>(read, row, x, k) : SingleOne<SingleOffset<TR>, TI>(new SingleOffset<TR>(read, offset), row, x, k);
+    private static unsafe float SingleOneBy<TR, TI>(TR read, float offset, bool narrow, byte* row, float* x, int k) where TR : struct, ISingleRead where TI : struct, IInstructions =>
+        offset == 0f
+            ? narrow ? SingleOne128<TR, TI>(read, row, x, k) : SingleOne<TR, TI>(read, row, x, k)
+            : narrow ? SingleOne128<SingleOffset<TR>, TI>(new SingleOffset<TR>(read, offset), row, x, k) : SingleOne<SingleOffset<TR>, TI>(new SingleOffset<TR>(read, offset), row, x, k);
 
     // DescribedSingleFour for eight rows of x (SingleEight), the plan's read of its values as there; TH (the 128-bit twin):
     // four rows a call (SingleEightHalf128).
@@ -10435,6 +10507,43 @@ internal sealed partial class CpuBackend
         return Vector256.Sum((a + b) + (c + d)) + t;
     }
 
+    // SingleOne on 128-bit vectors (its 128-bit twin): each 8 values made as two halves of 4 (TR.Four), each of the four sums
+    // a register a half, added as SingleOne adds them (SumOf): the same bits.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static unsafe float SingleOne128<TR, TI>(TR read, byte* row, float* x, int k) where TR : struct, ISingleRead where TI : struct, IInstructions
+    {
+        Vector128<float> al = default, au = default, bl = default, bu = default, cl = default, cu = default, dl = default, du = default;
+        int p = 0;
+        for (; p + 32 <= k; p += 32)
+        {
+            byte* at = row + (nint)p * TR.Bytes;
+            float* xp = x + p;
+            al = TI.Fused(read.Four<TI>(at), Vector128.Load(xp), al);
+            au = TI.Fused(read.Four<TI>(at + 4 * TR.Bytes), Vector128.Load(xp + 4), au);
+            bl = TI.Fused(read.Four<TI>(at + 8 * TR.Bytes), Vector128.Load(xp + 8), bl);
+            bu = TI.Fused(read.Four<TI>(at + 12 * TR.Bytes), Vector128.Load(xp + 12), bu);
+            cl = TI.Fused(read.Four<TI>(at + 16 * TR.Bytes), Vector128.Load(xp + 16), cl);
+            cu = TI.Fused(read.Four<TI>(at + 20 * TR.Bytes), Vector128.Load(xp + 20), cu);
+            dl = TI.Fused(read.Four<TI>(at + 24 * TR.Bytes), Vector128.Load(xp + 24), dl);
+            du = TI.Fused(read.Four<TI>(at + 28 * TR.Bytes), Vector128.Load(xp + 28), du);
+        }
+
+        for (; p + 8 <= k; p += 8)
+        {
+            byte* at = row + (nint)p * TR.Bytes;
+            al = TI.Fused(read.Four<TI>(at), Vector128.Load(x + p), al);
+            au = TI.Fused(read.Four<TI>(at + 4 * TR.Bytes), Vector128.Load(x + p + 4), au);
+        }
+
+        float t = 0f;
+        for (; p < k; p++)
+        {
+            t = MathF.FusedMultiplyAdd(read.One(row + (nint)p * TR.Bytes), x[p], t);
+        }
+
+        return SumOf((al + bl) + (cl + dl), (au + bu) + (cu + du)) + t;
+    }
+
     // The described float32 lane over codes of up to 8 bits (no integer arithmetic for their numbers): four rows of x (in
     // the spans' order) by one stored row, each group's scales and minimums read at once (DescribedPlan.Factor), each span's
     // codes made (DescribedPlan.Raw) and 8 at a time looked up in the table of their numbers, times their chunk's scale less
@@ -10646,6 +10755,55 @@ internal sealed partial class CpuBackend
         }
 
         return Vector256.Sum(a + b);
+    }
+
+    // DescribedCodesOne on 128-bit vectors (its 128-bit twin): each 8 codes' numbers gathered and taken as two halves (times
+    // their chunk's scale less its minimum, the lane DescribedCodesOne broadcasts, or as they are: TP), each of the two sums
+    // a register a half, added as DescribedCodesOne adds them (SumOf): the same bits.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static unsafe float DescribedCodesOne128<TI, TP>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x)
+        where TI : struct, IInstructions where TP : struct, IFlag
+    {
+        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, shift = BitOperations.Log2((uint)plan.C);
+        float* table = plan.CodeValues;
+        Vector128<float> al = default, au = default, bl = default, bu = default;
+        for (int g = 0; g < groups; g++)
+        {
+            int period = g / gpp, gp = g - period * gpp;
+            byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
+            plan.Factor<TI>(at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
+            for (int s = 0; s < spans; s++)
+            {
+                var codes = plan.Raw<TI>(at, gp * spans + s);
+                float* xp = x + (nint)g * plan.GroupValues + 32 * s;
+                OneHalf128<TI, TP>(table, codes, 0, scale, min, 32 * s >> shift, xp, ref al, ref au);
+                OneHalf128<TI, TP>(table, codes, 1, scale, min, (32 * s + 8) >> shift, xp + 8, ref bl, ref bu);
+                OneHalf128<TI, TP>(table, codes, 2, scale, min, (32 * s + 16) >> shift, xp + 16, ref al, ref au);
+                OneHalf128<TI, TP>(table, codes, 3, scale, min, (32 * s + 24) >> shift, xp + 24, ref bl, ref bu);
+            }
+        }
+
+        return SumOf(al + bl, au + bu);
+    }
+
+    // Run e of a span (a constant) by DescribedCodesOne128: its numbers as two halves (CodeNumbers' halves), each multiplied
+    // with x's matching half into its sum.
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static unsafe void OneHalf128<TI, TP>(float* table, Vector256<byte> codes, int e, Vector256<float> scale, Vector256<float> min, int lane, float* xp,
+        ref Vector128<float> sl, ref Vector128<float> su) where TI : struct, IInstructions where TP : struct, IFlag
+    {
+        var g8 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
+        Vector128<float> wl = g8.GetLower(), wu = g8.GetUpper();
+        if (typeof(TP) != typeof(Yes))
+        {
+            var d = TI.Broadcast(scale, lane).GetLower();
+            var m = TI.Broadcast(min, lane).GetLower();
+            wl = TI.Fused(wl, d, m);
+            wu = TI.Fused(wu, d, m);
+        }
+
+        sl = TI.Fused(wl, Vector128.Load(xp), sl);
+        su = TI.Fused(wu, Vector128.Load(xp + 4), su);
     }
 
     // Bytes 8e..8e + 7 of a span's codes, in the low 8 bytes.

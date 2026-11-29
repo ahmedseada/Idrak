@@ -64,16 +64,22 @@ internal abstract partial class Tests
                 GC.KeepAlive(y.ToArray());
             }
 
+            // Where the runtime accelerates no vectors (DOTNET_EnableHWIntrinsic=0, or a CPU without them) one float at a time
+            // is the only width under auto as under scalar: nothing measured, nothing kept.
+            bool widths = System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated;
+            string autoKey = $"lanes Unary Exp 2^12x2^0 Automatic t{ComputeResources.MaxCpuThreads} c";
             Measure(CpuVectorPaths.Automatic);
             var lines = Lines();
             Check(lines.Length >= 3 && lines[1] == CpuChoices.Identity, $"the file names the machine ({CpuChoices.Identity}): {string.Join(" | ", lines.Take(2))}");
-            Check(lines.Any(l => l.StartsWith($"lanes Unary Exp 2^12x2^0 Automatic t{ComputeResources.MaxCpuThreads} c", StringComparison.Ordinal)), "auto's choice kept under auto");
+            Check(ProductRoutes.Choices.TryGetValue("cpu: Unary Exp 2^12x2^0", out var chosenAuto)
+                && (widths ? lines.Any(l => l.StartsWith(autoKey, StringComparison.Ordinal)) : chosenAuto.StartsWith("one float at a time (the only candidate)", StringComparison.Ordinal) && !lines.Any(l => l.StartsWith(autoKey, StringComparison.Ordinal))),
+                widths ? "auto's choice kept under auto" : $"no vectors: one float at a time the only candidate under auto, nothing kept: {chosenAuto}");
             Measure(CpuVectorPaths.Scalar);
             lines = Lines();
             Check(ProductRoutes.Choices.TryGetValue("cpu: Unary Exp 2^12x2^0", out var chosen) && chosen.StartsWith("one float at a time (the only candidate)", StringComparison.Ordinal),
                 $"under scalar one float at a time, the only candidate (nothing measured): {chosen}");
             Check(!lines.Any(l => l.Contains(" Scalar ", StringComparison.Ordinal) && l.Contains("Exp", StringComparison.Ordinal)), "nothing measured under scalar is kept");
-            Check(lines.Any(l => l.StartsWith($"lanes Unary Exp 2^12x2^0 Automatic t{ComputeResources.MaxCpuThreads} c", StringComparison.Ordinal)), "auto's choice still there");
+            Check(lines.Any(l => l.StartsWith(autoKey, StringComparison.Ordinal)) == widths, widths ? "auto's choice still there" : "no vectors: still nothing kept under auto");
 
             Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", "0");
             Check(CpuChoices.FilePath is null, "IDRAK_TUNING_CACHE=0 keeps no file");
@@ -151,6 +157,14 @@ internal abstract partial class Tests
 
             string prefix = $"lanes Unary Exp 2^12x2^0 Automatic t{ComputeResources.MaxCpuThreads} c";
             string? kept = File.ReadAllLines(file).FirstOrDefault(l => l.StartsWith(prefix, StringComparison.Ordinal));
+            if (!System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+            {
+                // No vectors accelerated (DOTNET_EnableHWIntrinsic=0, or a CPU without them): one float at a time is the only
+                // width, so nothing is measured or kept to name.
+                Check(kept is null, $"no vectors: no width measured, none kept: {kept}");
+                return;
+            }
+
             Check(kept is not null && kept.Length > prefix.Length + 17 && kept[prefix.Length..(prefix.Length + 16)].All(Uri.IsHexDigit) && kept[prefix.Length + 16] == '/',
                 $"the key names the code and the candidates: {kept}");
             string other = prefix + "0000000000000000" + kept![(prefix.Length + 16)..];
