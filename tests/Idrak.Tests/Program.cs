@@ -175,9 +175,11 @@ if (args is ["--list"])
 string runHeader = $"Idrak tests: {System.Runtime.InteropServices.RuntimeInformation.OSDescription} "
                    + $"({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}), {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}";
 
-// Every device Device lists (the CPU), unless IDRAK_DEVICES names its own.
+// Every device Device lists (the CPU), unless IDRAK_DEVICES names its own: each name found by walking the kinds the
+// runner knows (the CPU's and the test kinds, reached by name only), comparing each kind's own name.
+IDeviceKind[] kinds = [CpuDevices.Kind, Tests.MinimalKind, DesktopTests.StagingKind];
 List<Device>? devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-    ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse).Distinct()]
+    ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => Tests.DeviceNamed(name, kinds)).Distinct()]
     : null;
 
 // --progress and --failures-only (or their variables): the runner's lines go to the standard output as it was; the tests'

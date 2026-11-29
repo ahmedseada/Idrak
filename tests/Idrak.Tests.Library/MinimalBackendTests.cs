@@ -10,13 +10,143 @@ using Idrak.Generation;
 using Idrak.Layers;
 
 // A backend with only the members every device must have (memory, copies, its name): every other operation runs through
-// the host fallback. The tests below check it from the CPU's pass.
+// the host fallback. The whole test list runs on it with IDRAK_DEVICES=cpu,minimal (the runner walks its kind); the tests
+// below check it from the CPU's pass.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] MinimalBackendGroup =
     [
+        ("minimum backend: a device with only memory and copies (every operation through the host fallback) is listed by name, trains and decodes like the CPU", MinimalBackendMatches),
         ("minimum backend: the first host fallback of each operation is reported to telemetry once (a console logger prints it, JSON Lines writes it), every call counted", MinimalBackendReportsHostFallbacks),
     ];
+
+    /// <summary>The minimal test device's kind: one device, minimal:0, reached by name only.</summary>
+    internal static readonly IDeviceKind MinimalKind = new MinimalDevices();
+
+    // A kind of its own: one device whose backend is MinimalBackend.Instance, never listed.
+    private sealed class MinimalDevices : IDeviceKind
+    {
+        private Device[]? _devices;
+
+        public string Name => "minimal";
+
+        public string Display => "Minimal";
+
+        public string Summary => "a test device with memory and copies only: every operation takes the host fallback";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public IReadOnlyList<Device> Devices => _devices ??= [new Device(this, new MinimalFound())];
+
+        public string? UnavailableReason => null;
+
+        public string? Fix => null;
+
+        public string Why => "A test device: proves the host fallback runs every operation.";
+    }
+
+    private sealed class MinimalFound : IFoundDevice
+    {
+        public int Ordinal => 0;
+
+        public string Name => MinimalBackend.Instance.Name;
+
+        public DeviceType Type => DeviceType.Other;
+
+        public Guid? Uuid => null;
+
+        public long? MemoryBytes => null;
+
+        public string? Driver => null;
+
+        public bool Listed => false;                                      // only by name
+
+        public string? Note => "test backend (memory and copies only): by name only";
+
+        public bool IsOpen => true;
+
+        public Backend Open() => MinimalBackend.Instance;
+
+        public Backend? OpenSeparate(SeparateBackendOptions options) => null;
+    }
+
+    internal static void MinimalBackendMatches(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                      // compared with the CPU once
+        }
+
+        var minimal = MinimalKind.Devices[0];
+        Check(minimal.ToString() == "minimal:0" && !minimal.Found.Listed && ReferenceEquals(MinimalKind.Devices[0], minimal)
+              && minimal == new Device(MinimalKind, minimal.Found) && minimal != Device.Cpu, "made once by its kind, equal by kind and ordinal, not listed");
+        Check(DeviceNamed("MINIMAL:0", [CpuDevices.Kind, MinimalKind]) == minimal && DeviceNamed("minimal", [CpuDevices.Kind, MinimalKind]) == minimal,
+            "found by name, ignoring case, by walking the kinds");
+        try
+        {
+            DeviceNamed("minimal:1", [CpuDevices.Kind, MinimalKind]);
+            Check(false, "minimal:1 does not exist");
+        }
+        catch (InvalidOperationException e)
+        {
+            Check(e.Message.Contains("Minimal device 1 does not exist; 1 device(s) found", StringComparison.Ordinal), $"the refusal: {e.Message}");
+        }
+
+        // A small network trained a few steps on each device.
+        float[] Train(Device d)
+        {
+            var r = new Random(3);
+            var x = Enumerable.Range(0, 32 * 8).Select(_ => r.NextSingle() * 2 - 1).ToArray();
+            var t = Enumerable.Range(0, 32 * 3).Select(i => i % 3 == i / 3 % 3 ? 1f : 0f).ToArray();
+            using var model = new Sequential(new Linear(8, 16, device: d, random: new Random(5)), new ReLU(), new LayerNorm(16, device: d), new Linear(16, 3, device: d, random: new Random(6)));
+            using var optimizer = new Idrak.Abstraction.Training.AdamW(model.Parameters(), 1e-2f);
+            var losses = new List<float>();
+            for (int step = 0; step < 5; step++)
+            {
+                using var scope = new TensorScope();
+                var loss = Losses.CrossEntropy(model.Forward(Tensor.From(x, [32, 8], d)), Tensor.From(t, [32, 3], d));
+                optimizer.ZeroGrad();
+                loss.Backward();
+                optimizer.Step();
+                losses.Add(loss.ToArray()[0]);
+            }
+
+            return [.. losses];
+        }
+
+        int before = MinimalBackend.Instance.Calls;
+        AssertClose(Train(Device.Cpu), Train(minimal), 1e-4f, "training losses");
+        Check(MinimalBackend.Instance.Calls > before, "the work went through the minimal device's copies");
+
+        // A decoder generating greedily, with the KV cache.
+        string Generate(Device d)
+        {
+            var (model, tokenizer) = TinyLanguageModel(d);
+            var options = new GenerationOptions { TopK = 1, Temperature = 1f, RepeatPenalty = 1f, NumPredict = 8, UseCache = true, Seed = 1 };
+            return new TextGenerator(model, tokenizer, 32) { KeepCache = false }.Generate("abc", options).Text;
+        }
+
+        Check(Generate(Device.Cpu) == Generate(minimal), "greedy generation matches the CPU");
+    }
+
+    /// <summary>
+    /// The device <paramref name="text"/> names ("cuda:1", "minimal"), found by walking <paramref name="kinds"/> and comparing
+    /// each kind's own name (ignoring case); the refusal names why none has it. The runner's IDRAK_DEVICES and the tests read
+    /// device names this way.
+    /// </summary>
+    internal static Device DeviceNamed(string text, IReadOnlyList<IDeviceKind> kinds)
+    {
+        var (name, ordinal) = DeviceName.Split(text);
+        foreach (var kind in kinds)
+        {
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
+        }
+
+        throw new InvalidOperationException(DeviceName.Unknown(text, kinds));
+    }
 
     // Plain arrays standing for device memory.
     internal sealed class MinimalStorage(Backend backend, float[] data, int length) : Storage(backend, length)

@@ -293,7 +293,7 @@ internal abstract partial class DesktopTests : Tests
             var copies = new[] { x.Transpose(0, 1), x.Narrow(0, 1, 1), x.Select(1, 2), x.Narrow(1, 0, 1).Expand(3, 5) };
             Check(TensorViews.Made == made && copies.All(c => !c.IsView), "views off: copies, no view made");
             TensorViews.Enabled = true;
-            var minimal = Tensor.From([1f, 2f, 3f, 4f], [2, 2], Device.Get("minimal"));
+            var minimal = Tensor.From([1f, 2f, 3f, 4f], [2, 2], MinimalKind.Devices[0]);
             var onMinimal = minimal.Transpose(0, 1);
             Check(onMinimal.ToArray().SequenceEqual([1f, 3f, 2f, 4f]), "a device copying the CPU's capabilities: its views read the same");
         }
