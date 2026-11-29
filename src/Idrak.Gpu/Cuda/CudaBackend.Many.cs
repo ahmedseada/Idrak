@@ -34,7 +34,8 @@ internal sealed unsafe partial class CudaBackend
             lane = Tune(key, candidates[..count], reference, c => GroupLane(c, x, m, k, array), cold: true);
         }
 
-        if (_groupsSaid.TryAdd(key, 0))
+        if (Kept(CudaTypePlan.Of(description)).FirstSaid(1, m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
+            products.Length > 2 ? products[2].Columns : 0))
         {
             SayStored(description, m, products[0].Columns, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane switch
             {
@@ -50,9 +51,6 @@ internal sealed unsafe partial class CudaBackend
 
     // A group's lanes at most: the split launches, then the described lane's one launch by each split, staged and direct.
     private const int GroupLanes = 9;
-
-    // The group shapes this process has recorded (ProductRoutes.Chose).
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<TuneKey, byte> _groupsSaid = new();
 
     // The group's key: the description's number (its fields' fingerprint, the same in every run: CudaTypePlan.KeyNumber) in F.
     private static TuneKey GroupKey(TypeDescription description, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products) =>
@@ -236,12 +234,11 @@ internal sealed unsafe partial class CudaBackend
         return GatedLane(lane, activation, x, m, k, array, hidden);
     }
 
-    // The epilogue shapes this process has recorded (ProductRoutes.Chose), measured here or read from the tuning cache.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<TuneKey, byte> _epiloguesSaid = new();
-
+    // Each epilogue shape is recorded once (ProductRoutes.Chose), measured here or read from the tuning cache: what the
+    // type's CUDA plan keeps for this device (CudaTypePlan.OnDevice.FirstSaid), as the products' and the groups' shapes.
     private void SayEpilogue(TuneKey key, int kind, TypeDescription description, int m, int n, int k, int lane, int count)
     {
-        if (_epiloguesSaid.TryAdd(key, 0))
+        if (Kept(CudaTypePlan.Of(description)).FirstSaid(2 + kind, key.D, m, n, k, 0))
         {
             string what = lane == 0 ? "the products, then the pass of its own" : $"described lane's fused pass ({1 << (lane - DescribedFusedLane)} warps a group of 8 rows)";
             SayStored(description, m, n, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{what} (of {count} lanes)"),

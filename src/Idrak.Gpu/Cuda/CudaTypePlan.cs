@@ -96,8 +96,9 @@ internal sealed class CudaTypePlan
         // The kernels loaded for each (alignment, pairs), null where they could not be: few entries, walked.
         private (int Align, bool Pairs, object? Functions)[] _functions = [];
 
-        // The shapes (rows class, columns, depth) whose lane was reported.
-        private readonly HashSet<(int, int, int)> _said = [];
+        // The shapes whose lane was reported: (what, its shape's five numbers): 0 a product (rows class, columns, depth), 1
+        // a group sharing x (rows, depth, each product's columns), 2 and 3 a fused pass (detail, rows, columns, depth).
+        private readonly HashSet<(int What, int A, int B, int C, int D, int E)> _said = [];
 
         /// <summary>The rate the device measured for the type's product (values a second), or null before it is measured.</summary>
         public double? Rate { get; set; }
@@ -130,12 +131,15 @@ internal sealed class CudaTypePlan
         /// <summary>Keeps the kernels loaded for (<paramref name="align"/>, <paramref name="pairs"/>) (the caller holds its load lock).</summary>
         public void Keep(int align, bool pairs, object? functions) => Volatile.Write(ref _functions, [.. _functions, (align, pairs, functions)]);
 
-        /// <summary>Whether the shape is reported for the first time (true once a shape).</summary>
-        public bool FirstSaid(int rows, int columns, int depth)
+        /// <summary>Whether the product's shape is reported for the first time (true once a shape).</summary>
+        public bool FirstSaid(int rows, int columns, int depth) => FirstSaid(0, rows, columns, depth, 0, 0);
+
+        /// <summary>Whether a shape of <paramref name="what"/> (see the set's note) is reported for the first time (true once a shape).</summary>
+        public bool FirstSaid(int what, int a, int b, int c, int d, int e)
         {
             lock (_said)
             {
-                return _said.Add((rows, columns, depth));
+                return _said.Add((what, a, b, c, d, e));
             }
         }
     }
