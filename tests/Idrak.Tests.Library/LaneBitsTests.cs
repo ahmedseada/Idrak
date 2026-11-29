@@ -11,7 +11,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] LaneBitsGroup =
     [
-        ("lane bits: the CPU's described lane over stored weights (q4_k, q4_0, mxfp4, q6_k, bfloat16, float64, int2 and int64 from their types' descriptions; the types made of a description alone, int8 groups under a shared float32 level among them, and the fallbacks' types, each taking the reading no built-in type takes (codes one value at a time, through the byte table, a codebook's entries of 2 and 1 values, factors a lane at a time), by 128 rows too; 1, 3, 4, 5, 9 and 70 rows of fixed operands) gives commit 3f1c53e2's recorded bits (the shared levels' and the fallbacks' recorded since) by every instruction set that runs here, and the new design's operations (element-wise, rows, products, attention, sums) give one hash each by every width (512, 256, 128 bits, one float): the same list on any CPU", LaneBits),
+        ("lane bits: the CPU's described lane over stored weights (q4_k, q4_0, mxfp4, q6_k, bfloat16, float64, int2 and int64 from their types' descriptions, and the codebooks with sign vectors iq2_xxs, iq2_xs, iq2_s, iq3_xxs and iq3_s, a row of x alone by the deposit lanes too; the types made of a description alone, int8 groups under a shared float32 level among them, and the fallbacks' types, each taking the reading no built-in type takes (codes one value at a time, through the byte table, a codebook's entries of 2 and 1 values, factors a lane at a time), by 128 rows too; 1, 3, 4, 5, 9 and 70 rows of fixed operands) gives commit 3f1c53e2's recorded bits (the shared levels' and the fallbacks' recorded since) by every instruction set that runs here, and the new design's operations (element-wise, rows, products, attention, sums) give one hash each by every width (512, 256, 128 bits, one float): the same list on any CPU", LaneBits),
         ("lane bits: the gate/up pair's one pass over stored weights (StoredMatMulGatedPair: q4_k, q8_0, tq1_0, iq1_s, q5_0, int8 rows under a float32 scale, float16, bfloat16 and float32; 1, 3, 70 and 128 rows; SiLU, GELU, ReLU and tanh · sigmoid) gives act(gate) · up as the two products alone and GatedActivation give it, bit for bit, and the grouped products (StoredMatMulMany: the two, and three of 75, 75 and 29 rows as a block's queries, keys and values are) each product's own bits", GatedPairBits),
         ("lane bits: float16 rows holding infinities, NaNs (in some spans of 1024 values, so a span's plain read and one with its specials both run), subnormals and signed zeros, by every lane that reads them at 1, 8 and 37 rows of x: each output the float64 sum of the stored values times x within float32's rounding, an infinity or a NaN where that sum is one", HalfSpecialsRead),
     ];
@@ -323,6 +323,8 @@ internal abstract partial class Tests
             ("q4_k", Idrak.Types.Q4_K.Type, 512, 37), ("q4_0", Idrak.Types.Q4_0.Type, 320, 37), ("mxfp4", Idrak.Types.MXFP4.Type, 320, 37),
             ("q6_k", Idrak.Types.Q6_K.Type, 768, 37), ("bfloat16", Idrak.Abstraction.Types.BF16.Type, 520, 37), ("bfloat16", Idrak.Abstraction.Types.BF16.Type, 4200, 9),
             ("int64 (no row scales)", Idrak.Abstraction.Types.I64.Type, 544, 37), ("float64", Idrak.Abstraction.Types.F64.Type, 2600, 9), ("int2", Idrak.Types.Int2.Type, 320, 37),
+            ("iq2_xxs", Idrak.Types.IQ2_XXS.Type, 512, 37), ("iq2_xs", Idrak.Types.IQ2_XS.Type, 512, 37), ("iq2_s", Idrak.Types.IQ2_S.Type, 512, 37),
+            ("iq3_xxs", Idrak.Types.IQ3_XXS.Type, 512, 37), ("iq3_s", Idrak.Types.IQ3_S.Type, 512, 37),
         };
         // The fallbacks' types also by 128 rows of x (a tile of several blocks of rows), each checked to take its reading.
         int[] fallbackRows = [.. rows, 128];
@@ -503,6 +505,18 @@ internal abstract partial class Tests
         ["q6_k stored"] = "00ED6D2AADE10493",
         ["int64 (no row scales) described"] = "6B129AD54A3B69CB",
         ["int64 (no row scales) stored"] = "59711973EE997480",
+
+        // The codebooks with sign vectors, recorded from commit 1fa81bba's lanes (before their deposit lanes).
+        ["iq2_s described"] = "964E07462ADE7AD2",
+        ["iq2_s stored"] = "794DC390DED403D2",
+        ["iq2_xs described"] = "3447C2F9CABCD8FD",
+        ["iq2_xs stored"] = "5180AE6827CACD49",
+        ["iq2_xxs described"] = "F924DD6B4F6C9286",
+        ["iq2_xxs stored"] = "8F0DB5E5B58335B7",
+        ["iq3_s described"] = "26BB5BEDFE7D64D8",
+        ["iq3_s stored"] = "9B00ADFCFE537FD6",
+        ["iq3_xxs described"] = "5B029B1654AFBE5A",
+        ["iq3_xxs stored"] = "3BEB9E8C36BC6D95",
 
         // The fallbacks' types (LaneBitsFallbacks), recorded from commit d7adc2d3's lanes.
         ["4-bit codes, offset -8, a 32-bit integer scale plus 0.5 and a 16-bit float scale whose only special is a NaN, a 10-bit table's minimum from two pieces and a float64 minimum, each a 32 values described"] = "BFFFA58958DA347E",

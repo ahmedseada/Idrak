@@ -141,9 +141,10 @@ internal sealed partial class CpuBackend
     // The described lane's kind of lane (a lane id's low 4 bits: LaneOf).
     private const int DescribedLaneId = 11;
 
-    // The described lane whose one-row kernels make a codebook's indices in general registers by bit extract and deposit
-    // (DescribedPlan.DepositSteps: x86's BMI2) and read its entries a qword each, a candidate for a row of x alone where the
-    // plan's steps take it and the CPU has the instructions; its other kernels the described lane's own (the same bits).
+    // The described lane whose one-row kernels make a codebook's indices (and its sign vectors' indices) in general
+    // registers by bit extract and deposit (DescribedPlan.DepositSteps: x86's BMI2) and read its entries a qword or a dword
+    // each, a candidate for a row of x alone where the plan's steps take it and the CPU has the instructions; its other
+    // kernels the described lane's own (the same bits).
     private const int DepositLaneId = 13;
 
     // The described lane over its plan's exact twin (DescribedPlan.Exact: its 16-bit float factors made with no subnormal
@@ -6188,18 +6189,39 @@ internal sealed partial class CpuBackend
             return entries + leastBytes;
         }
 
-        // A natural plan's steps of a codebook's entries of 8 (each step 4 entries, PairedEntries) with no vector factors and
-        // up to three planes, their indices made in general registers (DepositSteps): per step and plane the 8 bytes its 4
-        // entries' fields lie in (from the period's first, within it), their bits extracted in order (depositExtract) and
-        // deposited in 16-bit lanes at the plane's place (depositPlace), or (one field the 4 entries share) multiplied into
-        // each lane's place; per plane its way (DepositKinds: 1 spread, 2 shared, 3 a run, 2 bits a plane).
+        // A natural plan's steps of a codebook's entries of 8 (each step 4 entries, PairedEntries) or of 4 (each step 8, two
+        // rows of 4: DepositRows), up to three planes and at most one vector factor of 8 values (its index a field like a
+        // plane's, 4 a step), their indices made in general registers (DepositSteps): per row and slot (each plane, then the
+        // vector factor's, its fields in each step's first row) the 8 bytes its 4 fields lie in (from the period's first,
+        // within it), their bits extracted in order (depositExtract) and deposited in 16-bit lanes at the plane's place
+        // (depositPlace), or (one field the 4 share) multiplied into each lane's place, or (fields a lane apart) shifted and
+        // masked; per plane its way (DepositKinds: 1 spread, 2 shared, 3 a run, 4 a lane apart, 3 bits a plane; the vector
+        // factor's DepositVector).
         private bool depositSteps;
         private int* depositOffset;
         private ulong* depositExtract, depositPlace;
 
-        // Per plane its one extract (or a run's shift) and place masks where every step's are the same (DepositUniform):
-        // each step's 8 bytes read so its fields lie at the same bits of them.
+        // Per slot its one extract (or a run's shift) and place masks where every row's are the same (DepositUniform):
+        // each row's 8 bytes read so its fields lie at the same bits of them.
         private ulong* depositPlaneExtract, depositPlanePlace;
+
+        // The vector factor's masks (DepositVector): a qword an index, 0xFF in each byte whose value its vector negates.
+        private ulong* depositMasks;
+
+        /// <summary>The vector factor's way of depositing its fields (as a plane's: 1 spread, 2 shared, 3 a run, 4 a lane apart), 0 where the deposit steps have none.</summary>
+        public int DepositVector { get; private set; }
+
+        /// <summary>Whether the vector factor's 8 bytes are plane 0's of each step's first row (the step reads them once for both).</summary>
+        public bool DepositVectorShares { get; private set; }
+
+        /// <summary>
+        /// Whether the vector factor's vectors are its index's bits (bit j set: value j negated): its 4 fields a byte each,
+        /// each vector's masks made from its field in registers; else read from its table (its fields a 16-bit lane each).
+        /// </summary>
+        public bool DepositVectorBits { get; private set; }
+
+        /// <summary>Whether each deposit step is two rows of 4 entries (entries of 4 values: 8 a step), else one (entries of 8).</summary>
+        public bool DepositRows { get; private set; }
 
         /// <summary>
         /// Whether every deposit step's plane reads its fields at the same bits of its 8 bytes (each plane's masks one pair,
@@ -6216,92 +6238,141 @@ internal sealed partial class CpuBackend
         /// <summary>Whether a row's steps make their codebook indices by bit deposit (the deposit lane's one-row kernels).</summary>
         public bool DepositSteps => depositSteps;
 
-        /// <summary>Each plane's way of depositing its fields (2 bits a plane: 1 spread, 2 shared by the step's entries, 3 a run, its fields back to back).</summary>
+        /// <summary>Each plane's way of depositing its fields (3 bits a plane: 1 spread, 2 shared by the step's entries, 3 a run, its fields back to back, 4 a lane apart already).</summary>
         public int DepositKinds { get; private set; }
 
-        // The deposit steps' places (Deposits), where every step's every plane takes one way: false otherwise.
+        // The deposit steps' places (Deposits), where every row's every slot takes one way: false otherwise.
         private bool Deposits()
         {
             var d = D;
-            int steps = Period / GroupValues * T;
-            if (!(Map == CodeMap.Codebook && pairedEntries && vectorCount == 0 && Planes is >= 1 and <= 3 && PeriodBytes >= 8))
+            int steps = Period / GroupValues * T, rowsAStep = entryWidth == 8 ? 1 : 2, rows = steps * rowsAStep;
+            bool vector = vectorCount == 1 && vectorWidth[0] == 8;
+            if (!(Map == CodeMap.Codebook && (entryWidth == 8 && pairedEntries || entryWidth == 4) && (vectorCount == 0 || vector) && Planes is >= 1 and <= 3 && PeriodBytes >= 8))
             {
                 return false;
             }
 
-            depositOffset = Pin<int>(steps * Planes);
-            depositExtract = Pin<ulong>(steps * Planes);
-            depositPlace = Pin<ulong>(steps * Planes);
-            depositPlaneExtract = Pin<ulong>(Planes);
-            depositPlanePlace = Pin<ulong>(Planes);
-            var bit = new long[steps, 4];
-            int kinds = 0;
+            int slots = Planes + (vector ? 1 : 0);
+            depositOffset = Pin<int>(rows * slots);
+            depositExtract = Pin<ulong>(rows * slots);
+            depositPlace = Pin<ulong>(rows * slots);
+            depositPlaneExtract = Pin<ulong>(slots);
+            depositPlanePlace = Pin<ulong>(slots);
+            int kinds = 0, vectorKind = 0;
             bool uniform = true;
-            for (int p = 0; p < Planes; p++)
+            for (int p = 0; p < slots; p++)
             {
-                var plane = d.Planes[p];
-                int bits = plane.Bits, low = entryLows[p], kind = 0;
+                // A plane's fields: row r's 4 entries (step r / rowsAStep's lanes 2e for entries of 8, its lanes 4h + e for
+                // entries of 4, h its row in the step). The vector factor's: each step's 4 vectors (lanes 2e on), in the
+                // step's first row's slot.
+                bool isVector = p == Planes;
+                int count = isVector ? steps : rows, every = isVector ? rowsAStep : 1, bits = 0, low = isVector ? 0 : entryLows[p], kind = 0;
+                int lane = isVector && vectorFromBits[0] != 0 ? 8 : 16;
+                var bit = new long[count, 4];
+                for (int r = 0; r < count; r++)
+                {
+                    for (int e = 0; e < 4; e++)
+                    {
+                        int own;
+                        if (isVector)
+                        {
+                            if (!VectorField(StepValue(r, 2 * e), out bit[r, e], out own))
+                            {
+                                return false;
+                            }
+                        }
+                        else
+                        {
+                            var plane = d.Planes[p];
+                            int v = StepValue(r / rowsAStep, entryWidth == 8 ? 2 * e : 4 * (r % rowsAStep) + e);
+                            var (b, sh) = plane.Place(v % d.Values / d.Code.Width);
+                            bit[r, e] = 8L * (v / d.UnitValues * d.UnitBytes + d.BlockStart(v) + b) + sh;
+                            own = plane.Bits;
+                        }
+
+                        if (bits != 0 && own != bits)
+                        {
+                            return false;
+                        }
+
+                        bits = own;
+                    }
+                }
+
                 if (bits > 16 || low + bits > 16)
                 {
                     return false;
                 }
 
                 ulong field = (1UL << bits) - 1;
-                for (int s = 0; s < steps; s++)
-                {
-                    for (int e = 0; e < 4; e++)
-                    {
-                        int v = StepValue(s, 2 * e);
-                        var (b, sh) = plane.Place(v % d.Values / d.Code.Width);
-                        bit[s, e] = 8L * (v / d.UnitValues * d.UnitBytes + d.BlockStart(v) + b) + sh;
-                    }
-                }
-
-                // Where the steps' fields lie alike (each step's 4 the same bits apart from its first, its first at the same
-                // bit of a byte), each step's 8 bytes from its first field's byte less one count of bytes for every step
-                // (the least that keeps every step's within the period and its fields within its 8 bytes): its fields then
-                // at the same bits of each step's 8 bytes. Else (or where no count does) each step's from its first field's
-                // byte, kept within the period.
-                int back = Alike(bit, steps, bits) ? Back(bit, steps, bits) : -1;
+                // Where the rows' fields lie alike (each row's 4 the same bits apart from its first, its first at the same
+                // bit of a byte), each row's 8 bytes from its first field's byte less one count of bytes for every row (the
+                // least that keeps every row's within the period and its fields within its 8 bytes): its fields then at the
+                // same bits of each row's 8 bytes. Else (or where no count does) each row's from its first field's byte,
+                // kept within the period.
+                int back = Alike(bit, count, bits) ? Back(bit, count, bits) : -1;
                 uniform &= back >= 0;
-                for (int s = 0; s < steps; s++)
+                // The ways every row's fields allow (a bit a way): one field the 4 share (2), the 4 a lane apart already, in
+                // place by a shift and a mask (4), back to back, by a shift and a deposit (3), apart, each extracted (1); the
+                // first of those every row allows taken.
+                int ways = ~0;
+                for (int r = 0; r < count; r++)
                 {
-                    long b0 = bit[s, 0], b1 = bit[s, 1], b2 = bit[s, 2], b3 = bit[s, 3];
-                    // (A run: the 4 fields back to back, read by a shift; else each extracted where it lies.)
-                    bool shared = b1 == b0 && b2 == b0 && b3 == b0;
-                    bool run = b1 == b0 + bits && b2 == b1 + bits && b3 == b2 + bits;
-                    bool spread = b0 + bits <= b1 && b1 + bits <= b2 && b2 + bits <= b3;
-                    int own = shared ? 2 : run ? 3 : spread ? 1 : 0;
-                    long first = b0, last = b3 + bits;
+                    long b0 = bit[r, 0], b1 = bit[r, 1], b2 = bit[r, 2], b3 = bit[r, 3];
+                    long first = b0, last = Math.Max(Math.Max(b0, b1), Math.Max(b2, b3)) + bits;
                     int offset = back >= 0 ? (int)(first / 8) - back : (int)Math.Clamp(first / 8, 0, PeriodBytes - 8);
-                    if (own == 0 || kind != 0 && own != kind || first < 8L * offset || last > 8L * offset + 64)
+                    if (first < 8L * offset || last > 8L * offset + 64)
                     {
                         return false;
                     }
 
-                    kind = own;
-                    int i = s * Planes + p;
-                    depositOffset[i] = offset;
+                    depositOffset[r * every * slots + p] = offset;
+                    int own = (b1 == b0 && b2 == b0 && b3 == b0 ? 1 << 2 : 0)
+                        | (b1 == b0 + lane && b2 == b1 + lane && b3 == b2 + lane && first - 8L * offset >= low ? 1 << 4 : 0)
+                        | (b1 == b0 + bits && b2 == b1 + bits && b3 == b2 + bits ? 1 << 3 : 0)
+                        | (b0 + bits <= b1 && b1 + bits <= b2 && b2 + bits <= b3 ? 1 << 1 : 0);
+                    ways &= own;
+                }
+
+                kind = (ways & 1 << 2) != 0 ? 2 : (ways & 1 << 4) != 0 ? 4 : (ways & 1 << 3) != 0 ? 3 : (ways & 1 << 1) != 0 ? 1 : 0;
+                if (kind == 0)
+                {
+                    return false;
+                }
+
+                for (int r = 0; r < count; r++)
+                {
+                    int i = r * every * slots + p, offset = depositOffset[i];
+                    long first = bit[r, 0];
                     ulong extract = 0, place = 0;
                     for (int e = 0; e < 4; e++)
                     {
-                        extract |= field << (int)(bit[s, e] - 8L * offset);
-                        place |= (shared ? 1UL : field) << (16 * e + low);
+                        extract |= field << (int)(bit[r, e] - 8L * offset);
+                        place |= (kind == 2 ? 1UL : field) << (lane * e + low);
                     }
 
-                    // (A run's "extract" is its shift: its first field's bit in the 8 bytes.)
-                    depositExtract[i] = own == 3 ? (ulong)(first - 8L * offset) : extract;
+                    // (A run's "extract" is its shift: its first field's bit in the 8 bytes; a lane's, the shift that puts its
+                    // first field at its place in the lane.)
+                    depositExtract[i] = kind == 3 ? (ulong)(first - 8L * offset) : kind == 4 ? (ulong)(first - 8L * offset - low) : extract;
                     depositPlace[i] = place;
                 }
 
                 depositPlaneExtract[p] = depositExtract[p];
                 depositPlanePlace[p] = depositPlace[p];
-                for (int s = 1; s < steps; s++)
+                for (int r = 1; r < count; r++)
                 {
-                    uniform &= depositExtract[s * Planes + p] == depositPlaneExtract[p] && depositPlace[s * Planes + p] == depositPlanePlace[p];
+                    int i = r * every * slots + p;
+                    uniform &= depositExtract[i] == depositPlaneExtract[p] && depositPlace[i] == depositPlanePlace[p];
                 }
 
-                kinds |= kind << (2 * p);
+                if (isVector)
+                {
+                    vectorKind = kind;
+                }
+                else
+                {
+                    kinds |= kind << (3 * p);
+                }
             }
 
             DepositKinds = kinds;
@@ -6310,17 +6381,58 @@ internal sealed partial class CpuBackend
             for (int p = 1; p < Planes; p++)
             {
                 bool same = true;
-                for (int s = 0; s < steps && same; s++)
+                for (int r = 0; r < rows && same; r++)
                 {
-                    same = depositOffset[s * Planes + p] == depositOffset[s * Planes + p - 1];
+                    same = depositOffset[r * slots + p] == depositOffset[r * slots + p - 1];
                 }
 
                 shares |= same ? 1 << p : 0;
             }
 
             DepositShares = shares;
+            DepositRows = rowsAStep == 2;
+            if (vector)
+            {
+                bool same = true;
+                for (int s = 0; s < steps && same; s++)
+                {
+                    same = depositOffset[s * rowsAStep * slots + Planes] == depositOffset[s * rowsAStep * slots];
+                }
+
+                (DepositVector, DepositVectorShares, DepositVectorBits) = (vectorKind, same, vectorFromBits[0] != 0);
+                depositMasks = (ulong*)vectorMasks[0];
+            }
+
             depositSteps = true;
             return true;
+
+            // The vector factor's index field of the vector whose first value is v (its pieces one run of bits, each after
+            // the last): its first bit in the period and its bits; false where its pieces lie apart.
+            bool VectorField(int v, out long first, out int bitsOf)
+            {
+                var factor = vectorFactors[0];
+                int index = d.ScaleIndex(factor, v), origin = v / d.UnitValues * d.UnitBytes + d.ScaleBase(factor, v);
+                if (factor.Pieces is not { } pieces)
+                {
+                    (first, bitsOf) = (8L * (origin + factor.Offset) + (long)index * factor.Type.Bits, factor.Type.Bits);
+                    return true;
+                }
+
+                var own = pieces[index];
+                first = 8L * (origin + own[0].Offset) + own[0].Shift;
+                bitsOf = 0;
+                foreach (var piece in own)
+                {
+                    if (8L * (origin + piece.Offset) + piece.Shift != first + bitsOf)
+                    {
+                        return false;
+                    }
+
+                    bitsOf += piece.Bits;
+                }
+
+                return bitsOf == factor.Type.Bits;
+            }
 
             // Whether every step's 4 fields lie the same bits apart from its first, its first at the same bit of a byte.
             static bool Alike(long[,] bit, int steps, int bits)
@@ -6369,19 +6481,56 @@ internal sealed partial class CpuBackend
         }
 
         /// <summary>
-        /// Step <paramref name="s"/> of the period at <paramref name="period"/> by bit deposit (DepositSteps): its 4 entries'
-        /// indices in the 16-bit lanes of one general register, each plane's fields extracted and deposited (TK0..TK2), the
-        /// entries read a qword each, the least added back: the bytes BookBytes makes of the same entries.
+        /// Step <paramref name="s"/> of the period at <paramref name="period"/> by bit deposit (DepositSteps): its entries'
+        /// indices in the 16-bit lanes of general registers (4 a row), each plane's fields extracted and deposited (TK0..TK2),
+        /// the entries read a qword (or a dword) each; its vector factor's indices so (TV), each vector's masks made from its
+        /// bits in registers or read a qword each (TB) and applied; the least added back: the bytes BookBytes makes of the
+        /// same entries.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        // TU: the plan's planes uniform (DepositUniform): each plane's masks its slots', one pair for every step. T1, T2:
-        // planes 1 and 2 take the plane before's 8 bytes (DepositShares).
-        internal Vector256<byte> DepositStep<TI, TK0, TK1, TK2, TU, T1, T2>(byte* period, int s)
+        // TU: the plan's slots uniform (DepositUniform): each slot's masks its own, one pair for every row. T1, T2: planes 1
+        // and 2 take the plane before's 8 bytes (DepositShares). TV: the vector factor's way (NoDeposit: none); TS: its 8
+        // bytes plane 0's of the step's first row (DepositVectorShares). TQ: two rows a step, entries of 4 (DepositRows).
+        internal Vector256<byte> DepositStep<TI, TK0, TK1, TK2, TU, T1, T2, TV, TS, TQ, TB>(byte* period, int s)
+            where TI : struct, IInstructions where TK0 : struct, IDepositPlane where TK1 : struct, IDepositPlane where TK2 : struct, IDepositPlane
+            where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag where TV : struct, IDepositPlane where TS : struct, IFlag where TQ : struct, IFlag
+            where TB : struct, IVectorMasks
+        {
+            int planes = TK2.Present ? 3 : TK1.Present ? 2 : 1, slots = planes + (TV.Present ? 1 : 0);
+            int i = (typeof(TQ) == typeof(Yes) ? 2 * s : s) * slots;
+            ulong first = Unsafe.ReadUnaligned<ulong>(period + depositOffset[i]);
+            ulong index = DepositIndex<TI, TK0, TK1, TK2, TU, T1, T2>(period, first, i);
+            Vector256<byte> entries;
+            if (typeof(TQ) == typeof(Yes))
+            {
+                ulong next = DepositIndex<TI, TK0, TK1, TK2, TU, T1, T2>(period, Unsafe.ReadUnaligned<ulong>(period + depositOffset[i + slots]), i + slots);
+                uint* words = (uint*)entryBytes;
+                entries = Vector256.Create(Vector128.Create(words[(ushort)index], words[(ushort)(index >> 16)], words[(ushort)(index >> 32)], words[index >> 48]),
+                    Vector128.Create(words[(ushort)next], words[(ushort)(next >> 16)], words[(ushort)(next >> 32)], words[next >> 48])).AsByte();
+            }
+            else
+            {
+                long* table = (long*)entryBytes;
+                entries = Vector256.Create(table[(ushort)index], table[(ushort)(index >> 16)], table[(ushort)(index >> 32)], table[index >> 48]).AsByte();
+            }
+
+            if (TV.Present)
+            {
+                int v = i + planes;
+                ulong bytes = typeof(TS) == typeof(Yes) ? first : Unsafe.ReadUnaligned<ulong>(period + depositOffset[v]);
+                var m = TB.Masks<TI>(this, TV.Make<TI, TU>(this, bytes, v, planes));
+                entries = (entries ^ m) - m;
+            }
+
+            return entries + leastBytes;
+        }
+
+        // Row i's (its first slot's) 4 indices from its planes, plane 0's 8 bytes given.
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private ulong DepositIndex<TI, TK0, TK1, TK2, TU, T1, T2>(byte* period, ulong bytes, int i)
             where TI : struct, IInstructions where TK0 : struct, IDepositPlane where TK1 : struct, IDepositPlane where TK2 : struct, IDepositPlane
             where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag
         {
-            int i = s * (TK2.Present ? 3 : TK1.Present ? 2 : 1);
-            ulong bytes = Unsafe.ReadUnaligned<ulong>(period + depositOffset[i]);
             ulong index = TK0.Make<TI, TU>(this, bytes, i, 0);
             if (TK1.Present)
             {
@@ -6395,8 +6544,7 @@ internal sealed partial class CpuBackend
                 index |= TK2.Make<TI, TU>(this, bytes, i + 2, 2);
             }
 
-            long* table = (long*)entryBytes;
-            return Vector256.Create(table[(ushort)index], table[(ushort)(index >> 16)], table[(ushort)(index >> 32)], table[index >> 48]).AsByte() + leastBytes;
+            return index;
         }
 
         // Step-and-plane entry i's (plane p's) extract mask or a run's shift, and its place mask: the plane's slots' where
@@ -6443,6 +6591,16 @@ internal sealed partial class CpuBackend
                 TI.Deposit(bytes >> (int)plan.ExtractOf<TU>(i, p), plan.PlaceOf<TU>(i, p));
         }
 
+        // The 4 entries' fields a lane apart already (16 bits, or a byte for vector bits): shifted down and masked.
+        internal readonly struct LaneDeposit : IDepositPlane
+        {
+            public static bool Present => true;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+            public static ulong Make<TI, TU>(DescribedPlan plan, ulong bytes, int i, int p) where TI : struct, IInstructions where TU : struct, IFlag =>
+                bytes >> (int)plan.ExtractOf<TU>(i, p) & plan.PlaceOf<TU>(i, p);
+        }
+
         // One field the 4 entries share: extracted, then multiplied into each lane's place.
         internal readonly struct SharedDeposit : IDepositPlane
         {
@@ -6453,20 +6611,51 @@ internal sealed partial class CpuBackend
                 TI.Extract(bytes, plan.ExtractOf<TU>(i, p)) * plan.PlaceOf<TU>(i, p);
         }
 
-        /// <summary>The steps of a natural plan by bit deposit (DepositStep), its planes' ways as type parameters.</summary>
-        internal readonly struct DepositedSteps<TK0, TK1, TK2, TU, T1, T2> : IGatheredSteps
+        /// <summary>A deposit step's vector masks (0xFF in each byte its vector negates) from the 4 vectors' deposited indices.</summary>
+        internal interface IVectorMasks
+        {
+            static abstract Vector256<byte> Masks<TI>(DescribedPlan plan, ulong vectors) where TI : struct, IInstructions;
+        }
+
+        // Each vector's masks read a qword from its table (its index a 16-bit lane).
+        internal readonly struct TableMasks : IVectorMasks
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+            public static Vector256<byte> Masks<TI>(DescribedPlan plan, ulong vectors) where TI : struct, IInstructions
+            {
+                ulong* masks = plan.depositMasks;
+                return Vector256.Create(masks[(ushort)vectors], masks[(ushort)(vectors >> 16)], masks[(ushort)(vectors >> 32)], masks[vectors >> 48]).AsByte();
+            }
+        }
+
+        // The vectors are their indices' bits (a byte each): byte e copied to the 8 bytes of its vector, each byte's own bit
+        // tested.
+        internal readonly struct BitMasks : IVectorMasks
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+            public static Vector256<byte> Masks<TI>(DescribedPlan plan, ulong vectors) where TI : struct, IInstructions
+            {
+                var spread = TI.ShuffleBytes(Vector256.Create((uint)vectors).AsByte(),
+                    Vector256.Create((byte)0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3));
+                var one = Vector256.Create(0x8040201008040201UL).AsByte();
+                return Vector256.Equals(spread & one, one);
+            }
+        }
+
+        /// <summary>The steps of a natural plan by bit deposit (DepositStep), its slots' ways as type parameters.</summary>
+        internal readonly struct DepositedSteps<TK0, TK1, TK2, TU, T1, T2, TV, TS, TQ, TB> : IGatheredSteps
             where TK0 : struct, IDepositPlane where TK1 : struct, IDepositPlane where TK2 : struct, IDepositPlane where TU : struct, IFlag
-            where T1 : struct, IFlag where T2 : struct, IFlag
+            where T1 : struct, IFlag where T2 : struct, IFlag where TV : struct, IDepositPlane where TS : struct, IFlag where TQ : struct, IFlag where TB : struct, IVectorMasks
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<byte> Step<TI>(DescribedPlan plan, Vector256<uint>* words, int s) where TI : struct, IInstructions =>
-                plan.DepositStep<TI, TK0, TK1, TK2, TU, T1, T2>((byte*)words, s);
+                plan.DepositStep<TI, TK0, TK1, TK2, TU, T1, T2, TV, TS, TQ, TB>((byte*)words, s);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static void Pair<TI>(DescribedPlan plan, Vector256<uint>* words, int s, out Vector256<byte> even, out Vector256<byte> odd) where TI : struct, IInstructions
             {
-                even = plan.DepositStep<TI, TK0, TK1, TK2, TU, T1, T2>((byte*)words, 2 * s);
-                odd = plan.DepositStep<TI, TK0, TK1, TK2, TU, T1, T2>((byte*)words, 2 * s + 1);
+                even = plan.DepositStep<TI, TK0, TK1, TK2, TU, T1, T2, TV, TS, TQ, TB>((byte*)words, 2 * s);
+                odd = plan.DepositStep<TI, TK0, TK1, TK2, TU, T1, T2, TV, TS, TQ, TB>((byte*)words, 2 * s + 1);
             }
         }
 
@@ -8746,32 +8935,63 @@ internal sealed partial class CpuBackend
     private static nint DepositFirst<TI, TU, T1, T2>(DescribedPlan plan) where TI : struct, IInstructions where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag
     {
         int k = plan.DepositKinds;
-        return (k & 3) switch
+        return (k & 7) switch
         {
             1 => DepositSecond<TI, TU, T1, T2, DescribedPlan.SpreadDeposit>(plan, k),
             2 => DepositSecond<TI, TU, T1, T2, DescribedPlan.SharedDeposit>(plan, k),
-            _ => DepositSecond<TI, TU, T1, T2, DescribedPlan.RunDeposit>(plan, k),
+            3 => DepositSecond<TI, TU, T1, T2, DescribedPlan.RunDeposit>(plan, k),
+            _ => DepositSecond<TI, TU, T1, T2, DescribedPlan.LaneDeposit>(plan, k),
         };
     }
 
     private static nint DepositSecond<TI, TU, T1, T2, TK0>(DescribedPlan plan, int k)
-        where TI : struct, IInstructions where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag where TK0 : struct, DescribedPlan.IDepositPlane => (k >> 2 & 3) switch
+        where TI : struct, IInstructions where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag where TK0 : struct, DescribedPlan.IDepositPlane => (k >> 3 & 7) switch
         {
-            0 => NaturalOneSteps<TI>.Use<DescribedPlan.DepositedSteps<TK0, DescribedPlan.NoDeposit, DescribedPlan.NoDeposit, TU, T1, T2>>(plan),
+            0 => DepositVector<TI, TU, T1, T2, TK0, DescribedPlan.NoDeposit, DescribedPlan.NoDeposit>(plan),
             1 => DepositThird<TI, TU, T1, T2, TK0, DescribedPlan.SpreadDeposit>(plan, k),
             2 => DepositThird<TI, TU, T1, T2, TK0, DescribedPlan.SharedDeposit>(plan, k),
-            _ => DepositThird<TI, TU, T1, T2, TK0, DescribedPlan.RunDeposit>(plan, k),
+            3 => DepositThird<TI, TU, T1, T2, TK0, DescribedPlan.RunDeposit>(plan, k),
+            _ => DepositThird<TI, TU, T1, T2, TK0, DescribedPlan.LaneDeposit>(plan, k),
         };
 
     private static nint DepositThird<TI, TU, T1, T2, TK0, TK1>(DescribedPlan plan, int k)
         where TI : struct, IInstructions where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag
-        where TK0 : struct, DescribedPlan.IDepositPlane where TK1 : struct, DescribedPlan.IDepositPlane => (k >> 4 & 3) switch
+        where TK0 : struct, DescribedPlan.IDepositPlane where TK1 : struct, DescribedPlan.IDepositPlane => (k >> 6 & 7) switch
         {
-            0 => NaturalOneSteps<TI>.Use<DescribedPlan.DepositedSteps<TK0, TK1, DescribedPlan.NoDeposit, TU, T1, T2>>(plan),
-            1 => NaturalOneSteps<TI>.Use<DescribedPlan.DepositedSteps<TK0, TK1, DescribedPlan.SpreadDeposit, TU, T1, T2>>(plan),
-            2 => NaturalOneSteps<TI>.Use<DescribedPlan.DepositedSteps<TK0, TK1, DescribedPlan.SharedDeposit, TU, T1, T2>>(plan),
-            _ => NaturalOneSteps<TI>.Use<DescribedPlan.DepositedSteps<TK0, TK1, DescribedPlan.RunDeposit, TU, T1, T2>>(plan),
+            0 => DepositVector<TI, TU, T1, T2, TK0, TK1, DescribedPlan.NoDeposit>(plan),
+            1 => DepositVector<TI, TU, T1, T2, TK0, TK1, DescribedPlan.SpreadDeposit>(plan),
+            2 => DepositVector<TI, TU, T1, T2, TK0, TK1, DescribedPlan.SharedDeposit>(plan),
+            3 => DepositVector<TI, TU, T1, T2, TK0, TK1, DescribedPlan.RunDeposit>(plan),
+            _ => DepositVector<TI, TU, T1, T2, TK0, TK1, DescribedPlan.LaneDeposit>(plan),
         };
+
+    // The vector factor's way (DescribedPlan.DepositVector: none, spread, shared, a run, a lane apart) and whether its bytes are plane 0's
+    // (DepositVectorShares); then two rows a step or one (DepositRows).
+    private static nint DepositVector<TI, TU, T1, T2, TK0, TK1, TK2>(DescribedPlan plan)
+        where TI : struct, IInstructions where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag
+        where TK0 : struct, DescribedPlan.IDepositPlane where TK1 : struct, DescribedPlan.IDepositPlane where TK2 : struct, DescribedPlan.IDepositPlane => plan.DepositVector switch
+        {
+            0 => DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.NoDeposit, No>(plan),
+            1 => plan.DepositVectorShares ? DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.SpreadDeposit, Yes>(plan) : DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.SpreadDeposit, No>(plan),
+            2 => plan.DepositVectorShares ? DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.SharedDeposit, Yes>(plan) : DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.SharedDeposit, No>(plan),
+            3 => plan.DepositVectorShares ? DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.RunDeposit, Yes>(plan) : DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.RunDeposit, No>(plan),
+            _ => plan.DepositVectorShares ? DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.LaneDeposit, Yes>(plan) : DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, DescribedPlan.LaneDeposit, No>(plan),
+        };
+
+    private static nint DepositRowsOf<TI, TU, T1, T2, TK0, TK1, TK2, TV, TS>(DescribedPlan plan)
+        where TI : struct, IInstructions where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag
+        where TK0 : struct, DescribedPlan.IDepositPlane where TK1 : struct, DescribedPlan.IDepositPlane where TK2 : struct, DescribedPlan.IDepositPlane
+        where TV : struct, DescribedPlan.IDepositPlane where TS : struct, IFlag => plan.DepositRows
+        ? DepositBitsOf<TI, TU, T1, T2, TK0, TK1, TK2, TV, TS, Yes>(plan)
+        : DepositBitsOf<TI, TU, T1, T2, TK0, TK1, TK2, TV, TS, No>(plan);
+
+    // Whether the vector factor's masks are made from its bits (DescribedPlan.DepositVectorBits), else read from its table.
+    private static nint DepositBitsOf<TI, TU, T1, T2, TK0, TK1, TK2, TV, TS, TQ>(DescribedPlan plan)
+        where TI : struct, IInstructions where TU : struct, IFlag where T1 : struct, IFlag where T2 : struct, IFlag
+        where TK0 : struct, DescribedPlan.IDepositPlane where TK1 : struct, DescribedPlan.IDepositPlane where TK2 : struct, DescribedPlan.IDepositPlane
+        where TV : struct, DescribedPlan.IDepositPlane where TS : struct, IFlag where TQ : struct, IFlag => plan.DepositVectorBits
+        ? NaturalOneSteps<TI>.Use<DescribedPlan.DepositedSteps<TK0, TK1, TK2, TU, T1, T2, TV, TS, TQ, DescribedPlan.BitMasks>>(plan)
+        : NaturalOneSteps<TI>.Use<DescribedPlan.DepositedSteps<TK0, TK1, TK2, TU, T1, T2, TV, TS, TQ, DescribedPlan.TableMasks>>(plan);
 
     private static nint OneByMap<TR, TI>(DescribedPlan plan) where TR : struct, IRunLoad where TI : struct, IInstructions => plan.Map switch
     {
