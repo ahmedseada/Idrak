@@ -7,39 +7,38 @@ namespace Idrak.Generation;
 
 /// <summary>
 /// Token ids as a model's input: the generators' prompt, window and step tensors and the training batches' inputs, as
-/// float32 values (exact up to 2^24).
+/// int32 indices (<see cref="Tensor.Indices(ReadOnlySpan{int}, ReadOnlySpan{int}, Device)"/>): every device's kernels read
+/// them as they are, no float32 values between.
 /// </summary>
 internal static class TokenIds
 {
-    /// <summary><paramref name="ids"/> (whole numbers) as a tensor of <paramref name="shape"/> on <paramref name="device"/>.</summary>
+    /// <summary><paramref name="ids"/> (whole numbers) as an int32 tensor of <paramref name="shape"/> on <paramref name="device"/>.</summary>
+    /// <exception cref="ArgumentException">An id is not a whole number an int32 holds.</exception>
     public static Tensor Of(ReadOnlySpan<float> ids, ReadOnlySpan<int> shape, Device device)
     {
         ArgumentNullException.ThrowIfNull(device);
-        return Tensor.From(ids, shape, device);
-    }
-
-    /// <summary><paramref name="ids"/> as a tensor of <paramref name="shape"/> on <paramref name="device"/>.</summary>
-    public static Tensor Of(ReadOnlySpan<int> ids, ReadOnlySpan<int> shape, Device device)
-    {
-        ArgumentNullException.ThrowIfNull(device);
-        return FloatIds(ids, shape, device);
-    }
-
-    private static Tensor FloatIds(ReadOnlySpan<int> ids, ReadOnlySpan<int> shape, Device device)
-    {
-        float[] values = ArrayPool<float>.Shared.Rent(Math.Max(1, ids.Length));
+        int[] values = ArrayPool<int>.Shared.Rent(Math.Max(1, ids.Length));
         try
         {
             for (int i = 0; i < ids.Length; i++)
             {
-                values[i] = ids[i];
+                float id = ids[i];
+                values[i] = id == MathF.Floor(id) && id >= int.MinValue && id <= int.MaxValue ? (int)id
+                    : throw new ArgumentException($"Id {id} (element {i}) is not a whole number.", nameof(ids));
             }
 
-            return Tensor.From(values.AsSpan(0, ids.Length), shape, device);
+            return Tensor.Indices(values.AsSpan(0, ids.Length), shape, device);
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(values);
+            ArrayPool<int>.Shared.Return(values);
         }
+    }
+
+    /// <summary><paramref name="ids"/> as an int32 tensor of <paramref name="shape"/> on <paramref name="device"/>.</summary>
+    public static Tensor Of(ReadOnlySpan<int> ids, ReadOnlySpan<int> shape, Device device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        return Tensor.Indices(ids, shape, device);
     }
 }

@@ -134,12 +134,24 @@ internal sealed unsafe partial class CudaBackend
 
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
+        if (!IndexWords(indices))
+        {
+            base.GatherKernel(table, indices, y, count, dim, vocabulary);  // gather_f32 reads int32 words: another index type, the host's
+            return;
+        }
+
         int n = count * dim;
         Launch1D(K("gather_f32"), n, P(table), P(indices), P(y), U(dim), U(vocabulary - 1), U(n));
     }
 
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
+        if (!IndexWords(indices))
+        {
+            base.OneHotKernel(indices, y, count, classes);
+            return;
+        }
+
         int n = count * classes;
         Launch1D(K("one_hot_f32"), n, P(indices), P(y), U(classes), U(classes - 1), U(n));
     }
@@ -149,6 +161,12 @@ internal sealed unsafe partial class CudaBackend
     {
         if (count == 0 || dim == 0)
         {
+            return;
+        }
+
+        if (!IndexWords(indices))
+        {
+            base.ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);
             return;
         }
 

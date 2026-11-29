@@ -11,6 +11,90 @@ namespace Idrak.Abstraction;
 public sealed partial class Tensor
 {
     /// <summary>
+    /// A tensor of integer indices of <paramref name="shape"/> on <paramref name="device"/> (a model's token ids [rows,
+    /// count]): values of the int32 type (<see cref="Types.I32"/>), every index exact, the words every device's kernels read.
+    /// </summary>
+    /// <exception cref="ArgumentException">The shape does not hold one element an index.</exception>
+    public static Tensor Indices(ReadOnlySpan<int> indices, ReadOnlySpan<int> shape, Device device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        long size = 1;
+        foreach (int d in shape)
+        {
+            size *= d;
+        }
+
+        if (size != indices.Length)
+        {
+            throw new ArgumentException($"{indices.Length} indices for a shape of {size} elements.", nameof(shape));
+        }
+
+        var type = Types.I32.Type;
+        var storage = device.Backend.Allocate(type, indices.Length, zeroed: false);
+        try
+        {
+            Write(device.Backend, type, indices, storage);
+            return new Tensor([.. shape], storage, device, track: true);
+        }
+        catch
+        {
+            storage.Release();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// An empty tensor of <paramref name="shape"/> holding values of <paramref name="type"/> on <paramref name="device"/>,
+    /// its words as the type stores them, for a kernel to write (a routing's offsets and rows as int32 indices).
+    /// </summary>
+    public static Tensor Empty(ReadOnlySpan<int> shape, IElementType type, Device device, bool zeroed = false, bool track = true)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(device);
+        long size = 1;
+        foreach (int d in shape)
+        {
+            size *= d;
+        }
+
+        return new Tensor([.. shape], device.Backend.Allocate(type, size, zeroed), device, track);
+    }
+
+    /// <summary>
+    /// The indices a device's kernels read for this tensor: int32 words. A float32 tensor of whole numbers (ids an app
+    /// built as floats) is converted to int32 on a device beside the CPU (its values written as the type, exact up to
+    /// 2²⁴; the CPU reads either as it is), into <paramref name="converted"/> (untracked: the caller disposes it); a typed
+    /// tensor is kept in its own type (a 64-bit index is never narrowed: a device that reads none takes the host's path).
+    /// </summary>
+    internal Tensor IndexOperand(out Tensor? converted)
+    {
+        converted = null;
+        if (Device == Device.Cpu || _storage.Typed)
+        {
+            return this;
+        }
+
+        var storage = ReadStorage(out var scratch);
+        var ids = new Tensor([.. _shape], Backend.Allocate(Types.I32.Type, Size, zeroed: false), Device, track: false);
+        try
+        {
+            Backend.Copy(storage, ids.Storage, Size);                     // float32 values written as int32 (Copy converts between types)
+        }
+        catch
+        {
+            ids.Dispose();
+            throw;
+        }
+        finally
+        {
+            scratch?.Release();
+        }
+
+        converted = ids;
+        return ids;
+    }
+
+    /// <summary>
     /// A tensor of integer indices [count] on <paramref name="device"/>, as the operations that take indices read them
     /// (<see cref="EmbeddingLookup(Tensor)"/>, <see cref="OneHot"/>, ...): values of the int32 type
     /// (<see cref="Types.I32"/>), every index exact.

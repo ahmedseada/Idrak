@@ -426,10 +426,11 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         }
         else
         {
+            // The routing's offsets and rows are int32 indices, the words every device's routing writes and its experts read.
             weights = Tensor.Empty([tokens, 1, k], device, track: false);
-            offsets = Tensor.Empty([experts + 1], device, track: false);
-            tokenOfRow = Tensor.Empty([slots], device, track: false);
-            slotRow = Tensor.Empty([slots], device, track: false);
+            offsets = Tensor.Empty([experts + 1], Idrak.Abstraction.Types.I32.Type, device, track: false);
+            tokenOfRow = Tensor.Empty([slots], Idrak.Abstraction.Types.I32.Type, device, track: false);
+            slotRow = Tensor.Empty([slots], Idrak.Abstraction.Types.I32.Type, device, track: false);
         }
 
         Tensor? rows = null, gated = null, outputs = null, slotOrder = null;

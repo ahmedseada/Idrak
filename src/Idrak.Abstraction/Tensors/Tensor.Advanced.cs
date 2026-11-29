@@ -778,11 +778,20 @@ public sealed partial class Tensor
         int vocabulary = _shape[0], dim = _shape[1];
         long start = Telemetry.Start(TelemetryLevel.Operations);
         var y = Empty([.. indices._shape, dim], Device);
-        Backend.Gather(Storage, indices.Storage, y.Storage, indices.Size, dim, vocabulary);
+        var ids = indices.IndexOperand(out var converted);                  // the device reads int32 indices
+        Backend.Gather(Storage, ids.Storage, y.Storage, ids.Size, dim, vocabulary);
         if (WillRecord(this))
         {
             var table = this;
-            y.Record("embedding", g => table.Backend.ScatterAdd(g.Storage, indices.Storage, table.GradStorage(), indices.Size, dim, vocabulary), table);
+            y.Record("embedding", g =>
+            {
+                table.Backend.ScatterAdd(g.Storage, ids.Storage, table.GradStorage(), ids.Size, dim, vocabulary);
+                converted?.Dispose();                                       // backward runs once
+            }, table);
+        }
+        else
+        {
+            converted?.Dispose();
         }
 
         return Traced("embedding", y, start);

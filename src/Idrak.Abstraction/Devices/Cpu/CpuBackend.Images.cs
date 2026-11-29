@@ -569,7 +569,11 @@ internal sealed unsafe partial class CpuBackend
                     return rowValues[rowShift + At(t, c)];
                 }
 
+                // Each row kept near zero, as the GPUs keep it (over hundreds of steps α itself falls to about -1,500, where
+                // a float holds ~1e-4 and the rounding piles up): row t is a_t = α_t - P_t, the row's maximum subtracted
+                // and its offset P_t (the maxima so far) summed in double; an all -∞ row counts as maximum 0.
                 var alpha = new float[Math.Max(1, length) * states];
+                var alphaOffset = new double[Math.Max(1, length)];
                 for (int i = 0; i < alpha.Length; i++)
                 {
                     alpha[i] = float.NegativeInfinity;
@@ -583,6 +587,7 @@ internal sealed unsafe partial class CpuBackend
                         alpha[1] = Lp(0, Label(1));
                     }
 
+                    alphaOffset[0] = Normalize(alpha.AsSpan(0, states));
                     for (int t = 1; t < length; t++)
                     {
                         for (int s = 0; s < states; s++)
@@ -600,15 +605,18 @@ internal sealed unsafe partial class CpuBackend
 
                             alpha[t * states + s] = a + Lp(t, Label(s));
                         }
+
+                        alphaOffset[t] = alphaOffset[t - 1] + Normalize(alpha.AsSpan(t * states, states));
                     }
                 }
 
-                float logP = length == 0 ? (labels == 0 ? 0 : float.NegativeInfinity)
-                    : states > 1 ? LogAdd(alpha[(length - 1) * states + states - 1], alpha[(length - 1) * states + states - 2]) : alpha[(length - 1) * states];
-                bool infinite = float.IsNegativeInfinity(logP);
+                double logP = length == 0 ? (labels == 0 ? 0 : double.NegativeInfinity)
+                    : (states > 1 ? LogAdd(alpha[(length - 1) * states + states - 1], alpha[(length - 1) * states + states - 2]) : alpha[(length - 1) * states])
+                      + alphaOffset[length - 1];
+                bool infinite = double.IsNegativeInfinity(logP);
                 if (loss is not null)
                 {
-                    loss[n] = infinite && zeroInfinity ? 0f : -logP;
+                    loss[n] = infinite && zeroInfinity ? 0f : (float)-logP;
                     continue;
                 }
 
@@ -618,6 +626,7 @@ internal sealed unsafe partial class CpuBackend
                 }
 
                 var beta = new float[length * states];
+                var betaOffset = new double[length];
                 for (int i = 0; i < beta.Length; i++)
                 {
                     beta[i] = float.NegativeInfinity;
@@ -629,6 +638,7 @@ internal sealed unsafe partial class CpuBackend
                     beta[(length - 1) * states + states - 2] = Lp(length - 1, Label(states - 2));
                 }
 
+                betaOffset[length - 1] = Normalize(beta.AsSpan((length - 1) * states, states));
                 for (int t = length - 2; t >= 0; t--)
                 {
                     for (int s = 0; s < states; s++)
@@ -646,6 +656,8 @@ internal sealed unsafe partial class CpuBackend
 
                         beta[t * states + s] = b + Lp(t, Label(s));
                     }
+
+                    betaOffset[t] = betaOffset[t + 1] + Normalize(beta.AsSpan(t * states, states));
                 }
 
                 float g = grads[n];
@@ -659,17 +671,40 @@ internal sealed unsafe partial class CpuBackend
                         byClass[c] = LogAdd(byClass[c], alpha[t * states + s] + beta[t * states + s]);
                     }
 
+                    float shift = (float)(alphaOffset[t] + betaOffset[t] - logP);        // the rows' offsets, near zero together
                     for (int c = 0; c < classes; c++)
                     {
                         if (!float.IsNegativeInfinity(byClass[c]))
                         {
                             long at = At(t, c);
-                            dlp[at] -= g * Fn<float, F1>.Exp(byClass[c] - Lp(t, c) - logP);
+                            dlp[at] -= g * Fn<float, F1>.Exp(byClass[c] - Lp(t, c) + shift);
                         }
                     }
                 }
             }
         });
+    }
+
+    // Subtracts a row's maximum from it (an all -∞ row's is 0) and returns it: the row's offset.
+    private static double Normalize(Span<float> row)
+    {
+        float max = float.NegativeInfinity;
+        foreach (float v in row)
+        {
+            max = MathF.Max(max, v);
+        }
+
+        if (float.IsNegativeInfinity(max))
+        {
+            return 0;
+        }
+
+        for (int i = 0; i < row.Length; i++)
+        {
+            row[i] -= max;
+        }
+
+        return max;
     }
 
     // ln(e^a + e^b) in float32 (the lanes' own exp and log).

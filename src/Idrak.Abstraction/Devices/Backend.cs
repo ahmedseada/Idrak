@@ -874,6 +874,17 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="indices"/> holds index words a device's own kernels read: an int32 (or uint32) storage. A
+    /// float32 storage's values or a 64-bit type's are not: a kernel given them takes the host's path (the CPU reads every
+    /// index type exactly), never reading float bits as integers nor narrowing a 64-bit index.
+    /// </summary>
+    protected static bool IndexWords(Storage indices)
+    {
+        ArgumentNullException.ThrowIfNull(indices);
+        return indices.Typed && indices.Type.Native is NativeKind.Int32 or NativeKind.UInt32;
+    }
+
     // The values a typed storage's count words hold: it is copied whole.
     private static int WholeValues(Storage source, int count) => count == source.Length
         ? checked((int)source.ElementCount)

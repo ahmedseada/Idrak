@@ -75,6 +75,8 @@ internal abstract partial class Tests
             Check(reusing.Generate("the fox", options).Text == expected, $"reused decoding, round {round}");
         }
 
+        reusing.ReleaseCache();                                          // its recorded step freed: a live graph keeps the device's storages from moving
+
         int width = tokenizer.VocabularySize + 5;
         using var wide = (spec with { Vocabulary = width }).Build(null, new DecoderBuildOptions { Device = device, Seed = 7 });
         var narrow = new TextGenerator(wide, tokenizer, 64) { KeepCache = false };

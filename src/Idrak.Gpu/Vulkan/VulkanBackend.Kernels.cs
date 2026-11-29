@@ -791,7 +791,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
-        if (!Fit(dy, indices, dtable))
+        if (!IndexWords(indices) || !Fit(dy, indices, dtable))
         {
             base.ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);
             return;
@@ -946,6 +946,12 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // Indices outside the table are clamped into it (the CPU throws; CUDA clamps too).
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
+        if (!IndexWords(indices))
+        {
+            base.GatherKernel(table, indices, y, count, dim, vocabulary);  // the kernel reads int32 words: another index type, the host's
+            return;
+        }
+
         if (!Fit(table, indices, y))
         {
             if (!GatherWindows("gather", table, indices, y, count, dim, vocabulary, dim))

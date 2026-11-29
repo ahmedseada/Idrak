@@ -134,9 +134,9 @@ internal abstract partial class Tests
             int slots = tokens * k;
             using var probabilities = Tensor.From(rows, [tokens, experts], device);
             using var routed = Tensor.Empty([slots], device, track: false);
-            using var offsets = Tensor.Empty([experts + 1], device, track: false);
-            using var tokenOfRow = Tensor.Empty([slots], device, track: false);
-            using var slotRow = Tensor.Empty([slots], device, track: false);
+            using var offsets = Tensor.Empty([experts + 1], Idrak.Abstraction.Types.I32.Type, device, track: false);     // int32 indices, as the layer's
+            using var tokenOfRow = Tensor.Empty([slots], Idrak.Abstraction.Types.I32.Type, device, track: false);
+            using var slotRow = Tensor.Empty([slots], Idrak.Abstraction.Types.I32.Type, device, track: false);
             backend.RouteTopK(probabilities.Storage, routed.Storage, offsets.Storage, tokenOfRow.Storage, slotRow.Storage, tokens, experts, k, normalize);
             var expectedOffsets = new float[experts + 1];
             var expectedTokens = new float[slots];

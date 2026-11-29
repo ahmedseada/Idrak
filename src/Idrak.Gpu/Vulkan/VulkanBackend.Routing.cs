@@ -28,7 +28,8 @@ internal sealed partial class VulkanBackend
         int slots = tokens * k;
         var choices = _routeChoices.Get(this, Math.Max(1, slots));
         var counts = _routeCounts.Get(this, Math.Max(1, experts));
-        if (k > VulkanKernels.MaxRouteTopK || !Fit(probabilities, weights, offsets, tokenOfRow, slotRow, choices, counts))
+        if (k > VulkanKernels.MaxRouteTopK || !IndexWords(offsets) || !IndexWords(tokenOfRow) || !IndexWords(slotRow)
+            || !Fit(probabilities, weights, offsets, tokenOfRow, slotRow, choices, counts))
         {
             base.RouteTopKKernel(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
             return;

@@ -24,7 +24,8 @@ internal sealed unsafe partial class CudaBackend
         bool normalize)
     {
         long slots = (long)tokens * k;
-        if (tokens < 0 || experts <= 0 || k <= 0 || k > experts || (long)tokens * experts > int.MaxValue || slots > int.MaxValue)
+        if (tokens < 0 || experts <= 0 || k <= 0 || k > experts || (long)tokens * experts > int.MaxValue || slots > int.MaxValue
+            || !IndexWords(offsets) || !IndexWords(tokenOfRow) || !IndexWords(slotRow))
         {
             base.RouteTopKKernel(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
             return;
