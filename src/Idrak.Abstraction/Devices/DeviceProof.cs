@@ -149,7 +149,7 @@ public static class DeviceProof
     [
         ProofCases.Copy, ProofCases.Move, ProofCases.Fill, ProofCases.Unary, ProofCases.Binary, ProofCases.Affine,
         ProofCases.SumRows, ProofCases.Softmax, ProofCases.RmsNorm, ProofCases.Gather, ProofCases.Permute, ProofCases.StridedCopy,
-        ProofCases.MatMul, ProofCases.StoredMatMul,
+        ProofCases.MatMul, ProofCases.StoredMatMul, ProofCases.StoredGather,
     ]);
 
     /// <summary>
@@ -626,7 +626,7 @@ internal sealed class ProofCase(string operation, Operation? op, bool basic, boo
         }
 
         if (Op is { } own && own.Fallback == KernelSource.Host && !device.OwnKernels.Contains(own)
-            || ReferenceEquals(Op, Ops.StoredMatMul) && type is not null && !device.Reads(type.Description))
+            || (ReferenceEquals(Op, Ops.StoredMatMul) || ReferenceEquals(Op, Ops.Gather)) && type is not null && !device.Reads(type.Description))
         {
             return new ProvedCase(Operation, type?.Name, ProofOutcome.OnHost, null, null, null);
         }
@@ -1136,5 +1136,26 @@ internal static class ProofCases
         var weight = t.Stored(type, n * k, t.StoredWords(type, n * k));
         var y = t.Zeros(m * n);
         return new ProofSetup($"{m}x{n}x{k}", side => t.On(side).StoredMatMul(x.On(side), weight.On(side), y.On(side), m, n, k), [(y, m * n, -4e-2f, null)]);
+    });
+
+    // The device's own lookup of a table stored as a type (an embedding stored as its checkpoint keeps it): rows of a
+    // stored table by int32 indices, each read through the type, against the CPU's described read (within 1e-6 of the
+    // rows' rms: the same numbers, an order of a value's factors aside).
+    public static readonly ProofCase StoredGather = new("StoredGather", Ops.Gather, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
+    {
+        type ??= F32.Type;
+        int unit = type.Description.UnitValues;
+        int dim = (int)(Math.Max(256, unit) / unit * (long)unit);
+        var (vocabulary, count) = shape switch { 0 => (37, 9), 1 => (101, 33), _ => (-1, -1) };
+        if (vocabulary < 0)
+        {
+            return null;
+        }
+
+        var table = t.Stored(type, vocabulary * dim, t.StoredWords(type, vocabulary * dim));
+        var ids = t.Indices(count, vocabulary);
+        var y = t.Zeros(count * dim);
+        return new ProofSetup($"{count} of {vocabulary}x{dim}", side => t.On(side).Gather(table.On(side), ids.On(side), y.On(side), count, dim, vocabulary),
+            [(y, count * dim, -1e-6f, null)]);
     });
 }

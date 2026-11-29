@@ -66,16 +66,28 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     // Whether the table is stored in a type of its own.
     private bool Stored => _weight is { } w && w.Storage.Typed && w.Type.Native != NativeKind.Float32;
 
-    // The rows of a table stored in its own type: each id's row read from the table's words and through its type (each
-    // row whole words of whole groups of the type's blocks).
+    // The rows of a table stored in its own type (each row whole groups of the type's blocks). Where the table's device reads
+    // the type (Backend.Reads), looked up there (Backend.Gather of a typed table: each id's row read through its type from
+    // its stored bytes, never a wider copy of the table, nothing read back to the host, so a decoding step that looks its
+    // token up records as a graph); elsewhere each id's row alone is read to the host and through its type there.
     private Tensor StoredLookup(Tensor input)
     {
         var table = Weight;
         var type = table.Type;
         long rowBytes = type.ByteCount(Dim);
-        if (rowBytes % sizeof(float) != 0 || type.ByteCount(2L * Dim) != 2 * rowBytes)
+        if (type.ByteCount(2L * Dim) != 2 * rowBytes)
         {
-            throw new NotSupportedException($"{this}: a row of {Dim} values of {type.Name} is not whole words of whole groups; its rows are not read one by one.");
+            throw new NotSupportedException($"{this}: a row of {Dim} values of {type.Name} is not whole groups; its rows are not read one by one.");
+        }
+
+        if (table.Backend.Reads(type.Description))
+        {
+            return table.EmbeddingLookup(input);
+        }
+
+        if (rowBytes % sizeof(float) != 0)
+        {
+            throw new NotSupportedException($"{this}: a row of {Dim} values of {type.Name} is not whole words; its rows are not read one by one on the host.");
         }
 
         int words = (int)(rowBytes / sizeof(float));

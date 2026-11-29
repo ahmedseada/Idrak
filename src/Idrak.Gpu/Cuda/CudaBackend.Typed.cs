@@ -153,6 +153,9 @@ internal sealed unsafe partial class CudaBackend
 
         // The integer product over narrow codes (zero where the module has none).
         public IntPtr Narrow { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedNarrowName(plan, align));
+
+        // The stored lookup: a table's rows read through the plan (zero where the module has none: its shared memory past the device's).
+        public IntPtr Gather { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedGatherName(plan, align, pairs));
     }
 
     // A wide plan's x widened to float64 (a call's, in queue order).
@@ -212,6 +215,11 @@ internal sealed unsafe partial class CudaBackend
         if (name == PtxKernels.DescribedNarrowName(plan, align))
         {
             return PtxKernels.DescribedNarrowShared(plan, align);
+        }
+
+        if (name == PtxKernels.DescribedGatherName(plan, align, pairs))
+        {
+            return PtxKernels.DescribedGatherShared(plan);
         }
 
         foreach (int rows in PtxKernels.DescribedRowCounts)
@@ -404,6 +412,32 @@ internal sealed unsafe partial class CudaBackend
         t_sharedBytes = (uint)PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.AddNorm);
         Launch(kernel, (uint)blocks, 1, PtxKernels.DescribedRowsThreads, 1, P(input), P(weight), P(residual), P(sum), P(gain), P(normalized),
             P(parts), EpilogueCount(), U(m), U(n), U(k), U(rowBytes), U(split), F(eps), F(offset));
+        return true;
+    }
+
+    // The stored lookup (Gather of a table stored as a type the described lane reads): each id's row read through the plan
+    // from its stored bytes into y, an id outside the table zeros, as the CPU's described read. False where the lane does
+    // not read the table (its type, rows that are not whole groups, int32 indices not given): the host's then.
+    private bool RunDescribedGather(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
+    {
+        var description = table.Description;
+        if (count < 0 || dim <= 0 || vocabulary <= 0 || !IndexWords(indices) || DescribedOf(description) is not { } plan
+            || !DescribedRow(plan, description!, dim, out int rowBytes, out int align) || (long)count * dim > int.MaxValue
+            || Described(plan, align, dim % 2 == 0) is not { Gather: not 0 } functions)
+        {
+            return false;
+        }
+
+        if (count == 0)
+        {
+            return true;
+        }
+
+        int chunks = (dim + plan.PatternValues - 1) / plan.PatternValues;
+        chunks = (chunks + PtxKernels.DescribedGatherThreads / 4 - 1) / (PtxKernels.DescribedGatherThreads / 4);
+        t_sharedBytes = (uint)PtxKernels.DescribedGatherShared(plan);
+        Launch(functions.Gather, (uint)((long)count * chunks), 1, PtxKernels.DescribedGatherThreads, 1, P(table), P(indices), P(y),
+            U(count), U(dim), U(vocabulary), U(rowBytes), U(chunks));
         return true;
     }
 

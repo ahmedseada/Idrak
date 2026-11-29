@@ -785,6 +785,12 @@ internal static partial class PtxKernels
             names.Add(DescribedWidenName(p, align, pairs));
         }
 
+        if (DescribedGatherShared(p) <= sharedLimit)
+        {
+            DescribedGather(sb, p, align, pairs, words.Length);
+            names.Add(DescribedGatherName(p, align, pairs));
+        }
+
         bool whole = p.IntegerBytes > 0 && pairs && align == 16, narrow = p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align) <= sharedLimit;
         if (whole || narrow)
         {
@@ -3505,4 +3511,132 @@ internal static partial class PtxKernels
         }
 
         """);
+
+    /// <summary>The stored lookup's threads: a group of four lanes a pattern block, 16 pattern blocks a block.</summary>
+    internal const int DescribedGatherThreads = 64;
+
+    // A group's stage of one pattern block: its bytes, 8 past them (a load wider than a field), 16-byte aligned.
+    private static int DescribedGatherStage(DescribedPlan p) => (p.PatternBytes + 8 + 15) / 16 * 16;
+
+    internal static string DescribedGatherName(DescribedPlan p, int align, bool pairs) => DescribedModuleName(p, align, pairs) + "_gather";
+
+    /// <summary>Dynamic shared memory of the stored lookup: the tables and each group's stage.</summary>
+    internal static int DescribedGatherShared(DescribedPlan p) => DescribedTablesBytes(p) + DescribedGatherThreads / 4 * DescribedGatherStage(p);
+
+    // The stored lookup (Gather of a table stored as the plan's type): y [count, dim] = the rows p_ids names of the table
+    // (p_vocab rows of p_rb bytes as stored), each row's values read through the plan from its stored bytes, as the CPU's
+    // described read writes them; an id outside the table gives zeros. Block b takes row b / p_chunks and its pattern
+    // blocks 16 (b mod p_chunks) .. + 15: group g's four lanes copy block g's bytes as stored into the group's stage, then
+    // lane t decodes the values it reads in each step (2t + 0, 1, 8, 9) and stores those within the row. Nothing of the
+    // table is written anywhere but y's values.
+    private static void DescribedGather(StringBuilder sb, DescribedPlan p, int align, bool pairs, int tableWords)
+    {
+        var e = new DescribedEmit();
+        int stage = DescribedGatherStage(p), tables = DescribedTablesBytes(p), groups = DescribedGatherThreads / 4;
+        var (pointers, values) = DescribedParameters(e, ["p_table", "p_ids", "p_y"], ["p_count", "p_dim", "p_vocab", "p_rb", "p_chunks"]);
+        var (table, ids, y) = (pointers[0], pointers[1], pointers[2]);
+        var (dim, vocab, rb, chunksPerRow) = (values[1], values[2], values[3], values[4]);
+        string tid = e.B(), g = e.B(), t = e.B(), smem = e.B(), block = e.B(), row = e.B(), chunk = e.B(), j = e.B(), blocks = e.B();
+        e.L($"mov.u32 {tid}, %tid.x;");
+        e.L($"shr.u32 {g}, {tid}, 2;");
+        e.L($"and.b32 {t}, {tid}, 3;");
+        e.L($"mov.u32 {smem}, described_smem;");
+        DescribedTables(e, tid, smem, tableWords, DescribedGatherThreads);
+        var (codeTable, factorTables) = DescribedTableBases(e, p, smem);
+        e.L($"mov.u32 {block}, %ctaid.x;");
+        e.L($"div.u32 {row}, {block}, {chunksPerRow};");
+        e.L($"rem.u32 {chunk}, {block}, {chunksPerRow};");
+        e.L($"mad.lo.u32 {j}, {chunk}, {groups}, {g};");
+        e.L($"add.u32 {blocks}, {dim}, {p.PatternValues - 1};");
+        e.L($"div.u32 {blocks}, {blocks}, {p.PatternValues};");
+
+        // The row's id (an id outside the table reads nothing and stores zeros) and this group's pattern block.
+        string id = e.B(), inTable = e.P(), valid = e.P(), idAt = e.W(), rowAt = e.W(), first = e.B(), firstWide = e.W();
+        e.L($"mul.wide.u32 {idAt}, {row}, 4;");
+        e.L($"add.u64 {idAt}, {idAt}, {ids};");
+        e.L($"ld.global.u32 {id}, [{idAt}];");
+        e.L($"setp.lt.u32 {inTable}, {id}, {vocab};");
+        e.L($"setp.lt.u32 {valid}, {j}, {blocks};");
+        e.L($"mul.wide.u32 {rowAt}, {id}, {rb};");
+        e.L($"add.u64 {rowAt}, {rowAt}, {table};");
+        e.L($"mul.lo.u32 {first}, {j}, {p.PatternBytes};");
+        e.L($"cvt.u64.u32 {firstWide}, {first};");
+        e.L($"add.u64 {rowAt}, {rowAt}, {firstWide};");
+
+        // The block's bytes as stored into the group's stage, a byte a lane in turn (zeros past the row or outside the table).
+        string stageAt = e.B(), b = e.B(), more = e.P(), take = e.P(), inRow = e.P(), byteValue = e.B(), at = e.B(), from = e.W(), bw = e.W();
+        string copy = e.Label("COPY"), copied = e.Label("COPIED");
+        e.L($"mad.lo.u32 {stageAt}, {g}, {stage}, {smem};");
+        e.L($"add.u32 {stageAt}, {stageAt}, {tables};");
+        e.L($"mov.u32 {b}, {t};");
+        e.Mark(copy);
+        e.L($"setp.ge.u32 {more}, {b}, {stage};");
+        e.L($"@{more} bra {copied};");
+        e.L($"add.u32 {at}, {first}, {b};");
+        e.L($"setp.lt.u32 {inRow}, {at}, {rb};");
+        e.L($"setp.lt.u32 {take}, {b}, {p.PatternBytes};");
+        e.L($"and.pred {take}, {take}, {inRow};");
+        e.L($"and.pred {take}, {take}, {inTable};");
+        e.L($"and.pred {take}, {take}, {valid};");
+        e.L($"mov.u32 {byteValue}, 0;");
+        e.L($"cvt.u64.u32 {bw}, {b};");
+        e.L($"add.u64 {from}, {rowAt}, {bw};");
+        e.L($"@{take} ld.global.nc.u8 {byteValue}, [{from}];");
+        e.L($"add.u32 {at}, {stageAt}, {b};");
+        e.L($"st.shared.u8 [{at}], {byteValue};");
+        e.L($"add.u32 {b}, {b}, 4;");
+        e.L($"bra {copy};");
+        e.Mark(copied);
+        e.L($"bar.sync 0;");
+
+        // Each step's four values of lane t, stored where they fall within the row.
+        var (deltaByte, deltaShift, planeAlign) = DescribedDeltas(e, p, t, 16);
+        var (within, factorWithin) = DescribedWithin(e, p, t);
+        var planeBase = DescribedPlaneBases(e, deltaByte, stageAt);
+        var read = new DescribedBlock(e, p, planeBase, stageAt, 0, planeAlign, 16, deltaShift, codeTable, factorTables, within: within, factorWithin: factorWithin);
+        string kBase = e.B(), yRow = e.W();
+        e.L($"mul.lo.u32 {kBase}, {j}, {p.PatternValues};");
+        e.L($"shl.b32 {at}, {t}, 1;");
+        e.L($"add.u32 {kBase}, {kBase}, {at};");
+        e.L($"mul.wide.u32 {yRow}, {row}, {dim};");
+        e.L($"shl.b64 {yRow}, {yRow}, 2;");
+        e.L($"add.u64 {yRow}, {yRow}, {y};");
+        for (int s = 0; s < p.Steps; s++)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                string v = read.Value(4 * s + i), f = e.F(), kv = e.B(), store = e.P(), yAt = e.W();
+                if (p.Wide)
+                {
+                    e.L($"cvt.rn.f32.f64 {f}, {v};");
+                }
+                else
+                {
+                    e.L($"mov.f32 {f}, {v};");
+                }
+
+                e.L($"selp.f32 {f}, {f}, 0f00000000, {inTable};");
+                e.L($"add.u32 {kv}, {kBase}, {16 * s + DescribedPlan.Columns[i]};");
+                e.L($"setp.lt.u32 {store}, {kv}, {dim};");
+                e.L($"and.pred {store}, {store}, {valid};");
+                e.L($"mul.wide.u32 {yAt}, {kv}, 4;");
+                e.L($"add.u64 {yAt}, {yAt}, {yRow};");
+                e.L($"@{store} st.global.f32 [{yAt}], {f};");
+            }
+        }
+
+        e.L($"ret;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $$"""
+            .visible .entry {{DescribedGatherName(p, align, pairs)}}(
+                .param .u64 p_table, .param .u64 p_ids, .param .u64 p_y,
+                .param .u32 p_count, .param .u32 p_dim, .param .u32 p_vocab, .param .u32 p_rb, .param .u32 p_chunks
+            )
+            .maxntid {{DescribedGatherThreads}}, 1, 1
+            {
+            """);
+        sb.Append(e.Declarations());
+        sb.Append(e.ToString());
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
 }

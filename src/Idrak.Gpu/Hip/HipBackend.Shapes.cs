@@ -67,7 +67,9 @@ internal sealed unsafe partial class HipBackend
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
         long n = (long)count * dim;
-        if (dim <= 0 || vocabulary <= 0 || !ShapeFits(n, (long)vocabulary * dim) || ShapeKernel("gather_f32") is not { } f)
+        // gather_f32 reads float32 rows: a table stored as its type is read through its type on the host.
+        if (dim <= 0 || vocabulary <= 0 || table.Typed && table.Type.Native != NativeKind.Float32 || !ShapeFits(n, (long)vocabulary * dim)
+            || ShapeKernel("gather_f32") is not { } f)
         {
             base.GatherKernel(table, indices, y, count, dim, vocabulary);
             return;

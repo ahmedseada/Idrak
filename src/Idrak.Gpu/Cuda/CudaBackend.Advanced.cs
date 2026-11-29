@@ -134,6 +134,17 @@ internal sealed unsafe partial class CudaBackend
 
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
+        if (table.Typed && table.Type.Native != NativeKind.Float32)
+        {
+            // A table stored as its type: its rows read through the type by the described lane, else the host's described read.
+            if (!RunDescribedGather(table, indices, y, count, dim, vocabulary))
+            {
+                base.GatherKernel(table, indices, y, count, dim, vocabulary);
+            }
+
+            return;
+        }
+
         if (!IndexWords(indices))
         {
             base.GatherKernel(table, indices, y, count, dim, vocabulary);  // gather_f32 reads int32 words: another index type, the host's
