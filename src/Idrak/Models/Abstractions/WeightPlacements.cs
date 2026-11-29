@@ -160,18 +160,19 @@ public static class WeightPlacements
     }
 
 
-    // The bus and the CPU as measured once per device in this process (rule 75): bytes a second.
-    private static readonly ConcurrentDictionary<string, double> BusRates = new(StringComparer.Ordinal);
+    // The CPU as measured once in this process (rule 75): bytes a second. A device's bus is kept on the device
+    // (Device.Measured), not in a table here.
     private static double s_cpuRate;
 
     /// <summary>
-    /// The bytes a second <paramref name="device"/> takes from system memory, measured once per device and process: a
-    /// block of <paramref name="probeBytes"/> uploaded once to warm the path, then timed (the fastest of three).
+    /// The bytes a second <paramref name="device"/> takes from system memory, measured once per device and process and kept
+    /// on the device (<see cref="DeviceMeasurements.Bus"/>): a block of <paramref name="probeBytes"/> uploaded once to warm
+    /// the path, then timed (the fastest of three).
     /// </summary>
     public static double MeasureBus(Device device, long probeBytes)
     {
         ArgumentNullException.ThrowIfNull(device);
-        return BusRates.GetOrAdd(device.ToString(), _ =>
+        return device.Measured.Bus(() =>
         {
             int count = Probe(probeBytes);
             var values = new float[count];

@@ -76,6 +76,9 @@ public sealed class Device : IEquatable<Device>
     /// <summary>What the kind's probe found: the device before it is opened.</summary>
     public IFoundDevice Found => _found;
 
+    /// <summary>What was measured on the device (its bus, the links timed from it), each once, kept on the device itself.</summary>
+    public DeviceMeasurements Measured { get; } = new();
+
     /// <summary>A human-readable name, such as the GPU model.</summary>
     public string Name => Backend.Name;
 

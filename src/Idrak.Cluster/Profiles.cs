@@ -159,9 +159,6 @@ public static class BuiltInLinks
 /// </summary>
 internal sealed class MeasuredLink(string name, string summary, Func<Device, (double Bandwidth, TimeSpan Latency)> measure) : IDeviceMeasuredLink
 {
-    // The profile measured on each device, kept on the device's object (measured once per device, on first use).
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Device, Lazy<ILinkProfile>> _measured = [];
-
     public string Name { get; } = name;
 
     public string Summary { get; } = summary;
@@ -183,12 +180,13 @@ internal sealed class MeasuredLink(string name, string summary, Func<Device, (do
         double? failureRate = null, string? name = null) =>
         new LinkProfile(name ?? Name, bandwidthBytesPerSecond ?? 0, latency ?? TimeSpan.Zero) { Summary = Summary, Jitter = jitter ?? TimeSpan.Zero, LossRate = lossRate ?? 0, FailureRate = failureRate ?? 0 };
 
-    // The profile as measured on `device` (measured once per device, on first use).
-    public ILinkProfile On(Device device) => _measured.GetValue(device, d => new Lazy<ILinkProfile>(() =>
+    // The profile as measured on `device`: measured once per device, on first use, and kept on the device itself
+    // (Device.Measured), not in a table here.
+    public ILinkProfile On(Device device) => device.Measured.Link(this, () =>
     {
-        var (bandwidth, latency) = measure(d);
-        return new LinkProfile(Name, bandwidth, latency) { Summary = $"{Summary} ({d})" };
-    })).Value;
+        var (bandwidth, latency) = measure(device);
+        return new LinkProfile(Name, bandwidth, latency) { Summary = $"{Summary} ({device})" };
+    });
 
     // `link` for a rank on `device` (a name: "cuda:0", found in `kinds`, the CPU's kind alone when null): measured there
     // when it is a measured link.

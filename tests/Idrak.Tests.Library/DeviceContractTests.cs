@@ -20,7 +20,27 @@ internal abstract partial class Tests
         ("device contracts: a host fallback takes a storage in host memory (IHostStorage) from its values in place, with no copy from its device; a copy to another backend goes straight there only where the device's IPeerCopyBackend reaches it, else through host memory", HostStorageAndPeerCopies),
         ("device contracts: the library's offloading hooks are Idrak's (ITensorOffloadingHooks)", ProvidersAndOffloadingHooks),
         ("device contracts: a plug-in's kernel runs on a backend that launches its type (IKernelLauncher, IVulkanKernelDispatcher), not on others; a Vulkan kernel in the common launch shape refuses shared memory and a storage at an offset", DeviceKernelsLaunch),
+        ("device contracts: what a device measured is kept on the device itself (its bus once; each measured link's profile once a device), no table keyed by the device", MeasurementsOnTheDevice),
     ];
+
+    // What a device measured is kept on the device itself (Device.Measured): the bus once, each measured link's profile once.
+    internal static void MeasurementsOnTheDevice(Device device)
+    {
+        CpuOnly(device);
+        var minimal = MinimalKind.Devices[0];
+        double bus = Idrak.Models.Abstractions.WeightPlacements.MeasureBus(minimal, 1 << 20);
+        Check(minimal.Measured.BusBytesPerSecond == bus && Idrak.Models.Abstractions.WeightPlacements.MeasureBus(minimal, 1 << 20) == bus && bus > 0,
+            $"the bus measured once and kept on the device: {bus:E3} B/s");
+        int calls = 0;
+        var fresh = new DeviceMeasurements();
+        Check(fresh.Bus(() => ++calls) == 1 && fresh.Bus(() => ++calls) == 1 && calls == 1, "a measurement runs once");
+        var link = Idrak.Cluster.BuiltInLinks.All().OfType<Idrak.Cluster.Abstractions.IDeviceMeasuredLink>().First(l => l.Name == "shared-memory");
+        var profile = link.On(minimal);
+        Check(ReferenceEquals(link.On(minimal), profile) && profile.BandwidthBytesPerSecond > 0, $"a measured link's profile once a device: {profile.Name} {profile.BandwidthBytesPerSecond:E3} B/s");
+        var other = new Idrak.Abstraction.Cluster.LinkProfile("other", 1, TimeSpan.Zero);
+        Check(ReferenceEquals(fresh.Link(other, () => other), other) && ReferenceEquals(fresh.Link(other, () => throw new InvalidOperationException("measured twice")), other),
+            "each link's own profile, kept by the device's measurements");
+    }
 
     internal static void DeviceCapabilitiesRead(Device device)
     {
