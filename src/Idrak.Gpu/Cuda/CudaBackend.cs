@@ -188,6 +188,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     private readonly IntPtr _sigmoidBwd, _tanhBwd, _reluBwd, _squareBwd, _absBwd, _dropout;
     private readonly IntPtr _addRowVec, _addScalar, _sumRows, _sum, _sgdMomentum, _adam, _matmul;
 
+    // The device's ordinal among the driver's (cuda:N), which its own backend's part of each type's plan is kept by.
+    private readonly int _ordinal;
+
     // The driver's handle of this device (cuDeviceGet).
     private readonly int _deviceHandle;
 
@@ -218,6 +221,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     private CudaBackend(int ordinal, SeparateBackendOptions? separate = null)
     {
         _separate = separate is not null;
+        _ordinal = ordinal;
         _offload = separate?.Offload;
         _streamGate = StreamGates.GetOrAdd(ordinal, static _ => new ReaderWriterLockSlim(LockRecursionPolicy.SupportsRecursion));
         Check(cuDeviceGet(out int device, ordinal), nameof(cuDeviceGet));

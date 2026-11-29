@@ -52,16 +52,52 @@ internal sealed unsafe partial class CudaBackend
 
     // ------------------------------------------------------------------ the described lane (any type read from its description)
 
-    // Each description's plan once (null: the described lane does not read it; DescribedReason says why).
-    private static readonly ConcurrentDictionary<TypeDescription, DescribedPlan?> DescribedPlans = new();
-
-    /// <summary>The described lane's plan of <paramref name="description"/> (compiled once), or null where it does not read it.</summary>
-    internal static DescribedPlan? DescribedOf(TypeDescription? description) =>
-        description is null ? null : DescribedPlans.GetOrAdd(description, static d => DescribedPlan.Of(d, out _));
+    /// <summary>
+    /// The described lane's plan of <paramref name="description"/> (compiled once and held by the description, in its CUDA
+    /// plan slot: <see cref="CudaTypePlan"/>), or null where it does not read it.
+    /// </summary>
+    internal static DescribedPlan? DescribedOf(TypeDescription? description) => description is null ? null : CudaTypePlan.Of(description).Plan;
 
     /// <summary>Why the described lane does not read <paramref name="description"/>, or null where it does (diagnostics, tests).</summary>
     internal static string? DescribedReason(TypeDescription? description) =>
-        description is null ? "the weight has no description" : DescribedPlan.Of(description, out string? reason) is null ? reason : null;
+        description is null ? "the weight has no description" : CudaTypePlan.Of(description).Reason;
+
+    // What this backend keeps of a type, in the type's plan: its device's part (the device's own backend, by ordinal), or a
+    // part of its own (a separate backend, whose modules go when it is disposed), which the plan holds for it until then.
+    private CudaTypePlan.OnDevice Kept(CudaTypePlan plan)
+    {
+        if (!_separate && plan.On(_ordinal) is { } own)
+        {
+            return own;
+        }
+
+        var kept = plan.Separate(this, out bool added);
+        if (added)
+        {
+            lock (_keptPlans)
+            {
+                _keptPlans.Add(plan);
+            }
+        }
+
+        return kept;
+    }
+
+    // The plans holding a part of this separate backend's own: each forgets it when the backend is disposed.
+    private readonly List<CudaTypePlan> _keptPlans = [];
+
+    private void ForgetKeptPlans()
+    {
+        lock (_keptPlans)
+        {
+            foreach (var plan in _keptPlans)
+            {
+                plan.Forget(this);
+            }
+
+            _keptPlans.Clear();
+        }
+    }
 
     // A plan's kernels for rows of one alignment: the rows products (by DescribedRowCounts), the tensor-core product (zero
     // where the module has none), the widening of x (a wide plan's).
@@ -94,22 +130,21 @@ internal sealed unsafe partial class CudaBackend
         public IntPtr Narrow { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedNarrowName(plan, align));
     }
 
-    private readonly ConcurrentDictionary<(DescribedPlan, int, bool), DescribedFunctions?> _described = new();
-
     // A wide plan's x widened to float64 (a call's, in queue order).
     private readonly KeptScratch _describedWide = new();
 
     private DescribedFunctions? Described(DescribedPlan plan, int align, bool pairs) =>
-        _described.TryGetValue((plan, align, pairs), out var functions) ? functions : LoadDescribed(plan, align, pairs);
+        Kept(plan.Owner!).TryFunctions(align, pairs, out var functions) ? (DescribedFunctions?)functions : LoadDescribed(plan, align, pairs);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private DescribedFunctions? LoadDescribed(DescribedPlan plan, int align, bool pairs)
     {
         lock (_typedLock)
         {
-            if (_described.TryGetValue((plan, align, pairs), out var known))
+            var kept = Kept(plan.Owner!);
+            if (kept.TryFunctions(align, pairs, out var known))
             {
-                return known;
+                return (DescribedFunctions?)known;
             }
 
             DescribedFunctions? functions = null;
@@ -131,7 +166,7 @@ internal sealed unsafe partial class CudaBackend
                 }
             }
 
-            _described[(plan, align, pairs)] = functions;
+            kept.Keep(align, pairs, functions);
             return functions;
         }
     }
@@ -446,10 +481,6 @@ internal sealed unsafe partial class CudaBackend
     // 44 + it.
     private const int DescribedRowsLane = 30, DescribedIntLane = 40, DescribedNarrowLane = 44;
 
-    // A number for each description, for the measured choices' keys (TuneKey holds numbers only).
-    private static readonly ConcurrentDictionary<TypeDescription, int> RoutedIds = new();
-
-    private readonly ConcurrentDictionary<(TypeDescription, int, int, int), byte> _routedSaid = new();
 
     /// <summary>
     /// The product of a stored weight by the described lane: its variants that take the shape, the fastest measured once
@@ -486,14 +517,16 @@ internal sealed unsafe partial class CudaBackend
         int lane = candidates[0];
         if (count > 1 && m > 0 && n > 0)
         {
-            var key = new TuneKey(TuneOp.ProductRoute, 6000 + RoutedIds.GetOrAdd(description, static _ => RoutedIds.Count), few ? m : TuneSizes.Class(m), n, k, count, 0, 0);
+            // The description's number (its fields' fingerprint, the same in every run) in F: a key saved to disk names the
+            // same type in the next run.
+            var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
             if (!TryTuned(key, candidates[..count], candidates[0], out lane))
             {
                 lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k, few);
             }
         }
 
-        if (_routedSaid.TryAdd((description, few ? m : TuneSizes.Class(m), n, k), 0))
+        if (Kept(plan.Owner!).FirstSaid(few ? m : TuneSizes.Class(m), n, k))
         {
             SayStored(description, m, n, k, $"{RoutedName(lane)}{(count > 1 ? $" (of {count} lanes)" : " (the only lane)")}");
         }

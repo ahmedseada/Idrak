@@ -11,9 +11,12 @@
     <Description>The contracts Idrak is built on, each with its default implementation: devices and the CPU device (the host fallback of every other device). Reference it to write a plug-in without the GPU code; the Idrak package brings it along.</Description>
   </PropertyGroup>
 
-  <!-- Plan 10, phase 4: no library assembly sees these internals (the GPU devices in Idrak are built on the public
-       surface alone); only the tests do. -->
+  <!-- The tests see these internals, and Idrak.Gpu, for one thing: the GPU kinds' plan slots on a type's description
+       (TypeDescription.Devices.cs) and its fingerprint; its devices are otherwise built on the public surface alone. -->
+
+
   <ItemGroup>
+    <InternalsVisibleTo Include="Idrak.Gpu" />
     <InternalsVisibleTo Include="Idrak.Tests" />
     <InternalsVisibleTo Include="Idrak.Tests.Library" />
   </ItemGroup>

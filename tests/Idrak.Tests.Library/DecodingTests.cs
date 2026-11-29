@@ -19,7 +19,24 @@ internal abstract partial class Tests
         ("sampler: the CPU kernel's one-pass top-k, top-p and top-5 equal the scan-per-choice reference exactly", SamplerSinglePass),
         ("sampler: greedy rows (top-k 1) over a large vocabulary on CUDA: the candidate kernel's finish gives the sampling kernel's tokens and statistics bit for bit (one best score, ties, +∞, NaN, nothing finite, near overflow, first and last token; top-p, min-p, several steps)", SamplerGreedyRows),
         ("cuda: every kernel's declared parameter count is known (launch argument check)", KernelSignatures),
+        ("cuda tuning: a type's CUDA plan is held by its description (made once; a copy makes its own) and its key number comes from the description's fields (equal descriptions made apart give the same number, another type another)", CudaPlanSlots),
     ];
+
+    internal static void CudaPlanSlots(Device device)
+    {
+        CpuOnly(device);
+        var q8 = Idrak.Types.Q8_0.Type.Description;
+        var q4 = Idrak.Types.Q4_K.Type.Description;
+        var plan = Idrak.Gpu.Cuda.CudaTypePlan.Of(q8);
+        Check(ReferenceEquals(Idrak.Gpu.Cuda.CudaTypePlan.Of(q8), plan) && (plan.Plan is null) == (plan.Reason is not null), "made once, held by the description");
+        var copy = q8 with { };
+        var apart = Idrak.Gpu.Cuda.CudaTypePlan.Of(copy);
+        Check(copy == q8 && !ReferenceEquals(copy, q8) && !ReferenceEquals(apart, plan), "a copy (equal, another object) makes its own plan");
+        Check(apart.KeyNumber == plan.KeyNumber && plan.KeyNumber == q8.KeyNumber && plan.KeyNumber >= 0, $"the same fields, the same number: {plan.KeyNumber}");
+        Check(Idrak.Gpu.Cuda.CudaTypePlan.Of(q4).KeyNumber != plan.KeyNumber, "another type, another number");
+        Check(plan.Plan is null || ReferenceEquals(plan.Plan.Owner, plan), "the described plan knows the type's plan it belongs to");
+        Console.WriteLine($"    q8_0 {plan.KeyNumber} ({(plan.Plan is null ? plan.Reason : "the described lane reads it")}), q4_k {Idrak.Gpu.Cuda.CudaTypePlan.Of(q4).KeyNumber}");
+    }
 
     internal static Sequential TinyGpt(Device device, int vocabulary = 11, int dim = 16, int context = 12)
     {

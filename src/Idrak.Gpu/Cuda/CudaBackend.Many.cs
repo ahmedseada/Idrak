@@ -50,12 +50,10 @@ internal sealed unsafe partial class CudaBackend
     // The group shapes this process has recorded (ProductRoutes.Chose).
     private readonly System.Collections.Concurrent.ConcurrentDictionary<TuneKey, byte> _groupsSaid = new();
 
-    // A number for each description, for the groups' keys.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDescription, int> FewGroupIds = new();
-
+    // The group's key: the description's number (its fields' fingerprint, the same in every run: CudaTypePlan.KeyNumber) in F.
     private static TuneKey GroupKey(TypeDescription description, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products) =>
-        new(TuneOp.ProductRoute, 7000 + FewGroupIds.GetOrAdd(description, static _ => FewGroupIds.Count), m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
-            products.Length > 2 ? products[2].Columns : 0, 1);
+        new(TuneOp.ProductRoute, 7000, m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
+            products.Length > 2 ? products[2].Columns : 0, CudaTypePlan.Of(description).KeyNumber);
 
     // The group's candidates: the split launches (0) first, then the described lane's one launches where it reads the group
     // (all of one description).
@@ -140,15 +138,14 @@ internal sealed unsafe partial class CudaBackend
     // The fused epilogues are candidates, not defaults: each shape measures, once and on the real operands, the products
     // followed by the pass of its own (GatedActivation, AddRmsNormAffine: 0) against the described lane's fused pass by each
     // warp split of its rows product (DescribedFusedLane + split, where it reads the description), and a fused one runs
-    // only where it is clearly faster (Tune's fallback is the composition), timed cold as the few-row products are. A number
-    // for each description, for the keys.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDescription, int> EpilogueIds = new();
+    // only where it is clearly faster (Tune's fallback is the composition), timed cold as the few-row products are. The
+    // key's F is the description's number (its fields' fingerprint, the same in every run: CudaTypePlan.KeyNumber).
 
     // The described lane's fused passes: DescribedFusedLane + split (log2 of the warps a group of 8 rows takes, 0 - 3).
     private const int DescribedFusedLane = 10;
 
     private static TuneKey EpilogueKey(int kind, int detail, TypeDescription description, int m, int n, int k) =>
-        new(TuneOp.ProductRoute, (kind == 0 ? 4000 : 5000) + EpilogueIds.GetOrAdd(description, static _ => EpilogueIds.Count), m, n, k, detail, 1);
+        new(TuneOp.ProductRoute, kind == 0 ? 4000 : 5000, m, n, k, detail, 1, CudaTypePlan.Of(description).KeyNumber);
 
     // The epilogue's candidates at the shape (kind 0 the gate/up pair, 1 the residual and norm), the composition first.
     private int EpilogueCandidates(int kind, TypeDescription? description, int m, int k, Span<int> into)

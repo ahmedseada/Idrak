@@ -75,6 +75,9 @@ internal static partial class PtxKernels
 /// </summary>
 internal sealed class DescribedPlan
 {
+    /// <summary>The type's CUDA plan holding this plan (<see cref="CudaTypePlan"/>): its key number and what each device keeps of it; set once, by it.</summary>
+    internal CudaTypePlan? Owner { get; set; }
+
     /// <summary>How a code's or a factor's bits become a number in the kernels.</summary>
     internal enum Read : byte
     {

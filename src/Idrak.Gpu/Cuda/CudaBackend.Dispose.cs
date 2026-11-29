@@ -12,6 +12,7 @@ internal sealed unsafe partial class CudaBackend
 {
     protected override void Dispose(bool disposing)
     {
+        ForgetKeptPlans();                                               // its kernels go with its modules below
         int failure = 0;
         string failed = "";
         void Note(int result, string call)
