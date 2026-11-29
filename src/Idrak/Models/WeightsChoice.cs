@@ -46,8 +46,14 @@ public static class AutoWeights
     /// <paramref name="available"/> is the device's free memory (or a budget) and <paramref name="deviceLayers"/> the user's
     /// count, if any.
     /// </summary>
+    /// <remarks>
+    /// With the checkpoint (<paramref name="stored"/>) the weights are counted as they are stored: each stored type of the
+    /// layers' matrices (a tensor of two dimensions or more, none the vocabulary) with its bytes in one layer
+    /// (<see cref="WeightPlacementRequest.Stored"/>), a layer's bytes their sum and its vectors' float32 values, the fixed
+    /// weights the tensors of the vocabulary as stored.
+    /// </remarks>
     public static WeightPlacementRequest PlacementRequest(DecoderSpec spec, int context, Device device, long? available, int? deviceLayers,
-        double headroom = DefaultHeadroom)
+        double headroom = DefaultHeadroom, ITensorStore? stored = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(device);
@@ -57,8 +63,62 @@ public static class AutoWeights
         long weights = WeightBytes(spec);
         long fixedBytes = Math.Max(0, weights - layerBytes * spec.Layers);
         long layerCache = 2L * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
+        IReadOnlyList<StoredLayerWeights>? types = null;
+        if (stored is not null && Counted(spec, stored) is { } counted)
+        {
+            (types, layerBytes, fixedBytes, weights) = counted;
+        }
+
         long working = 2L * spec.Vocabulary * sizeof(float) + (long)(Math.Max(0, headroom) * weights);
-        return new WeightPlacementRequest(device, spec.Layers, layerBytes, fixedBytes, layerCache, working, available, deviceLayers, device.Backend.Offload is not null);
+        return new WeightPlacementRequest(device, spec.Layers, layerBytes, fixedBytes, layerCache, working, available, deviceLayers, device.Backend.Offload is not null, types);
+    }
+
+    // The checkpoint's weights as stored: each type of the layers' matrices with its bytes a layer (the types walked, no
+    // table by type), a layer's bytes (with its vectors as float32), the fixed weights (the vocabulary's tensors and the
+    // other vectors), all of it; null when the checkpoint names no tensor.
+    private static (IReadOnlyList<StoredLayerWeights> Types, long LayerBytes, long FixedBytes, long Weights)? Counted(DecoderSpec spec, ITensorStore stored)
+    {
+        var types = new List<(IElementType Type, long Bytes)>();
+        long vectors = 0, fixedBytes = 0;
+        foreach (string name in stored.Names)
+        {
+            int[] shape = stored.ShapeOf(name);
+            long values = shape.Aggregate(1L, (a, d) => a * d);
+            var type = stored.TypeOf(name);
+            if (shape.Contains(spec.Vocabulary))
+            {
+                fixedBytes += type.ByteCount(values);                       // the token table and the head, as stored
+            }
+            else if (shape.Length < 2)
+            {
+                vectors += values * sizeof(float);                         // norms and biases: float32 values
+            }
+            else
+            {
+                int at = types.FindIndex(t => ReferenceEquals(t.Type, type));
+                long bytes = type.ByteCount(values);
+                if (at < 0)
+                {
+                    types.Add((type, bytes));
+                }
+                else
+                {
+                    types[at] = (type, types[at].Bytes + bytes);
+                }
+            }
+        }
+
+        if (types.Count == 0)
+        {
+            return null;
+        }
+
+        int layers = Math.Max(1, spec.Layers);
+        var perLayer = types.Select(t => new StoredLayerWeights(t.Type, t.Bytes / layers)).ToList();
+        long layerVectors = Math.Max(0, vectors - spec.Dim * sizeof(float)) / layers;  // the final norm stays with the fixed weights
+        long layerBytes = perLayer.Sum(t => t.LayerBytes) + layerVectors;
+        fixedBytes += vectors - layerVectors * layers;
+        return (perLayer, layerBytes, fixedBytes, fixedBytes + layerBytes * layers);
     }
 
     /// <summary>

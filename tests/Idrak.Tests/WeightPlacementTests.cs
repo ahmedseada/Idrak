@@ -1,8 +1,11 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Text.Json.Nodes;
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Generation;
 using Idrak.Layers;
+using Idrak.Models;
 using Idrak.Models.Abstractions;
 
 // Plan 37, W0 and W1: what crosses the bus per token (OffloadTraffic), and the plans of a decoder split between the device
@@ -13,13 +16,126 @@ internal abstract partial class DesktopTests : Tests
     [
         ("offload telemetry: the counts add up, a snapshot's difference is what crossed since, the line and the JSON give per-token figures", OffloadTrafficCounts),
         ("offload telemetry: staging a layer's offloaded weights allocates nothing once warm (its storages found once, the forward's scope pooled), the weights staged on every pass and the next layer prefetched", StagingAllocatesNothing),
+        ("offload telemetry: a split model's activations are counted at each crossing (both ways, a step's positions × width × 4 bytes), no weight crosses; idrak run -v -j prints the placement and a \"bus\" object", SplitTrafficCounted),
     ];
 
     private static readonly (string Name, Action<Device> Run)[] WeightPlacementGroup =
     [
         ("weight placement: device, split, stream and auto plan from the request (the layers the free memory holds beside the fixed weights, the working memory and each layer's cache; the user's count; stream refused where the device cannot and the model does not fit; auto keeps a model that fits on the device); device layers parse", PlacementPlans),
-        ("weight placement: layers follow the free memory at step boundaries (more on the device when it frees, fewer under pressure, a user's count kept)", LayersFollowMemory),
+        ("weight placement: layers follow the free memory at step boundaries (more on the device when it frees, fewer under pressure, a user's count kept), their weights and caches moved, the run going on with the all-CPU logits; FollowMemory off keeps them", LayersFollowMemory),
+        ("weight placement: a type's reading is measured on the model's own type as stored, once per device and type, kept in the type's plan of the device (the CPU's slot, CUDA's plan of each device); the request counts a checkpoint's layers as stored, a type at a time", PlacementReadsTypes),
+        ("weight placement: a type the device does not read sends every layer to the CPU as stored (the reason names it; following the memory keeps them there; a user's count kept); split or stream by the measured time a layer takes each way", PlacementByMeasurement),
     ];
+
+    private static string PlacementModel => PretrainData("tiny-llama");
+
+    private static string PlacementGguf => TestData("gguf/tiny-qwen3-q8.gguf");
+
+    private static IFamilyProvider PlacementFamilies => Idrak.Text.Plugins.BuiltInFamilies.All;
+
+    // A prompt of 4 positions, then 3 steps of one, as int32 ids, on the model's device.
+    private static void DecodeSteps(PretrainedModel model, Device device)
+    {
+        using var noGrad = Autograd.NoGrad();
+        using var context = new DecodingContext(device, 1, 32);
+        foreach (int[] ids in new[] { new[] { 1, 5, 9, 3 }, [7], [2], [11] })
+        {
+            using var scope = new TensorScope();
+            using var input = Tensor.Indices(ids, device).Reshape(1, ids.Length);
+            _ = model.Network.ForwardCached(input, context).ToArray();
+        }
+    }
+
+    private static void SplitTrafficCounted(Device device)
+    {
+        int dim = TinyLlamaSpec().Dim;
+        var split = device.Type == DeviceType.Cpu ? MinimalKind.Devices[0] : device;   // a device beside the CPU: the minimal one on the CPU's pass
+        using (var model = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = split, Families = PlacementFamilies, WeightPlacement = new WeightPlacements.SplitPlacement(), DeviceLayers = 1 }))
+        {
+            var start = OffloadTraffic.Read();
+            DecodeSteps(model, split);
+            var crossed = OffloadTraffic.Read().Since(start);
+            long expected = 2L * (4 + 3) * dim * sizeof(float);          // to the CPU and back, at every position
+            Check(model.DeviceLayersNow == 1 && crossed is { StagedBytes: 0, PrefetchedBytes: 0, MappedBytes: 0, BoundaryCrossings: 8 } && crossed.BoundaryBytes == expected,
+                $"{split}: activations only, {expected} bytes in 8 crossings ({crossed.Describe(4)})");
+        }
+
+        var (code, text, error) = RunIdrakOn(device, null, "run", CliModel, "Hello", "--max-tokens", "3", "--temperature", "0", "-j", "-v", "--device-layers", "1");
+        Check(code == 0, $"idrak run on {device}: {error}");
+        var bus = JsonOf(text, "run -j -v")["bus"] as JsonObject;
+        Check(bus is not null && (long)bus["staged_bytes"]! == 0 && (long)bus["mapped_bytes"]! == 0, $"a \"bus\" object, no weight staged or read in place: {text}");
+        if (device.Type == DeviceType.Cpu)
+        {
+            Check((long)bus!["bytes"]! == 0 && !error.Contains("placement", StringComparison.Ordinal), $"on the CPU nothing is split and nothing crosses: {bus} {error}");
+        }
+        else
+        {
+            Check((long)bus!["boundary_bytes"]! > 0 && (long)bus["boundary_crossings"]! % 2 == 0 && error.Contains("placement auto: 1 of 2 layers on", StringComparison.Ordinal),
+                $"{device}: the split said and its activations counted: {bus} {error}");
+        }
+    }
+
+    private static void PlacementReadsTypes(Device device)
+    {
+        // The CPU's reading of a type, kept in the type's CPU slot: measured once.
+        var q4 = Idrak.Types.Q4_K.Type;
+        double cpu = WeightPlacements.MeasureCpu(q4, 1 << 20);
+        Check(cpu > 0 && WeightPlacements.MeasureCpu(q4, 1 << 20) == cpu && Device.Cpu.Backend.ReadRate(q4.Description, () => throw new InvalidOperationException("measured twice")) == cpu,
+            $"the CPU reads q4_k at {cpu:E3} B/s, measured once and kept by the type");
+        if (device.Type != DeviceType.Cpu && device.Backend.Reads(q4.Description))
+        {
+            double rate = WeightPlacements.MeasureRead(device, q4, 1 << 20);
+            bool kept = device.Kind != "cuda" || device.Backend.ReadRate(q4.Description, () => throw new InvalidOperationException("measured twice")) == rate;
+            Check(rate > 0 && kept, $"{device} reads q4_k at {rate:E3} B/s, kept in its plan of the device");
+        }
+
+        if (!FirstRun(nameof(PlacementReadsTypes)))
+        {
+            return;
+        }
+
+        // A checkpoint's layers counted as stored, a type at a time (the tiny GGUF model).
+        var format = new GgufCheckpointFormat(PlacementFamilies);
+        using var store = format.Open(format.Prepare(PlacementGguf));
+        using var reference = PretrainedModel.Load(PlacementGguf, new PretrainedOptions { Device = Device.Cpu, Families = PlacementFamilies });
+        var spec = reference.Spec;
+        var counted = AutoWeights.PlacementRequest(spec, 64, Device.Cpu, null, null, stored: store);
+        var floats = AutoWeights.PlacementRequest(spec, 64, Device.Cpu, null, null);
+        Check(counted.Stored is { Count: > 0 } stored && stored.All(s => s.LayerBytes > 0) && counted.LayerBytes >= stored.Sum(s => s.LayerBytes)
+              && floats.Stored is null && counted.LayerBytes <= floats.LayerBytes,
+            $"stored {string.Join(", ", counted.Stored?.Select(s => $"{s.Type.Name} {s.LayerBytes} B") ?? [])}; a layer {counted.LayerBytes} B as stored, {floats.LayerBytes} B as float32");
+    }
+
+    private static void PlacementByMeasurement(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(PlacementByMeasurement)))
+        {
+            return;
+        }
+
+        // A device that reads no stored type (the minimal test device): its layers go to the CPU, as stored.
+        var minimal = MinimalKind.Devices[0];
+        var q4 = Idrak.Types.Q4_K.Type;
+        var unread = new WeightPlacementRequest(minimal, 10, LayerBytes: 100, FixedBytes: 50, LayerCacheBytes: 10, WorkingBytes: 40, AvailableBytes: 1L << 40, DeviceLayers: null,
+            CanStream: false, Stored: [new StoredLayerWeights(q4, 100)]);
+        var auto = new WeightPlacements.AutoPlacement().Place(unread);
+        var split = new WeightPlacements.SplitPlacement().Place(unread);
+        var asked = new WeightPlacements.SplitPlacement().Place(unread with { DeviceLayers = 3 });
+        Check(unread.Unread is [var t] && ReferenceEquals(t, q4) && auto is { DeviceLayers: 0, Split: true } && split.DeviceLayers == 0 && asked.DeviceLayers == 3
+              && auto.Reason.Contains("does not read q4_k", StringComparison.Ordinal) && WeightPlacements.Follow(unread, 0) == 0,
+            $"not read: {auto}; split {split}; asked {asked}");
+        var floats = unread with { Stored = [new StoredLayerWeights(Idrak.Abstraction.Types.F32.Type, 100)] };
+        Check(floats.Unread.Count == 0 && new WeightPlacements.AutoPlacement().Place(floats).DeviceLayers == 10, "float32 values are the device's own: every layer on it (it fits)");
+
+        // A token's time over one layer each way, from the readings: the device's, streamed (the bus, then the device),
+        // the CPU's.
+        var read = unread with { Device = Device.Cpu, Stored = [new StoredLayerWeights(q4, 1000, DeviceRate: 1000, CpuRate: 250), new StoredLayerWeights(Idrak.Types.Q6_K.Type, 500, DeviceRate: 500, CpuRate: 100)] };
+        var (onDevice, streamed, onCpu) = WeightPlacements.SecondsPerLayer(read, bus: 500);
+        Check(onDevice == 2 && streamed == 5 && onCpu == 9, $"a layer: {onDevice} s on the device, {streamed} s streamed, {onCpu} s on the CPU");
+        var measured = WeightPlacements.Read(read with { Stored = [new StoredLayerWeights(q4, 1 << 20)] });
+        Check(measured.Stored is [{ DeviceRate: > 0, CpuRate: > 0 }], "the readings measured where the request gives none");
+    }
 
     private static void OffloadTrafficCounts(Device device)
     {
@@ -138,6 +254,73 @@ internal abstract partial class DesktopTests : Tests
               && WeightPlacements.Follow(r with { DeviceLayers = 4 }, 3) == 3 && WeightPlacements.Follow(r with { AvailableBytes = null }, 3) == 3
               && ((IWeightPlacement)new WeightPlacements.DevicePlacement()).Adjust(r, 3) == 3 && new WeightPlacements.SplitPlacement().Adjust(r, 3) == 5 && new WeightPlacements.AutoPlacement().Adjust(r, 3) == 5,
             "grow by what the room holds, shrink by what the pressure asks, keep a user's count; device keeps its layers");
+        LayersFollowMemoryOnDevice(device);
+    }
+
+    // The device half: a split model's layers move between the device and the CPU as the free memory changes, the run
+    // going on with the all-CPU logits.
+    private static void LayersFollowMemoryOnDevice(Device device)
+    {
+        if (device.Type == DeviceType.Cpu || device.Backend.AvailableMemory() is null)
+        {
+            return;                                                      // nothing to move between on the CPU (or no free memory reported)
+        }
+
+        using var reference = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = Device.Cpu, Families = PlacementFamilies });
+        var spec = reference.Spec;
+        var request = AutoWeights.PlacementRequest(spec, Math.Min(AutoWeights.DefaultContext, spec.MaxPositions), device, null, null);
+        long budget = request.FixedBytes + request.WorkingBytes + request.LayerBytes + request.LayerCacheBytes + request.LayerBytes / 2;
+        long? reserveBefore = ComputeResources.GpuMemoryReserve;
+        try
+        {
+            foreach (bool lazy in new[] { false, true })
+            {
+                ComputeResources.GpuMemoryReserve = 0;                   // the device's whole free memory: room to grow
+                using var model = PretrainedModel.Load(PlacementModel, new PretrainedOptions
+                {
+                    Device = device, Families = PlacementFamilies, WeightPlacement = new WeightPlacements.AutoPlacement(), AutoWeightsBudget = budget, LazyLayers = lazy,
+                });
+                Check(model.Placement is { Split: true, DeviceLayers: 1 } && model.DeviceLayersNow == 1, $"lazy {lazy}: split at load ({model.Placement})");
+                using var context = new DecodingContext(device, 1, 32);
+                using var cpuContext = new DecodingContext(Device.Cpu, 1, 32);
+                var moves = OffloadTraffic.Read();
+                var counts = new List<int>();
+                using (Autograd.NoGrad())
+                {
+                    void Step(int[] ids, string what)
+                    {
+                        using var scope = new TensorScope();
+                        var got = model.Network.ForwardCached(Tensor.Indices(ids, device).Reshape(1, ids.Length), context).ToArray();
+                        var expected = reference.Network.ForwardCached(Tensor.Indices(ids, Device.Cpu).Reshape(1, ids.Length), cpuContext).ToArray();
+                        AssertClose(expected, got, 2e-3f, $"lazy {lazy}, {what} ({model.DeviceLayersNow} layers on {device})");
+                        counts.Add(model.DeviceLayersNow ?? -1);
+                    }
+
+                    Step([1, 5, 9, 3], "the prompt");                       // its step's end: the room frees, layer 1 comes to the device
+                    Step([7], "a step on the device");
+                    ComputeResources.GpuMemoryReserve = long.MaxValue / 4;   // nothing reported free: pressure
+                    Step([2], "a step under pressure");                    // its end: layers go back to the CPU
+                    Step([11], "a step after shrinking");
+                    ComputeResources.GpuMemoryReserve = 0;
+                    Step([4], "a step with room again");
+                    Step([6], "a step after growing again");
+                }
+
+                var moved = OffloadTraffic.Read().Since(moves);
+                Check(counts[0] == 2 && counts[1] == 2 && counts[2] < 2 && counts[3] <= counts[2] && counts[4] == 2 && counts[5] == 2 && moved.LayersMoved >= 3 && moved.MovedBytes > 0,
+                    $"lazy {lazy}: device layers after each step {string.Join(", ", counts)}; {moved.LayersMoved} layers moved ({moved.MovedBytes} bytes)");
+            }
+
+            // Following off: the layers stay where the load put them.
+            ComputeResources.GpuMemoryReserve = 0;
+            using var still = PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = device, Families = PlacementFamilies, WeightPlacement = new WeightPlacements.AutoPlacement(), AutoWeightsBudget = budget, FollowMemory = false });
+            DecodeSteps(still, device);
+            Check(still.DeviceLayersNow == 1, $"FollowMemory off: still {still.DeviceLayersNow} layer on {device}");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryReserve = reserveBefore;
+        }
     }
 
     /// <summary>The staging test device's kind: one device, staging:0, whose every storage counts as offloaded; by name only.</summary>

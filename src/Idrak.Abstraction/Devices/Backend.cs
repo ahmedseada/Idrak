@@ -725,6 +725,19 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     }
 
     /// <summary>
+    /// The bytes a second this device's own stored product reads a weight of <paramref name="description"/> at in a
+    /// product of one row (a decoding step's): measured once on the device by <paramref name="measure"/> and kept in the
+    /// type's plan of the device (the CPU's in the description's CPU slot, CUDA's in its plan of each device); measured
+    /// each time it is asked where the device keeps no plan of the type (the default).
+    /// </summary>
+    public virtual double ReadRate(TypeDescription description, Func<double> measure)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(measure);
+        return measure();
+    }
+
+    /// <summary>
     /// Stops this device's own stored product reading <paramref name="description"/> where it lives: from then on
     /// <see cref="Reads"/> is false for it and its products go through the host (each call copies the weight to the CPU),
     /// as a type it never read. What a device's proof (<see cref="DeviceProof"/>) does with a type whose stored product

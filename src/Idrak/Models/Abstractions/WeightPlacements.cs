@@ -24,9 +24,21 @@ namespace Idrak.Models.Abstractions;
 /// <param name="AvailableBytes">The device's free memory now (or the user's budget), or null when it reports none.</param>
 /// <param name="DeviceLayers">The layers the user put on the device (<c>IDRAK_DEVICE_LAYERS</c>, <c>--device-layers</c>), or null to size them.</param>
 /// <param name="CanStream">Whether the device can keep weights in system memory and stage them (<see cref="IMemoryOffload"/>).</param>
+/// <param name="Stored">
+/// The stored types of a layer's matrices (counted from the checkpoint: each type's bytes in one layer, as stored) and
+/// their readings on the device and the CPU (<see cref="WeightPlacements.Read"/>), or null when the checkpoint was not
+/// counted (every figure then float32's).
+/// </param>
 public sealed record WeightPlacementRequest(Device Device, int Layers, long LayerBytes, long FixedBytes, long LayerCacheBytes, long WorkingBytes, long? AvailableBytes,
-    int? DeviceLayers, bool CanStream)
+    int? DeviceLayers, bool CanStream, IReadOnlyList<StoredLayerWeights>? Stored = null)
 {
+    /// <summary>
+    /// The stored types of <see cref="Stored"/> the device's own product does not read where they live
+    /// (<see cref="Backend.Reads"/>; float32's own values it computes on): their layers go to the CPU, as stored.
+    /// </summary>
+    public IReadOnlyList<IElementType> Unread => Device.Type == DeviceType.Cpu || Stored is null ? []
+        : [.. Stored.Where(s => s.Type.Native != NativeKind.Float32 && !Device.Backend.Reads(s.Type.Description)).Select(s => s.Type)];
+
     /// <summary>
     /// The most layers the device holds beside the fixed weights and the working memory, each with its cache: every one when
     /// it reports no free memory.
@@ -49,6 +61,17 @@ public sealed record WeightPlacementRequest(Device Device, int Layers, long Laye
     /// <summary>Whether the whole model fits the device.</summary>
     public bool Fits => LayersThatFit >= Layers;
 }
+
+/// <summary>
+/// One stored type of a decoder layer's matrices (<see cref="WeightPlacementRequest.Stored"/>): the bytes it takes in one
+/// layer, as stored, and how fast the device and the CPU read it in a product of one row (bytes a second, measured on
+/// each: <see cref="WeightPlacements.MeasureRead"/>), null before they are read.
+/// </summary>
+/// <param name="Type">The type.</param>
+/// <param name="LayerBytes">Its bytes in one layer.</param>
+/// <param name="DeviceRate">The device's reading of it, or null (not measured, or the device does not read it).</param>
+/// <param name="CpuRate">The CPU's reading of it, or null.</param>
+public sealed record StoredLayerWeights(IElementType Type, long LayerBytes, double? DeviceRate = null, double? CpuRate = null);
 
 /// <summary>
 /// Where a decoder's weights go (<see cref="IWeightPlacement.Place"/>): its first <paramref name="DeviceLayers"/> layers on
@@ -160,9 +183,8 @@ public static class WeightPlacements
     }
 
 
-    // The CPU as measured once in this process (rule 75): bytes a second. A device's bus is kept on the device
-    // (Device.Measured), not in a table here.
-    private static double s_cpuRate;
+    // A device's bus is kept on the device (Device.Measured), a type's reading in the type's plan of each device
+    // (Backend.ReadRate): no table here.
 
     /// <summary>
     /// The bytes a second <paramref name="device"/> takes from system memory, measured once per device and process and kept
@@ -203,43 +225,103 @@ public static class WeightPlacements
     }
 
     /// <summary>
-    /// The bytes of weights a second the CPU reads while it computes a decoding step's product (one row against a weight of
-    /// <paramref name="probeBytes"/>), measured once per process: the fastest of three warm runs.
+    /// The bytes of a weight of <paramref name="type"/> a second the CPU reads while it computes a decoding step's product
+    /// (<see cref="MeasureRead"/> on the CPU): the model's own type, as stored, kept in the type's CPU slot.
     /// </summary>
-    public static double MeasureCpu(long probeBytes)
+    public static double MeasureCpu(IElementType type, long probeBytes) => MeasureRead(Device.Cpu, type, probeBytes);
+
+    /// <summary>
+    /// The bytes of a weight of <paramref name="type"/> a second <paramref name="device"/>'s own stored product reads in a
+    /// decoding step's product (one row against n rows of the type, about <paramref name="probeBytes"/> of them, within a
+    /// megabyte to 64 MB): the weight kept as stored on the device, the product warmed once, then the fastest of three
+    /// runs. Measured once per device and type, kept in the type's plan of the device (<see cref="Backend.ReadRate"/>).
+    /// </summary>
+    public static double MeasureRead(Device device, IElementType type, long probeBytes)
     {
-        double known = Volatile.Read(ref s_cpuRate);
-        if (known > 0)
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(type);
+        var backend = device.Backend;
+        return backend.ReadRate(type.Description, () =>
         {
-            return known;
-        }
-
-        int count = Probe(probeBytes);
-        int k = 1024, n = Math.Max(1, count / k);
-        var cpu = Device.Cpu;
-        using var weight = Tensor.Zeros([k, n], cpu);
-        using var row = Tensor.Zeros([1, k], cpu);
-        double best = double.MaxValue;
-        using (Autograd.NoGrad())
-        {
-            for (int i = 0; i < 4; i++)
+            int unit = Math.Max(1, type.Description.UnitValues);
+            int k = Math.Max(unit, 4096 / unit * unit);
+            long rowBytes = Math.Max(1, type.ByteCount(k));
+            int n = (int)Math.Clamp(Math.Clamp(probeBytes, 1L << 20, 64L << 20) / rowBytes, 1, int.MaxValue / k);
+            var weight = backend.Allocate(type, (long)n * k, zeroed: true);
+            var x = backend.Allocate(k, zeroed: true);
+            var y = backend.Allocate(n, zeroed: false);
+            try
             {
-                long start = Stopwatch.GetTimestamp();
-                using (row.MatMul(weight))
+                double best = double.MaxValue;
+                for (int i = 0; i < 4; i++)
                 {
+                    long start = Stopwatch.GetTimestamp();
+                    backend.StoredMatMul(x, weight, y, 1, n, k);
+                    backend.Synchronize();
+                    double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
+                    if (i > 0)
+                    {
+                        best = Math.Min(best, seconds);                         // the first warms the path (rule 76)
+                    }
                 }
 
-                double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
-                if (i > 0)
-                {
-                    best = Math.Min(best, seconds);                             // the first warms the path (rule 76)
-                }
+                return n * (double)rowBytes / Math.Max(best, 1e-9);
             }
+            finally
+            {
+                weight.Release();
+                x.Release();
+                y.Release();
+            }
+        });
+    }
+
+    /// <summary>
+    /// <paramref name="request"/> with each stored type's readings (<see cref="StoredLayerWeights"/>): the CPU's of every
+    /// type, the device's of each type it reads, measured where the request does not give them (each once per device and
+    /// type, kept in the type's plans), on a layer's bytes of the type.
+    /// </summary>
+    public static WeightPlacementRequest Read(WeightPlacementRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Stored is not { } stored)
+        {
+            return request;
         }
 
-        double rate = (double)k * n * sizeof(float) / Math.Max(best, 1e-9);
-        Volatile.Write(ref s_cpuRate, rate);
-        return rate;
+        var unread = request.Unread;
+        return request with
+        {
+            Stored = [.. stored.Select(s => s with
+            {
+                CpuRate = s.CpuRate ?? MeasureCpu(s.Type, s.LayerBytes),
+                DeviceRate = s.DeviceRate ?? (unread.Contains(s.Type) ? null : MeasureRead(request.Device, s.Type, s.LayerBytes)),
+            })],
+        };
+    }
+
+    /// <summary>
+    /// A token's time over one layer each way a weight can be read, from the request's readings (<see cref="Read"/>):
+    /// on the device (its reading of each type), streamed (each type's bytes over the bus, then the device's reading), and
+    /// computed by the CPU from system memory (the CPU's reading). Null where a reading is missing.
+    /// </summary>
+    public static (double? Device, double? Streamed, double? Cpu) SecondsPerLayer(WeightPlacementRequest request, double bus)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Stored is not { Count: > 0 } stored)
+        {
+            return (null, null, null);
+        }
+
+        double? device = 0, cpu = 0;
+        foreach (var s in stored)
+        {
+            device = s.DeviceRate is { } d && d > 0 ? device + s.LayerBytes / d : null;
+            cpu = s.CpuRate is { } c && c > 0 ? cpu + s.LayerBytes / c : null;
+        }
+
+        double weights = stored.Sum(s => (double)s.LayerBytes);
+        return (device, device + weights / Math.Max(bus, 1e-9), cpu);
     }
 
     // A probe's floats: a layer's bytes, within what a quick measurement can move (a megabyte to 64 MB).
@@ -250,9 +332,16 @@ public static class WeightPlacements
 
     private static string Rate(double bytesPerSecond) => string.Create(CultureInfo.InvariantCulture, $"{bytesPerSecond / 1e9:0.#} GB/s");
 
-    // The device layers a split takes: the user's count (within the model), else what fits.
+    // The device layers a split takes: the user's count (within the model), else none where the device does not read a
+    // stored type of its layers (they go to the CPU, as stored), else what fits.
     private static WeightPlan SplitPlan(WeightPlacementRequest r, string placement, string? why = null)
     {
+        if (r.DeviceLayers is null && r.Unread is [_, ..] unread)
+        {
+            return new WeightPlan(placement, 0, r.Layers, false,
+                $"every layer computed by the CPU from system memory, as stored: {r.Device} does not read {string.Join(", ", unread.Select(t => t.Name))} where it lives{(why is null ? "" : "; " + why)}");
+        }
+
         int layers = Math.Clamp(r.DeviceLayers ?? r.LayersThatFit, 0, r.Layers);
         string sized = r.DeviceLayers is not null ? "as asked" : r.AvailableBytes is { } free
             ? $"as {Gigabytes(free)} free holds, {Gigabytes(r.LayerBytes)} a layer" : "the device reports no free memory";
@@ -269,9 +358,9 @@ public static class WeightPlacements
     public static int Follow(WeightPlacementRequest request, int current)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.DeviceLayers is not null || request.AvailableBytes is not { } free)
+        if (request.DeviceLayers is not null || request.AvailableBytes is not { } free || request.Unread.Count > 0)
         {
-            return current;
+            return current;                                              // a layer of a type the device does not read stays on the CPU
         }
 
         long each = Math.Max(1, request.LayerBytes + request.LayerCacheBytes);
@@ -335,9 +424,9 @@ public static class WeightPlacements
         /// <inheritdoc />
         public WeightPlan Place(WeightPlacementRequest request)
         {
-            if (request.DeviceLayers is not null)
+            if (request.DeviceLayers is not null || request.Unread.Count > 0)
             {
-                return SplitPlan(request, Auto);
+                return SplitPlan(request, Auto);                          // the user's count; or the layers of a type the device does not read on the CPU
             }
 
             if (request.Fits)
@@ -350,13 +439,19 @@ public static class WeightPlacements
                 return SplitPlan(request, Auto, "the device cannot stream weights");
             }
 
-            // The layers that do not fit, a token's reading of their weights: over the bus when streamed, from system memory
-            // by the CPU when split. Whichever is faster here wins.
+            // The layers that do not fit, a token's time over each: streamed (its stored bytes over the bus, then the
+            // device's reading of each type) or computed by the CPU from system memory (the CPU's reading of each type),
+            // every reading measured on the model's own types. Whichever is faster here wins.
             long probe = Math.Max(1, request.LayerBytes);
-            double bus = MeasureBus(request.Device, probe), cpu = MeasureCpu(probe);
-            string measured = $"bus {Rate(bus)}, CPU {Rate(cpu)} measured";
-            return cpu >= bus
-                ? SplitPlan(request, Auto, measured)
+            double bus = MeasureBus(request.Device, probe);
+            var read = Read(request);
+            var (_, streamed, cpu) = SecondsPerLayer(read, bus);
+            string measured = streamed is { } s && cpu is { } c
+                ? string.Create(CultureInfo.InvariantCulture, $"a layer {s * 1e3:0.###} ms streamed, {c * 1e3:0.###} ms on the CPU; bus {Rate(bus)} measured")
+                : $"bus {Rate(bus)}, CPU {Rate(MeasureCpu(Idrak.Abstraction.Types.F32.Type, probe))} measured";
+            bool split = streamed is { } st && cpu is { } cp ? cp <= st : MeasureCpu(Idrak.Abstraction.Types.F32.Type, probe) >= bus;
+            return split
+                ? SplitPlan(read, Auto, measured)
                 : new(Auto, request.Layers, request.Layers, true,
                     $"every layer on {request.Device}, {request.Layers - request.LayersThatFit} kept in system memory and staged each pass ({measured})");
         }

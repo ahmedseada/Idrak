@@ -72,8 +72,12 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     /// </summary>
     public SamplingSettings? RecommendedSampling { get; init; }
 
-    /// <summary>The device the model's parameters live on.</summary>
-    public Device Device =>Model.Parameters().Concat(Model.Buffers()).First().Device;
+    /// <summary>
+    /// The device the model's logits come out on: a split decoder's device (its layers' manager's: the head and the
+    /// final norm are there even when every layer is the CPU's), else where its parameters live.
+    /// </summary>
+    public Device Device => Model.Children().Select(m => m switch { DecoderBlock b => b.Layers, LazyLayer l => l.Layers, _ => null })
+        .FirstOrDefault(l => l is not null)?.Device ?? Model.Parameters().Concat(Model.Buffers()).First().Device;
 
     /// <summary>
     /// How the KV cache stores keys and values while generating.

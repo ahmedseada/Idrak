@@ -15,6 +15,9 @@ public sealed partial record TypeDescription
     private Once<TypeDescription> cpuRowCodes;
     private Once<string> cpuFingerprint;
 
+    // The bytes a second the CPU's product of one row reads the type at (WeightPlacements.MeasureRead), 0 before it is measured.
+    private double cpuReadRate;
+
     /// <summary>The CPU's described lane's plan of the description, or null where the lane does not read it.</summary>
     internal CpuBackend.DescribedPlan? CpuPlan => cpuPlan.Get(this, static d => CpuBackend.DescribedPlan.Make(d));
 
@@ -26,4 +29,18 @@ public sealed partial record TypeDescription
 
     /// <summary>The description's fingerprint (from its fields alone), which the CPU's measured lanes are kept under on the machine.</summary>
     internal string CpuFingerprint => cpuFingerprint.Get(this, static d => CpuBackend.FingerprintOf(d))!;
+
+    /// <summary>The bytes a second the CPU reads the type at in a product of one row: <paramref name="measure"/>d once, then kept here.</summary>
+    internal double CpuReadRate(Func<double> measure)
+    {
+        double known = Volatile.Read(ref cpuReadRate);
+        if (known > 0)
+        {
+            return known;
+        }
+
+        double measured = measure();
+        Volatile.Write(ref cpuReadRate, measured);
+        return measured;
+    }
 }

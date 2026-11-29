@@ -60,6 +60,15 @@ internal sealed unsafe partial class CudaBackend
     internal DescribedPlan? DescribedOf(TypeDescription? description) =>
         description is not null && CudaTypePlan.Of(description) is { Plan: { } plan } typePlan && !Kept(typePlan).Refused ? plan : null;
 
+    /// <summary>The rate this device reads the type at, kept in the type's CUDA plan for this device (CudaTypePlan's Rate).</summary>
+    public override double ReadRate(TypeDescription description, Func<double> measure)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(measure);
+        var kept = Kept(CudaTypePlan.Of(description));
+        return kept.Rate ??= measure();
+    }
+
     /// <summary>The described lane no longer reads <paramref name="description"/> on this device (its proof refused it): its products go through the host.</summary>
     public override bool RefuseType(TypeDescription description)
     {

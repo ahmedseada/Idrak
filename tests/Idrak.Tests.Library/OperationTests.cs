@@ -27,7 +27,7 @@ internal abstract partial class Tests
     internal static readonly string[] DevicePlumbing =
     [
         "CreateHostStaging", "PrefersComposedAttention", "Copy", "Copy2D",
-        "ResetPeakMemoryUsage", "LiveStorages", "UploadRange", "Dispose", "StoredMatMulManyAvailable", "StoredEpilogueFused", "MergesAttention", "Reads", "RefuseType",
+        "ResetPeakMemoryUsage", "LiveStorages", "UploadRange", "Dispose", "StoredMatMulManyAvailable", "StoredEpilogueFused", "MergesAttention", "Reads", "RefuseType", "ReadRate",
     ];
 
     internal static void OperationsMatchBackend(Device device)
