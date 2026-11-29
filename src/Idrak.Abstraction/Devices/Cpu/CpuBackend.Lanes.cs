@@ -4859,6 +4859,19 @@ internal sealed partial class CpuBackend
                 }
             }
 
+            // (Whether factor 0's bits are the same entries in every group of the period: read once a period, FirstShared.)
+            bool shared = groups > 1 && factors > 0;
+            for (int g = 1; g < groups && shared; g++)
+            {
+                for (int q = 0; q < pieces && shared; q++)
+                {
+                    int i = g * factors * pieces + q, at = q;
+                    shared = new ReadOnlySpan<int>(fOffset + 8 * i, 8).SequenceEqual(new ReadOnlySpan<int>(fOffset + 8 * at, 8)) && fShift[i] == fShift[at] && fMask[i] == fMask[at]
+                        && fLeft[i] == fLeft[at] && fShiftOne[i] == fShiftOne[at] && fLeftOne[i] == fLeftOne[at];
+                }
+            }
+
+            FirstShared = shared;
             fUniform = Pin<byte>(groups * factors);
             fMaskOne = Pin<int>(groups * factors * pieces);
             for (int g = 0; g < groups; g++)
@@ -5069,6 +5082,9 @@ internal sealed partial class CpuBackend
         /// </summary>
         public int FactorKinds { get; private set; }
 
+        /// <summary>Whether every group of a period reads its first factor from the same bits (a super-block's scale over groups of 16-value factors): read once a period.</summary>
+        public bool FirstShared { get; private set; }
+
         /// <summary>Whether a factor is read a lane at a time (FactorRead.Scalar: ReadOneByOne), the loop over the factors then taking it (CpuBackend.FactorLoop{Yes}).</summary>
         public bool ReadsScalar { get; private set; }
 
@@ -5250,10 +5266,10 @@ internal sealed partial class CpuBackend
 
         /// <summary>Factor's arithmetic over FactorKinds' slots, in its order (the scales' product, the unit, the minimums' product, its sign, the lanes kept).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal void Slots<T0, T1, T2, T3, TI>(byte* period, int gp, int valid, out Vector256<float> scale, out Vector256<float> min)
-            where T0 : struct, IFactorSlot where T1 : struct, IFactorSlot where T2 : struct, IFactorSlot where T3 : struct, IFactorSlot where TI : struct, IInstructions
+        internal void SlotsAfter<T1, T2, T3, TI>(byte* period, int gp, int valid, Vector256<float> first, out Vector256<float> scale, out Vector256<float> min)
+            where T1 : struct, IFactorSlot where T2 : struct, IFactorSlot where T3 : struct, IFactorSlot where TI : struct, IInstructions
         {
-            var s = T0.Read<TI>(this, period, gp, 0);
+            var s = first;
             if (T1.Present)
             {
                 s *= T1.Read<TI>(this, period, gp, 1);
@@ -8679,6 +8695,16 @@ internal sealed partial class CpuBackend
     private unsafe interface IFactors
     {
         static abstract void Read<TI>(DescribedPlan plan, byte* period, int gp, int valid, out Vector256<float> scale, out Vector256<float> min) where TI : struct, IInstructions;
+
+        /// <summary>Whether the factors' first slot reads alone (First, then ReadAfter: SlotFactors'), else Read reads them all.</summary>
+        static abstract bool Slotted { get; }
+
+        /// <summary>The first slot's numbers for group gp (Slotted).</summary>
+        static abstract Vector256<float> First<TI>(DescribedPlan plan, byte* period, int gp) where TI : struct, IInstructions;
+
+        /// <summary>Read's factors with the first slot's numbers given (Slotted).</summary>
+        static abstract void ReadAfter<TI>(DescribedPlan plan, byte* period, int gp, int valid, Vector256<float> first, out Vector256<float> scale, out Vector256<float> min)
+            where TI : struct, IInstructions;
     }
 
     // The loop over the factors; TS: whether a factor is read a lane at a time (DescribedPlan.ReadsScalar), so a plan
@@ -8688,6 +8714,14 @@ internal sealed partial class CpuBackend
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static void Read<TI>(DescribedPlan plan, byte* period, int gp, int valid, out Vector256<float> scale, out Vector256<float> min) where TI : struct, IInstructions =>
             plan.Factor<TI, TS>(period, gp, valid, out scale, out min);
+
+        public static bool Slotted => false;
+
+        public static Vector256<float> First<TI>(DescribedPlan plan, byte* period, int gp) where TI : struct, IInstructions => default;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public static void ReadAfter<TI>(DescribedPlan plan, byte* period, int gp, int valid, Vector256<float> first, out Vector256<float> scale, out Vector256<float> min)
+            where TI : struct, IInstructions => plan.Factor<TI, TS>(period, gp, valid, out scale, out min);
     }
 
     // A plan's one scale alone (DescribedPlan.OneScale: OneScaleFactor), no loop over factors in its kernels.
@@ -8696,6 +8730,14 @@ internal sealed partial class CpuBackend
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static void Read<TI>(DescribedPlan plan, byte* period, int gp, int valid, out Vector256<float> scale, out Vector256<float> min) where TI : struct, IInstructions =>
             plan.OneScaleFactor<TI>(period, gp, valid, out scale, out min);
+
+        public static bool Slotted => false;
+
+        public static Vector256<float> First<TI>(DescribedPlan plan, byte* period, int gp) where TI : struct, IInstructions => default;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public static void ReadAfter<TI>(DescribedPlan plan, byte* period, int gp, int valid, Vector256<float> first, out Vector256<float> scale, out Vector256<float> min)
+            where TI : struct, IInstructions => plan.OneScaleFactor<TI>(period, gp, valid, out scale, out min);
     }
 
     private readonly unsafe struct SlotFactors<T0, T1, T2, T3> : IFactors
@@ -8703,7 +8745,16 @@ internal sealed partial class CpuBackend
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static void Read<TI>(DescribedPlan plan, byte* period, int gp, int valid, out Vector256<float> scale, out Vector256<float> min) where TI : struct, IInstructions =>
-            plan.Slots<T0, T1, T2, T3, TI>(period, gp, valid, out scale, out min);
+            plan.SlotsAfter<T1, T2, T3, TI>(period, gp, valid, T0.Read<TI>(plan, period, gp, 0), out scale, out min);
+
+        public static bool Slotted => true;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public static Vector256<float> First<TI>(DescribedPlan plan, byte* period, int gp) where TI : struct, IInstructions => T0.Read<TI>(plan, period, gp, 0);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public static void ReadAfter<TI>(DescribedPlan plan, byte* period, int gp, int valid, Vector256<float> first, out Vector256<float> scale, out Vector256<float> min)
+            where TI : struct, IInstructions => plan.SlotsAfter<T1, T2, T3, TI>(period, gp, valid, first, out scale, out min);
     }
 
     /// <summary>A kernel's address with its factors as the type parameter (WithFactors' last step).</summary>
@@ -9464,13 +9515,13 @@ internal sealed partial class CpuBackend
         where TI : struct, IInstructions where TF : struct, IFactors where TS : struct, DescribedPlan.IGatheredSteps where TM : struct, IFlag where TG : struct, IFlag where TP : struct, IFlag
         where TH : struct, IFlag
     {
-        bool mins = typeof(TM) == typeof(Yes);
+        bool mins = typeof(TM) == typeof(Yes), shared = plan.FirstShared;
         int gpp = plan.GroupsPerPeriod, groupValues = plan.GroupValues, laneFloats = plan.LaneFloats, periodBytes = plan.PeriodBytes;
         for (int c = 0; c < count; c++)
         {
             byte* row = rows + c * rowBytes;
             OneTail(row, tail, tailBytes, full, periodBytes);
-            Vector256<float> f = default;
+            Vector256<float> f = default, firstSlot = default;
             for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = typeof(TG) == typeof(Yes) ? (g, 0) : gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
             {
                 int first = typeof(TG) == typeof(Yes) ? 0 : gp * (typeof(TH) == typeof(Yes) ? 4 : 8);
@@ -9499,7 +9550,17 @@ internal sealed partial class CpuBackend
                     }
 
                     var ih = LaneHalves<TI>(d0, d1, d2, d3) + Vector256.Load((int*)(lg + 8));
-                    TF.Read<TI>(plan, at, gp, Math.Min(8, chunks - g * 8), out var hs, out var hm);
+                    Vector256<float> hs, hm;
+                    if (TF.Slotted && typeof(TG) == typeof(No) && shared)
+                    {
+                        firstSlot = gp == 0 ? TF.First<TI>(plan, at, gp) : firstSlot;
+                        TF.ReadAfter<TI>(plan, at, gp, Math.Min(8, chunks - g * 8), firstSlot, out hs, out hm);
+                    }
+                    else
+                    {
+                        TF.Read<TI>(plan, at, gp, Math.Min(8, chunks - g * 8), out hs, out hm);
+                    }
+
                     f = TI.Fused(Vector256.ConvertToSingle(ih), hs * Vector256.Load(lg), f);
                     if (mins)
                     {
