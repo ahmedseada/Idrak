@@ -787,9 +787,8 @@ internal static class ProofCases
         var uploaded = t.Keep(t.Device.Allocate(type, count, zeroed: false));
         var copied = t.Keep(t.Device.Allocate(type, count, zeroed: true));      // the bytes past the last value (in its word) stay zero, as the source's
         var moved = t.Keep(t.Cpu.Allocate(type, count, zeroed: false));
-        var host = t.Cpu.Allocate(type, count, zeroed: false);
-        t.Keep(host);
-        t.Cpu.Upload(MemoryMarshal.Cast<int, float>(words.AsSpan()), host);
+        var host = t.Keep(t.Cpu.Allocate(type, count, zeroed: false));
+        var hostCopied = t.Keep(t.Cpu.Allocate(type, count, zeroed: true));
         return new ProofSetup($"{count} values ({n} words)", side =>
         {
             if (side)
@@ -798,7 +797,12 @@ internal static class ProofCases
                 t.Device.Copy(uploaded, copied, count);                    // Copy counts values: a typed storage's stored bytes
                 t.Device.CopyTo(copied, moved, n);                         // CopyTo counts words: the storage whole
             }
-        }, [(new ProofPair(uploaded, host), n, null, "uploaded"), (new ProofPair(copied, host), n, null, "copied"), (new ProofPair(moved, host), n, null, "moved")],
+            else
+            {
+                t.Cpu.Upload(MemoryMarshal.Cast<int, float>(words.AsSpan()), host);   // the CPU's own upload and copy: the reference
+                t.Cpu.Copy(host, hostCopied, count);
+            }
+        }, [(new ProofPair(uploaded, host), n, null, "uploaded"), (new ProofPair(copied, hostCopied), n, null, "copied"), (new ProofPair(moved, hostCopied), n, null, "moved")],
         () =>
         {
             long bytes = (type.ByteCount(count) + 3) / 4 * 4;

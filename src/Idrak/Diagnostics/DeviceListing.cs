@@ -71,6 +71,39 @@ public sealed record DeviceInfo
     /// a missing run-time compiler, a setting), so every operation runs through the host; null while they run.
     /// </summary>
     public string? KernelsUnavailable { get; init; }
+
+    /// <summary>What the device's proof found (<see cref="Device.Proof"/>), or null where none ran (the CPU, IDRAK_DEVICE_PROOF=off).</summary>
+    public ProofReport? Proved { get; init; }
+
+    /// <summary>
+    /// <see cref="Proved"/>'s line (<see cref="ProofReport.Summary"/>: "15 agree", "1 differ: Gather → host", ", recorded"
+    /// when read from its record), or null where none ran.
+    /// </summary>
+    public string? Proof => Proved?.Summary;
+
+    /// <summary>What to install or change when the device's kind fails (<see cref="IDeviceKind.Fix"/>), or null.</summary>
+    public string? KindFix { get; init; }
+
+    /// <summary>Why the device's kind matters (<see cref="IDeviceKind.Why"/>).</summary>
+    public string? KindWhy { get; init; }
+
+    /// <summary>The library's operations the device has a kernel of its own for (<see cref="Backend.OwnKernels"/>), of <see cref="Operations"/>.</summary>
+    public int? Kernels { get; init; }
+
+    /// <summary>The library's operations (<see cref="Idrak.Abstraction.Operations.Ops.All"/>).</summary>
+    public int Operations { get; init; }
+
+    /// <summary>The types of those listed (<see cref="DeviceListing.Describe"/>'s) the device's own stored product reads where they live (<see cref="Backend.Reads"/>), of <see cref="Types"/>.</summary>
+    public int? TypesRead { get; init; }
+
+    /// <summary>The types listed.</summary>
+    public int Types { get; init; }
+
+    /// <summary>Whether the device keeps tensors in system memory when it is full (<see cref="Backend.Offload"/>).</summary>
+    public bool Offloads { get; init; }
+
+    /// <summary>Whether the device records work and replays it as a graph (<see cref="Backend.SupportsGraphs"/>).</summary>
+    public bool Graphs { get; init; }
 }
 
 /// <summary>
@@ -92,34 +125,38 @@ public static class DeviceListing
 
     /// <summary>
     /// Every device of every kind of <paramref name="kinds"/>, listed or reached by name only, in the kinds' order,
-    /// opening each one's backend; one that fails to open is returned with <see cref="DeviceInfo.Error"/> set.
+    /// opening each one's backend (each proves itself as it opens); one that fails to open is returned with
+    /// <see cref="DeviceInfo.Error"/> set. The types read are counted among <paramref name="types"/> (null: the library's,
+    /// <see cref="BuiltInTypes.All"/>).
     /// </summary>
-    public static IReadOnlyList<DeviceInfo> All(IEnumerable<IDeviceKind> kinds)
+    public static IReadOnlyList<DeviceInfo> All(IEnumerable<IDeviceKind> kinds, ITypeProvider? types = null)
     {
         ArgumentNullException.ThrowIfNull(kinds);
-        return [.. kinds.SelectMany(k => k.Devices).Select(Describe)];
+        return [.. kinds.SelectMany(k => k.Devices).Select(d => Describe(d, types))];
     }
 
     /// <summary>
-    /// What <paramref name="device"/> reports (opening its backend). Reported to telemetry (<see cref="DeviceListed"/>,
+    /// What <paramref name="device"/> reports (opening its backend), the types read counted among <paramref name="types"/>
+    /// (null: the library's, <see cref="BuiltInTypes.All"/>). Reported to telemetry (<see cref="DeviceListed"/>,
     /// <see cref="TelemetryLevel.Devices"/>): the time to open the backend and to read what it reports, a device whose
     /// backend was not open yet (cold) apart from one already open (warm).
     /// </summary>
-    public static DeviceInfo Describe(Device device)
+    public static DeviceInfo Describe(Device device, ITypeProvider? types = null)
     {
         ArgumentNullException.ThrowIfNull(device);
+        var listed = (types ?? BuiltInTypes.All).Types;
         if (!Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
-            return DescribeTimed(device, out _, out _);
+            return DescribeTimed(device, listed, out _, out _);
         }
 
         bool cold = !device.Found.IsOpen;
-        var info = DescribeTimed(device, out var start, out var describe);
+        var info = DescribeTimed(device, listed, out var start, out var describe);
         Telemetry.DeviceListed(new DeviceListed(info.Device, start, describe, cold, info.Error));
         return info;
     }
 
-    private static DeviceInfo DescribeTimed(Device device, out TimeSpan start, out TimeSpan describe)
+    private static DeviceInfo DescribeTimed(Device device, IReadOnlyList<IElementType> types, out TimeSpan start, out TimeSpan describe)
     {
         long began = System.Diagnostics.Stopwatch.GetTimestamp();
         describe = TimeSpan.Zero;
@@ -134,6 +171,10 @@ public static class DeviceListing
             IsDefault = isDefault,
             IsGpu = device.IsGpu,
             Note = isDefault ? null : device.Found.Note,
+            Operations = Idrak.Abstraction.Operations.Ops.All.Count,
+            Types = types.Count,
+            KindFix = device.DeviceKind.Fix,
+            KindWhy = device.DeviceKind.Why,
         };
 
         Backend backend;
@@ -144,7 +185,7 @@ public static class DeviceListing
         catch (Exception e)
         {
             start = System.Diagnostics.Stopwatch.GetElapsedTime(began);
-            return info with { Error = e.Message };
+            return info with { Error = e.Message, Proved = device.Proof };
         }
 
         start = System.Diagnostics.Stopwatch.GetElapsedTime(began);
@@ -161,6 +202,11 @@ public static class DeviceListing
             Driver = hardware.Driver,
             Facts = hardware.Facts,
             KernelsUnavailable = (backend as Idrak.Abstraction.Devices.IKernelAvailability)?.KernelsUnavailable(),
+            Proved = device.Proof,
+            Kernels = backend.OwnKernels.Count,
+            TypesRead = types.Count(t => backend.Reads(t.Description)),
+            Offloads = backend.Offload is not null,
+            Graphs = backend.SupportsGraphs,
         };
         describe = System.Diagnostics.Stopwatch.GetElapsedTime(described);
         return result;

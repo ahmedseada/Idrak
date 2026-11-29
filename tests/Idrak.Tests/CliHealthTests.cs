@@ -293,6 +293,11 @@ internal abstract partial class DesktopTests : Tests
         Check(checks.Any(c => (string?)c!["name"] == "cache" && (string?)c["status"] == "ok"), "doctor: the cache check");
         Check(checks.Any(c => (string?)c!["area"] == "backend"), "doctor: no backend checks");
         Check((int)json["failed"]! == checks.Count(c => (string?)c!["status"] == "fail"), "doctor: the failed count");
+        // Each device but the CPU proves itself as it opens: doctor says what its proof found, with its kind's why.
+        var proof = checks.FirstOrDefault(c => (string?)c!["name"] == $"{device} proof");
+        Check(device.IsGpu ? proof is not null && (string?)proof["area"] == "proof" && (string?)proof["status"] is "ok" or "warn" or "info"
+                && ((string?)proof["why"])?.Contains("proves its results against the CPU", StringComparison.Ordinal) == true
+            : proof is null, $"doctor: {device}'s proof check: {proof}");
         Directory.Delete(cache, true);
     }
 
@@ -323,6 +328,21 @@ internal abstract partial class DesktopTests : Tests
         var listed = json["devices"]!.AsArray();
         Check(listed.Count == 1 && (string?)listed[0]!["device"] == device.ToString() && listed[0]!["error"] is null, $"devices -d: {json}");
         Check(listed[0]!["memoryBytes"] is not null && listed[0]!["subgroupSize"] is not null, $"devices: memory and lanes: {json}");
+        // The preview: what its proof found, its own kernels of the library's operations, the types it reads, offload and graphs.
+        Check(output.Contains("Proof") && output.Contains("Kernels") && output.Contains("Types read") && output.Contains("Offload") && output.Contains("Graphs"),
+            $"devices: the preview's columns: {output}");
+        Check((int?)listed[0]!["kernels"] <= (int?)listed[0]!["operations"] && (int?)listed[0]!["operations"] > 100 && (int?)listed[0]!["typesRead"] <= (int?)listed[0]!["types"]
+              && (int?)listed[0]!["types"] > 10 && listed[0]!["offload"] is not null && listed[0]!["graphs"] is not null
+              && (device.IsGpu ? ((string?)listed[0]!["proof"])?.Length > 0 : listed[0]!["proof"] is null && (int?)listed[0]!["typesRead"] == (int?)listed[0]!["types"]),
+            $"devices: proof, kernels, types read, offload, graphs: {listed[0]}");
+        var (pexit, proved, perror) = Cli("devices", "--prove", "-d", device.ToString());
+        Check(device.IsGpu ? pexit is 0 or 1 && proved.Contains("BatchedMatMul") && proved.Contains("StoredMatMul (q4_k)") && proved.Contains("cpu ") && proved.Contains("agrees")
+            : pexit == 0 && proved.Contains("the CPU is the proof's reference"), $"devices --prove: {pexit} {proved} {perror}");
+        if (device.IsGpu)
+        {
+            var cases = CliJson("devices", "--prove", "-d", device.ToString(), "-j")["proofs"]!.AsArray()[0]!["cases"]!.AsArray();
+            Check(cases.Count > 50 && cases.Any(c => (string?)c!["outcome"] == "agrees" && (double?)c["deviceMs"] > 0 && (double?)c["cpuMs"] > 0), $"devices --prove -j: {cases.Count} cases");
+        }
         Check(json["backends"]!.AsArray().Count >= 1, "devices: no backends");
         var all = CliJson("devices", "-j")["devices"]!.AsArray();
         Check(all.Any(d => (string?)d!["device"] == "cpu"), "devices: no cpu");

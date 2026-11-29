@@ -70,7 +70,17 @@ internal static class Machine
         ["note"] = d.Note,
         ["error"] = d.Error,
         ["kernelsUnavailable"] = d.KernelsUnavailable,
+        ["proof"] = d.Proof,
+        ["kernels"] = d.Kernels,
+        ["operations"] = d.Operations,
+        ["typesRead"] = d.TypesRead,
+        ["types"] = d.Types,
+        ["offload"] = d.Offloads,
+        ["graphs"] = d.Graphs,
     };
+
+    /// <summary>"42 of 129", or "-" when unknown.</summary>
+    public static string Of(int? count, int of) => count is int c ? Messages.T("{0} of {1}", c, of) : "-";
 
     /// <summary>A backend as JSON.</summary>
     public static JsonObject Json(BackendInfo b) => new()

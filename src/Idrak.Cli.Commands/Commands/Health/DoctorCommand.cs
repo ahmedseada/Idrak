@@ -243,6 +243,7 @@ internal sealed class DoctorCommand : Command
     {
         foreach (var d in Machine.Devices(context))
         {
+            Proof(d, checks);
             if (d.Error is not null)
             {
                 string disable = d.IsGpu ? Messages.T(", or leave the backend out with {0}", $"IDRAK_DISABLE_{d.Kind.ToUpperInvariant()}=1") : "";
@@ -291,6 +292,28 @@ internal sealed class DoctorCommand : Command
 
         checks.Add(new("device", Messages.T("default device"), Status.Info, Device.Default.ToString(), null,
             Messages.T("Commands run on the default device unless --device (or the config's \"device\") names another.")));
+    }
+
+    // What a device's proof found (each device but the CPU proves itself as it opens), with its kind's fix and why.
+    private static void Proof(DeviceInfo d, List<Check> checks)
+    {
+        string name = Messages.T("{0} proof", d.Device);
+        string why = $"{d.KindWhy ?? Messages.T("This backend adds devices of its kind.")} "
+            + Messages.T("A device proves its results against the CPU's as it opens (IDRAK_DEVICE_PROOF): an operation that differs runs on the host, a device whose copies or product differ is refused.");
+        string fix = d.KindFix ?? Messages.T("update the device's driver");
+        if (d.Proved is not { } proof)
+        {
+            if (d.IsGpu && d.Error is null)
+            {
+                checks.Add(new("proof", name, Status.Info, Messages.T("not proved (IDRAK_DEVICE_PROOF=off)"), null, why));
+            }
+
+            return;
+        }
+
+        checks.Add(proof.DeviceRefused is not null ? new("proof", name, Status.Fail, proof.Summary, fix, why)
+            : proof.Refused.Count > 0 ? new("proof", name, Status.Warn, Messages.T("{0}; those run on the host", proof.Summary), fix, why)
+            : new("proof", name, Status.Ok, Messages.T("{0} ({1:0} ms)", proof.Summary, proof.Milliseconds), null, why));
     }
 
     private static void Storage(CommandContext context, List<Check> checks)
