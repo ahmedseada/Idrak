@@ -65,7 +65,7 @@ public sealed class TokenSampler : ITokenSampler
         Vocabulary = vocabulary;
         MaxSteps = maxSteps;
         HistoryCapacity = historyCapacity;
-        Ids = Tensor.Empty([rows], device, zeroed: true, track: false);
+        Ids = Tensor.ZeroIndices(rows, device, track: false);            // int32 words, as every device's sampler writes them
         _stats = Tensor.Persistent(new float[maxSteps * rows * StatsPerToken], [maxSteps, rows, StatsPerToken], device, requiresGrad: false);
         _step = Tensor.Persistent([0f], [1], device, requiresGrad: false);
         _history = Tensor.Empty([rows, historyCapacity], device, zeroed: true, track: false);
@@ -122,7 +122,7 @@ public sealed class TokenSampler : ITokenSampler
     /// <summary>Capacity of the statistics buffer.</summary>
     public int MaxSteps { get; }
 
-    /// <summary>The most recently sampled ids, [rows] (device); reshape to [rows, 1] to feed the next step.</summary>
+    /// <summary>The most recently sampled ids, [rows] (device, int32: the words every device's sampler writes); reshape to [rows, 1] to feed the next step.</summary>
     public Tensor Ids { get; }
 
     /// <summary>Softmax temperature (fixed when a step using this sampler is recorded as a graph).</summary>

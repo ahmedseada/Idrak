@@ -13,6 +13,9 @@ internal sealed partial class CpuBackend
     // transposed are read a run of every row at a time.
     public override bool StoredFloat32 => true;
 
+    // The CPU reads every type where it lives: its described lane, or the type's own reader a chunk at a time.
+    public override bool Reads(TypeDescription description) => description is not null;
+
     public override void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
         if (m == 0 || n == 0)

@@ -33,6 +33,16 @@ public sealed partial class Tensor
     }
 
     /// <summary>
+    /// A tensor of <paramref name="count"/> int32 indices on <paramref name="device"/>, all 0, for a kernel to write (a
+    /// sampler's ids): every device's kernels write indices as int32 words, which the type reads back exactly.
+    /// </summary>
+    internal static Tensor ZeroIndices(int count, Device device, bool track)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        return new Tensor([count], device.Backend.Allocate(Types.I32.Type, count, zeroed: true), device, track);
+    }
+
+    /// <summary>
     /// Overwrites this index tensor's elements in place with <paramref name="indices"/> (a sampler's history, a recordable
     /// pass's fixed row buffer), as its type holds values: an int32 tensor's written through its type (every index
     /// exact), a float32 tensor's as float values (exact up to 2²⁴), as <see cref="Load"/> does for floats.

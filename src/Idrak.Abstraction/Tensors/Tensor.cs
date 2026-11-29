@@ -554,7 +554,8 @@ public sealed partial class Tensor : IDisposable
 
     /// <summary>
     /// Returns this tensor on <paramref name="device"/>: the same instance if it is already there,
-    /// otherwise a copy (which does not track gradients back to this tensor).
+    /// otherwise a copy (which does not track gradients back to this tensor). A tensor of another type than float32 keeps
+    /// its type and its stored words (the same type allocated there, the words copied): nothing is widened on the way.
     /// </summary>
     public Tensor To(Device device)
     {
@@ -562,6 +563,27 @@ public sealed partial class Tensor : IDisposable
         if (device == Device)
         {
             return this;
+        }
+
+        if (_storage.Typed && !Devices.Cpu.CpuBackend.NativeFloats(_storage))
+        {
+            // A typed tensor keeps its type and its words: the same type allocated on the target and the words copied there
+            // (CopyTo: inside a device, a peer copy, or through host memory), never read wider on the way.
+            var source = ReadStorage(out var scratch);
+            Storage? target = null;
+            try
+            {
+                target = device.Backend.Allocate(source.Type, source.ElementCount, zeroed: false);
+                Backend.CopyTo(source, target, source.Length);
+                var moved = new Tensor([.. _shape], target, device, track: true);
+                target = null;
+                return moved;
+            }
+            finally
+            {
+                target?.Release();
+                scratch?.Release();
+            }
         }
 
         return From(ToArray(), _shape, device, RequiresGrad && IsLeaf);

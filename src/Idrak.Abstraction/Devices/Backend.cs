@@ -675,6 +675,19 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual bool StoredFloat32 => false;
 
+    /// <summary>
+    /// Whether this device's own stored product reads a weight of <paramref name="description"/> where it lives (its own
+    /// kernels read the type's stored words), answered from the type's plan of the device; false where its product of
+    /// the type goes through the host (each call copies the weight to the CPU). A placement sends the layers of a type the
+    /// device does not read to the CPU, as stored. A member of the backend, not of <see cref="Capabilities"/>: a device
+    /// may make its capabilities from the CPU's. Default: no.
+    /// </summary>
+    public virtual bool Reads(TypeDescription description)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        return false;
+    }
+
     /// <summary>What the device reports about its hardware, for listings and diagnostics; empty when it reports nothing.</summary>
     public virtual BackendHardware Hardware => new();
 

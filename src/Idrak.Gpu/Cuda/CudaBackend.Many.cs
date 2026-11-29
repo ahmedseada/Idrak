@@ -135,6 +135,10 @@ internal sealed unsafe partial class CudaBackend
 
     public override bool StoredMatMulManyAvailable(int m) => m <= PtxKernels.TypedGemvRows[^1];
 
+    // CUDA reads a stored type where its described lane has a plan of it (the type's CUDA plan slot); any other type's
+    // product goes through the host.
+    public override bool Reads(TypeDescription description) => CudaTypePlan.Of(description).Plan is not null;
+
     // The fused epilogues are candidates, not defaults: each shape measures, once and on the real operands, the products
     // followed by the pass of its own (GatedActivation, AddRmsNormAffine: 0) against the described lane's fused pass by each
     // warp split of its rows product (DescribedFusedLane + split, where it reads the description), and a fused one runs

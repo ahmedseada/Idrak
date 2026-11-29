@@ -14,7 +14,8 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] OffloadingGroup =
     [
         ("offloading: HostOptimizer (AdamW, Adam, SGD with momentum, run on the CPU) gives the weights of the same optimizer on the device, with and without clipping", HostOptimizerMatches),
-        ("offloading: a tensor moved to system memory and back keeps its values; nothing moves while a recorded graph exists", OffloadMoves),
+        ("offloading: Tensor.To moves a typed tensor in its own type with its words (int32, float64, block types; through a device beside the CPU and back), never widened; float32 values as before", TypedMovesKeepWords),
+        ("offloading: a tensor moved to system memory and back keeps its values, a typed one its words, type and bytes (and through To the CPU and back); nothing moves while a recorded graph exists", OffloadMoves),
         ("offloading: layers whose weights live in system memory give the same outputs and gradients, their weights staged on the GPU (forward and backward, the next layer prefetched) and back home after", OffloadStaging),
         ("offloading: a decoder whose base weights (float32 and int8) live in system memory gives the same outputs and LoRA gradients through its fused products (q/k/v, gate/up, down), staged as groups", OffloadDecoder),
         ("offloading: training with a full GPU moves optimizer state out first (then frozen weights), gives the weights of an ordinary run, and brings tensors back when memory frees up", OffloadColdFirst),
@@ -140,6 +141,32 @@ internal abstract partial class Tests
 
     internal static IMemoryOffload? OffloadOf(Device device) => device.Backend.Offload;
 
+    // Tensor.To between the CPU and a device beside it (the minimal test device): a typed tensor arrives in its own type with
+    // its words, never widened; a float32 one with its values.
+    internal static void TypedMovesKeepWords(Device device)
+    {
+        CpuOnly(device);
+        var minimal = MinimalKind.Devices[0];
+        var values = Enumerable.Range(0, 1000).Select(i => (float)Math.Cos(i) * 3f).ToArray();
+        foreach (var type in new[] { Idrak.Abstraction.Types.I32.Type, Idrak.Abstraction.Types.F64.Type, Idrak.Types.Q8_0.Type, Idrak.Types.Q4_K.Type })
+        {
+            int n = type.Description.UnitValues > 1 ? 1024 : 1000;
+            using var typed = Tensor.Stored(type, n == 1000 ? values : [.. values, .. values.Take(24)], [n], Device.Cpu);
+            using var there = typed.To(minimal);
+            using var back = there.To(Device.Cpu);
+            var a = new float[typed.Storage.Length];
+            var b = new float[back.Storage.Length];
+            typed.Backend.Download(typed.Storage, a);
+            back.Backend.Download(back.Storage, b);
+            Check(there.Storage.Type == type && there.Storage.ByteLength == typed.Storage.ByteLength && back.Storage.Type == type && a.AsSpan().SequenceEqual(b)
+                  && there.Device == minimal, $"{type.Name}: its type, bytes and words through minimal:0 and back");
+        }
+
+        using var floats = Tensor.From(values, [values.Length], Device.Cpu);
+        using var moved = floats.To(minimal);
+        Check(moved.ToArray().AsSpan().SequenceEqual(values) && !moved.Storage.Typed, "float32 values as before");
+    }
+
     internal static void OffloadMoves(Device device)
     {
         if (OffloadOf(device) is not { } offload)
@@ -165,6 +192,30 @@ internal abstract partial class Tests
         Check(offload.MoveToDevice(t.Storage), "moved back");
         Check(!offload.IsOffloaded(t.Storage), "on the device");
         AssertClose(values, t.ToArray(), 0f, "values back on the device");
+
+        // A typed storage keeps its words, its type and its byte count through the move and back, and a move to the CPU
+        // (Tensor.To) keeps them too: nothing widened.
+        foreach (var type in new[] { Idrak.Abstraction.Types.I32.Type, Idrak.Abstraction.Types.F64.Type, Idrak.Types.Q8_0.Type })
+        {
+            using var typed = Tensor.Stored(type, values.AsSpan(0, 4096), [4096], device);
+            float[] Words(Tensor x)
+            {
+                var w = new float[x.Storage.Length];
+                x.Backend.Download(x.Storage, w);
+                return w;
+            }
+
+            var words = Words(typed);
+            long bytes = typed.Storage.ByteLength;
+            Check(offload.MoveToHost(typed.Storage, keep: true) && offload.IsOffloaded(typed.Storage), $"{type.Name}: moved to system memory");
+            Check(typed.Storage.Type == type && typed.Storage.ByteLength == bytes && Words(typed).AsSpan().SequenceEqual(words), $"{type.Name}: its words and type in system memory");
+            Check(offload.MoveToDevice(typed.Storage) && !offload.IsOffloaded(typed.Storage), $"{type.Name}: moved back");
+            Check(typed.Storage.Type == type && typed.Storage.ByteLength == bytes && Words(typed).AsSpan().SequenceEqual(words), $"{type.Name}: its words and type back on the device");
+            using var onCpu = typed.To(Device.Cpu);
+            Check(onCpu.Storage.Type == type && onCpu.Storage.ByteLength == bytes && Words(onCpu).AsSpan().SequenceEqual(words), $"{type.Name}: To(cpu) keeps its type and words");
+            using var back = onCpu.To(device);
+            Check(back.Storage.Type == type && Words(back).AsSpan().SequenceEqual(words), $"{type.Name}: and To({device}) again");
+        }
 
         // A recorded graph holds raw addresses: nothing moves until it is disposed.
         using var input = Tensor.From(values, [values.Length], device);
