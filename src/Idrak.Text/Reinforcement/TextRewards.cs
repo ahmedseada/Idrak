@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Reinforcement;
 using Idrak.Models;
 using Idrak.Text.Abstractions;
@@ -243,7 +244,8 @@ public sealed class JudgeReward : IRewardFunction
     private readonly string _device = "cpu";
     private readonly int _maxLength = 2048;
     private readonly string _question, _yes, _no;
-    private readonly ConcurrentDictionary<(string Model, string Device, int MaxLength), Lazy<(PretrainedModel Model, AnswerScorer Scorer)>> _loaded = new();
+    private readonly IDeviceKinds? _kinds;
+    private (PretrainedModel Model, AnswerScorer Scorer)? _loaded;
     private readonly Lock _gate = new();
 
     /// <summary>A judge on the model in <paramref name="model"/>, loaded on <paramref name="device"/> on first use.</summary>
@@ -251,9 +253,13 @@ public sealed class JudgeReward : IRewardFunction
     /// <param name="question">What the judge is asked, in its language.</param>
     /// <param name="yes">The judge's word for yes.</param>
     /// <param name="no">The judge's word for no.</param>
-    /// <param name="device">The device the judge is loaded on.</param>
+    /// <param name="device">The device the judge is loaded on ("cuda:0"), found in <paramref name="kinds"/>.</param>
     /// <param name="maxLength">The longest prompt the judge reads, in tokens.</param>
-    public JudgeReward(string model, string question, string yes, string no, string device = "cpu", int maxLength = 2048)
+    /// <param name="kinds">
+    /// The device kinds <paramref name="device"/> is found in, walked in order, each kind's own name compared (Idrak.Gpu's
+    /// <c>BuiltInDevices.All</c>); null: the CPU's kind alone.
+    /// </param>
+    public JudgeReward(string model, string question, string yes, string no, string device = "cpu", int maxLength = 2048, IDeviceKinds? kinds = null)
         : this(question, yes, no, TextRewards.Judge)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
@@ -262,6 +268,7 @@ public sealed class JudgeReward : IRewardFunction
         _model = model;
         _device = device;
         _maxLength = maxLength;
+        _kinds = kinds;
     }
 
     /// <summary>A judge on <paramref name="scorer"/>'s model, named <paramref name="name"/>.</summary>
@@ -315,27 +322,44 @@ public sealed class JudgeReward : IRewardFunction
 
     private AnswerScorer Load()
     {
-        string model = _model!;
-        string device = _device;
-        int maxLength = _maxLength;
-        var loaded = _loaded.GetOrAdd((model, device, maxLength), key => new Lazy<(PretrainedModel, AnswerScorer)>(() =>
+        lock (_gate)
         {
-            var judge = PretrainedModel.Load(key.Model, new PretrainedOptions { Device = Device.Parse(key.Device), ChatTemplateReader = JinjaChatTemplate.Reader });
-            judge.Network.Eval();
-            return (judge, new AnswerScorer(judge, key.MaxLength));
-        }));
-        return loaded.Value.Scorer;
+            if (_loaded is null)
+            {
+                var judge = PretrainedModel.Load(_model!, new PretrainedOptions { Device = DeviceOf(_device, _kinds), ChatTemplateReader = JinjaChatTemplate.Reader });
+                judge.Network.Eval();
+                _loaded = (judge, new AnswerScorer(judge, _maxLength));
+            }
+
+            return _loaded.Value.Scorer;
+        }
     }
 
-    /// <summary>Disposes the judge models this reward loaded.</summary>
-    public void Release()
+    // The device `text` names, found by walking `kinds` (the CPU's kind alone when none were given), each kind's own name
+    // compared, ignoring case.
+    private static Device DeviceOf(string text, IDeviceKinds? kinds)
     {
-        foreach (var entry in _loaded.Values.Where(l => l.IsValueCreated))
+        IReadOnlyList<IDeviceKind> walked = kinds?.Kinds ?? [CpuDevices.Kind];
+        var (name, ordinal) = DeviceName.Split(text);
+        foreach (var kind in walked)
         {
-            entry.Value.Model.Dispose();
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
         }
 
-        _loaded.Clear();
+        throw new InvalidOperationException(DeviceName.Unknown(text, walked));
+    }
+
+    /// <summary>Disposes the judge model this reward loaded.</summary>
+    public void Release()
+    {
+        lock (_gate)
+        {
+            _loaded?.Model.Dispose();
+            _loaded = null;
+        }
     }
 }
 

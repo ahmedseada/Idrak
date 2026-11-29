@@ -302,7 +302,7 @@ internal sealed class ProfileCommand : Command
         try
         {
             topology = ClusterTopology.Load(topologyFile);
-            options = ClusterOptions.FromEnvironment() with { Topology = topologyFile, Placement = "pipeline" };
+            options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds } with { Topology = topologyFile, Placement = "pipeline" };
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or FileNotFoundException or DirectoryNotFoundException)
         {

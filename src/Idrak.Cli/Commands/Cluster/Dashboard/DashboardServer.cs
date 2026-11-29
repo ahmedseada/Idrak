@@ -49,7 +49,7 @@ internal sealed class DashboardServer : IClusterDashboard
     {
         Settings = settings;
         Runs = new DashboardRuns(settings);
-        _facts = new Lazy<MachineFacts>(facts ?? MachineFacts.Gather, LazyThreadSafetyMode.ExecutionAndPublication);
+        _facts = new Lazy<MachineFacts>(facts ?? (() => MachineFacts.Gather(Idrak.Gpu.BuiltInDevices.All)), LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     public DashboardSettings Settings { get; }
@@ -271,7 +271,7 @@ internal sealed class DashboardServer : IClusterDashboard
 
         ClusterSimCommand.CheckTrainer(command);
         var topology = ClusterTopology.Load(path);
-        var options = ClusterOptions.FromEnvironment() with { Topology = path };
+        var options = ClusterOptions.FromEnvironment() with { Topology = path, DeviceKinds = Idrak.Gpu.BuiltInDevices.All };
         if ((string?)body["collective"] is { Length: > 0 } collective)
         {
             options = options with { Collective = collective };

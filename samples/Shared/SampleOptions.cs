@@ -170,8 +170,23 @@ internal sealed record SampleOptions
     private static Device ParseDevice(string text) => text.ToLowerInvariant() switch
     {
         "auto" => Device.Default,                                       // the CPU
-        var s => Device.Parse(s),                                       // cpu (what --list-devices shows)
+        var s => Named(s),                                              // what --list-devices shows
     };
+
+    // The device a name stands for ("cuda:0", "vulkan", "cpu"): the library's device kinds walked, each kind's own name compared.
+    private static Device Named(string text)
+    {
+        var (name, ordinal) = Idrak.Abstraction.Devices.DeviceName.Split(text);
+        foreach (var kind in Idrak.Gpu.BuiltInDevices.All.Kinds)
+        {
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
+        }
+
+        throw new InvalidOperationException(Idrak.Abstraction.Devices.DeviceName.Unknown(text, Idrak.Gpu.BuiltInDevices.All.Kinds));
+    }
 
     private static TelemetryLevel ParseLevels(string text) =>
         text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

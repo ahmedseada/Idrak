@@ -159,7 +159,8 @@ public static class BuiltInLinks
 /// </summary>
 internal sealed class MeasuredLink(string name, string summary, Func<Device, (double Bandwidth, TimeSpan Latency)> measure) : IDeviceMeasuredLink
 {
-    private readonly ConcurrentDictionary<string, Lazy<ILinkProfile>> _measured = new(StringComparer.OrdinalIgnoreCase);
+    // The profile measured on each device, kept on the device's object (measured once per device, on first use).
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Device, Lazy<ILinkProfile>> _measured = [];
 
     public string Name { get; } = name;
 
@@ -183,12 +184,33 @@ internal sealed class MeasuredLink(string name, string summary, Func<Device, (do
         new LinkProfile(name ?? Name, bandwidthBytesPerSecond ?? 0, latency ?? TimeSpan.Zero) { Summary = Summary, Jitter = jitter ?? TimeSpan.Zero, LossRate = lossRate ?? 0, FailureRate = failureRate ?? 0 };
 
     // The profile as measured on `device` (measured once per device, on first use).
-    public ILinkProfile On(Device device) => _measured.GetOrAdd(device.ToString(), _ => new Lazy<ILinkProfile>(() =>
+    public ILinkProfile On(Device device) => _measured.GetValue(device, d => new Lazy<ILinkProfile>(() =>
     {
-        var (bandwidth, latency) = measure(device);
-        return new LinkProfile(Name, bandwidth, latency) { Summary = $"{Summary} ({device})" };
+        var (bandwidth, latency) = measure(d);
+        return new LinkProfile(Name, bandwidth, latency) { Summary = $"{Summary} ({d})" };
     })).Value;
 
-    // `link` for a rank on `device` (a name: "cuda:0"): measured there when it is a measured link.
-    public static ILinkProfile Resolve(ILinkProfile link, string device) => link is IDeviceMeasuredLink measured ? measured.On(Device.Parse(device)) : link;
+    // `link` for a rank on `device` (a name: "cuda:0", found in `kinds`, the CPU's kind alone when null): measured there
+    // when it is a measured link.
+    public static ILinkProfile Resolve(ILinkProfile link, string device, IDeviceKinds? kinds) =>
+        link is IDeviceMeasuredLink measured ? measured.On(DeviceOf(device, kinds)) : link;
+
+    /// <summary>
+    /// The device <paramref name="text"/> names, found by walking <paramref name="kinds"/> (the CPU's kind alone when null),
+    /// each kind's own name compared, ignoring case.
+    /// </summary>
+    internal static Device DeviceOf(string text, IDeviceKinds? kinds)
+    {
+        IReadOnlyList<IDeviceKind> walked = kinds?.Kinds ?? [CpuDevices.Kind];
+        var (name, ordinal) = DeviceName.Split(text);
+        foreach (var kind in walked)
+        {
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
+        }
+
+        throw new InvalidOperationException(DeviceName.Unknown(text, walked));
+    }
 }

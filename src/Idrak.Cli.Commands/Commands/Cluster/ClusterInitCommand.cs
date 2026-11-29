@@ -81,7 +81,7 @@ internal sealed class ClusterInitCommand : Command
 
     private static int Build(CommandContext context, string output)
     {
-        var builder = new TopologyBuilder(MachineFacts.Gather(), Given(context));
+        var builder = new TopologyBuilder(MachineFacts.Gather(Health.Machine.Kinds), Given(context));
         if (context.Flag("--yes"))
         {
             try

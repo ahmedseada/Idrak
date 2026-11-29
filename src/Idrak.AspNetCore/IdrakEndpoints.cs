@@ -243,11 +243,14 @@ public static class IdrakEndpointExtensions
         return group;
     }
 
-    /// <summary>GET <paramref name="route"/>: every engine model with its state and statistics, and every device with its memory use.</summary>
-    public static RouteHandlerBuilder MapIdrakStatus(this IEndpointRouteBuilder app, string route) =>
+    /// <summary>
+    /// GET <paramref name="route"/>: every engine model with its state and statistics, and every listed device of
+    /// <paramref name="kinds"/> (Idrak.Gpu's <c>BuiltInDevices.All</c>; null: the CPU alone) with its memory use.
+    /// </summary>
+    public static RouteHandlerBuilder MapIdrakStatus(this IEndpointRouteBuilder app, string route, Idrak.Abstraction.Devices.IDeviceKinds? kinds = null) =>
         app.MapGet(route, (InferenceEngine engine) =>
         {
-            var devices = Device.Available;
+            IReadOnlyList<Device> devices = kinds is null ? [Device.Cpu] : [.. kinds.Kinds.SelectMany(k => k.Devices).Where(d => d.Found.Listed)];
 
             return Results.Ok(new
             {

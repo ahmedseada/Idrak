@@ -21,9 +21,25 @@ internal sealed record Settings(IReadOnlyList<Device> Devices, BenchSize Size, i
 {
     public static Settings FromEnvironment()
     {
+        var kinds = Idrak.Gpu.BuiltInDevices.All.Kinds;
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse)]
-            : [.. Device.Available.Where(d => d.Type != DeviceType.Cpu)];
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Named)]
+            : [.. kinds.SelectMany(k => k.Devices).Where(d => d.Found.Listed && d.Type != DeviceType.Cpu)];
+
+        // The device a name stands for ("cuda:0", "vulkan", "cpu"): the kinds walked, each kind's own name compared.
+        Device Named(string text)
+        {
+            var (name, ordinal) = Idrak.Abstraction.Devices.DeviceName.Split(text);
+            foreach (var kind in kinds)
+            {
+                if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+                {
+                    return kind.Devices[ordinal];
+                }
+            }
+
+            throw new InvalidOperationException(Idrak.Abstraction.Devices.DeviceName.Unknown(text, kinds));
+        }
         if (devices.Count == 0)
         {
             devices = [Device.Cpu];

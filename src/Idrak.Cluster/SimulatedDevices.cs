@@ -73,7 +73,8 @@ public static class SimulatedDevices
             }
         }
 
-        return Device.Get(Kind, ordinal);
+        _ = ordinal;
+        throw new NotSupportedException($"A device carved from {physical} (the {Kind} kind) is not on the new design yet: the carved devices are not a device kind yet.");
     }
 
     /// <summary>

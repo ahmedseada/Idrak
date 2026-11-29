@@ -165,6 +165,12 @@ public sealed record ClusterOptions
     /// <summary>Where rank 0 listens (<c>IDRAK_COORDINATOR</c>, "host:port"), or null: the file's first node's address.</summary>
     public string? Coordinator { get; init; }
 
+    /// <summary>
+    /// The device kinds a rank's device name ("cuda:0") is found in, walked in order, each kind's own name compared
+    /// (Idrak.Gpu's <c>BuiltInDevices.All</c>); null: the CPU's kind alone.
+    /// </summary>
+    public Devices.IDeviceKinds? DeviceKinds { get; init; }
+
     /// <summary>The transport by name, or "auto" for the selector's choice per pair
     /// (<c>IDRAK_CLUSTER_TRANSPORT</c>).</summary>
     public string Transport { get; init; } = "auto";

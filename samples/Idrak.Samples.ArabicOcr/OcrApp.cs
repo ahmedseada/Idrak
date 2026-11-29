@@ -117,6 +117,21 @@ internal static class OcrApp
     public static Device ParseDevice(string? text) => text?.ToLowerInvariant() switch
     {
         null or "auto" => Device.Default,
-        var name => Device.Parse(name),
+        var name => Named(name),
     };
+
+    // The device a name stands for ("cuda:0", "vulkan", "cpu"): the library's device kinds walked, each kind's own name compared.
+    private static Device Named(string text)
+    {
+        var (name, ordinal) = Idrak.Abstraction.Devices.DeviceName.Split(text);
+        foreach (var kind in Idrak.Gpu.BuiltInDevices.All.Kinds)
+        {
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
+        }
+
+        throw new InvalidOperationException(Idrak.Abstraction.Devices.DeviceName.Unknown(text, Idrak.Gpu.BuiltInDevices.All.Kinds));
+    }
 }

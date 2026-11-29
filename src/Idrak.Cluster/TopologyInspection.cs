@@ -55,7 +55,7 @@ public sealed record AllReducePhase(string Name, string Where, IReadOnlyList<str
 public static class TopologyInspection
 {
     /// <summary>One entry per pair of nodes (and per kind of pair inside a node) the topology joins.</summary>
-    public static IReadOnlyList<TopologyLink> Links(IClusterTopology topology)
+    public static IReadOnlyList<TopologyLink> Links(IClusterTopology topology, IDeviceKinds? kinds = null)
     {
         ArgumentNullException.ThrowIfNull(topology);
         var seen = new HashSet<(int, int, int)>();
@@ -74,7 +74,7 @@ public static class TopologyInspection
                 }
 
                 var declared = topology.Link(a, b);
-                var link = Resolve(declared, deviceA);
+                var link = Resolve(declared, deviceA, kinds);
                 string between = kind switch
                 {
                     0 => $"{topology.Nodes[na].Name} and {topology.Nodes[nb].Name}",
@@ -96,7 +96,7 @@ public static class TopologyInspection
     /// Every pair of ranks (a lower than b) with its link as this machine resolves it (measured links measured here, once a
     /// device), and how the two are joined.
     /// </summary>
-    public static IReadOnlyList<TopologyPair> Pairs(IClusterTopology topology)
+    public static IReadOnlyList<TopologyPair> Pairs(IClusterTopology topology, IDeviceKinds? kinds = null)
     {
         ArgumentNullException.ThrowIfNull(topology);
         var overrides = topology is IOverridingTopology overriding ? overriding.Overrides : [];
@@ -108,7 +108,7 @@ public static class TopologyInspection
                 var (na, la) = topology.Place(a);
                 var (nb, lb) = topology.Place(b);
                 string deviceA = topology.Nodes[na].Devices[la].Device;
-                var link = Resolve(topology.Link(a, b), deviceA);
+                var link = Resolve(topology.Link(a, b), deviceA, kinds);
                 string nameA = topology.Nodes[na].Name, nameB = topology.Nodes[nb].Name;
                 var kind = na == nb
                     ? string.Equals(deviceA, topology.Nodes[nb].Devices[lb].Device, StringComparison.OrdinalIgnoreCase) ? TopologyPairKind.SameDevice : TopologyPairKind.InsideNode
@@ -131,10 +131,10 @@ public static class TopologyInspection
     /// </summary>
     /// <exception cref="NotSupportedException">An algorithm this method cannot play.</exception>
     /// <exception cref="InvalidOperationException">A link the play crosses has no known bandwidth.</exception>
-    public static IReadOnlyList<AllReducePhase> PredictPhases(IClusterTopology topology, string algorithm, long bytes, int? seed = null, long? chunkBytes = null)
+    public static IReadOnlyList<AllReducePhase> PredictPhases(IClusterTopology topology, string algorithm, long bytes, int? seed = null, long? chunkBytes = null, IDeviceKinds? kinds = null)
     {
         var phases = new List<AllReducePhase>();
-        Predict(topology, algorithm, bytes, seed, chunkBytes, phases);
+        Predict(topology, algorithm, bytes, seed, chunkBytes, phases, kinds);
         return phases;
     }
 
@@ -150,10 +150,10 @@ public static class TopologyInspection
     /// </summary>
     /// <exception cref="NotSupportedException">An algorithm this method cannot play.</exception>
     /// <exception cref="InvalidOperationException">A link the play crosses has no known bandwidth.</exception>
-    public static TimeSpan PredictAllReduce(IClusterTopology topology, string algorithm, long bytes, int? seed = null, long? chunkBytes = null) =>
-        Predict(topology, algorithm, bytes, seed, chunkBytes, null);
+    public static TimeSpan PredictAllReduce(IClusterTopology topology, string algorithm, long bytes, int? seed = null, long? chunkBytes = null, IDeviceKinds? kinds = null) =>
+        Predict(topology, algorithm, bytes, seed, chunkBytes, null, kinds);
 
-    private static TimeSpan Predict(IClusterTopology topology, string algorithm, long bytes, int? seed, long? chunkBytes, List<AllReducePhase>? phases)
+    private static TimeSpan Predict(IClusterTopology topology, string algorithm, long bytes, int? seed, long? chunkBytes, List<AllReducePhase>? phases, IDeviceKinds? kinds)
     {
         ArgumentNullException.ThrowIfNull(topology);
         ArgumentNullException.ThrowIfNull(algorithm);
@@ -166,10 +166,10 @@ public static class TopologyInspection
             var (node, local) = topology.Place(r);
             return topology.Nodes[node].Devices[local].Device;
         }).ToArray();
-        var play = new Play(new VirtualClock(world, (a, b) => Resolve(topology.Link(a, b), devices[a]), seed ?? topology.Simulation.Seed), chunkBytes)
+        var play = new Play(new VirtualClock(world, (a, b) => Resolve(topology.Link(a, b), devices[a], kinds), seed ?? topology.Simulation.Seed), chunkBytes)
         {
             Phases = phases,
-            LinkOf = (a, b) => Resolve(topology.Link(a, b), devices[a]),
+            LinkOf = (a, b) => Resolve(topology.Link(a, b), devices[a], kinds),
         };
         if (world > 1)
         {
@@ -192,7 +192,7 @@ public static class TopologyInspection
         return TimeSpan.FromSeconds(Enumerable.Range(0, world).Max(play.Clock.Now));
     }
 
-    private static ILinkProfile Resolve(ILinkProfile link, string device) => MeasuredLink.Resolve(link, device);
+    private static ILinkProfile Resolve(ILinkProfile link, string device, IDeviceKinds? kinds) => MeasuredLink.Resolve(link, device, kinds);
 
     private static string RingPath(int count) => count <= 6
         ? "rank " + string.Join(" → ", Enumerable.Range(0, count).Append(0))

@@ -13,9 +13,9 @@ dotnet add package Idrak.Gpu   # the GPU devices alone, on Idrak.Abstraction
 ```
 
 The package depends on `Idrak.Abstraction` only and is built on its public device API (`Backend`, `Storage`,
-`Kernels`), the same surface an outside device package would use. `Device` is CPU-only on the new design
-(`Device.Available` lists the CPU and `Device.Parse` reads "cpu" alone): reaching these devices through it is not on the
-new design yet.
+`Kernels`), the same surface an outside device package would use. Its kinds (`CudaDevices.Kind`, `VulkanDevices.Kind`,
+`HipDevices.Kind`) and `BuiltInDevices.All` (cpu, cuda, vulkan, hip) are the list an app walks to find a device by
+its name ("cuda:0"), comparing each kind's own name; nothing is registered.
 
 ## What is in the package
 

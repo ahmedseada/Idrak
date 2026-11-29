@@ -441,7 +441,7 @@ internal sealed class ReinforceCommand : Command
     internal static global::Idrak.Abstraction.Cluster.IRunSteering? Steering()
     {
         var rank = ClusterSession.Current;
-        var options = rank?.Context.Options ?? global::Idrak.Abstraction.Cluster.ClusterOptions.FromEnvironment();
+        var options = rank?.Context.Options ?? global::Idrak.Abstraction.Cluster.ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds };
         return rank is null && options.Simulation.Control is null ? null
             : NotOnTheNewDesign.Yet<global::Idrak.Abstraction.Cluster.IRunSteering>("Picking the way the run is steered (the dashboard's control, a launcher's control file)");
     }

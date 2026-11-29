@@ -46,7 +46,22 @@ for (int i = 1; i < args.Length; i++)
 }
 
 string? One(string name) => options.TryGetValue(name, out var v) ? v[^1] : null;
-var device = One("--device") is { } d ? Device.Parse(d) : Device.Default;
+var device = One("--device") is { } d ? Named(d) : Device.Default;
+
+// The device a name stands for ("cuda:0", "vulkan", "cpu"): the library's device kinds walked, each kind's own name compared.
+static Device Named(string text)
+{
+    var (name, ordinal) = Idrak.Abstraction.Devices.DeviceName.Split(text);
+    foreach (var kind in Idrak.Gpu.BuiltInDevices.All.Kinds)
+    {
+        if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+        {
+            return kind.Devices[ordinal];
+        }
+    }
+
+    throw new InvalidOperationException(Idrak.Abstraction.Devices.DeviceName.Unknown(text, Idrak.Gpu.BuiltInDevices.All.Kinds));
+}
 var clock = Stopwatch.StartNew();
 void Step(string what) => Console.WriteLine($"[{clock.Elapsed.TotalSeconds,6:0.0} s] {what}");
 

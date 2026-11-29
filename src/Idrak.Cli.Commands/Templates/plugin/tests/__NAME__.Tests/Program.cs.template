@@ -1,5 +1,6 @@
-// Tests for the __NAME__ plug-in, on the CPU or on the device given as the first argument:
-//   dotnet run --project tests/__NAME__.Tests [-- vulkan:0]
+// Tests for the __NAME__ plug-in, on the CPU (the device kinds this project has: the CPU's; with Idrak.Gpu referenced,
+// walk Idrak.Gpu.BuiltInDevices.All.Kinds instead and give a GPU's name as the first argument):
+//   dotnet run --project tests/__NAME__.Tests [-- cpu]
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -11,7 +12,23 @@ using Idrak.Abstraction.Training;
 using Idrak.Optimizers;
 using __NAMESPACE__;
 
-var device = args.Length > 0 ? Device.Parse(args[0]) : Device.Cpu;
+var device = args.Length > 0 ? Named(args[0]) : Device.Cpu;
+
+// The device a name stands for ("cpu"): the kinds walked, each kind's own name compared.
+static Device Named(string text)
+{
+    Idrak.Abstraction.Devices.IDeviceKind[] kinds = [Idrak.Abstraction.Devices.CpuDevices.Kind];
+    var (name, ordinal) = Idrak.Abstraction.Devices.DeviceName.Split(text);
+    foreach (var kind in kinds)
+    {
+        if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+        {
+            return kind.Devices[ordinal];
+        }
+    }
+
+    throw new InvalidOperationException(Idrak.Abstraction.Devices.DeviceName.Unknown(text, kinds));
+}
 int failed = 0;
 foreach (var (name, test) in new (string, Action)[]
 {

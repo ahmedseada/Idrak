@@ -248,7 +248,7 @@ internal sealed class ServeHost
         });
         string page = ChatPage.For(Served.Where(m => m.EncoderDecoder is not null).Select(m => m.Name));
         app.MapGet("/ui", () => Results.Content(page, "text/html; charset=utf-8"));
-        app.MapIdrakStatus("/idrak/status");
+        app.MapIdrakStatus("/idrak/status", Idrak.Gpu.BuiltInDevices.All);
         if (Settings.Metrics)
         {
             app.MapGet("/metrics", (InferenceEngine engine) => Results.Text(Metrics(engine), "text/plain; version=0.0.4; charset=utf-8"));

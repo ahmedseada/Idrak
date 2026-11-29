@@ -138,8 +138,8 @@ internal abstract partial class DesktopTests
         }
 
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse).Where(d => d.Type == DeviceType.Hip)]
-            : [.. Enumerable.Range(0, HipBackend.DeviceCount).Select(i => Device.Get("hip", i))];
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => DeviceNamed(name, Idrak.Gpu.BuiltInDevices.All.Kinds)).Where(d => d.Type == DeviceType.Hip)]
+            : [.. Idrak.Gpu.Hip.HipDevices.Kind.Devices];
         if (devices.Count == 0)
         {
             Console.WriteLine($"--bench-hip: no HIP device ({(HipBackend.DeviceCount == 0 ? HipBackend.UnavailableReason : "IDRAK_DEVICES names none")}); nothing timed");

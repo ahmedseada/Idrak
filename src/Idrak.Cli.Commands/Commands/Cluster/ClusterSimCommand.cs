@@ -382,7 +382,7 @@ internal sealed class ClusterSimCommand : Command
         ClusterOptions options;
         try
         {
-            options = ClusterOptions.FromEnvironment() with { Topology = path };
+            options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds } with { Topology = path };
         }
         catch (ArgumentException e)
         {

@@ -53,8 +53,8 @@ internal static class LocalPairs
         Device first, second;
         try
         {
-            first = Device.Parse(a);
-            second = Device.Parse(b);
+            first = DeviceOf(a, context.Options.DeviceKinds);
+            second = DeviceOf(b, context.Options.DeviceKinds);
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or InvalidOperationException or FormatException)
         {
@@ -92,5 +92,22 @@ internal static class LocalPairs
     {
         var (node, local) = context.Topology.Place(rank);
         return context.Options.Simulation.CarveFrom ?? context.Topology.Nodes[node].Devices[local].Device;
+    }
+
+    // The device `text` names, found by walking `kinds` (the cluster options' device kinds; the CPU's alone when none),
+    // each kind's own name compared, ignoring case.
+    private static Device DeviceOf(string text, IDeviceKinds? kinds)
+    {
+        IReadOnlyList<IDeviceKind> walked = kinds?.Kinds ?? [CpuDevices.Kind];
+        var (name, ordinal) = DeviceName.Split(text);
+        foreach (var kind in walked)
+        {
+            if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+            {
+                return kind.Devices[ordinal];
+            }
+        }
+
+        throw new InvalidOperationException(DeviceName.Unknown(text, walked));
     }
 }

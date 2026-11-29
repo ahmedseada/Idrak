@@ -61,29 +61,6 @@ public sealed class Device : IEquatable<Device>
         set => s_setDefault = value ?? throw new ArgumentNullException(nameof(value));
     }
 
-    /// <summary>The devices found: the CPU.</summary>
-    public static IReadOnlyList<Device> Available => [Cpu];
-
-    /// <summary>The device of a kind ("cpu") with the given ordinal.</summary>
-    /// <exception cref="InvalidOperationException">No device of that kind, or the ordinal is out of range.</exception>
-    public static Device Get(string kind, int ordinal = 0)
-    {
-        ArgumentNullException.ThrowIfNull(kind);
-        if (kind.Equals(CpuDevices.Kind.Name, StringComparison.OrdinalIgnoreCase) && ordinal == 0)
-        {
-            return Cpu;
-        }
-
-        throw new InvalidOperationException(DeviceName.Unknown(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{kind}:{ordinal}"), [CpuDevices.Kind]));
-    }
-
-    /// <summary>The device a name such as "cpu" or "cpu:0" stands for (no ordinal: 0).</summary>
-    public static Device Parse(string name)
-    {
-        var (kind, ordinal) = DeviceName.Split(name);
-        return Get(kind, ordinal);
-    }
-
     /// <summary>Whether this is the CPU or a GPU.</summary>
     public DeviceType Type { get; }
 

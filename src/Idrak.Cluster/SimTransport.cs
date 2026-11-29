@@ -79,7 +79,7 @@ internal sealed class SimWorld
             (Options.Suggest == true, Options.SuggestSteps));   // the advisor's setting, which a replay takes (C8c)
         Control = RunControls.Find(Options.Coordinator);               // a run steered live (phase C9), or none
         Faults = new FaultInjector(model, Topology, Seed, Timeout, Log, Break, Control);
-        Clock = new VirtualClock(World, (a, b) => MeasuredLink.Resolve(Topology.Link(a, b), devices[a]), Seed) { Faults = Faults };
+        Clock = new VirtualClock(World, (a, b) => MeasuredLink.Resolve(Topology.Link(a, b), devices[a], Options.DeviceKinds), Seed) { Faults = Faults };
         Root = new SimHub(this, [.. Enumerable.Range(0, World)], Topology);
     }
 

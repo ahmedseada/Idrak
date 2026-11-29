@@ -20,7 +20,7 @@ internal abstract partial class Tests
     {
         int tokens = int.TryParse(Environment.GetEnvironmentVariable("IDRAK_SPAN_TOKENS"), out int t) ? t : 4096, heads = 16, dim = 72;
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse)]
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => DeviceNamed(name, Idrak.Gpu.BuiltInDevices.All.Kinds))]
             : [Device.Cpu];
         string[] paths = path == "all" ? ["spans", "composed", "fastest"] : [path];
         float scale = 1f / MathF.Sqrt(dim);

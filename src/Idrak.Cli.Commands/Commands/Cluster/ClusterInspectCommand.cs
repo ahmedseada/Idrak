@@ -71,7 +71,7 @@ internal sealed class ClusterInspectCommand : Command
         ClusterOptions settings;
         try
         {
-            settings = ClusterOptions.FromEnvironment() with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
+            settings = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds } with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
         }
         catch (ArgumentException e)
         {
@@ -108,7 +108,7 @@ internal sealed class ClusterInspectCommand : Command
         IReadOnlyList<TopologyLink> links;
         try
         {
-            links = TopologyInspection.Links(topology);
+            links = TopologyInspection.Links(topology, Health.Machine.Kinds);
         }
         catch (Exception e) when (e is NotSupportedException or InvalidOperationException or ResourceLimitExceededException)
         {
@@ -140,7 +140,7 @@ internal sealed class ClusterInspectCommand : Command
             string mark = algorithm == collective ? " (the default here)" : "";
             try
             {
-                var time = TopologyInspection.PredictAllReduce(topology, algorithm, bytes);
+                var time = TopologyInspection.PredictAllReduce(topology, algorithm, bytes, kinds: Health.Machine.Kinds);
                 predictions[algorithm] = time.TotalSeconds;
                 context.Write($"all-reduce of {Size(bytes, unit)} with {algorithm}: {time.TotalMilliseconds.ToString("F2", inv)} ms of network time{mark}");
             }

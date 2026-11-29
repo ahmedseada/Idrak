@@ -62,12 +62,28 @@ bool resume = false;
 bool yes = false;                                   // --yes: the interactive agent runs commands and writes files without asking
 float? temperature = null;
 Device device = Device.Default;                                       // the CPU
+
+// The device a name stands for ("cuda:0", "vulkan", "cpu"): the library's device kinds walked, each kind's own name compared.
+static Device Named(string text)
+{
+    var (name, ordinal) = Idrak.Abstraction.Devices.DeviceName.Split(text);
+    foreach (var kind in Idrak.Gpu.BuiltInDevices.All.Kinds)
+    {
+        if (kind.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (uint)ordinal < (uint)kind.Devices.Count)
+        {
+            return kind.Devices[ordinal];
+        }
+    }
+
+    throw new InvalidOperationException(Idrak.Abstraction.Devices.DeviceName.Unknown(text, Idrak.Gpu.BuiltInDevices.All.Kinds));
+}
+
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
         case "--cpu": device = Device.Cpu; break;
-        case "--device": device = Device.Parse(args[++i]); break;     // any name --list-devices shows: cpu
+        case "--device": device = Named(args[++i]); break;            // any name --list-devices shows
         case "--no-think": noThink = true; break;
         case "--context": context = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
         case "--out": output = args[++i]; break;

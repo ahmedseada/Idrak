@@ -68,7 +68,7 @@ internal static class ClusterJoin
         ClusterOptions options;
         try
         {
-            options = ClusterOptions.FromEnvironment();
+            options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds };
         }
         catch (ArgumentException e)
         {

@@ -31,8 +31,11 @@ public sealed record MachineDevice(string Device, DeviceType Type, long? MemoryB
 /// <param name="Devices">The devices found here, the CPU first.</param>
 public sealed record MachineFacts(string HostName, string? Address, string? AdapterName, double? AdapterBitsPerSecond, IReadOnlyList<MachineDevice> Devices)
 {
-    /// <summary>The facts of this machine: its host name, its LAN address and adapter, and every device it lists (each started to read its memory).</summary>
-    public static MachineFacts Gather()
+    /// <summary>
+    /// The facts of this machine: its host name, its LAN address and adapter, and every listed device of <paramref name="kinds"/>
+    /// (each opened to read its memory; null: the CPU alone).
+    /// </summary>
+    public static MachineFacts Gather(IDeviceKinds? kinds = null)
     {
         string? address = null, adapter = null;
         double? speed = null;
@@ -60,7 +63,7 @@ public sealed record MachineFacts(string HostName, string? Address, string? Adap
         }
 
         var devices = new List<MachineDevice> { new("cpu", DeviceType.Cpu, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes, Device.Cpu.Name) };
-        foreach (var device in Device.Available.Where(d => d.Type != DeviceType.Cpu))
+        foreach (var device in (kinds?.Kinds ?? []).SelectMany(k => k.Devices).Where(d => d.Found.Listed && d.Type != DeviceType.Cpu))
         {
             try
             {

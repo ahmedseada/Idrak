@@ -13,7 +13,7 @@ internal abstract partial class Tests
     {
         long budget = (Environment.GetEnvironmentVariable("IDRAK_BENCH_ALLOC_MB") is { Length: > 0 } mb ? long.Parse(mb, CultureInfo.InvariantCulture) : 256) << 20;
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse)]
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => DeviceNamed(name, Idrak.Gpu.BuiltInDevices.All.Kinds))]
             : [.. Device.InUse().Where(d => d.Type != DeviceType.Cpu)];
         foreach (var device in devices)
         {

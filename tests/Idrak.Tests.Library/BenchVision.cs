@@ -22,7 +22,7 @@ internal abstract partial class Tests
             {"hidden_size": 1152, "image_size": 896, "intermediate_size": 4304, "num_attention_heads": 16, "num_hidden_layers": 27, "patch_size": 14}
             """)!.AsObject());
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse)]
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => DeviceNamed(name, Idrak.Gpu.BuiltInDevices.All.Kinds))]
             : [Device.Cpu];
         foreach (var device in devices)
         {

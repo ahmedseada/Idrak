@@ -102,7 +102,7 @@ internal sealed class ClusterBenchCommand : Command
     // This machine's ranks (or every rank, --localhost), each running this command as a worker.
     private static int Launch(CommandContext context, LinkBenchOptions bench)
     {
-        var options = ClusterOptions.FromEnvironment();
+        var options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds };
         string path;
         ClusterTopology topology;
         try

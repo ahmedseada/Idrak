@@ -140,7 +140,7 @@ internal static class DashboardTopology
     /// </summary>
     public static JsonObject Inspect(ClusterTopology topology, MachineFacts facts, long bytes, string? path)
     {
-        var options = ClusterOptions.FromEnvironment() with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
+        var options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds } with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
         int? here = topology.NodeOf(facts.HostName);
         long? Physical(string device) => facts.Devices.FirstOrDefault(d => d.Device.Equals(device, StringComparison.OrdinalIgnoreCase))?.MemoryBytes;
         var nodes = new JsonArray();
@@ -190,12 +190,12 @@ internal static class DashboardTopology
 
         try
         {
-            result["pairs"] = new JsonArray([.. TopologyInspection.Pairs(topology).Select(p => (JsonNode)new JsonObject
+            result["pairs"] = new JsonArray([.. TopologyInspection.Pairs(topology, Health.Machine.Kinds).Select(p => (JsonNode)new JsonObject
             {
                 ["a"] = p.A, ["b"] = p.B, ["link"] = p.Link, ["bandwidth"] = p.BandwidthBytesPerSecond, ["latency_us"] = p.Latency.TotalMicroseconds,
                 ["kind"] = Kebab(p.Kind.ToString()),
             })]);
-            result["links"] = new JsonArray([.. TopologyInspection.Links(topology).Select(l => (JsonNode)new JsonObject
+            result["links"] = new JsonArray([.. TopologyInspection.Links(topology, Health.Machine.Kinds).Select(l => (JsonNode)new JsonObject
             {
                 ["between"] = l.Between, ["a"] = l.FirstRank, ["b"] = l.SecondRank, ["link"] = l.Link, ["bandwidth"] = l.BandwidthBytesPerSecond,
                 ["latency_us"] = l.Latency.TotalMicroseconds, ["source"] = l.Source,
@@ -214,8 +214,8 @@ internal static class DashboardTopology
             var entry = new JsonObject { ["algorithm"] = algorithm, ["default"] = algorithm == collective };
             try
             {
-                entry["seconds"] = TopologyInspection.PredictAllReduce(topology, algorithm, bytes).TotalSeconds;
-                entry["phases"] = new JsonArray([.. TopologyInspection.PredictPhases(topology, algorithm, bytes).Select(p => (JsonNode)new JsonObject
+                entry["seconds"] = TopologyInspection.PredictAllReduce(topology, algorithm, bytes, kinds: Health.Machine.Kinds).TotalSeconds;
+                entry["phases"] = new JsonArray([.. TopologyInspection.PredictPhases(topology, algorithm, bytes, kinds: Health.Machine.Kinds).Select(p => (JsonNode)new JsonObject
                 {
                     ["name"] = p.Name, ["where"] = p.Where, ["links"] = new JsonArray([.. p.Links.Select(l => (JsonNode)l)]), ["seconds"] = p.Time.TotalSeconds,
                 })]);

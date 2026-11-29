@@ -17,8 +17,8 @@ internal abstract partial class Tests
     internal static int BenchWindow()
     {
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse)]
-            : [.. Device.Available.Where(d => d.Type != DeviceType.Cpu).DefaultIfEmpty(Device.Cpu)];
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => DeviceNamed(name, Idrak.Gpu.BuiltInDevices.All.Kinds))]
+            : [.. ListedDevices(Idrak.Gpu.BuiltInDevices.All.Kinds).Where(d => d.Type != DeviceType.Cpu).DefaultIfEmpty(Device.Cpu)];
         foreach (var device in devices)
         {
             Console.WriteLine($"== {device}");

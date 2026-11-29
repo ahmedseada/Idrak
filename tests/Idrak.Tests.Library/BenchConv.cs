@@ -21,8 +21,8 @@ internal abstract partial class Tests
     internal static int BenchConv()
     {
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse)]
-            : [.. Device.Available.Where(d => d.Type != DeviceType.Cpu)];
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => DeviceNamed(name, Idrak.Gpu.BuiltInDevices.All.Kinds))]
+            : [.. ListedDevices(Idrak.Gpu.BuiltInDevices.All.Kinds).Where(d => d.Type != DeviceType.Cpu)];
         if (devices.Count == 0)
         {
             Console.WriteLine("No GPU found: name one with IDRAK_DEVICES (cuda:0, vulkan:0).");

@@ -31,7 +31,9 @@ its README lists it.
 | Command sandboxes (`Idrak.Abstraction`) | `ICommandSandbox`: where an outside command a model asked for runs and under which `CommandLimits` (time, output, memory, processes, CPUs, network, the programs allowed), giving a `CommandResult`; a sandbox that cannot keep a limit refuses, naming one that can. `StartAsync` starts a command interactively (`CheckStart`; a `CommandStart` holding an `ICommandSession`: its standard input, output and error as streams, `Completion`, `Stop` ending its tree); a sandbox that cannot refuses with the reason. Idrak.Text has `process` (both ways), the coding plug-in of Idrak.Reinforcement.Plugins `container` (runs only) |
 
 The GPU device code (CUDA, Vulkan, HIP) ships in the `Idrak.Gpu` package (which `Idrak` brings) and is built on this
-public device API alone. `Device` is CPU-only on the new design: `Device.Available` lists the CPU. `idrak kernels -d
+public device API alone. A device is one device of a kind (`IDeviceKind`, `IFoundDevice`; the CPU's is
+`CpuDevices.Kind`), and an app finds a device by walking a list of kinds (`IDeviceKinds`; Idrak.Gpu's
+`BuiltInDevices.All` holds cpu, cuda, vulkan and hip), comparing each kind's own name. `idrak kernels -d
 DEVICE` lists which kernel each operation runs on a device.
 
 To check a device against the default implementation, stress it and keep its failing cases, use the testing kit,

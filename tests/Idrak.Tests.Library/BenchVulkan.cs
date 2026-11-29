@@ -19,8 +19,8 @@ internal abstract partial class Tests
     internal static int BenchVulkan(string[] sections)
     {
         List<Device> devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
-            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.Parse).Where(d => d.Type == DeviceType.Vulkan)]
-            : [.. Enumerable.Range(0, VulkanBackend.DeviceCount).Select(i => Device.Get("vulkan", i))];
+            ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => DeviceNamed(name, Idrak.Gpu.BuiltInDevices.All.Kinds)).Where(d => d.Type == DeviceType.Vulkan)]
+            : [.. Idrak.Gpu.Vulkan.VulkanDevices.Kind.Devices];
         if (devices.Count == 0)
         {
             Console.WriteLine($"no Vulkan device ({(VulkanBackend.DeviceCount == 0 ? VulkanBackend.UnavailableReason : "IDRAK_DEVICES names none")})");

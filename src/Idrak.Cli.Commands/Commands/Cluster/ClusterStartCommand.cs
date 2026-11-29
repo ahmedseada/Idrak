@@ -100,7 +100,7 @@ internal sealed class ClusterStartCommand : Command
 
     public override int Run(CommandContext context)
     {
-        var options = ClusterOptions.FromEnvironment();
+        var options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds };
         ClusterTopology topology;
         string path;
         try
