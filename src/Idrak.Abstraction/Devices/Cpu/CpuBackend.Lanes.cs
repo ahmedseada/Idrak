@@ -7560,7 +7560,13 @@ internal sealed partial class CpuBackend
                     return;
                 }
 
-                DescribedCodesEight<TI>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, y);
+                if (plan.Plain)
+                {
+                    DescribedCodesEight<TI, Yes>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, y);
+                    return;
+                }
+
+                DescribedCodesEight<TI, No>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, y);
                 return;
             }
 
@@ -7596,7 +7602,13 @@ internal sealed partial class CpuBackend
                             return;
                         }
 
-                        DescribedCodesFour<TI>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, out y0, out y1, out y2, out y3);
+                        if (plan.Plain)
+                        {
+                            DescribedCodesFour<TI, Yes>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, out y0, out y1, out y2, out y3);
+                            return;
+                        }
+
+                        DescribedCodesFour<TI, No>(plan, row, tail, full, groups, chunks, x + i * xRow, xRow, out y0, out y1, out y2, out y3);
                         return;
                     }
 
@@ -7698,7 +7710,8 @@ internal sealed partial class CpuBackend
                     if (plan.Wide == WideRead.Codes)
                     {
                         Tail(row);
-                        return DescribedCodesOne<TI>(plan, row, tail, full, groups, chunks, x + i * xRow);
+                        return plan.Plain ? DescribedCodesOne<TI, Yes>(plan, row, tail, full, groups, chunks, x + i * xRow)
+                            : DescribedCodesOne<TI, No>(plan, row, tail, full, groups, chunks, x + i * xRow);
                     }
 
                     return DescribedSingleOne<TI>(plan, row, x + (nint)i * k, k);
@@ -10318,14 +10331,16 @@ internal sealed partial class CpuBackend
     // The described float32 lane over codes of up to 8 bits (no integer arithmetic for their numbers): four rows of x (in
     // the spans' order) by one stored row, each group's scales and minimums read at once (DescribedPlan.Factor), each span's
     // codes made (DescribedPlan.Raw) and 8 at a time looked up in the table of their numbers, times their chunk's scale less
-    // its minimum, each multiplied with the four rows; the row's last period from `tail`.
+    // its minimum, each multiplied with the four rows; the row's last period from `tail`. TP: the plan has no factors
+    // (DescribedPlan.Plain: the numbers as they are, x · 1 + 0 being x). A span's 4 runs of 8 are written out, so each
+    // run's bytes are a constant pick (EightAt) and its chunk's lane a shift (the chunk C a power of two), not a division.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe void DescribedCodesFour<TI>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x, nint stride,
-        out float y0, out float y1, out float y2, out float y3) where TI : struct, IInstructions
+    private static unsafe void DescribedCodesFour<TI, TP>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x, nint stride,
+        out float y0, out float y1, out float y2, out float y3) where TI : struct, IInstructions where TP : struct, IFlag
     {
-        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, c = plan.C;
+        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, shift = BitOperations.Log2((uint)plan.C);
         float* table = plan.CodeValues;
-        bool plain = plan.Plain;                                            // no factors: the numbers as they are (x · 1 + 0 is x)
+        nint s2 = 2 * stride, s3 = 3 * stride;
         Vector256<float> a0 = default, a1 = default, a2 = default, a3 = default;
         for (int g = 0; g < groups; g++)
         {
@@ -10335,17 +10350,27 @@ internal sealed partial class CpuBackend
             for (int s = 0; s < spans; s++)
             {
                 var codes = plan.Raw<TI>(at, gp * spans + s);
-                for (int e = 0; e < 4; e++)
-                {
-                    int lane = (32 * s + 8 * e) / c;
-                    var g8 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
-                    var w = plain ? g8 : TI.Fused(g8, TI.Broadcast(scale, lane), TI.Broadcast(min, lane));
-                    float* xp = x + (nint)g * plan.GroupValues + 32 * s + 8 * e;
-                    a0 = TI.Fused(w, Vector256.Load(xp), a0);
-                    a1 = TI.Fused(w, Vector256.Load(xp + stride), a1);
-                    a2 = TI.Fused(w, Vector256.Load(xp + 2 * stride), a2);
-                    a3 = TI.Fused(w, Vector256.Load(xp + 3 * stride), a3);
-                }
+                float* xp = x + (nint)g * plan.GroupValues + 32 * s;
+                var w = CodeNumbers<TI, TP>(table, codes, 0, scale, min, 32 * s >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3), a3);
+                w = CodeNumbers<TI, TP>(table, codes, 1, scale, min, (32 * s + 8) >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp + 8), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride + 8), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2 + 8), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3 + 8), a3);
+                w = CodeNumbers<TI, TP>(table, codes, 2, scale, min, (32 * s + 16) >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp + 16), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride + 16), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2 + 16), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3 + 16), a3);
+                w = CodeNumbers<TI, TP>(table, codes, 3, scale, min, (32 * s + 24) >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp + 24), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride + 24), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2 + 24), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3 + 24), a3);
             }
         }
 
@@ -10355,17 +10380,26 @@ internal sealed partial class CpuBackend
         y3 = Vector256.Sum(a3);
     }
 
+    // Run e (bytes 8e..8e + 7, e a constant) of a span's codes as their numbers: each looked up in the table, times its
+    // chunk's (lane's) scale less its minimum, or as it is (TP: no factors).
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static unsafe Vector256<float> CodeNumbers<TI, TP>(float* table, Vector256<byte> codes, int e, Vector256<float> scale, Vector256<float> min, int lane)
+        where TI : struct, IInstructions where TP : struct, IFlag
+    {
+        var g8 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
+        return typeof(TP) == typeof(Yes) ? g8 : TI.Fused(g8, TI.Broadcast(scale, lane), TI.Broadcast(min, lane));
+    }
+
     // DescribedCodesFour for eight rows of x (`stride` apart, written to y[0..7]): each 8 codes' numbers gathered once for the
     // eight rows, where four rows a pass gathered them twice as often; each row's sum one accumulator taking the same terms
-    // in the same order as the four-row kernel's: the same bits.
+    // in the same order as the four-row kernel's: the same bits. (The rows from two bases, four each.)
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe void DescribedCodesEight<TI>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x, nint stride, float* y)
-        where TI : struct, IInstructions
+    private static unsafe void DescribedCodesEight<TI, TP>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x, nint stride, float* y)
+        where TI : struct, IInstructions where TP : struct, IFlag
     {
-        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, c = plan.C;
+        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, shift = BitOperations.Log2((uint)plan.C);
         float* table = plan.CodeValues;
-        bool plain = plan.Plain;
-        float* x1 = x + stride, x2 = x + 2 * stride, x3 = x + 3 * stride, x4 = x + 4 * stride, x5 = x + 5 * stride, x6 = x + 6 * stride, x7 = x + 7 * stride;
+        nint s2 = 2 * stride, s3 = 3 * stride, s4 = 4 * stride;
         Vector256<float> a0 = default, a1 = default, a2 = default, a3 = default, a4 = default, a5 = default, a6 = default, a7 = default;
         for (int g = 0; g < groups; g++)
         {
@@ -10375,21 +10409,43 @@ internal sealed partial class CpuBackend
             for (int s = 0; s < spans; s++)
             {
                 var codes = plan.Raw<TI>(at, gp * spans + s);
-                for (int e = 0; e < 4; e++)
-                {
-                    int lane = (32 * s + 8 * e) / c;
-                    var g8 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
-                    var w = plain ? g8 : TI.Fused(g8, TI.Broadcast(scale, lane), TI.Broadcast(min, lane));
-                    nint o = (nint)g * plan.GroupValues + 32 * s + 8 * e;
-                    a0 = TI.Fused(w, Vector256.Load(x + o), a0);
-                    a1 = TI.Fused(w, Vector256.Load(x1 + o), a1);
-                    a2 = TI.Fused(w, Vector256.Load(x2 + o), a2);
-                    a3 = TI.Fused(w, Vector256.Load(x3 + o), a3);
-                    a4 = TI.Fused(w, Vector256.Load(x4 + o), a4);
-                    a5 = TI.Fused(w, Vector256.Load(x5 + o), a5);
-                    a6 = TI.Fused(w, Vector256.Load(x6 + o), a6);
-                    a7 = TI.Fused(w, Vector256.Load(x7 + o), a7);
-                }
+                float* xp = x + (nint)g * plan.GroupValues + 32 * s, xq = xp + s4;
+                var w = CodeNumbers<TI, TP>(table, codes, 0, scale, min, 32 * s >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3), a3);
+                a4 = TI.Fused(w, Vector256.Load(xq), a4);
+                a5 = TI.Fused(w, Vector256.Load(xq + stride), a5);
+                a6 = TI.Fused(w, Vector256.Load(xq + s2), a6);
+                a7 = TI.Fused(w, Vector256.Load(xq + s3), a7);
+                w = CodeNumbers<TI, TP>(table, codes, 1, scale, min, (32 * s + 8) >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp + 8), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride + 8), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2 + 8), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3 + 8), a3);
+                a4 = TI.Fused(w, Vector256.Load(xq + 8), a4);
+                a5 = TI.Fused(w, Vector256.Load(xq + stride + 8), a5);
+                a6 = TI.Fused(w, Vector256.Load(xq + s2 + 8), a6);
+                a7 = TI.Fused(w, Vector256.Load(xq + s3 + 8), a7);
+                w = CodeNumbers<TI, TP>(table, codes, 2, scale, min, (32 * s + 16) >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp + 16), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride + 16), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2 + 16), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3 + 16), a3);
+                a4 = TI.Fused(w, Vector256.Load(xq + 16), a4);
+                a5 = TI.Fused(w, Vector256.Load(xq + stride + 16), a5);
+                a6 = TI.Fused(w, Vector256.Load(xq + s2 + 16), a6);
+                a7 = TI.Fused(w, Vector256.Load(xq + s3 + 16), a7);
+                w = CodeNumbers<TI, TP>(table, codes, 3, scale, min, (32 * s + 24) >> shift);
+                a0 = TI.Fused(w, Vector256.Load(xp + 24), a0);
+                a1 = TI.Fused(w, Vector256.Load(xp + stride + 24), a1);
+                a2 = TI.Fused(w, Vector256.Load(xp + s2 + 24), a2);
+                a3 = TI.Fused(w, Vector256.Load(xp + s3 + 24), a3);
+                a4 = TI.Fused(w, Vector256.Load(xq + 24), a4);
+                a5 = TI.Fused(w, Vector256.Load(xq + stride + 24), a5);
+                a6 = TI.Fused(w, Vector256.Load(xq + s2 + 24), a6);
+                a7 = TI.Fused(w, Vector256.Load(xq + s3 + 24), a7);
             }
         }
 
@@ -10411,7 +10467,7 @@ internal sealed partial class CpuBackend
     private static unsafe void DescribedCodesFour128<TI>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x, nint stride,
         out float y0, out float y1, out float y2, out float y3) where TI : struct, IInstructions
     {
-        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, c = plan.C;
+        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, shift = BitOperations.Log2((uint)plan.C);
         float* table = plan.CodeValues;
         nint s2 = 2 * stride, s3 = 3 * stride;
         Vector128<float> a0l = default, a0u = default, a1l = default, a1u = default, a2l = default, a2u = default, a3l = default, a3u = default;
@@ -10423,24 +10479,11 @@ internal sealed partial class CpuBackend
             for (int s = 0; s < spans; s++)
             {
                 var codes = plan.Raw<TI>(at, gp * spans + s);
-                for (int e = 0; e < 4; e++)
-                {
-                    int lane = (32 * s + 8 * e) / c;
-                    var d = TI.Broadcast(scale, lane).GetLower();
-                    var m = TI.Broadcast(min, lane).GetLower();
-                    var g8 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
-                    var wl = TI.Fused(g8.GetLower(), d, m);
-                    var wu = TI.Fused(g8.GetUpper(), d, m);
-                    float* xp = x + (nint)g * plan.GroupValues + 32 * s + 8 * e;
-                    a0l = TI.Fused(wl, Vector128.Load(xp), a0l);
-                    a0u = TI.Fused(wu, Vector128.Load(xp + 4), a0u);
-                    a1l = TI.Fused(wl, Vector128.Load(xp + stride), a1l);
-                    a1u = TI.Fused(wu, Vector128.Load(xp + stride + 4), a1u);
-                    a2l = TI.Fused(wl, Vector128.Load(xp + s2), a2l);
-                    a2u = TI.Fused(wu, Vector128.Load(xp + s2 + 4), a2u);
-                    a3l = TI.Fused(wl, Vector128.Load(xp + s3), a3l);
-                    a3u = TI.Fused(wu, Vector128.Load(xp + s3 + 4), a3u);
-                }
+                float* xp = x + (nint)g * plan.GroupValues + 32 * s;
+                Half128<TI>(table, codes, 0, scale, min, 32 * s >> shift, xp, stride, s2, s3, ref a0l, ref a0u, ref a1l, ref a1u, ref a2l, ref a2u, ref a3l, ref a3u);
+                Half128<TI>(table, codes, 1, scale, min, (32 * s + 8) >> shift, xp + 8, stride, s2, s3, ref a0l, ref a0u, ref a1l, ref a1u, ref a2l, ref a2u, ref a3l, ref a3u);
+                Half128<TI>(table, codes, 2, scale, min, (32 * s + 16) >> shift, xp + 16, stride, s2, s3, ref a0l, ref a0u, ref a1l, ref a1u, ref a2l, ref a2u, ref a3l, ref a3u);
+                Half128<TI>(table, codes, 3, scale, min, (32 * s + 24) >> shift, xp + 24, stride, s2, s3, ref a0l, ref a0u, ref a1l, ref a1u, ref a2l, ref a2u, ref a3l, ref a3u);
             }
         }
 
@@ -10450,13 +10493,34 @@ internal sealed partial class CpuBackend
         y3 = SumOf(a3l, a3u);
     }
 
+    // Run e of a span (a constant) by DescribedCodesFour128: its numbers as two halves, each multiplied with the four rows.
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static unsafe void Half128<TI>(float* table, Vector256<byte> codes, int e, Vector256<float> scale, Vector256<float> min, int lane, float* xp, nint stride, nint s2, nint s3,
+        ref Vector128<float> a0l, ref Vector128<float> a0u, ref Vector128<float> a1l, ref Vector128<float> a1u, ref Vector128<float> a2l, ref Vector128<float> a2u,
+        ref Vector128<float> a3l, ref Vector128<float> a3u) where TI : struct, IInstructions
+    {
+        var d = TI.Broadcast(scale, lane).GetLower();
+        var m = TI.Broadcast(min, lane).GetLower();
+        var g8 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
+        var wl = TI.Fused(g8.GetLower(), d, m);
+        var wu = TI.Fused(g8.GetUpper(), d, m);
+        a0l = TI.Fused(wl, Vector128.Load(xp), a0l);
+        a0u = TI.Fused(wu, Vector128.Load(xp + 4), a0u);
+        a1l = TI.Fused(wl, Vector128.Load(xp + stride), a1l);
+        a1u = TI.Fused(wu, Vector128.Load(xp + stride + 4), a1u);
+        a2l = TI.Fused(wl, Vector128.Load(xp + s2), a2l);
+        a2u = TI.Fused(wu, Vector128.Load(xp + s2 + 4), a2u);
+        a3l = TI.Fused(wl, Vector128.Load(xp + s3), a3l);
+        a3u = TI.Fused(wu, Vector128.Load(xp + s3 + 4), a3u);
+    }
+
     // DescribedCodesFour for one row of x.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe float DescribedCodesOne<TI>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x) where TI : struct, IInstructions
+    private static unsafe float DescribedCodesOne<TI, TP>(DescribedPlan plan, byte* row, byte* tail, int full, int groups, int chunks, float* x)
+        where TI : struct, IInstructions where TP : struct, IFlag
     {
-        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, c = plan.C;
+        int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, shift = BitOperations.Log2((uint)plan.C);
         float* table = plan.CodeValues;
-        bool plain = plan.Plain;
         Vector256<float> a = default, b = default;
         for (int g = 0; g < groups; g++)
         {
@@ -10467,14 +10531,10 @@ internal sealed partial class CpuBackend
             {
                 var codes = plan.Raw<TI>(at, gp * spans + s);
                 float* xp = x + (nint)g * plan.GroupValues + 32 * s;
-                for (int e = 0; e < 4; e += 2)
-                {
-                    int lane = (32 * s + 8 * e) / c, next = (32 * s + 8 * e + 8) / c;
-                    var g0 = TI.Gather(table, TI.Widen(EightAt(codes, e), false));
-                    var g1 = TI.Gather(table, TI.Widen(EightAt(codes, e + 1), false));
-                    a = TI.Fused(plain ? g0 : TI.Fused(g0, TI.Broadcast(scale, lane), TI.Broadcast(min, lane)), Vector256.Load(xp + 8 * e), a);
-                    b = TI.Fused(plain ? g1 : TI.Fused(g1, TI.Broadcast(scale, next), TI.Broadcast(min, next)), Vector256.Load(xp + 8 * e + 8), b);
-                }
+                a = TI.Fused(CodeNumbers<TI, TP>(table, codes, 0, scale, min, 32 * s >> shift), Vector256.Load(xp), a);
+                b = TI.Fused(CodeNumbers<TI, TP>(table, codes, 1, scale, min, (32 * s + 8) >> shift), Vector256.Load(xp + 8), b);
+                a = TI.Fused(CodeNumbers<TI, TP>(table, codes, 2, scale, min, (32 * s + 16) >> shift), Vector256.Load(xp + 16), a);
+                b = TI.Fused(CodeNumbers<TI, TP>(table, codes, 3, scale, min, (32 * s + 24) >> shift), Vector256.Load(xp + 24), b);
             }
         }
 
