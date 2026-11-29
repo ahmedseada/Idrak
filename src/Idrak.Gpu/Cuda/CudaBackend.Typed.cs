@@ -130,9 +130,16 @@ internal sealed unsafe partial class CudaBackend
     {
         public IntPtr[] Rows { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Select(r => kernels[PtxKernels.DescribedRowsName(plan, align, pairs, r)])];
 
-        // The same over a group of 2 or 3 weights sharing x in one launch (few rows: DescribedRowCounts up to 8).
+        // The same reading the weights where they lie (no staging; rows of whole pattern blocks).
+        public IntPtr[] RowsDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_direct"))];
+
+        // The same over a group of 2 or 3 weights sharing x in one launch (few rows: DescribedRowCounts up to 8), staged or
+        // reading the weights where they lie.
         public IntPtr[] RowsMany { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
             .Select(r => kernels[PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_many"])];
+
+        public IntPtr[] RowsManyDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
+            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_many_direct"))];
 
         // The fused few-row variants (DescribedRowCounts up to 8; zero where the module has none: its shared memory past the
         // device's): the gate/up pair's act(gate) · up, a product's residual + y and its RMS norm.
@@ -238,6 +245,11 @@ internal sealed unsafe partial class CudaBackend
                 return PtxKernels.DescribedRowsShared(plan, align, rows);
             }
 
+            if (name == own + "_direct" || name == own + "_many_direct")
+            {
+                return PtxKernels.DescribedRowsShared(plan, align, rows, direct: true);
+            }
+
             foreach (var epilogue in new[] { PtxKernels.Epilogue.Gated, PtxKernels.Epilogue.AddNorm })
             {
                 if (name == PtxKernels.DescribedFusedName(plan, align, pairs, rows, epilogue))
@@ -263,10 +275,10 @@ internal sealed unsafe partial class CudaBackend
     // The described lane's rows product: y [m, n] = x [m, k] · Wᵀ, any row count: the variant of
     // the fewest rows that hold m, past 16 the grid's y over chunks of 16; a wide plan's x widened to float64 first. `split`:
     // log2 of the warps a group of 8 weight rows takes (0 - 3: 1, 2, 4 or 8 warps; a block 64 >> split rows).
-    private bool RunDescribedRows(DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, int split = 3)
+    private bool RunDescribedRows(DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, int split = 3, bool direct = false)
     {
         if (!DescribedRow(plan, w.Description!, k, out int rowBytes, out int align) || (long)m * k > int.MaxValue / 2
-            || Described(plan, align, k % 2 == 0) is not { } functions)
+            || Described(plan, align, k % 2 == 0) is not { } functions || direct && k % plan.PatternValues != 0)
         {
             return false;
         }
@@ -302,19 +314,20 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int perBlock = 64 >> split;
-        t_sharedBytes = (uint)PtxKernels.DescribedRowsShared(plan, align, rows);
-        Launch(functions.Rows[variant], (uint)((n + perBlock - 1) / perBlock), (uint)((m + rows - 1) / rows),
+        t_sharedBytes = (uint)PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct);
+        Launch(direct ? functions.RowsDirect[variant] : functions.Rows[variant], (uint)((n + perBlock - 1) / perBlock), (uint)((m + rows - 1) / rows),
             PtxKernels.DescribedRowsThreads, 1, P(input), P(w), P(y), U(m), U(n), U(k), U(rowBytes), U(split));
         return true;
     }
 
     // The described rows product over a group of 2 or 3 weights of one type sharing x (few rows) in one launch, each block
     // one weight's 64 >> split rows: each output its own product's bits.
-    private bool RunDescribedMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, int split)
+    private bool RunDescribedMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, int split, bool direct = false)
     {
         var description = products[0].Values.Description!;
         if (products.Length is < 2 or > 3 || m is <= 0 or > 8 || k <= 0 || DescribedOf(description) is not { } plan || !DescribedRow(plan, description, k, out int rowBytes, out int align)
-            || (long)m * k > int.MaxValue / 2 || Described(plan, align, k % 2 == 0) is not { } functions)
+            || (long)m * k > int.MaxValue / 2 || Described(plan, align, k % 2 == 0) is not { } functions
+            || direct && (k % plan.PatternValues != 0 || functions.RowsManyDirect[0] == 0))
         {
             return false;
         }
@@ -346,8 +359,8 @@ internal sealed unsafe partial class CudaBackend
         }
 
         (args[0], args[7], args[8], args[9]) = (P(input), U(m), U(k), U(rowBytes));
-        t_sharedBytes = (uint)PtxKernels.DescribedRowsShared(plan, align, rows);
-        Launch(functions.RowsMany[variant], (uint)blocks, 1, PtxKernels.DescribedRowsThreads, 1, args);
+        t_sharedBytes = (uint)PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct);
+        Launch((direct ? functions.RowsManyDirect : functions.RowsMany)[variant], (uint)blocks, 1, PtxKernels.DescribedRowsThreads, 1, args);
         return true;
     }
 
@@ -613,8 +626,10 @@ internal sealed unsafe partial class CudaBackend
 
     // The described lane's variants: the rows product's lanes 30 + split (log2 of the warps a group of 8 weight rows takes:
     // 0 - 3), the tensor-core product's 34 + its k split's place in DescribedSplits, the integer product's 40 + it, the integer product over narrow codes'
-    // 44 + it.
-    private const int DescribedRowsLane = 30, DescribedMmaLane = 34, DescribedIntLane = 40, DescribedNarrowLane = 44, DescribedHalfLane = 48;
+    // 44 + it, the float16 tensor cores' 48 + it, the rows product reading the weights where they lie (few rows, rows of
+    // whole pattern blocks) 60 + split.
+    private const int DescribedRowsLane = 30, DescribedMmaLane = 34, DescribedIntLane = 40, DescribedNarrowLane = 44, DescribedHalfLane = 48,
+        DescribedDirectLane = 60;
 
 
     /// <summary>
@@ -719,6 +734,14 @@ internal sealed unsafe partial class CudaBackend
             {
                 into[count++] = DescribedRowsLane + split;                          // 8, 4, 2 or 1 warps a group of 8 rows
             }
+
+            if (m <= PtxKernels.TypedGemvRows[^1] && k % plan.PatternValues == 0)
+            {
+                for (int split = 3; split >= 0; split--)
+                {
+                    into[count++] = DescribedDirectLane + split;                    // the same, no staging
+                }
+            }
         }
 
         return count;
@@ -736,6 +759,7 @@ internal sealed unsafe partial class CudaBackend
     private bool RunRouted(int lane, DescribedPlan? plan, Storage x, Storage weight, Storage y, int m, int n, int k) => lane switch
     {
         >= DescribedRowsLane and < DescribedRowsLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedRowsLane),
+        >= DescribedDirectLane and < DescribedDirectLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedDirectLane, direct: true),
         >= DescribedMmaLane and < DescribedMmaLane + 4 => RunDescribedMma(plan!, DescribedSplits[lane - DescribedMmaLane], false, x, weight, y, m, n, k),
         >= DescribedHalfLane and < DescribedHalfLane + 4 => RunDescribedMma(plan!, DescribedSplits[lane - DescribedHalfLane], true, x, weight, y, m, n, k),
         >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
@@ -747,6 +771,8 @@ internal sealed unsafe partial class CudaBackend
     {
         >= DescribedRowsLane and < DescribedRowsLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, rows product (values decoded in registers from the stored bytes; {1 << (lane - DescribedRowsLane)} warps a group of 8 rows)"),
+        >= DescribedDirectLane and < DescribedDirectLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, rows product reading the stored bytes where they lie (decoded in registers; {1 << (lane - DescribedDirectLane)} warps a group of 8 rows)"),
         >= DescribedMmaLane and < DescribedMmaLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, bfloat16 tensor cores (values decoded in registers from the stored bytes, x and the values rounded to bfloat16){(lane == DescribedMmaLane ? "" : $", k split in {DescribedSplits[lane - DescribedMmaLane]}")}"),
         >= DescribedHalfLane and < DescribedHalfLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,

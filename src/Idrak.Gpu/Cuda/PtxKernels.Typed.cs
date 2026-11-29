@@ -746,6 +746,14 @@ internal static partial class PtxKernels
     /// <summary>The rows product's threads and weight rows a block.</summary>
     internal const int DescribedRowsThreads = 256, DescribedRowsBlock = 8;
 
+    // 1.5 · 2^23 as float32 bits and as a number: an integer v in [-2^22, 2^22) added to the bits is 1.5 · 2^23 + v.
+    private const int MagicBits = 0x4B400000;
+
+    // The rows product's ring of staged spans a warp: two (measured, Q4_K few rows: three and four stages cost more in
+    // blocks a multiprocessor holds than they hide; 2048 rows of 6144, split 3: 14.6 us against 17.4 and 17.5).
+    private const int DescribedStages = 2;
+    private const double MagicValue = 12582912.0;
+
     /// <summary>The rows of x the rows product is compiled for (more: the grid's y over chunks of the last).</summary>
     internal static ReadOnlySpan<int> DescribedRowCounts => [1, 2, 4, 8, 16];
 
@@ -979,10 +987,10 @@ internal static partial class PtxKernels
     /// Dynamic shared memory of the rows product of <paramref name="rows"/> rows of x: with <paramref name="epilogue"/> Gated
     /// two weights' stages and sums (the gate's and the up's), with AddNorm the outputs' squares and the last block's tree too.
     /// </summary>
-    internal static int DescribedRowsShared(DescribedPlan p, int align, int rows, Epilogue epilogue = Epilogue.None)
+    internal static int DescribedRowsShared(DescribedPlan p, int align, int rows, Epilogue epilogue = Epilogue.None, bool direct = false)
     {
         int weights = epilogue == Epilogue.Gated ? 2 : 1;
-        int bytes = DescribedTablesBytes(p) + weights * (8 * 2 * DescribedRowsBlock * DescribedRow(DescribedSpan(p) * p.PatternBytes, align).Stride
+        int bytes = DescribedTablesBytes(p) + weights * (8 * (direct ? 0 : DescribedStages) * DescribedRowsBlock * DescribedRow(DescribedSpan(p) * p.PatternBytes, align).Stride
             + 8 * DescribedRowsBlock * rows * (p.Wide ? 8 : 4));
         return epilogue == Epilogue.AddNorm ? bytes + DescribedNormBytes(rows) : bytes;
     }
@@ -1033,8 +1041,12 @@ internal static partial class PtxKernels
             names.Add(DescribedRowsName(p, align, pairs, rows));
             if (rows <= TypedGemvRows[^1])
             {
+                DescribedRows(sb, p, align, pairs, rows, words.Length, direct: true);
+                names.Add(DescribedRowsName(p, align, pairs, rows) + "_direct");
                 DescribedRows(sb, p, align, pairs, rows, words.Length, many: true);
                 names.Add(DescribedRowsName(p, align, pairs, rows) + "_many");
+                DescribedRows(sb, p, align, pairs, rows, words.Length, many: true, direct: true);
+                names.Add(DescribedRowsName(p, align, pairs, rows) + "_many_direct");
                 foreach (var epilogue in new[] { Epilogue.Gated, Epilogue.AddNorm })
                 {
                     if (DescribedRowsShared(p, align, rows, epilogue) <= sharedLimit)
@@ -1170,7 +1182,7 @@ internal static partial class PtxKernels
     // `within`, `factorWithin`: the thread's offset of its values' place in their codebook entry and in each factor's vector
     // (DescribedPlan.WithinDeltas; null: 0).
     private sealed class DescribedBlock(DescribedEmit e, DescribedPlan plan, string[] planeBase, string groupBase, int origin, int[] planeAlign, int groupAlign,
-        string?[] deltaShift, string? codeTable, string?[] factorTables, int[]? maxShift = null, string? within = null, string?[]? factorWithin = null)
+        string?[] deltaShift, string? codeTable, string?[] factorTables, int[]? maxShift = null, string? within = null, string?[]? factorWithin = null, string space = "shared")
     {
         private readonly List<(int Which, int Start, int Width, string Reg)> _loads = [];
         private readonly Dictionary<int, (string? S, string? B)> _groups = [];
@@ -1198,7 +1210,7 @@ internal static partial class PtxKernels
                 {
                     string reg = width == 8 ? e.W() : e.B();
                     string op = width switch { 1 => "u8", 2 => "u16", 4 => "u32", _ => "u64" };
-                    e.L($"ld.shared.{op} {reg}, [{address}+{origin + start}];");
+                    e.L($"ld.{space}.{op} {reg}, [{address}+{origin + start}];");
                     _loads.Add((which, start, width, reg));
                     return (reg, 8 * (b - start), width == 8);
                 }
@@ -1217,7 +1229,7 @@ internal static partial class PtxKernels
                 }
 
                 string one = e.B();
-                e.L($"ld.shared.{(piece switch { 1 => "u8", 2 => "u16", _ => "u32" })} {one}, [{address}+{origin + b + j}];");
+                e.L($"ld.{space}.{(piece switch { 1 => "u8", 2 => "u16", _ => "u32" })} {one}, [{address}+{origin + b + j}];");
                 if (wide)
                 {
                     string w64 = e.W();
@@ -1273,6 +1285,36 @@ internal static partial class PtxKernels
             return field;
         }
 
+        // An integer field's number (float32) straight from its loaded bytes, where it lies at a fixed bit `at` of a 32-bit
+        // register with at + bits <= 23: its bits masked in place under the exponent whose unit there is 1 (2^(23 - at): a
+        // signed field's top bit flipped, the code plus 2^(bits - 1)) read as the float 2^(23 - at) + u, less 2^(23 - at)
+        // (and the flip's 2^(bits - 1)): the code exactly, by one logical operation and one subtraction, no field extraction
+        // and no conversion. Null where the field does not lie so (a thread's own bit offset, a 64-bit load, too high a bit).
+        private string? WholeNumber(DescribedPlan.Field f, bool signed)
+        {
+            if (deltaShift[f.Plane] is not null || f.Bits > 22)
+            {
+                return null;
+            }
+
+            int count = (f.Shift + MaxShift(f.Plane) + f.Bits + 7) / 8;
+            var (reg, bit, wide) = Bytes(f.Plane, f.Byte, count);
+            int at = bit + f.Shift;
+            if (wide || at + f.Bits > 23)
+            {
+                return null;
+            }
+
+            uint mask = ((1u << f.Bits) - 1) << at, top = ((uint)(150 - at) << 23) | (signed ? 1u << (at + f.Bits - 1) : 0u);
+            string word = e.B(), asFloat = e.F(), number = e.F();
+            e.L($"and.b32 {word}, {reg}, {mask};");
+            e.L($"{(signed ? "xor" : "or")}.b32 {word}, {word}, {top};");
+            e.L($"mov.b32 {asFloat}, {word};");
+            double less = Math.ScaleB(1.0, 23 - at) + (signed ? Math.ScaleB(1.0, f.Bits - 1) : 0);
+            e.L($"sub.rn.f32 {number}, {asFloat}, {DescribedEmit.Immediate(less, false)};");
+            return number;
+        }
+
         // The number of bits `bits` read as `read` (float32; float64 for a wide read).
         private string Number(string bits, DescribedPlan.Read read, int width, string? table, bool book = false)
         {
@@ -1281,6 +1323,18 @@ internal static partial class PtxKernels
             {
                 case DescribedPlan.Read.Signed or DescribedPlan.Read.Unsigned:
                     f = e.F();
+                    if (width <= (read == DescribedPlan.Read.Signed ? 23 : 22))
+                    {
+                        // An integer v in [-2^22, 2^22) added to 1.5 · 2^23's bits is 1.5 · 2^23 + v as a float (its ulp
+                        // there is 1), less 1.5 · 2^23: v exactly, by an integer add and a float subtraction at the full
+                        // rate, not a conversion's.
+                        string biased = e.B(), asFloat = e.F();
+                        e.L($"add.s32 {biased}, {bits}, {MagicBits};");
+                        e.L($"mov.b32 {asFloat}, {biased};");
+                        e.L($"sub.rn.f32 {f}, {asFloat}, {DescribedEmit.Immediate(MagicValue, false)};");
+                        return f;
+                    }
+
                     e.L($"cvt.rn.f32.{(read == DescribedPlan.Read.Signed ? "s32" : "u32")} {f}, {bits};");
                     return f;
                 case DescribedPlan.Read.High or DescribedPlan.Read.Float32:
@@ -1619,6 +1673,12 @@ internal static partial class PtxKernels
             }
 
             bool signed = plan.CodeRead is DescribedPlan.Read.Signed or DescribedPlan.Read.WideSigned;
+            if (slot.Fields.Length == 1 && plan.Description.Code.Width == 1 && plan.CodeRead is DescribedPlan.Read.Signed or DescribedPlan.Read.Unsigned
+                && WholeNumber(slot.Fields[0], signed) is { } whole)
+            {
+                return Factored(slot, whole);
+            }
+
             string code;
             if (slot.Fields.Length == 1)
             {
@@ -1905,7 +1965,8 @@ internal static partial class PtxKernels
     // row order into p_part, then the last block to finish (p_count) adds every block's in block order (a thread's blocks
     // in turn, then a fixed tree) and stores sum · 1 / sqrt(squares / n + eps) · (gain + offset) into p_out, as
     // add_rms_norm_affine_f32 computes it.
-    private static void DescribedRows(StringBuilder sb, DescribedPlan p, int align, bool pairs, int rows, int tableWords, bool many = false, Epilogue epilogue = Epilogue.None)
+    private static void DescribedRows(StringBuilder sb, DescribedPlan p, int align, bool pairs, int rows, int tableWords, bool many = false, Epilogue epilogue = Epilogue.None,
+        bool direct = false)
     {
         var e = new DescribedEmit();
         bool wide = p.Wide;
@@ -1913,7 +1974,7 @@ internal static partial class PtxKernels
         int weights = epilogue == Epilogue.Gated ? 2 : 1;
         int eb = wide ? 8 : 4, span = DescribedSpan(p), spanBytes = span * p.PatternBytes;
         var (chunks, stride) = DescribedRow(spanBytes, align);
-        int stageBytes = DescribedRowsBlock * stride, tables = DescribedTablesBytes(p), redAt = tables + weights * 8 * 2 * stageBytes;
+        int stages = direct ? 0 : DescribedStages, stageBytes = DescribedRowsBlock * stride, tables = DescribedTablesBytes(p), redAt = tables + weights * 8 * stages * stageBytes;
         int redBytes = 8 * DescribedRowsBlock * rows * eb, normAt = redAt + weights * redBytes;
 
         // p_split: log2 of the warps a group of 8 weight rows takes (1, 2, 4 or 8, measured per shape): the block's 8 warps
@@ -2029,12 +2090,12 @@ internal static partial class PtxKernels
             ownAt[wi] = e.W();
             e.L($"mul.wide.u32 {ownAt[wi]}, {own}, {rb};");
             e.L($"add.u64 {ownAt[wi]}, {ownAt[wi]}, {ws[wi]};");
-            copies[wi] = DescribedCopies(e, lane, 32, DescribedRowsBlock, chunks, stride, row0, n, last, rb, ws[wi]);
+            copies[wi] = direct ? [] : DescribedCopies(e, lane, 32, DescribedRowsBlock, chunks, stride, row0, n, last, rb, ws[wi]);
         }
 
         // The warp's ring of two stages (a pair: the gate's two, then the up's two).
         string ring = e.B();
-        e.L($"mul.lo.u32 {ring}, {warp}, {weights * 2 * stageBytes};");
+        e.L($"mul.lo.u32 {ring}, {warp}, {weights * stages * stageBytes};");
         e.L($"add.u32 {ring}, {ring}, {smem};");
         e.L($"add.u32 {ring}, {ring}, {tables};");
         var (deltaByte, deltaShift, planeAlign) = DescribedDeltas(e, p, t, align);
@@ -2081,107 +2142,178 @@ internal static partial class PtxKernels
                 e.L($"add.u32 {stage}, {ring}, {so};");
                 if (wi > 0)
                 {
-                    e.L($"add.u32 {stage}, {stage}, {wi * 2 * stageBytes};");
+                    e.L($"add.u32 {stage}, {stage}, {wi * stages * stageBytes};");
                 }
 
                 DescribedIssue(e, copies[wi], first, stage);
             }
         }
 
-        string i = e.B(), so = e.B(), next = e.B(), soNext = e.B(), any = e.P(), more = e.P();
-        string loop = e.Label("SPAN"), end = e.Label("SPANS_DONE"), noIssue = e.Label("NO_ISSUE"), noFirst = e.Label("NO_FIRST");
-        e.L($"mov.u32 {i}, {sub};");
-        e.L($"mov.u32 {so}, 0;");
-        e.L($"setp.ge.u32 {any}, {i}, {spans};");
-        e.L($"@{any} bra {noFirst};");
-        Issue(i, so);
-        e.Mark(noFirst);
-        e.L($"cp.async.commit_group;");
-        e.Mark(loop);
-        e.L($"setp.ge.u32 {any}, {i}, {spans};");
-        e.L($"@{any} bra {end};");
-        e.L($"add.u32 {next}, {i}, {warps};");
-        e.L($"sub.u32 {soNext}, {stageBytes}, {so};");
-        e.L($"setp.ge.u32 {more}, {next}, {spans};");
-        e.L($"@{more} bra {noIssue};");
-        Issue(next, soNext);
-        e.Mark(noIssue);
-        e.L($"cp.async.commit_group;");
-        e.L($"cp.async.wait_group 1;");
-        e.L($"bar.warp.sync -1;");
-
-        // Span i: its pattern blocks j = 0 .. count - 1 at this row's offset in the stage.
-        string pb0 = e.B(), count = e.B(), firstWide = e.W();
-        e.L($"mul.lo.u32 {pb0}, {i}, {span};");
-        e.L($"sub.u32 {count}, {blocks}, {pb0};");
-        e.L($"min.u32 {count}, {count}, {span};");
-        e.L($"mul.wide.u32 {firstWide}, {pb0}, {p.PatternBytes};");
-        var rowBase = new string[weights];
-        for (int wi = 0; wi < weights; wi++)
+        string[] block = [], xAt = [];
+        string[][] planeBase = [];
+        string kThread = "";
+        if (!direct)
         {
-            string firstAt = e.W(), offset = e.B();
-            rowBase[wi] = e.B();
-            e.L($"add.u64 {firstAt}, {firstWide}, {ownAt[wi]};");
-            e.L($"cvt.u32.u64 {offset}, {firstAt};");
-            e.L($"and.b32 {offset}, {offset}, 15;");
-            e.L($"mad.lo.u32 {rowBase[wi]}, {g}, {stride}, {ring};");
-            e.L($"add.u32 {rowBase[wi]}, {rowBase[wi]}, {so};");
-            e.L($"add.u32 {rowBase[wi]}, {rowBase[wi]}, {offset};");
-            if (wi > 0)
+            // The warp's spans i = sub, sub + warps, ... through its two stages: span i read while span i + warps is copied.
+            string i = e.B(), so = e.B(), next = e.B(), soNext = e.B(), any = e.P(), more = e.P();
+            string loop = e.Label("SPAN"), end = e.Label("SPANS_DONE"), noIssue = e.Label("NO_ISSUE"), noFirst = e.Label("NO_FIRST");
+            e.L($"mov.u32 {i}, {sub};");
+            e.L($"mov.u32 {so}, 0;");
+            e.L($"setp.ge.u32 {any}, {i}, {spans};");
+            e.L($"@{any} bra {noFirst};");
+            Issue(i, so);
+            e.Mark(noFirst);
+            e.L($"cp.async.commit_group;");
+            e.Mark(loop);
+            e.L($"setp.ge.u32 {any}, {i}, {spans};");
+            e.L($"@{any} bra {end};");
+            e.L($"add.u32 {next}, {i}, {warps};");
+            e.L($"sub.u32 {soNext}, {stageBytes}, {so};");
+            e.L($"setp.ge.u32 {more}, {next}, {spans};");
+            e.L($"@{more} bra {noIssue};");
+            Issue(next, soNext);
+            e.Mark(noIssue);
+            e.L($"cp.async.commit_group;");
+            e.L($"cp.async.wait_group 1;");
+            e.L($"bar.warp.sync -1;");
+
+            // Span i: its pattern blocks j = 0 .. count - 1 at this row's offset in the stage.
+            string pb0 = e.B(), count = e.B(), firstWide = e.W();
+            e.L($"mul.lo.u32 {pb0}, {i}, {span};");
+            e.L($"sub.u32 {count}, {blocks}, {pb0};");
+            e.L($"min.u32 {count}, {count}, {span};");
+            e.L($"mul.wide.u32 {firstWide}, {pb0}, {p.PatternBytes};");
+            var rowBase = new string[weights];
+            for (int wi = 0; wi < weights; wi++)
             {
-                e.L($"add.u32 {rowBase[wi]}, {rowBase[wi]}, {wi * 2 * stageBytes};");
+                string firstAt = e.W(), offset = e.B();
+                rowBase[wi] = e.B();
+                e.L($"add.u64 {firstAt}, {firstWide}, {ownAt[wi]};");
+                e.L($"cvt.u32.u64 {offset}, {firstAt};");
+                e.L($"and.b32 {offset}, {offset}, 15;");
+                e.L($"mad.lo.u32 {rowBase[wi]}, {g}, {stride}, {ring};");
+                e.L($"add.u32 {rowBase[wi]}, {rowBase[wi]}, {so};");
+                e.L($"add.u32 {rowBase[wi]}, {rowBase[wi]}, {offset};");
+                if (wi > 0)
+                {
+                    e.L($"add.u32 {rowBase[wi]}, {rowBase[wi]}, {wi * stages * stageBytes};");
+                }
             }
-        }
 
-        string j0 = e.B(), blockLoop = e.Label("BLOCK"), blockDone = e.Label("BLOCKS_DONE"), maskedLabel = e.Label("MASKED"), blockNext = e.Label("BLOCK_NEXT");
-        e.L($"mov.u32 {j0}, 0;");
-        e.Mark(blockLoop);
-        e.L($"setp.ge.u32 {any}, {j0}, {count};");
-        e.L($"@{any} bra {blockDone};");
-        string kIndex = e.B(), kThread = e.B();
-        var block = new string[weights];
-        var planeBase = new string[weights][];
-        for (int wi = 0; wi < weights; wi++)
-        {
-            block[wi] = e.B();
-            e.L($"mad.lo.u32 {block[wi]}, {j0}, {p.PatternBytes}, {rowBase[wi]};");
-        }
+            string j0 = e.B(), blockLoop = e.Label("BLOCK"), blockDone = e.Label("BLOCKS_DONE"), maskedLabel = e.Label("MASKED"), blockNext = e.Label("BLOCK_NEXT");
+            e.L($"mov.u32 {j0}, 0;");
+            e.Mark(blockLoop);
+            e.L($"setp.ge.u32 {any}, {j0}, {count};");
+            e.L($"@{any} bra {blockDone};");
+            string kIndex = e.B();
+            kThread = e.B();
+            block = new string[weights];
+            planeBase = new string[weights][];
+            for (int wi = 0; wi < weights; wi++)
+            {
+                block[wi] = e.B();
+                e.L($"mad.lo.u32 {block[wi]}, {j0}, {p.PatternBytes}, {rowBase[wi]};");
+            }
 
-        e.L($"add.u32 {kIndex}, {pb0}, {j0};");
-        e.L($"mul.lo.u32 {kIndex}, {kIndex}, {p.PatternValues};");
-        e.L($"shl.b32 {kThread}, {t}, 1;");
-        e.L($"add.u32 {kThread}, {kThread}, {kIndex};");
-        for (int wi = 0; wi < weights; wi++)
-        {
-            planeBase[wi] = DescribedPlaneBases(e, deltaByte, block[wi]);
-        }
-        var xAt = new string[rows];
-        string kBytes = e.W();
-        e.L($"mul.wide.u32 {kBytes}, {kThread}, {eb};");
-        for (int r = 0; r < rows; r++)
-        {
-            xAt[r] = e.W();
-            e.L($"add.u64 {xAt[r]}, {xRow[r]}, {kBytes};");
-        }
+            e.L($"add.u32 {kIndex}, {pb0}, {j0};");
+            e.L($"mul.lo.u32 {kIndex}, {kIndex}, {p.PatternValues};");
+            e.L($"shl.b32 {kThread}, {t}, 1;");
+            e.L($"add.u32 {kThread}, {kThread}, {kIndex};");
+            for (int wi = 0; wi < weights; wi++)
+            {
+                planeBase[wi] = DescribedPlaneBases(e, deltaByte, block[wi]);
+            }
+            xAt = new string[rows];
+            string kBytes = e.W();
+            e.L($"mul.wide.u32 {kBytes}, {kThread}, {eb};");
+            for (int r = 0; r < rows; r++)
+            {
+                xAt[r] = e.W();
+                e.L($"add.u64 {xAt[r]}, {xRow[r]}, {kBytes};");
+            }
 
-        string kEnd = e.B(), partial = e.P();
-        e.L($"add.u32 {kEnd}, {kIndex}, {p.PatternValues};");
-        e.L($"setp.gt.u32 {partial}, {kEnd}, {k};");
-        e.L($"@{partial} bra {maskedLabel};");
-        RowsBody(false);
-        e.L($"bra {blockNext};");
-        e.Mark(maskedLabel);
-        RowsBody(true);
-        e.Mark(blockNext);
-        e.L($"add.u32 {j0}, {j0}, 1;");
-        e.L($"bra {blockLoop};");
-        e.Mark(blockDone);
-        e.L($"bar.warp.sync -1;");
-        e.L($"mov.u32 {so}, {soNext};");
-        e.L($"mov.u32 {i}, {next};");
-        e.L($"bra {loop};");
-        e.Mark(end);
-        e.L($"cp.async.wait_group 0;");
+            string kEnd = e.B(), partial = e.P();
+            e.L($"add.u32 {kEnd}, {kIndex}, {p.PatternValues};");
+            e.L($"setp.gt.u32 {partial}, {kEnd}, {k};");
+            e.L($"@{partial} bra {maskedLabel};");
+            RowsBody(false);
+            e.L($"bra {blockNext};");
+            e.Mark(maskedLabel);
+            RowsBody(true);
+            e.Mark(blockNext);
+            e.L($"add.u32 {j0}, {j0}, 1;");
+            e.L($"bra {blockLoop};");
+            e.Mark(blockDone);
+            e.L($"bar.warp.sync -1;");
+            e.L($"mov.u32 {so}, {soNext};");
+            e.L($"mov.u32 {i}, {next};");
+            e.L($"bra {loop};");
+            e.Mark(end);
+            e.L($"cp.async.wait_group 0;");
+        }
+        else
+        {
+            // Direct: the warp's pattern blocks pb = sub, sub + warps, ... read where they lie (through the cache), two a
+            // turn (each lane's loads of both in one stretch, the second's issued before the first's are used: Q4_K,
+            // 2048 rows of 6144, 8 warps a group, 12.84 us one a turn, 12.23 two, 12.56 four), then the last one alone;
+            // rows of whole pattern blocks only (the caller's).
+            string pb = e.B(), second = e.B(), anyBlock = e.P();
+            string loop = e.Label("DPAIR"), single = e.Label("DSINGLE"), end = e.Label("DBLOCKS_DONE");
+
+            // Pattern block `which`'s addresses (its plane bases, x's at its values), then its values times x's.
+            void Direct(string which)
+            {
+                block = new string[weights];
+                planeBase = new string[weights][];
+                for (int wi = 0; wi < weights; wi++)
+                {
+                    block[wi] = e.W();
+                    e.L($"mad.wide.u32 {block[wi]}, {which}, {p.PatternBytes}, {ownAt[wi]};");
+                    planeBase[wi] = new string[deltaByte.Length];
+                    for (int q = 0; q < deltaByte.Length; q++)
+                    {
+                        planeBase[wi][q] = block[wi];
+                        if (deltaByte[q] is { } delta)
+                        {
+                            string wideDelta = e.W();
+                            planeBase[wi][q] = e.W();
+                            e.L($"cvt.u64.u32 {wideDelta}, {delta};");
+                            e.L($"add.u64 {planeBase[wi][q]}, {block[wi]}, {wideDelta};");
+                        }
+                    }
+                }
+
+                string kIndex = e.B(), kBytes = e.W();
+                kThread = e.B();
+                xAt = new string[rows];
+                e.L($"mul.lo.u32 {kIndex}, {which}, {p.PatternValues};");
+                e.L($"shl.b32 {kThread}, {t}, 1;");
+                e.L($"add.u32 {kThread}, {kThread}, {kIndex};");
+                e.L($"mul.wide.u32 {kBytes}, {kThread}, {eb};");
+                for (int r = 0; r < rows; r++)
+                {
+                    xAt[r] = e.W();
+                    e.L($"add.u64 {xAt[r]}, {xRow[r]}, {kBytes};");
+                }
+
+                RowsBody(false);
+            }
+
+            e.L($"mov.u32 {pb}, {sub};");
+            e.Mark(loop);
+            e.L($"add.u32 {second}, {pb}, {warps};");
+            e.L($"setp.ge.u32 {anyBlock}, {second}, {blocks};");
+            e.L($"@{anyBlock} bra {single};");
+            Direct(pb);
+            Direct(second);
+            e.L($"add.u32 {pb}, {second}, {warps};");
+            e.L($"bra {loop};");
+            e.Mark(single);
+            e.L($"setp.ge.u32 {anyBlock}, {pb}, {blocks};");
+            e.L($"@{anyBlock} bra {end};");
+            Direct(pb);
+            e.Mark(end);
+        }
 
         // A pattern block's values times x's, into each row's sum; `masked`: x's values past k read as 0.
         void RowsBody(bool masked)
@@ -2189,7 +2321,8 @@ internal static partial class PtxKernels
             var read = new DescribedBlock[weights];
             for (int wi = 0; wi < weights; wi++)
             {
-                read[wi] = new DescribedBlock(e, p, planeBase[wi], block[wi], 0, planeAlign, Math.Min(align, 16), deltaShift, codeTable, factorTables, within: within, factorWithin: factorWithin);
+                read[wi] = new DescribedBlock(e, p, planeBase[wi], block[wi], 0, planeAlign, Math.Min(align, 16), deltaShift, codeTable, factorTables, within: within, factorWithin: factorWithin,
+                    space: direct ? "global.nc" : "shared");
             }
 
             for (int s = 0; s < p.Steps; s++)
@@ -2415,7 +2548,7 @@ internal static partial class PtxKernels
             _ => ".param .u64 p_w, .param .u64 p_y,\n    .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_rb, .param .u32 p_split",
         };
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{DescribedRowsName(p, align, pairs, rows)}}{{(many ? "_many" : EpilogueSuffix(epilogue))}}(
+            .visible .entry {{DescribedRowsName(p, align, pairs, rows)}}{{(many ? "_many" : EpilogueSuffix(epilogue))}}{{(direct ? "_direct" : "")}}(
                 .param .u64 p_x, {{parameters}}
             )
             .maxntid {{DescribedRowsThreads}}, 1, 1

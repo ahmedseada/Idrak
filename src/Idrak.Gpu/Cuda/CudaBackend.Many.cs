@@ -24,7 +24,7 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        Span<int> candidates = stackalloc int[8];
+        Span<int> candidates = stackalloc int[GroupLanes];
         int count = GroupCandidates(products, m, k, candidates);
         var key = GroupKey(description, m, k, products);
         int reference = GroupReference(x, m, k, products, candidates[..count]);
@@ -39,6 +39,7 @@ internal sealed unsafe partial class CudaBackend
             SayStored(description, m, products[0].Columns, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane switch
             {
                 0 => "each product by its own lane",
+                >= DescribedFusedDirectLane => $"described lane's one launch reading the weights where they lie ({1 << (lane - DescribedFusedDirectLane)} warps a group of 8 rows)",
                 _ => $"described lane's one launch ({1 << (lane - DescribedFusedLane)} warps a group of 8 rows)",
             }} (of {count} lanes)"), string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"a group of {products.Length} sharing x ({string.Join(", ", products.ToArray().Select(p => p.Columns))} outputs)"));
@@ -46,6 +47,9 @@ internal sealed unsafe partial class CudaBackend
 
         return GroupLane(lane, x, m, k, products);
     }
+
+    // A group's lanes at most: the split launches, then the described lane's one launch by each split, staged and direct.
+    private const int GroupLanes = 9;
 
     // The group shapes this process has recorded (ProductRoutes.Chose).
     private readonly System.Collections.Concurrent.ConcurrentDictionary<TuneKey, byte> _groupsSaid = new();
@@ -82,6 +86,14 @@ internal sealed unsafe partial class CudaBackend
             {
                 into[count++] = DescribedFusedLane + split;
             }
+
+            if (k % plan.PatternValues == 0)
+            {
+                for (int split = 3; split >= 0; split--)
+                {
+                    into[count++] = DescribedFusedDirectLane + split;
+                }
+            }
         }
 
         return count;
@@ -98,7 +110,12 @@ internal sealed unsafe partial class CudaBackend
 
         var first = products[0];
         int own = RoutedLane(x, first.Values, first.Output, m, first.Columns, k) ?? -1;
-        int grouped = own is >= DescribedRowsLane and < DescribedRowsLane + 4 ? DescribedFusedLane + own - DescribedRowsLane : 0;
+        int grouped = own switch
+        {
+            >= DescribedRowsLane and < DescribedRowsLane + 4 => DescribedFusedLane + own - DescribedRowsLane,
+            >= DescribedDirectLane and < DescribedDirectLane + 4 => DescribedFusedDirectLane + own - DescribedDirectLane,
+            _ => 0,
+        };
         return candidates.Contains(grouped) ? grouped : 0;
     }
 
@@ -106,6 +123,7 @@ internal sealed unsafe partial class CudaBackend
     // one launch.
     private bool GroupLane(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products) => lane switch
     {
+        >= DescribedFusedDirectLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedDirectLane, direct: true),
         >= DescribedFusedLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedLane),
         _ => EachRouted(x, m, k, products),
     };
@@ -113,7 +131,7 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Tests: the lane a few rows' group settled on (GroupLane's: 0 each product by its own lane), or null where none is measured yet.</summary>
     internal int? StoredGroupChoice(Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products)
     {
-        Span<int> candidates = stackalloc int[8];
+        Span<int> candidates = stackalloc int[GroupLanes];
         int count = GroupCandidates(products, m, k, candidates);
         int reference = GroupReference(x, m, k, products, candidates[..count]);
         return products[0].Values.Description is { } description && TryTuned(GroupKey(description, m, k, products), candidates[..count], reference, out int lane) ? lane : null;
@@ -145,8 +163,9 @@ internal sealed unsafe partial class CudaBackend
     // only where it is clearly faster (Tune's fallback is the composition), timed cold as the few-row products are. The
     // key's F is the description's number (its fields' fingerprint, the same in every run: CudaTypePlan.KeyNumber).
 
-    // The described lane's fused passes: DescribedFusedLane + split (log2 of the warps a group of 8 rows takes, 0 - 3).
-    private const int DescribedFusedLane = 10;
+    // The described lane's fused passes: DescribedFusedLane + split (log2 of the warps a group of 8 rows takes, 0 - 3); a
+    // group's one launch reading the weights where they lie, DescribedFusedDirectLane + split.
+    private const int DescribedFusedLane = 10, DescribedFusedDirectLane = 14;
 
     private static TuneKey EpilogueKey(int kind, int detail, TypeDescription description, int m, int n, int k) =>
         new(TuneOp.ProductRoute, kind == 0 ? 4000 : 5000, m, n, k, detail, 1, CudaTypePlan.Of(description).KeyNumber);
