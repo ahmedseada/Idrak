@@ -7766,6 +7766,15 @@ internal sealed partial class CpuBackend
                 }
             }
 
+            RowsEach<TI>(rows, rowBytes, count, i, y);
+        }
+
+        // Rows one at a time (every lane's but the integer lane's rows kernels), out of RowsBy's line: the integer lane's
+        // path through RowsBy stays a test and a call (inlined with every way of reading a row, RowsBy grew past what its
+        // callers inline: TQ1_0's generation 123.6 -> 119.1 tokens/s when the codes kernels' calls grew there).
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private void RowsEach<TI>(byte* rows, nint rowBytes, int count, int i, float* y) where TI : struct, IInstructions
+        {
             for (int c = 0; c < count; c++)
             {
                 y[c] = SingleBy<TI>(rows + c * rowBytes, i);
