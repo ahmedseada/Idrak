@@ -8381,9 +8381,10 @@ internal sealed partial class CpuBackend
         var steps = TG.Of(plan);
         Vector256<uint>* words = stackalloc Vector256<uint>[TG.WordCount(plan)];
         new Span<byte>(sums, 32 * columns * count).Clear();
-        for (int g = 0; g < groups; g++)
+        // (Each group's period and its place in it counted as the loop steps, in every kernel's group loop: a division by
+        // the groups a period, a plan's value, was an integer division a group, 11-17% of a row of iq2_xs's deposit lane.)
+        for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
         {
-            int period = gpp == 1 ? g : g / gpp, gp = g - period * gpp;
             nint offset = (nint)period * periodBytes;
             bool whole = period < full;
             sbyte* x0 = x + (nint)g * groupValues;
@@ -9418,9 +9419,9 @@ internal sealed partial class CpuBackend
             byte* row = rows + c * rowBytes;
             OneTail(row, tail, tailBytes, full, periodBytes);
             Vector256<float> f = default;
-            for (int g = 0; g < groups; g++)
+            for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
             {
-                int period = gpp == 1 ? g : g / gpp, gp = g - period * gpp, first = gp * t;
+                int first = gp * t;
                 byte* at = period < full ? row + (nint)period * periodBytes : tail;
                 plan.GatherWords<TI>(at, gp, words);
                 sbyte* xg = x + (nint)g * groupValues;
@@ -9470,9 +9471,9 @@ internal sealed partial class CpuBackend
             byte* row = rows + c * rowBytes;
             OneTail(row, tail, tailBytes, full, periodBytes);
             Vector256<float> f = default;
-            for (int g = 0; g < groups; g++)
+            for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = typeof(TG) == typeof(Yes) ? (g, 0) : gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
             {
-                int period = typeof(TG) == typeof(Yes) ? g : g / gpp, gp = g - period * gpp, first = typeof(TG) == typeof(Yes) ? 0 : gp * (typeof(TH) == typeof(Yes) ? 4 : 8);
+                int first = typeof(TG) == typeof(Yes) ? 0 : gp * (typeof(TH) == typeof(Yes) ? 4 : 8);
                 byte* at = period < full ? row + (nint)period * periodBytes : tail;
                 var words = (Vector256<uint>*)at;                                       // (a natural plan's steps load from the period)
                 sbyte* xg = x + (nint)g * groupValues;
@@ -9601,9 +9602,8 @@ internal sealed partial class CpuBackend
             byte* row = rows + c * rowBytes;
             OneTail(row, tail, tailBytes, full, periodBytes);
             Vector256<float> f = default;
-            for (int g = 0; g < groups; g++)
+            for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
             {
-                int period = gpp == 1 ? g : g / gpp, gp = g - period * gpp;
                 byte* at = period < full ? row + (nint)period * periodBytes : tail;
                 steps.Make<TI>(plan, at, gp, null, out var s0, out var s1, out var s2, out var s3, out var s4, out var s5, out var s6, out var s7);
                 TF.Read<TI>(plan, at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
@@ -9644,9 +9644,8 @@ internal sealed partial class CpuBackend
             byte* row = rows + c * rowBytes;
             OneTail(row, tail, tailBytes, full, plan.PeriodBytes);
             Vector256<float> f = default;
-            for (int g = 0; g < groups; g++)
+            for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
             {
-                int period = gpp == 1 ? g : g / gpp, gp = g - period * gpp;
                 byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
                 plan.Steps<TI, TS>(at, gp, out var s0, out var s1, out var s2, out var s3, out var s4, out var s5, out var s6, out var s7);
                 TF.Read<TI>(plan, at, gp, Math.Min(cg, chunks - g * cg) * p, out var scale, out var min);
@@ -10558,9 +10557,8 @@ internal sealed partial class CpuBackend
         float* table = plan.CodeValues;
         nint s2 = 2 * stride, s3 = 3 * stride;
         Vector256<float> a0 = default, a1 = default, a2 = default, a3 = default;
-        for (int g = 0; g < groups; g++)
+        for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
         {
-            int period = g / gpp, gp = g - period * gpp;
             byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
             plan.Factor<TI>(at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
             for (int s = 0; s < spans; s++)
@@ -10617,9 +10615,8 @@ internal sealed partial class CpuBackend
         float* table = plan.CodeValues;
         nint s2 = 2 * stride, s3 = 3 * stride, s4 = 4 * stride;
         Vector256<float> a0 = default, a1 = default, a2 = default, a3 = default, a4 = default, a5 = default, a6 = default, a7 = default;
-        for (int g = 0; g < groups; g++)
+        for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
         {
-            int period = g / gpp, gp = g - period * gpp;
             byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
             plan.Factor<TI>(at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
             for (int s = 0; s < spans; s++)
@@ -10687,9 +10684,8 @@ internal sealed partial class CpuBackend
         float* table = plan.CodeValues;
         nint s2 = 2 * stride, s3 = 3 * stride;
         Vector128<float> a0l = default, a0u = default, a1l = default, a1u = default, a2l = default, a2u = default, a3l = default, a3u = default;
-        for (int g = 0; g < groups; g++)
+        for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
         {
-            int period = g / gpp, gp = g - period * gpp;
             byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
             plan.Factor<TI>(at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
             for (int s = 0; s < spans; s++)
@@ -10738,9 +10734,8 @@ internal sealed partial class CpuBackend
         int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, shift = BitOperations.Log2((uint)plan.C);
         float* table = plan.CodeValues;
         Vector256<float> a = default, b = default;
-        for (int g = 0; g < groups; g++)
+        for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
         {
-            int period = g / gpp, gp = g - period * gpp;
             byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
             plan.Factor<TI>(at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
             for (int s = 0; s < spans; s++)
@@ -10767,9 +10762,8 @@ internal sealed partial class CpuBackend
         int gpp = plan.GroupsPerPeriod, spans = plan.GroupValues / 32, shift = BitOperations.Log2((uint)plan.C);
         float* table = plan.CodeValues;
         Vector128<float> al = default, au = default, bl = default, bu = default;
-        for (int g = 0; g < groups; g++)
+        for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
         {
-            int period = g / gpp, gp = g - period * gpp;
             byte* at = period < full ? row + (nint)period * plan.PeriodBytes : tail;
             plan.Factor<TI>(at, gp, Math.Min(8, chunks - g * 8), out var scale, out var min);
             for (int s = 0; s < spans; s++)
