@@ -1704,8 +1704,10 @@ internal static partial class PtxKernels
     // Attention of one query row over the filled part of a key/value cache (see Backend.AttentionDecode), from its
     // window's start with a window (%r28; the splits share the window's positions) and with soft-capped scores with a
     // cap (%p0 in the loop). One block
-    // per row; warp w takes positions w, w + 8, … with the lanes splitting the head dimension (lane + 32·i), keeping a
-    // running maximum, softmax sum and weighted value sum (online softmax). The warps' partial results are then
+    // per row; warp w takes positions w, w + 8, … two a turn (every key and value load of both issued before any is used),
+    // with the lanes splitting the head dimension (lane + 32·i), keeping a running maximum, softmax sum and weighted value
+    // sum (online softmax: a turn's two scores at once, the first's terms added before the second's). The warps' partial
+    // results are then
     // combined in shared memory: part[w] = (max, sum, acc[256]).
     // Block y of n takes ⌈length / n⌉ positions, at least `minchunk` (measured per shape: with a short filled length the
     // blocks beyond it find nothing to read and only add an empty part, so a short cache runs on fewer blocks than the
@@ -1725,7 +1727,70 @@ internal static partial class PtxKernels
         // position are in flight together (one register written under each element's predicate made every load wait
         // for the previous element's fma).
         string Load(int i, string baseRegister, char kind) => string.Create(CultureInfo.InvariantCulture, $"@%p{1 + i} ld.global.f32 %{kind}f{i}, [{baseRegister}+{step * i}];");
-        const string registers = "    .reg .f32 %kf<8>;\n    .reg .f32 %vf<8>;";
+
+        // The same of the warp's second position of a turn (%kg, %vg).
+        string LoadNext(int i, string baseRegister, char kind) => string.Create(CultureInfo.InvariantCulture, $"@%p{1 + i} ld.global.f32 %{kind}g{i}, [{baseRegister}+{step * i}];");
+        const string registers = "    .reg .f32 %kf<8>;\n    .reg .f32 %vf<8>;\n    .reg .f32 %kg<8>;\n    .reg .f32 %vg<8>;";
+
+        // The merge's reads of splits %r8 .. %r8 + 3 (those below the split count %r23; part rows %rd2 bytes apart from %rd3,
+        // %rd10 - %rd12 the next three): each one's float at `offset` (-1: the dimension's value, at %rd4) into reg0 .. reg3,
+        // `init` where there is none, all four issued before any is used.
+        static string MergeLoads(string reg, int offset, string init = NegInf)
+        {
+            var s = new StringBuilder();
+            string[] at = ["%rd3", "%rd10", "%rd11", "%rd12"];
+            for (int u = 0; u < 4; u++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"add.u32 %r30, %r8, {u};");
+                s.AppendLine(CultureInfo.InvariantCulture, $"setp.lt.u32 %p{3 + u}, %r30, %r23;");
+                if (u > 0)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"add.u64 {at[u]}, {at[u - 1]}, %rd2;");
+                }
+
+                s.AppendLine(CultureInfo.InvariantCulture, $"mov.f32 {reg}{u}, {init};");
+                if (offset < 0)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"add.u64 %rd5, {at[u]}, %rd4;");
+                    s.AppendLine(CultureInfo.InvariantCulture, $"@%p{3 + u} ld.global.cg.f32 {reg}{u}, [%rd5];");
+                }
+                else
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"@%p{3 + u} ld.global.cg.f32 {reg}{u}, [{at[u]}+{offset}];");
+                }
+            }
+
+            return s.ToString();
+        }
+
+        // The four splits merged into the running (maximum %f1, sum %f3, dimension's value %f5) in split order: M' =
+        // max(M, max_j), the sums scaled by e^(M - M') and the split's by e^(max_j - M') (a split past the count, or
+        // empty, -inf: nothing; split 0 is never empty, so M is finite after it).
+        static string MergeOnline()
+        {
+            var s = new StringBuilder();
+            for (int u = 0; u < 4; u++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"max.f32 %f4, %f1, %kf{u};");
+                s.AppendLine("sub.f32 %f2, %f1, %f4;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f2, %f2, {Log2E};");
+                s.AppendLine("ex2.approx.ftz.f32 %f2, %f2;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"sub.f32 %f6, %kf{u}, %f4;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f6, %f6, {Log2E};");
+                s.AppendLine("ex2.approx.ftz.f32 %f6, %f6;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"setp.eq.f32 %p7, %kf{u}, {NegInf};");
+                s.AppendLine("@%p7 mov.f32 %f2, 0f3F800000;");
+                s.AppendLine("@%p7 mov.f32 %f6, 0f00000000;");
+                s.AppendLine("mul.f32 %f3, %f3, %f2;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"fma.rn.f32 %f3, %kg{u}, %f6, %f3;");
+                s.AppendLine("mul.f32 %f5, %f5, %f2;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"fma.rn.f32 %f5, %vf{u}, %f6, %f5;");
+                s.AppendLine("@!%p7 mov.f32 %f1, %f4;");
+            }
+
+            return s.ToString();
+        }
+
         var b = new StringBuilder();
         b.AppendLine($$"""
             div.u32 %r7, %row, %s_rph;
@@ -1786,50 +1851,79 @@ internal static partial class PtxKernels
             add.u64 %rd10, %rd10, %rd7;
             add.u64 %rd11, %rd5, %rd10;
             add.u64 %rd12, %rd6, %rd10;
+            add.u32 %r29, %r15, %nwarps;
+            setp.lt.u32 %p16, %r29, %r10;
+            mul.wide.u32 %rd14, %r29, {stride};
+            shl.b64 %rd14, %rd14, 2;
+            add.u64 %rd14, %rd14, %rd7;
+            add.u64 %rd13, %rd5, %rd14;
+            add.u64 %rd14, %rd6, %rd14;
+            selp.b64 %rd13, %rd13, %rd11, %p16;
+            selp.b64 %rd14, %rd14, %rd12, %p16;
             mov.f32 %f2, {Zero};
+            mov.f32 %f19, {Zero};
             """);
+
+        // The warp's next two positions (the second, past the chunk, reads the first's row and counts as -inf): every key
+        // and value load of both issued before any is used.
         for (int i = 0; i < 8; i++)
         {
             b.AppendLine(Load(i, "%rd11", 'k'));
+            b.AppendLine(LoadNext(i, "%rd13", 'k'));
+        }
+
+        for (int i = 0; i < 8; i++)
+        {
+            b.AppendLine(Load(i, "%rd12", 'v'));
+            b.AppendLine(LoadNext(i, "%rd14", 'v'));
         }
 
         for (int i = 0; i < 8; i++)
         {
             b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f2, %f{10 + i}, %kf{i}, %f2;");
+            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f19, %f{10 + i}, %kg{i}, %f19;");
         }
 
         foreach (int offset in new[] { 16, 8, 4, 2, 1 })
         {
             b.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %f3, %f2, {offset}, 31, 0xffffffff;");
+            b.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %f0, %f19, {offset}, 31, 0xffffffff;");
             b.AppendLine("add.f32 %f2, %f2, %f3;");
+            b.AppendLine("add.f32 %f19, %f19, %f0;");
         }
 
+        // Both scores into the running maximum and sums at once: m' = max(m, s, s2), the sums and the values' scaled by
+        // e^(m - m') and each position's e^(s - m') added, the first's before the second's.
         b.AppendLine($"""
             mul.f32 %f2, %f2, %s_scale;
+            mul.f32 %f19, %f19, %s_scale;
             {SoftcapPtx("%f2", "%s_softcap", "%p0", "%f18")}
+            {SoftcapPtx("%f19", "%s_softcap", "%p0", "%f18")}
+            @!%p16 mov.f32 %f19, {NegInf};
             max.f32 %f4, %f20, %f2;
+            max.f32 %f4, %f4, %f19;
             sub.f32 %f5, %f20, %f4;
             mul.f32 %f5, %f5, {Log2E};
             ex2.approx.ftz.f32 %f5, %f5;
             sub.f32 %f6, %f2, %f4;
             mul.f32 %f6, %f6, {Log2E};
             ex2.approx.ftz.f32 %f6, %f6;
+            sub.f32 %f31, %f19, %f4;
+            mul.f32 %f31, %f31, {Log2E};
+            ex2.approx.ftz.f32 %f31, %f31;
             fma.rn.f32 %f21, %f21, %f5, %f6;
+            add.f32 %f21, %f21, %f31;
             """);
-        for (int i = 0; i < 8; i++)
-        {
-            b.AppendLine(Load(i, "%rd12", 'v'));
-        }
-
         for (int i = 0; i < 8; i++)
         {
             b.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f{22 + i}, %f{22 + i}, %f5;");
             b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f{22 + i}, %f6, %vf{i}, %f{22 + i};");
+            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f{22 + i}, %f31, %vg{i}, %f{22 + i};");
         }
 
         b.AppendLine(CultureInfo.InvariantCulture, $"""
             mov.f32 %f20, %f4;
-            add.u32 %r15, %r15, %nwarps;
+            add.u32 %r15, %r29, %nwarps;
             bra DL;
             DL_END:
             mul.lo.u32 %r16, %warp, {Stride};
@@ -1925,7 +2019,9 @@ internal static partial class PtxKernels
 
         // With several splits, the last block of this row to finish (counted per row, reset afterwards) merges the
         // splits' partial results: part[row, split] = (max, sum, acc[dim]) over its chunk of cached positions (max -inf
-        // when empty); y[row] = Σ acc·e^(max - M) / Σ sum·e^(max - M), M the largest max. Same launch, same order of sums.
+        // when empty); y[row] = Σ acc·e^(max - M) / Σ sum·e^(max - M), M the largest max: one pass over the splits in
+        // split order (each dimension's thread four splits' parts at a time, their loads issued together), the running
+        // maximum, sum and value rescaled as each split comes. Same launch, same order of sums.
         b.AppendLine($"""
             @!%p14 bra DONE;
             membar.gl;
@@ -1951,35 +2047,6 @@ internal static partial class PtxKernels
             mul.wide.u32 %rd1, %r7, 4;
             add.u64 %rd1, %rd1, %b_part;
             mul.wide.u32 %rd2, %r6, 4;
-            mov.f32 %f1, {NegInf};
-            mov.u32 %r8, 0;
-            mov.u64 %rd3, %rd1;
-            FM:
-            setp.ge.u32 %p1, %r8, %r23;
-            @%p1 bra FM_END;
-            ld.global.cg.f32 %f2, [%rd3];
-            max.f32 %f1, %f1, %f2;
-            add.u64 %rd3, %rd3, %rd2;
-            add.u32 %r8, %r8, 1;
-            bra FM;
-            FM_END:
-            mov.f32 %f3, {Zero};
-            mov.u32 %r8, 0;
-            mov.u64 %rd3, %rd1;
-            FS:
-            setp.ge.u32 %p1, %r8, %r23;
-            @%p1 bra FS_END;
-            ld.global.cg.f32 %f2, [%rd3];
-            sub.f32 %f2, %f2, %f1;
-            mul.f32 %f2, %f2, {Log2E};
-            ex2.approx.ftz.f32 %f2, %f2;
-            ld.global.cg.f32 %f4, [%rd3+4];
-            fma.rn.f32 %f3, %f4, %f2, %f3;
-            add.u64 %rd3, %rd3, %rd2;
-            add.u32 %r8, %r8, 1;
-            bra FS;
-            FS_END:
-            rcp.rn.f32 %f3, %f3;
             mul.lo.u32 %r10, %row, %s_dim;
             mul.wide.u32 %rd6, %r10, 4;
             add.u64 %rd6, %rd6, %b_y;
@@ -1987,26 +2054,28 @@ internal static partial class PtxKernels
             FD:
             setp.ge.u32 %p2, %r9, %s_dim;
             @%p2 bra FD_END;
+            mov.f32 %f1, {NegInf};
+            mov.f32 %f3, {Zero};
             mov.f32 %f5, {Zero};
             mov.u32 %r8, 0;
             mov.u64 %rd3, %rd1;
             mul.wide.u32 %rd4, %r9, 4;
+            add.u64 %rd4, %rd4, 8;
             FL:
             setp.ge.u32 %p1, %r8, %r23;
             @%p1 bra FL_END;
-            ld.global.cg.f32 %f2, [%rd3];
-            sub.f32 %f2, %f2, %f1;
-            mul.f32 %f2, %f2, {Log2E};
-            ex2.approx.ftz.f32 %f2, %f2;
-            add.u64 %rd5, %rd3, %rd4;
-            ld.global.cg.f32 %f6, [%rd5+8];
-            fma.rn.f32 %f5, %f6, %f2, %f5;
-            add.u64 %rd3, %rd3, %rd2;
-            add.u32 %r8, %r8, 1;
+            {MergeLoads("%kf", 0)}
+            {MergeLoads("%kg", 4, Zero)}
+            {MergeLoads("%vf", -1, Zero)}
+            {MergeOnline()}
+            add.u64 %rd3, %rd12, %rd2;
+            add.u32 %r8, %r8, 4;
             bra FL;
             FL_END:
+            rcp.rn.f32 %f3, %f3;
             mul.f32 %f5, %f5, %f3;
-            add.u64 %rd7, %rd6, %rd4;
+            mul.wide.u32 %rd7, %r9, 4;
+            add.u64 %rd7, %rd7, %rd6;
             st.global.f32 [%rd7], %f5;
             add.u32 %r9, %r9, %nt;
             bra FD;
