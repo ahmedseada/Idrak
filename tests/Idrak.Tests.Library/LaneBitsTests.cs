@@ -355,7 +355,9 @@ internal abstract partial class Tests
                 {
                     var y = new float[m * n];
                     Check(CpuBackend.DescribedRowLane(lane, d, words, words.Length, x, y, m, n, k), $"{name} [{k}, {n}], {m} rows: its {lanes[lane]} does not run here");
-                    Add($"{name} described", lanes[lane], System.Runtime.InteropServices.MemoryMarshal.AsBytes(y.AsSpan()));
+                    // (A 16-bit integer's float32 twin's lanes, FloatLaneId's: their own bits, the float32 lane's.)
+                    string twin = lanes[lane].EndsWith(", 16-bit integers by the float32 lane", StringComparison.Ordinal) ? " by its float32 twin" : "";
+                    Add($"{name} described{twin}", lanes[lane], System.Runtime.InteropServices.MemoryMarshal.AsBytes(y.AsSpan()));
                 }
             }
         }
@@ -471,10 +473,12 @@ internal abstract partial class Tests
     // The hashes LaneBits makes, recorded (the CPU's lanes give these bits on any CPU): the described lane's from commit
     // 3f1c53e2 (each type's described and stored bits), the operations' from the new design; the float32 lane's 16-bit
     // reads by 8 rows of x or more (bfloat16, 16-bit integers plus 0.5) recorded again when it took eight rows a pass, its
-    // sums one a row; 32- and 64-bit integers' recorded again when they took the float64 lane, not their byte planes.
+    // sums one a row; 32- and 64-bit integers' recorded again when they took the float64 lane, not their byte planes; a
+    // 16-bit integer's float32 twin's lanes (FloatLaneId) recorded when they were made, under a key of their own.
     private static readonly Dictionary<string, string> LaneBitsRecorded = new(StringComparer.Ordinal)
     {
         ["16-bit integers described"] = "0AD092E40E7B6807",
+        ["16-bit integers described by its float32 twin"] = "FB221ABBC329DDF0",
         ["16-bit integers plus 0.5 described"] = "10A2EFDF5D679CB4",
         ["16-bit integers plus 0.5 stored"] = "DDFA6AEA60DCB501",
         ["16-bit integers stored"] = "31418B4D8B89086B",

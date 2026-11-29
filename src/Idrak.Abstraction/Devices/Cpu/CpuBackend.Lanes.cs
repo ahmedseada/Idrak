@@ -152,6 +152,15 @@ internal sealed partial class CpuBackend
     // described lane's own (the same bits).
     private const int ExactLaneId = 14;
 
+    // The described lane over its plan's float32 twin (DescribedPlan.FloatTwin: a 16-bit integer's codes made float32 in
+    // registers by the float32 lane's kernels, x as it is, no int8 rounding), a candidate where the plan reads 16-bit
+    // integers by their byte planes, run on its own as the float product is (its own bits).
+    private const int FloatLaneId = 15;
+
+    // Whether a lane runs a product on its own, not as a part of a pass of the described lane's tiles (the float product,
+    // the float32 twin).
+    private static bool OwnLane(int lane) => KindOf(lane) is ProductLaneId or FloatLaneId;
+
     // The float product's kind of lane, a candidate for float32 rows (DescribedPlan.FloatRows): x by W as the float32 product
     // takes a B transposed (its tiles packing W's rows as it reads them; ProductOverRows), measured against the described
     // lane's at each shape, the faster kept (its sums in their own order, so its own bits).
@@ -227,7 +236,8 @@ internal sealed partial class CpuBackend
         Instructions.DotProdWide => DescribedLaneName + " by Arm's dot products, two a step for codes past 127 (DotProd)",
         _ => DescribedLaneName,
     }) + (NarrowOf(lane) ? ", four rows of x at a time on 128-bit vectors" : "") + (KindOf(lane) == DepositLaneId ? ", a row's codebook indices by bit deposit (BMI2)" : "")
-        + (KindOf(lane) == ExactLaneId ? ", 16-bit float factors with no subnormal multiply operand" : "");
+        + (KindOf(lane) == ExactLaneId ? ", 16-bit float factors with no subnormal multiply operand" : "")
+        + (KindOf(lane) == FloatLaneId ? ", 16-bit integers by the float32 lane" : "");
 
     // A lane's short name in a measurement's times (its kind's first word, its instruction set's, and /128 for a 128-bit twin).
     private static string LaneShortName(int lane) => KindOf(lane) == ProductLaneId ? "product" : DescribedLaneName.Split(' ')[0] + InstructionsOf(lane) switch
@@ -238,7 +248,8 @@ internal sealed partial class CpuBackend
         Instructions.DotProd => "/dotprod",
         Instructions.DotProdWide => "/dotprod2",
         _ => "",
-    } + (NarrowOf(lane) ? "/128" : "") + (KindOf(lane) == DepositLaneId ? "/deposit" : "") + (KindOf(lane) == ExactLaneId ? "/exact" : "");
+    } + (NarrowOf(lane) ? "/128" : "") + (KindOf(lane) == DepositLaneId ? "/deposit" : "") + (KindOf(lane) == ExactLaneId ? "/exact" : "")
+        + (KindOf(lane) == FloatLaneId ? "/float32" : "");
 
     /// <summary>
     /// A format's candidate lanes that run on this CPU (up to 16, a byte each), the first the one the others are timed
@@ -357,6 +368,24 @@ internal sealed partial class CpuBackend
             }
 
             return s_vnniLanes ? list.With(LaneOf(DepositLaneId, Instructions.Vnni)) : list;
+        }
+
+        /// <summary>The float32 twin's lanes (FloatLaneId) as the float32 lane's (WithKind) where the plan has the twin.</summary>
+        public LaneList WithFloatTwin(bool twin)
+        {
+            if (!twin)
+            {
+                return this;
+            }
+
+            var own = default(LaneList).WithKind(DescribedLaneId);
+            var list = this;
+            for (int i = 0; i < own.Count; i++)
+            {
+                list = list.With(LaneOf(FloatLaneId, InstructionsOf(own[i]), NarrowOf(own[i])));
+            }
+
+            return list;
         }
 
         /// <summary>
@@ -2256,6 +2285,12 @@ internal sealed partial class CpuBackend
                 return;
             }
 
+            if (KindOf(laneId) == FloatLaneId)
+            {
+                FormatProduct<DescribedFormat, DescribedKernels>(described.Twin, TwinLane(laneId), lane, x, y, m, n, k);
+                return;
+            }
+
             FormatProduct<DescribedFormat, DescribedKernels>(described, laneId, lane, x, y, m, n, k);
         }
     }
@@ -2304,6 +2339,12 @@ internal sealed partial class CpuBackend
             return true;
         }
 
+        if (KindOf(described.Lanes[index]) == FloatLaneId)
+        {
+            FormatProduct<DescribedFormat, DescribedKernels>(described.Twin, TwinLane(described.Lanes[index]), stored, x, y, m, n, k);
+            return true;
+        }
+
         FormatProduct<DescribedFormat, DescribedKernels>(described, described.Lanes[index], stored, x, y, m, n, k);
         return true;
     }
@@ -2344,6 +2385,9 @@ internal sealed partial class CpuBackend
     internal static IReadOnlyList<string>? DescribedFallbacks(TypeDescription description, int k) =>
         DescribedFormat.Reads(description, k, out var described) ? described.Fallbacks() : null;
 
+    // The float32 twin's own lane of a FloatLaneId lane: the described lane by the same instructions and width.
+    private static int TwinLane(int lane) => LaneOf(DescribedLaneId, InstructionsOf(lane), NarrowOf(lane));
+
     // The product by one lane (FormatMany with one part).
     private static void FormatProduct<TF, TK>(TF format, int laneId, StoredLane lane, float[] x, float[] y, int m, int n, int k)
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
@@ -2378,9 +2422,9 @@ internal sealed partial class CpuBackend
             float[] y = D(output);
             var candidates = new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k);
             int chosen = Chosen(candidates, m, n, k);
-            if (KindOf(chosen) == ProductLaneId)
+            if (OwnLane(chosen))
             {
-                candidates.Run(chosen);                                  // (the float product's: its own, not a pass's part)
+                candidates.Run(chosen);                                  // (the float product's or the twin's: its own, not a pass's part)
                 parts[j] = new RowPart(lane, y, 0, chosen);
                 continue;
             }
@@ -2520,7 +2564,7 @@ internal sealed partial class CpuBackend
             var lane = codes is null ? new StoredLane(D(values), values.Length, k, RowBytesOf(description, k)) : RowCodesLane(description, D(values), values.Length, k);
             float[] y = D(output);
             int chosen = Chosen(new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k), m, n, k);
-            tiled &= KindOf(chosen) != ProductLaneId;
+            tiled &= !OwnLane(chosen);
             parts[j] = new RowPart(lane, y, n, chosen);
         }
 
@@ -3490,6 +3534,17 @@ internal sealed partial class CpuBackend
 
             plan.Finish();
             plan.NaturalOf(d, false);
+            if (plan.Mode == DescribedMode.Integer && plan.P > 1)
+            {
+                // A 16-bit integer's float32 twin (FloatLaneId's): the same description read by the float32 lane.
+                var single = new DescribedPlan(d) { floatTwin = true };
+                if (single.Wide64())
+                {
+                    single.Finish();
+                    plan.FloatTwin = single;
+                }
+            }
+
             if (plan.Mode == DescribedMode.Integer && plan.HalfSlots)
             {
                 // Its exact twin (the exact lane's): the same description, its 16-bit float factors read by OfExact.
@@ -3539,6 +3594,15 @@ internal sealed partial class CpuBackend
             }
         }
 
+        /// <summary>
+        /// The plan the float32 twin's lanes read by (FloatLaneId): a 16-bit integer's codes read by the float32 lane (ShortRead),
+        /// x as it is. Null where the plan reads no 16-bit integer by its byte planes.
+        /// </summary>
+        public DescribedPlan? FloatTwin { get; private set; }
+
+        // Whether this plan is a float32 twin (Wide64 then takes the float32 lane for 16-bit integers).
+        private bool floatTwin;
+
         /// <summary>The plan the exact lane reads by (ExactLaneId): its 16-bit float factors read with no subnormal multiply operand (OfExact). Null where its factors read none.</summary>
         public DescribedPlan? Exact { get; private set; }
 
@@ -3581,7 +3645,7 @@ internal sealed partial class CpuBackend
             Signed = code.Signed;
             Period = 32;
             PeriodBytes = 32 * bytes;
-            if (code.Kind == NumberKind.Integer && d.CodeOffset == 0 && plane.Bits == 16)
+            if (!floatTwin && code.Kind == NumberKind.Integer && d.CodeOffset == 0 && plane.Bits == 16)
             {
                 Mode = DescribedMode.Integer;
                 P = bytes;
@@ -7252,6 +7316,9 @@ internal sealed partial class CpuBackend
             this.k = k;
         }
 
+        /// <summary>The format over the plan's float32 twin (DescribedPlan.FloatTwin), which FloatLaneId's lanes run.</summary>
+        public DescribedFormat Twin => new(plan.FloatTwin!, k);
+
         public static bool Reads(TypeDescription description, int k, out DescribedFormat format)
         {
             format = k > 0 && k % description.UnitValues == 0 && description.CpuPlan is { } plan ? new DescribedFormat(plan, k) : default;
@@ -7265,7 +7332,7 @@ internal sealed partial class CpuBackend
         // a byte plane each (DescribedPlan.PairsFit).
         public LaneList Lanes => plan.Mode == DescribedMode.Integer
             ? default(LaneList).WithKind(DescribedLaneId, dots: true, pairs: plan.P == 1 && plan.PairsFit).WithDeposits(plan.Natural is { DepositSteps: true }, plan.P == 1 && plan.PairsFit)
-                .WithExact(plan.Exact is not null, plan.P == 1 && plan.PairsFit)
+                .WithExact(plan.Exact is not null, plan.P == 1 && plan.PairsFit).WithFloatTwin(plan.FloatTwin is not null)
             : plan.FloatRows ? default(LaneList).WithKind(DescribedLaneId).With(LaneOf(ProductLaneId, Instructions.Portable)) : default(LaneList).WithKind(DescribedLaneId);
 
         public int First => DescribedLaneId;
