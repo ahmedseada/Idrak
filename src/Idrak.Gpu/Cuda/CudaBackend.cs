@@ -183,6 +183,45 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             _signatures = next.ToFrozenDictionary();
         }
     }
+
+    // The functions launched as programmatic dependents (their modules loaded as PtxKernels.Dependent gives them: every
+    // kernel waits for the kernels before it at griddepcontrol.wait), read on every launch like _signatures.
+    private volatile FrozenSet<IntPtr> _dependents = FrozenSet<IntPtr>.Empty;
+
+    private void AddDependents(IEnumerable<IntPtr> added)
+    {
+        lock (_signaturesLock)
+        {
+            _dependents = _dependents.Concat(added).ToFrozenSet();
+        }
+    }
+
+    // Whether this device launches the library's kernels as programmatic dependents: compute 9.0 and later report
+    // griddepcontrol (a kernel's launch and its blocks' start overlap the last blocks of the kernel before it).
+    private bool DependentLaunches => _limits.ComputeMajor >= 9;
+
+    // Loads one of the library's modules, as a programmatic dependent's where the device launches them so (`dependent`;
+    // else, or where the driver does not compile that text, as it is).
+    private IntPtr LoadLibraryModule(string ptx, string what, out bool dependent)
+    {
+        dependent = false;
+        if (DependentLaunches)
+        {
+            try
+            {
+                var module = LoadModule(PtxKernels.Dependent(ptx), what);
+                dependent = true;
+                return module;
+            }
+            catch (CudaException)
+            {
+                // The text as it is below (a kernel the dependent text does not compile).
+            }
+        }
+
+        return LoadModule(ptx, what);
+    }
+
     private readonly IntPtr _fill, _affine, _axpy, _mulAdd, _add, _sub, _mul, _clipFactor;
     private readonly IntPtr _sigmoid, _tanh, _relu, _square, _abs;
     private readonly IntPtr _sigmoidBwd, _tanhBwd, _reluBwd, _squareBwd, _absBwd, _dropout;
@@ -259,7 +298,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             Name = $"{separate.Name}: {Name}";
         }
 
-        IntPtr module = LoadModule(PtxKernels.SourceFor(_shapes));
+        IntPtr module = LoadLibraryModule(PtxKernels.SourceFor(_shapes), "the Idrak kernels", out bool dependentModule);
         var signatures = new List<KeyValuePair<IntPtr, (string Name, int Parameters)>>();
         IntPtr Fn(string kernel)
         {
@@ -300,6 +339,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         _matmul = Fn("matmul_f32");
         _kernels = PtxKernels.AdvancedNames.Concat(PtxKernels.DecodingNames).Concat(PtxKernels.DecoderNames).Concat(PtxKernels.RowNames).Concat(PtxKernels.ConvolutionNames).Concat(PtxKernels.ResamplingNames).Concat(PtxKernels.CtcNames).Concat(PtxKernels.RecurrentNames).Concat(PtxKernels.PointwiseNames).Concat(PtxKernels.RoutingNames).Append("add_dropout_f32").ToDictionary(k => k, Fn);
         AddSignatures(signatures);                                  // the main module's kernels, before the first launch
+        if (dependentModule)
+        {
+            AddDependents(signatures.Select(loaded => loaded.Key));
+        }
+
         CtcOptIn();
         SequenceBarrier();
     }
@@ -1581,9 +1625,26 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return;
         }
 
-        Check(cooperative
-                ? cuLaunchCooperativeKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers)
-                : cuLaunchKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers, null), nameof(cuLaunchKernel));
+        if (!cooperative && _dependents.Contains(function))
+        {
+            // A programmatic dependent: launched while the kernel before it runs, it waits for it at griddepcontrol.wait.
+            LaunchAttribute attribute = default;
+            attribute.Id = LaunchAttributeProgrammaticStreamSerialization;
+            attribute.Value = 1;
+            var config = new LaunchConfig
+            {
+                GridX = gridX, GridY = gridY, GridZ = gridZ, BlockX = blockX, BlockY = blockY, BlockZ = blockZ, SharedBytes = shared,
+                Stream = _stream, Attributes = &attribute, Count = 1,
+            };
+            Check(cuLaunchKernelEx(&config, function, pointers, null), nameof(cuLaunchKernelEx));
+        }
+        else
+        {
+            Check(cooperative
+                    ? cuLaunchCooperativeKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers)
+                    : cuLaunchKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers, null), nameof(cuLaunchKernel));
+        }
+
         if (DebugLaunches && _captureFree is null)
         {
             // Debugging aid: wait for every kernel so a fault is reported by the kernel that caused it.

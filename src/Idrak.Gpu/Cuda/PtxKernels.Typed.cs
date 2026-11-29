@@ -2164,6 +2164,7 @@ internal static partial class PtxKernels
             Issue(i, so);
             e.Mark(noFirst);
             e.L($"cp.async.commit_group;");
+            e.L($"{WaitMark}");                                              // x and the outputs after the kernels before
             e.Mark(loop);
             e.L($"setp.ge.u32 {any}, {i}, {spans};");
             e.L($"@{any} bra {end};");
@@ -2300,6 +2301,26 @@ internal static partial class PtxKernels
             }
 
             e.L($"mov.u32 {pb}, {sub};");
+
+            // The lane's first two pattern blocks into the L2 (weights: no kernel writes them) before the wait for the
+            // kernels before: a programmatic dependent's blocks read them while those end.
+            for (int ahead = 0; ahead < 2; ahead++)
+            {
+                string at = e.B(), early = e.W(), beyond = e.P();
+                e.L($"mad.lo.u32 {at}, {warps}, {ahead}, {pb};");
+                e.L($"setp.ge.u32 {beyond}, {at}, {blocks};");
+                e.L($"min.u32 {at}, {at}, {blocks};");
+                for (int wi = 0; wi < weights; wi++)
+                {
+                    e.L($"mad.wide.u32 {early}, {at}, {p.PatternBytes}, {ownAt[wi]};");
+                    for (int line = 0; line < p.PatternBytes; line += 128)
+                    {
+                        e.L($"@!{beyond} prefetch.global.L2 [{early}+{line}];");
+                    }
+                }
+            }
+
+            e.L($"{WaitMark}");
             e.Mark(loop);
             e.L($"add.u32 {second}, {pb}, {warps};");
             e.L($"setp.ge.u32 {anyBlock}, {second}, {blocks};");

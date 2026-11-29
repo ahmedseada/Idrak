@@ -93,6 +93,91 @@ internal static partial class PtxKernels
         return names;
     }
 
+    /// <summary>
+    /// The text of <paramref name="ptx"/> for a device that launches its kernels as programmatic dependents (compute 9.0 and
+    /// later): PTX 7.8 and sm_90 at least (griddepcontrol's), and a griddepcontrol.wait before the first instruction of
+    /// each kernel that has none of its own. Such a kernel reads nothing the kernels before it write until they have ended
+    /// and their writes are seen, so it may be launched while they run: its launch and its blocks' start overlap their
+    /// last blocks. A kernel places its own wait with the comment <see cref="WaitMark"/> (after reads of what no kernel
+    /// writes, such as weights), and lets the kernel after it launch early with <see cref="DependentsMark"/> (once its
+    /// blocks need no more room: the next kernel's blocks may then take their places as they end); both are comments,
+    /// nothing, in the text as it is.
+    /// </summary>
+    internal static string Dependent(string ptx) => DependentText(ptx).Replace(WaitMark, "griddepcontrol.wait;", StringComparison.Ordinal)
+        .Replace(DependentsMark, "griddepcontrol.launch_dependents;", StringComparison.Ordinal);
+
+    /// <summary>Where a kernel waits for the kernels before it, in a module loaded as <see cref="Dependent"/> gives it.</summary>
+    internal const string WaitMark = "//@wait";
+
+    /// <summary>Where a kernel lets the kernel after it launch, in a module loaded as <see cref="Dependent"/> gives it.</summary>
+    internal const string DependentsMark = "//@dependents";
+
+    private static string DependentText(string ptx)
+    {
+        var sb = new StringBuilder(ptx.Length + 64 * 256);
+        ReadOnlySpan<char> text = ptx;
+        int position = 0;
+        if (text.IndexOf(".version ", StringComparison.Ordinal) is >= 0 and var version)
+        {
+            int start = version + ".version ".Length, end = start;
+            while (end < text.Length && (char.IsAsciiDigit(text[end]) || text[end] == '.'))
+            {
+                end++;
+            }
+
+            sb.Append(text[..start]);
+            sb.Append(Version.TryParse(text[start..end], out var v) && v >= new Version(7, 8) ? text[start..end] : "7.8");
+            position = end;
+        }
+
+        if (text.IndexOf(".target sm_", StringComparison.Ordinal) is >= 0 and var target && target >= position)
+        {
+            int start = target + ".target sm_".Length, end = start;
+            while (end < text.Length && char.IsAsciiDigit(text[end]))
+            {
+                end++;
+            }
+
+            sb.Append(text[position..start]);
+            sb.Append(int.TryParse(text[start..end], out int sm) && sm >= 90 ? text[start..end] : "90");
+            position = end;
+        }
+
+        foreach (var entry in Entries(ptx))
+        {
+            if (entry.Start < position || entry.Parameters is not { } parameters)
+            {
+                continue;
+            }
+
+            int open = text[parameters.End.Value..].IndexOf('{');
+            if (open < 0)
+            {
+                continue;
+            }
+
+            open += parameters.End.Value + 1;
+            int next = text[open..].IndexOf(".entry", StringComparison.Ordinal) is >= 0 and var following ? open + following : text.Length;
+            sb.Append(text[position..open]);
+            var body = text[open..next];
+            if (body.IndexOf(WaitMark, StringComparison.Ordinal) < 0 && body.IndexOf("griddepcontrol.wait", StringComparison.Ordinal) < 0)
+            {
+                sb.Append("\n    griddepcontrol.wait;");
+            }
+
+            // The next kernel may launch once every block of this one has begun: they all hold their room by then.
+            if (body.IndexOf(DependentsMark, StringComparison.Ordinal) < 0 && body.IndexOf("griddepcontrol.launch_dependents", StringComparison.Ordinal) < 0)
+            {
+                sb.Append("\n    griddepcontrol.launch_dependents;");
+            }
+
+            position = open;
+        }
+
+        sb.Append(text[position..]);
+        return sb.ToString();
+    }
+
     /// <summary>A kernel declared in PTX text: its name, where its <c>.entry</c> starts, and its parameter list (the text
     /// between the parentheses; null when the declaration has no closing one).</summary>
     internal readonly record struct PtxEntry(string Name, int Start, Range? Parameters);

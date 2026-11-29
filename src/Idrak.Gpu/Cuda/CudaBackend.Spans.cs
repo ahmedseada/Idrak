@@ -278,7 +278,7 @@ internal sealed unsafe partial class CudaBackend
         using var quiet = DeviceException.Handled();
         try
         {
-            IntPtr module = LoadModule(source, moduleName);
+            IntPtr module = LoadLibraryModule(source, moduleName, out bool dependent);
             var counts = PtxKernels.ParameterCountsOf(source);
             var kernels = new Dictionary<string, IntPtr>();
             var signatures = new List<KeyValuePair<IntPtr, (string Name, int Parameters)>>();
@@ -299,6 +299,11 @@ internal sealed unsafe partial class CudaBackend
             }
 
             AddSignatures(signatures);                              // published before the caller can launch them
+            if (dependent)
+            {
+                AddDependents(signatures.Select(loaded => loaded.Key));
+            }
+
             return kernels;
         }
         catch (CudaException e)

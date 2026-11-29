@@ -220,6 +220,36 @@ internal static unsafe partial class CudaDriver
         uint blockX, uint blockY, uint blockZ,
         uint sharedMemBytes, IntPtr stream, void** kernelParams, void** extra);
 
+    /// <summary>A launch's settings for <see cref="cuLaunchKernelEx"/> (CUlaunchConfig): the grid, the block, its dynamic shared memory, the stream and the launch's attributes.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LaunchConfig
+    {
+        public uint GridX, GridY, GridZ, BlockX, BlockY, BlockZ, SharedBytes;
+        public IntPtr Stream;
+        public LaunchAttribute* Attributes;
+        public uint Count;
+    }
+
+    /// <summary>One launch attribute (CUlaunchAttribute: its id, then its value, a 64-byte union, at byte 8).</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 72)]
+    public struct LaunchAttribute
+    {
+        [FieldOffset(0)]
+        public int Id;
+
+        [FieldOffset(8)]
+        public int Value;
+    }
+
+    /// <summary>
+    /// CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION: the kernel may begin before the stream's kernel before it has
+    /// ended (compute 9.0 and later); it reads nothing of that kernel's before griddepcontrol.wait.
+    /// </summary>
+    public const int LaunchAttributeProgrammaticStreamSerialization = 6;
+
+    [LibraryImport(Library)]
+    public static partial int cuLaunchKernelEx(LaunchConfig* config, IntPtr function, void** kernelParams, void** extra);
+
     /// <summary>
     /// A launch whose blocks are all resident at once (or the launch fails), so they may wait on each other: a grid
     /// barrier. The grid must fit what <see cref="cuOccupancyMaxActiveBlocksPerMultiprocessor"/> reports.
