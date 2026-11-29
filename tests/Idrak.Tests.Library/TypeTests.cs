@@ -27,6 +27,7 @@ internal abstract partial class Tests
         ("types: int8 and int16 rows carry their own float32 scale, equal by description a length, read, written and multiplied", TypesRowScale),
         ("types: 32- and 64-bit machine formats written from float64 and read back without narrowing", TypesNoNarrowing),
         ("types: a type defined outside the library is read, written and multiplied through the interface alone", TypesOutside),
+        ("types: a float16 or bfloat16 prompt's product against a float64 reference, a row of x past float16's range and a row of tiny values included", TypesHalfPrompt),
         ("types: a typed tensor holds its type's bytes and reads back through its type", TypesTypedTensors),
         ("types: a stored tensor made a piece of rows at a time holds the bytes every built-in type writes whole, and reads back a piece at a time", TypesStoredPieces),
         ("types: a stored tensor past 2 GiB (int64, float64, float32) is made, read back, looked up and multiplied by every lane, every output exact", TypesPastTwoGiB),
@@ -809,6 +810,60 @@ internal abstract partial class Tests
 
         Check(worst < 0.02, $"the CPU's product of the outside type: worst error {worst} of the products' magnitudes");
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {type}: written (relative error {error / energy:0.0000}), read, multiplied by the CPU (worst {worst:0.00000} of the magnitudes)"));
+    }
+
+    // A prompt's rows (a GPU's tensor-core lanes: float16 values in float16, bfloat16 in bfloat16, x rounded to the kind,
+    // float16's rows scaled into its range) against the float64 product of x and the stored values: each output's error
+    // over the sum of its terms' magnitudes; row 5 holds values to 2e5 (past float16's 65504), row 9 values near 1e-6.
+    private static void TypesHalfPrompt(Device device)
+    {
+        const int m = 128, n = 192, k = 2048;
+        var random = new Random(17);
+        var report = new List<string>();
+        foreach (var type in new IElementType[] { F16.Type, BF16.Type })
+        {
+            var w = Enumerable.Range(0, n * k).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            var xs = Enumerable.Range(0, m * k).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            for (int p = 0; p < k; p++)
+            {
+                xs[5 * k + p] *= p % 7 == 0 ? 2e5f : 300f;
+                xs[9 * k + p] *= 1e-6f;
+            }
+
+            using var weight = Tensor.Stored(type, w, [n, k], device);
+            var stored = weight.ToArray();
+            using var x = Tensor.From(xs, [m, k], device);
+            using var y = Tensor.Zeros([m, n], device);
+            device.Backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, m, n, k);
+            var product = y.ToArray();
+            double sum = 0, worst = 0, worstOutlier = 0, worstTiny = 0;
+            for (int i = 0; i < m; i++)
+            {
+                for (int j = 0; j < n; j++)
+                {
+                    double reference = 0, scale = 0;
+                    for (int p = 0; p < k; p++)
+                    {
+                        reference += (double)xs[i * k + p] * stored[j * k + p];
+                        scale += Math.Abs((double)xs[i * k + p] * stored[j * k + p]);
+                    }
+
+                    double error = Math.Abs(product[i * n + j] - reference) / scale;
+                    error = double.IsFinite(error) ? error : double.PositiveInfinity;
+                    sum += error;
+                    worst = Math.Max(worst, error);
+                    worstOutlier = i == 5 ? Math.Max(worstOutlier, error) : worstOutlier;
+                    worstTiny = i == 9 ? Math.Max(worstTiny, error) : worstTiny;
+                }
+            }
+
+            double mean = sum / (m * n);
+            report.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name}: mean {mean:0.00e+0}, max {worst:0.00e+0}, the outlier row's max {worstOutlier:0.00e+0}, the tiny row's {worstTiny:0.00e+0}"));
+            Check(worst < 1e-2 && worstOutlier < 1e-2 && worstTiny < 1e-2,
+                $"{type.Name} on {device}: the product's error against float64 (of the terms' magnitudes): {report[^1]}");
+        }
+
+        Console.WriteLine($"  {device}, {m}x{k}->{n} against float64: {string.Join("; ", report)}");
     }
 
     private static void TypesTypedTensors(Device device)

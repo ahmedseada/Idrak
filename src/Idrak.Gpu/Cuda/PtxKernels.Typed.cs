@@ -376,6 +376,7 @@ internal sealed class DescribedPlan
         var plan = new DescribedPlan(d, Canonical(d), read, table, patternValues, (int)patternBytes, deltaBytes, deltaShifts, slots, [.. groups], [.. factors]);
         (plan.WithinDeltas, plan.FactorWithinDeltas) = (withinDeltas, factorWithinDeltas);
         plan.MakeBook();
+        plan.MakeExact();
         plan.NarrowReason = plan.Narrow(groupOf);
         return plan;
     }
@@ -613,6 +614,39 @@ internal sealed class DescribedPlan
     /// </summary>
     public bool BookGlobal => CodeTable is not null && Description.Code.Bits > 8;
 
+    /// <summary>Whether every value is exactly a float16 (no factors, each code's number so): float16 tensor cores read it as it is.</summary>
+    public bool ExactHalf { get; private set; }
+
+    /// <summary>Whether every value is exactly a bfloat16 (no factors, each code's number so): bfloat16 tensor cores read it as it is.</summary>
+    public bool ExactBFloat16 { get; private set; }
+
+    // Which 16-bit floats hold every value exactly: a plan with no factors whose code's numbers (every code of up to 16
+    // bits, a codebook's entries) plus the code offset are each one (NaN and the infinities are each).
+    private void MakeExact()
+    {
+        var d = Description;
+        if (Factors.Length > 0 || Wide || d.Code.Bits > 16 && CodeTable is null)
+        {
+            return;
+        }
+
+        var numbers = CodeTable ?? [.. Enumerable.Range(0, 1 << d.Code.Bits).Select(c => d.Code.Value((ulong)c))];
+        bool half = true, brain = true;
+        foreach (double n in numbers)
+        {
+            double v = n + d.CodeOffset;
+            if (double.IsNaN(v))
+            {
+                continue;
+            }
+
+            half &= (double)(Half)v == v;
+            brain &= (float)v == v && (BitConverter.SingleToUInt32Bits((float)v) & 0xFFFF) == 0;
+        }
+
+        (ExactHalf, ExactBFloat16) = (half, brain);
+    }
+
     // The table's narrowest exact form (BookBytes, else BookWords), where it is read from global memory.
     private void MakeBook()
     {
@@ -737,6 +771,137 @@ internal static partial class PtxKernels
     internal static string DescribedMmaName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_mma";
 
     internal static string DescribedPackName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_pack";
+
+    internal static string DescribedHalfMmaName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_mmah";
+
+    internal static string DescribedHalfPackName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_packh";
+
+    // x's float32 rows packed to float16 pairs for the float16 tensor-core product (once a call), a block of 256 threads a
+    // row: the row's largest magnitude, then the power of two s that brings it into [2^14, 2^15) (1 for a row of zeros or
+    // a non-finite one), each pair (x[r, c] · s, x[r, c + 1] · s) rounded to nearest even as one word (zeros past k), and
+    // 1 / s into xs[r] for the product's outputs. Within float16's range whatever x's own range; the scaling is exact.
+    private static void DescribedHalfPack(StringBuilder sb, DescribedPlan p, int align) => sb.AppendLine(CultureInfo.InvariantCulture, $$"""
+        .visible .entry {{DescribedHalfPackName(p, align)}}(
+            .param .u64 p_x, .param .u64 p_px, .param .u64 p_xs, .param .u32 p_m, .param .u32 p_k, .param .u32 p_kp
+        )
+        .maxntid 256, 1, 1
+        {
+            .reg .pred %p<6>;
+            .reg .b32 %r<16>;
+            .reg .f32 %f<12>;
+            .reg .b64 %rd<10>;
+            .shared .align 4 .f32 most[8];
+            ld.param.u64 %rd1, [p_x];
+            ld.param.u64 %rd2, [p_px];
+            ld.param.u64 %rd3, [p_xs];
+            cvta.to.global.u64 %rd1, %rd1;
+            cvta.to.global.u64 %rd2, %rd2;
+            cvta.to.global.u64 %rd3, %rd3;
+            ld.param.u32 %r2, [p_k];
+            ld.param.u32 %r3, [p_kp];
+            mov.u32 %r4, %ctaid.x;
+            mov.u32 %r5, %tid.x;
+            mul.wide.u32 %rd4, %r4, %r2;
+            shl.b64 %rd4, %rd4, 2;
+            add.u64 %rd4, %rd4, %rd1;
+            mov.f32 %f1, 0f00000000;
+            mov.u32 %r6, %r5;
+        MOST:
+            setp.ge.u32 %p0, %r6, %r2;
+            @%p0 bra MOST_DONE;
+            mul.wide.u32 %rd5, %r6, 4;
+            add.u64 %rd5, %rd5, %rd4;
+            ld.global.nc.f32 %f2, [%rd5];
+            abs.f32 %f2, %f2;
+            max.f32 %f1, %f1, %f2;
+            add.u32 %r6, %r6, 256;
+            bra MOST;
+        MOST_DONE:
+            shfl.sync.bfly.b32 %f2, %f1, 16, 31, -1;
+            max.f32 %f1, %f1, %f2;
+            shfl.sync.bfly.b32 %f2, %f1, 8, 31, -1;
+            max.f32 %f1, %f1, %f2;
+            shfl.sync.bfly.b32 %f2, %f1, 4, 31, -1;
+            max.f32 %f1, %f1, %f2;
+            shfl.sync.bfly.b32 %f2, %f1, 2, 31, -1;
+            max.f32 %f1, %f1, %f2;
+            shfl.sync.bfly.b32 %f2, %f1, 1, 31, -1;
+            max.f32 %f1, %f1, %f2;
+            and.b32 %r7, %r5, 31;
+            shr.u32 %r8, %r5, 5;
+            setp.eq.u32 %p1, %r7, 0;
+            mov.u32 %r9, most;
+            shl.b32 %r10, %r8, 2;
+            add.u32 %r10, %r10, %r9;
+            @%p1 st.shared.f32 [%r10], %f1;
+            bar.sync 0;
+            ld.shared.f32 %f1, [%r9];
+            ld.shared.f32 %f2, [%r9+4];
+            max.f32 %f1, %f1, %f2;
+            ld.shared.f32 %f2, [%r9+8];
+            max.f32 %f1, %f1, %f2;
+            ld.shared.f32 %f2, [%r9+12];
+            max.f32 %f1, %f1, %f2;
+            ld.shared.f32 %f2, [%r9+16];
+            max.f32 %f1, %f1, %f2;
+            ld.shared.f32 %f2, [%r9+20];
+            max.f32 %f1, %f1, %f2;
+            ld.shared.f32 %f2, [%r9+24];
+            max.f32 %f1, %f1, %f2;
+            ld.shared.f32 %f2, [%r9+28];
+            max.f32 %f1, %f1, %f2;
+            // s = 2^(14 - e), e the largest magnitude's exponent (its bits 23..30 less 127): 1 for a row of zeros or
+            // subnormals, and for +inf or NaN (they stay as they are).
+            mov.b32 %r11, %f1;
+            shr.u32 %r11, %r11, 23;
+            and.b32 %r11, %r11, 255;
+            setp.eq.u32 %p2, %r11, 0;
+            setp.eq.u32 %p3, %r11, 255;
+            max.u32 %r11, %r11, 1;
+            mov.u32 %r12, 268;
+            sub.u32 %r12, %r12, %r11;
+            min.u32 %r12, %r12, 254;
+            max.u32 %r12, %r12, 1;
+            shl.b32 %r12, %r12, 23;
+            mov.b32 %f3, %r12;
+            @%p2 mov.f32 %f3, 0f3F800000;
+            @%p3 mov.f32 %f3, 0f3F800000;
+            rcp.rn.f32 %f4, %f3;
+            setp.eq.u32 %p4, %r5, 0;
+            mul.wide.u32 %rd6, %r4, 4;
+            add.u64 %rd6, %rd6, %rd3;
+            @%p4 st.global.f32 [%rd6], %f4;
+            shr.u32 %r14, %r3, 1;
+            mul.wide.u32 %rd7, %r4, %r14;
+            shl.b64 %rd7, %rd7, 2;
+            add.u64 %rd7, %rd7, %rd2;
+            mov.u32 %r6, %r5;
+        PACK:
+            setp.ge.u32 %p0, %r6, %r14;
+            @%p0 bra DONE;
+            shl.b32 %r15, %r6, 1;
+            mov.f32 %f5, 0f00000000;
+            mov.f32 %f6, 0f00000000;
+            mul.wide.u32 %rd5, %r15, 4;
+            add.u64 %rd5, %rd5, %rd4;
+            setp.lt.u32 %p1, %r15, %r2;
+            @%p1 ld.global.nc.f32 %f5, [%rd5];
+            add.u32 %r15, %r15, 1;
+            setp.lt.u32 %p1, %r15, %r2;
+            @%p1 ld.global.nc.f32 %f6, [%rd5+4];
+            mul.rn.f32 %f5, %f5, %f3;
+            mul.rn.f32 %f6, %f6, %f3;
+            cvt.rn.f16x2.f32 %r15, %f6, %f5;
+            mul.wide.u32 %rd8, %r6, 4;
+            add.u64 %rd8, %rd8, %rd7;
+            st.global.b32 [%rd8], %r15;
+            add.u32 %r6, %r6, 256;
+            bra PACK;
+        DONE:
+            ret;
+        }
+
+        """);
 
     // x's float32 rows packed to bfloat16 pairs for the tensor-core product (once a call): px [m, kp] (kp even), each pair
     // (x[r, c], x[r, c + 1]) rounded to nearest even as one 32-bit word, the first value in its low half, zeros past k.
@@ -887,6 +1052,13 @@ internal static partial class PtxKernels
             names.Add(DescribedMmaName(p, align));
             DescribedPack(sb, p, align);
             names.Add(DescribedPackName(p, align));
+            if (p.ExactHalf)
+            {
+                DescribedMma(sb, p, align, words.Length, half: true);
+                names.Add(DescribedHalfMmaName(p, align));
+                DescribedHalfPack(sb, p, align);
+                names.Add(DescribedHalfPackName(p, align));
+            }
         }
 
         if (p.Wide)
@@ -2430,14 +2602,16 @@ internal static partial class PtxKernels
     // are staged as stored, per 64 values x's rows; both in two stages by cp.async, the next while this one is read. In each
     // k16 step a lane's B fragment of each of its 4 tiles is weight row 8 nt + g's values 2t + 0, 1, 8, 9 of the step,
     // decoded in registers and rounded to bfloat16 pairs; A by ldmatrix.
-    private static void DescribedMma(StringBuilder sb, DescribedPlan p, int align, int tableWords)
+    // `half`: float16 tensor cores (x as DescribedHalfPack packs it, each row scaled by a power of two its p_xs entry
+    // undoes on the outputs), else bfloat16.
+    private static void DescribedMma(StringBuilder sb, DescribedPlan p, int align, int tableWords, bool half = false)
     {
         var e = new DescribedEmit();
         int spanValues = DescribedMmaSpan(p), subs = spanValues / 64, spanBytes = spanValues / p.PatternValues * p.PatternBytes;
         var (chunks, stride) = DescribedRow(spanBytes, align);
         int tables = DescribedTablesBytes(p), xBase = tables, wBase = tables + 2 * DescribedXStage, wStage = DescribedMmaTile * stride;
 
-        var (pointers, values) = DescribedParameters(e, ["p_x", "p_w", "p_y"], ["p_m", "p_n", "p_k", "p_kp", "p_rb", "p_per"]);
+        var (pointers, values) = DescribedParameters(e, half ? ["p_x", "p_w", "p_y", "p_xs"] : ["p_x", "p_w", "p_y"], ["p_m", "p_n", "p_k", "p_kp", "p_rb", "p_per"]);
         var (x, w, y) = (pointers[0], pointers[1], pointers[2]);
         var (m, n, kp, rb, per) = (values[0], values[1], values[3], values[4], values[5]);
         string tid = e.B(), lane = e.B(), warp = e.B(), g = e.B(), t = e.B(), wm = e.B(), wn = e.B(), n0 = e.B(), m0 = e.B(), z = e.B(), smem = e.B();
@@ -2639,8 +2813,8 @@ internal static partial class PtxKernels
 
                     string v0 = read.Value(4 * step), v1 = read.Value(4 * step + 1), v8 = read.Value(4 * step + 2), v9 = read.Value(4 * step + 3);
                     b[nt] = [e.B(), e.B()];
-                    e.L($"cvt.rn.bf16x2.f32 {b[nt][0]}, {v1}, {v0};");
-                    e.L($"cvt.rn.bf16x2.f32 {b[nt][1]}, {v9}, {v8};");
+                    e.L($"cvt.rn.{(half ? "f16x2" : "bf16x2")}.f32 {b[nt][0]}, {v1}, {v0};");
+                    e.L($"cvt.rn.{(half ? "f16x2" : "bf16x2")}.f32 {b[nt][1]}, {v9}, {v8};");
                 }
 
                 for (int mt = 0; mt < 2; mt++)
@@ -2648,7 +2822,7 @@ internal static partial class PtxKernels
                     for (int nt = 0; nt < 4; nt++)
                     {
                         int c = (mt * 4 + nt) * 4;
-                        e.L($"mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}}, {{{a[mt][0]}, {a[mt][1]}, {a[mt][2]}, {a[mt][3]}}}, {{{b[nt][0]}, {b[nt][1]}}}, {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}};");
+                        e.L($"mma.sync.aligned.m16n8k16.row.col.f32.{(half ? "f16.f16" : "bf16.bf16")}.f32 {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}}, {{{a[mt][0]}, {a[mt][1]}, {a[mt][2]}, {a[mt][3]}}}, {{{b[nt][0]}, {b[nt][1]}}}, {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}};");
                     }
                 }
             }
@@ -2687,11 +2861,11 @@ internal static partial class PtxKernels
             e.L($"setp.lt.u32 {in1}, {col1}, {n};");
             for (int mt = 0; mt < 2; mt++)
             {
-                for (int half = 0; half < 2; half++)
+                for (int hr = 0; hr < 2; hr++)
                 {
-                    int c = (mt * 4 + nt) * 4 + 2 * half;
+                    int c = (mt * 4 + nt) * 4 + 2 * hr;
                     string row = e.B(), inRow = e.P(), yAt = e.W(), colWide = e.W(), both = e.P(), single = e.P(), s0p = e.P(), s1p = e.P();
-                    e.L($"add.u32 {row}, {rowOut}, {16 * mt + 8 * half};");
+                    e.L($"add.u32 {row}, {rowOut}, {16 * mt + 8 * hr};");
                     e.L($"setp.lt.u32 {inRow}, {row}, {m};");
                     e.L($"mul.wide.u32 {yAt}, {row}, {n};");
                     e.L($"cvt.u64.u32 {colWide}, {col};");
@@ -2700,6 +2874,18 @@ internal static partial class PtxKernels
                     e.L($"add.u64 {yAt}, {yAt}, {y};");
                     e.L($"and.pred {both}, {inRow}, {in1};");
                     e.L($"and.pred {both}, {both}, {even};");
+                    if (half)
+                    {
+                        // The row's scale undone (a power of two: exact).
+                        string sAt = e.W(), rowScale = e.F();
+                        e.L($"mov.f32 {rowScale}, 0f3F800000;");
+                        e.L($"mul.wide.u32 {sAt}, {row}, 4;");
+                        e.L($"add.u64 {sAt}, {sAt}, {pointers[3]};");
+                        e.L($"@{inRow} ld.global.f32 {rowScale}, [{sAt}];");
+                        e.L($"mul.rn.f32 {acc[c]}, {acc[c]}, {rowScale};");
+                        e.L($"mul.rn.f32 {acc[c + 1]}, {acc[c + 1]}, {rowScale};");
+                    }
+
                     e.L($"@{both} st.global.v2.f32 [{yAt}], {{{acc[c]}, {acc[c + 1]}}};");
                     e.L($"not.pred {single}, {both};");
                     e.L($"and.pred {single}, {single}, {inRow};");
@@ -2713,8 +2899,8 @@ internal static partial class PtxKernels
 
         e.L($"ret;");
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{DescribedMmaName(p, align)}}(
-                .param .u64 p_x, .param .u64 p_w, .param .u64 p_y,
+            .visible .entry {{(half ? DescribedHalfMmaName(p, align) : DescribedMmaName(p, align))}}(
+                .param .u64 p_x, .param .u64 p_w, .param .u64 p_y,{{(half ? " .param .u64 p_xs," : "")}}
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_kp, .param .u32 p_rb, .param .u32 p_per
             )
             .maxntid {{DescribedMmaThreads}}, 1, 1
