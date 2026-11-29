@@ -131,19 +131,7 @@ internal static partial class Messages
             "ثبت مشغل Vulkan لبطاقة الرسومات (أو مشغلا برمجيا للاختبارات)؛ ويمكن أن يشير VK_ICD_FILENAMES إلى ملف مشغل",
         ["The Vulkan loader reaches GPUs only through the driver (ICD) files it finds; without one there is no Vulkan device."] =
             "لا يصل محمل Vulkan إلى بطاقات الرسومات إلا عبر ملفات المشغلات (ICD) التي يجدها؛ وبدونها لا يوجد جهاز Vulkan.",
-        ["install a GPU driver with CUDA support (only for GPUs that have it); the other backends work without it"] =
-            "ثبت مشغل بطاقة رسومات يدعم CUDA (للبطاقات التي تدعمه فقط)؛ والواجهات الأخرى تعمل بدونه",
-        ["install the Vulkan loader (libvulkan.so.1, vulkan-1.dll) and the GPU's Vulkan driver"] =
-            "ثبت محمل Vulkan (libvulkan.so.1 أو vulkan-1.dll) ومشغل Vulkan لبطاقة الرسومات",
-        ["install the AMD graphics driver (Windows) or ROCm's runtime (Linux; ROCM_PATH finds it)"] =
-            "ثبت مشغل بطاقة الرسومات من AMD (على Windows) أو بيئة تشغيل ROCm (على Linux؛ ويجدها ROCM_PATH)",
         ["install what the {0} backend needs"] = "ثبت ما تحتاجه الواجهة {0}",
-        ["CUDA drives GPUs through their CUDA driver; without it those GPUs can still run through Vulkan."] =
-            "تشغل CUDA بطاقات الرسومات عبر مشغل CUDA؛ وبدونه يمكن لهذه البطاقات أن تعمل عبر Vulkan.",
-        ["Vulkan compute runs Idrak's generated kernels on most GPUs (and on phones); it needs the loader and a driver."] =
-            "تشغل حوسبة Vulkan النوى التي تولدها إدراك على معظم بطاقات الرسومات (وعلى الهواتف)؛ وتحتاج إلى المحمل ومشغل.",
-        ["HIP drives AMD GPUs through the graphics driver's runtime, with Idrak's own kernels (no SDK); without it those GPUs can still run through Vulkan."] =
-            "تشغل HIP بطاقات AMD عبر بيئة تشغيل مشغل الرسومات، بنوى إدراك الخاصة (دون SDK)؛ وبدونها يمكن لهذه البطاقات أن تعمل عبر Vulkan.",
         ["This backend adds devices of its kind."] = "هذه الواجهة الخلفية تضيف أجهزة من نوعها.",
         [", or leave the backend out with {0}"] = "، أو استبعد الواجهة بالمتغير {0}",
         ["update the device's driver{0}"] = "حدث مشغل الجهاز{0}",
@@ -155,8 +143,30 @@ internal static partial class Messages
         ["by name only"] = "بالاسم فقط",
         ["Each device's limits (memory, subgroup size, matrix units) decide which kernels run and what models fit."] =
             "حدود كل جهاز (الذاكرة وحجم المجموعة الفرعية ووحدات المصفوفات) تحدد النوى التي تعمل والنماذج التي تتسع.",
-        ["Commands run on the default device unless --device (or the config's \"device\") names another."] =
-            "تعمل الأوامر على الجهاز الافتراضي ما لم يسم --device (أو \"device\" في الإعدادات) جهازا آخر.",
+        ["Commands run on the default device unless --device (or the config's \"device\") names another; it is picked from the devices' saved proofs: the fastest that agrees, else the CPU."] =
+            "تعمل الأوامر على الجهاز الافتراضي ما لم يسم --device (أو \"device\" في الإعدادات) جهازا آخر؛ ويختار من إثباتات الأجهزة المحفوظة: أسرعها مما يوافق، وإلا فالمعالج.",
+        ["A device proves its results against the CPU's as it opens (IDRAK_DEVICE_PROOF): an operation that differs runs on the host, a device whose copies or product differ is refused."] =
+            "يثبت كل جهاز نتائجه أمام نتائج المعالج عند فتحه (IDRAK_DEVICE_PROOF): العملية التي تختلف تعمل على المضيف، والجهاز الذي تختلف نسخه أو ضربه يرفض.",
+        ["Graphs"] = "المخططات",
+        ["Kernels"] = "النوى",
+        ["Offload"] = "التفريغ",
+        ["Proof"] = "الإثبات",
+        ["Types read"] = "الأنواع المقروءة",
+        ["cpu {0}"] = "المعالج {0}",
+        ["default device: {0}"] = "الجهاز الافتراضي: {0}",
+        ["device {0}"] = "الجهاز {0}",
+        ["not proved (IDRAK_DEVICE_PROOF=off)"] = "لم يثبت (IDRAK_DEVICE_PROOF=off)",
+        ["proving {0}"] = "إثبات {0}",
+        ["proving {0}: {1}"] = "إثبات {0}: {1}",
+        ["set by the host"] = "عينه المضيف",
+        ["the CPU"] = "المعالج",
+        ["update the device's driver"] = "حدث برنامج تشغيل الجهاز",
+        ["{0} ({1:0} ms)"] = "{0} (خلال {1:0} ms)",
+        ["{0} of {1}"] = "{0} من {1}",
+        ["{0} proof"] = "إثبات {0}",
+        ["{0}: the CPU is the proof's reference"] = "{0}: المعالج هو مرجع الإثبات",
+        ["{0}: {1} ({2:0} ms)"] = "{0}: {1} (خلال {2:0} ms)",
+        ["{0}; those run on the host"] = "{0}؛ وتلك تعمل على المضيف",
         ["cache"] = "التخزين المؤقت",
         ["not created yet"] = "لم ينشأ بعد",
         ["{0} is not writable: {1}"] = "لا يمكن الكتابة في {0}: {1}",
@@ -352,8 +362,8 @@ internal static partial class Messages
         ["Sets a config value (JSON values such as [\"a.dll\"] or 4 are kept as JSON)"] = "تعيين قيمة في الإعدادات (تحفظ قيم JSON مثل [\"a.dll\"] أو 4 بصيغة JSON)",
         ["Removes a config value"] = "إزالة قيمة من الإعدادات",
         ["Every config value (or a profile's), and the file's path"] = "كل قيم الإعدادات (أو قيم ملف شخصي)، ومسار الملف",
-        ["Every device: backend, name, memory, compute units, subgroup size, kernel width"] =
-            "كل الأجهزة: الواجهة الخلفية والاسم والذاكرة ووحدات الحوسبة وحجم المجموعة الفرعية وعرض النوى",
+        ["Every device: backend, name, memory, compute units, proof, kernels, types read"] =
+            "كل الأجهزة: الواجهة الخلفية والاسم والذاكرة ووحدات الحوسبة والإثبات والنوى والأنواع المقروءة",
         ["What works on this machine and what to fix: runtime, backends, devices, caches, disk, environment"] =
             "ما يعمل على هذا الجهاز وما يجب إصلاحه: بيئة التشغيل والواجهات الخلفية والأجهزة والتخزين المؤقت والقرص والبيئة",
         ["Every environment variable Idrak reads: value, default and meaning"] = "كل متغيرات البيئة التي تقرؤها إدراك: القيمة والافتراضي والمعنى",

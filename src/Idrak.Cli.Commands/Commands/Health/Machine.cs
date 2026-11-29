@@ -106,6 +106,29 @@ internal static class Machine
     /// <summary>The device kinds the tool knows, in the order it walks them: the library's (cpu, cuda, vulkan, hip).</summary>
     public static IDeviceKinds Kinds => Gpu.BuiltInDevices.All;
 
+    // Why Device.Default is the device it is, once the tool has looked (DefaultWhy).
+    private static string? s_defaultWhy;
+
+    /// <summary>
+    /// Sets <see cref="Device.Default"/> from the devices' saved proofs (<see cref="DeviceProof.Fastest"/>) unless a host
+    /// (an app, the test runner) set it first; --device and the config's "device" still win for a command.
+    /// </summary>
+    public static void PickDefault()
+    {
+        if (Device.DefaultSet)
+        {
+            Volatile.Write(ref s_defaultWhy, Volatile.Read(ref s_defaultWhy) ?? Messages.T("set by the host"));
+            return;
+        }
+
+        var picked = DeviceProof.Fastest(Kinds.Kinds, out string why);
+        Device.Default = picked;
+        Volatile.Write(ref s_defaultWhy, why);
+    }
+
+    /// <summary>Why <see cref="Device.Default"/> is the device it is: the measured pick's reason, or that a host set it.</summary>
+    public static string DefaultWhy => Volatile.Read(ref s_defaultWhy) ?? (Device.DefaultSet ? Messages.T("set by the host") : Messages.T("the CPU"));
+
     /// <summary>
     /// The device <paramref name="text"/> names ("cuda:1", "vulkan", "cpu"), found by walking <see cref="Kinds"/> and
     /// comparing each kind's own name, ignoring case: every option and setting that names a device reads it here.

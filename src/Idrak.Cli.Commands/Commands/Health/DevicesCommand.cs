@@ -68,7 +68,7 @@ internal sealed class DevicesCommand : Command
             d.Listed ? yes : Messages.T("by name"), d.Proof ?? "-", Machine.Of(d.Kernels, d.Operations), Machine.Of(d.TypesRead, d.Types),
             d.Error is null ? d.Offloads ? yes : no : "-", d.Error is null ? d.Graphs ? yes : no : "-",
             Joined(d.KernelsUnavailable is { } off ? Messages.T("kernels unavailable: {0}", off) : null,
-                d.IsDefault ? Messages.T("default device") : d.Note),
+                d.IsDefault ? Messages.T("default device: {0}", Machine.DefaultWhy) : d.Note),
         ]).Concat(missing.Select(b => (IReadOnlyList<string>)[$"{b.Kind}:-", b.Display, Messages.T("none found: {0}", b.UnavailableReason), "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", ""]));
         context.Table([Messages.T("Device"), Messages.T("Backend"), Messages.T("Name"), Messages.T("Memory"), Messages.T("CUs"), Messages.T("Lanes"),
             Messages.T("Width"), Messages.T("In a plain run"), Messages.T("Proof"), Messages.T("Kernels"), Messages.T("Types read"), Messages.T("Offload"),
@@ -76,6 +76,7 @@ internal sealed class DevicesCommand : Command
         context.WriteJson(new JsonObject
         {
             ["default"] = Device.Default.ToString(),
+            ["defaultWhy"] = Machine.DefaultWhy,
             ["devices"] = new JsonArray([.. devices.Select(d => (JsonNode)Machine.Json(d))]),
             ["backends"] = new JsonArray([.. DeviceListing.Backends(Machine.Kinds.Kinds).Select(b => (JsonNode)Machine.Json(b))]),
         });

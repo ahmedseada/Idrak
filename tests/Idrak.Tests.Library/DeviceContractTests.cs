@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("device contracts: what a device measured is kept on the device itself (its bus once; each measured link's profile once a device), no table keyed by the device", MeasurementsOnTheDevice),
         ("device proof: a device proves itself as it opens (seeded cases against the CPU's results: copies, gathers, permutes and int32 indices bit for bit, the rest within tolerance; a stored type's words, type and bytes through an upload, a device copy and a move to the CPU; the float32 product and each type it reads), each difference refused; the full proof runs every case and type handed in on odd shapes, timed on both sides, and is recorded as it ran", DeviceProvesItself),
         ("device proof: an operation whose results differ from the CPU's is refused (its host path from then on, the refusal reported), a basic copy that differs refuses the whole device, and IDRAK_DEVICE_PROOF reads open, full, off and throw", DeviceProofRefuses),
+        ("device proof: the default device is the fastest listed device whose saved proof agrees and beats the CPU's float32 product (none recorded, slower, refused, the proof off or no records kept: the CPU); the test runner pins the default to the device of its pass", DefaultFromRecords),
     ];
 
     // What a device measured is kept on the device itself (Device.Measured): the bus once, each measured link's profile once.

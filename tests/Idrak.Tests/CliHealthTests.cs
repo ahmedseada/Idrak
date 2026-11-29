@@ -328,6 +328,10 @@ internal abstract partial class DesktopTests : Tests
         var listed = json["devices"]!.AsArray();
         Check(listed.Count == 1 && (string?)listed[0]!["device"] == device.ToString() && listed[0]!["error"] is null, $"devices -d: {json}");
         Check(listed[0]!["memoryBytes"] is not null && listed[0]!["subgroupSize"] is not null, $"devices: memory and lanes: {json}");
+        // The default device and why (the runner pins it to the device of its pass; --device still wins for a command).
+        var all0 = CliJson("devices", "-j");
+        Check(output.Contains("default device: ", StringComparison.Ordinal) && (string?)all0["default"] == Device.Default.ToString() && ((string?)all0["defaultWhy"])?.Length > 0
+              && (string?)json["default"] == Device.Default.ToString(), $"devices: the default and why: {all0["default"]} ({all0["defaultWhy"]})");
         // The preview: what its proof found, its own kernels of the library's operations, the types it reads, offload and graphs.
         Check(output.Contains("Proof") && output.Contains("Kernels") && output.Contains("Types read") && output.Contains("Offload") && output.Contains("Graphs"),
             $"devices: the preview's columns: {output}");

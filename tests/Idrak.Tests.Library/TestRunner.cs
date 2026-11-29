@@ -298,10 +298,12 @@ public static class TestRunner
         }) { IsBackground = true, Name = "test watchdog" };
         watchdog.Start();
         bool cancelled = false;
+        Device? defaultBefore = Device.DefaultSet ? Device.Default : null;               // what the pins below give back
         try
         {
             foreach (var device in devices)
             {
+                Device.Default = device;                                                     // pinned: device-less work (the in-process tool's) stays on the device of the pass
                 Report($"== {device}: {device.Name}");
                 int devicePassed = passed, deviceFailed = failed, deviceSkipped = skipped, deviceNotRun = notRunHere;
                 string? lostIn = null;
@@ -392,6 +394,15 @@ public static class TestRunner
         }
         finally
         {
+            if (defaultBefore is null)
+            {
+                Device.ClearDefault();
+            }
+            else
+            {
+                Device.Default = defaultBefore;
+            }
+
             Volatile.Write(ref finished, true);
             Volatile.Write(ref running, null);
             clock?.Dispose();

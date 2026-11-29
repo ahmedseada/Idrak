@@ -59,12 +59,22 @@ public sealed class Device : IEquatable<Device>
     // The default a host set, or null.
     private static Device? s_setDefault;
 
-    /// <summary>The device new tensors and layers use when none is given: the CPU unless set. Set it to change the default for the process.</summary>
+    /// <summary>
+    /// The device new tensors and layers use when none is given: the CPU unless set. Set it to change the default for the
+    /// process; an edge that lists the device kinds sets it from the devices' proof records
+    /// (<see cref="DeviceProof.Fastest"/>: the fastest device that agrees), unless something set it first.
+    /// </summary>
     public static Device Default
     {
-        get => s_setDefault ?? Cpu;
-        set => s_setDefault = value ?? throw new ArgumentNullException(nameof(value));
+        get => Volatile.Read(ref s_setDefault) ?? Cpu;
+        set => Volatile.Write(ref s_setDefault, value ?? throw new ArgumentNullException(nameof(value)));
     }
+
+    /// <summary>Whether <see cref="Default"/> was set (by a host, a test runner, a measured pick), rather than the CPU by default.</summary>
+    public static bool DefaultSet => Volatile.Read(ref s_setDefault) is not null;
+
+    /// <summary>Makes <see cref="Default"/> the CPU by default again (a test runner restoring what it pinned).</summary>
+    internal static void ClearDefault() => Volatile.Write(ref s_setDefault, null);
 
     /// <summary>Whether this is the CPU or a GPU.</summary>
     public DeviceType Type { get; }

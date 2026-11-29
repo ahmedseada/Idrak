@@ -139,6 +139,69 @@ internal abstract partial class Tests
         }
     }
 
+    internal static void DefaultFromRecords(Device device)
+    {
+        CpuOnly(device);
+        Check(Device.DefaultSet && Device.Default == device, $"the runner pins the default to the device of its pass ({Device.Default})");
+        string folder = Directory.CreateTempSubdirectory("idrak-proof-default-").FullName;
+        try
+        {
+            WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = folder, ["IDRAK_DEVICE_PROOF"] = null }, () =>
+            {
+                var backend = new WrongBackend(wrongGather: false, wrongCopy: false);
+                var kind = new PickKind();
+                var listed = new Device(kind, new WrongFound(backend, 0, listed: true));
+                var hidden = new Device(kind, new WrongFound(new WrongBackend(wrongGather: false, wrongCopy: false), 1));
+                kind.Found = [listed, hidden];
+                IDeviceKind[] kinds = [CpuDevices.Kind, kind];
+                ProofReport Proved(Device on, double deviceMs, double cpuMs, string? refused = null) => new(on.ToString(), ProofDepth.Open,
+                    [new ProvedCase("Copy", null, ProofOutcome.Agrees, null, null, null), new ProvedCase("BatchedMatMul", null, ProofOutcome.Agrees, null, deviceMs, cpuMs)],
+                    [], refused, Recorded: false, 1);
+
+                Check(DeviceProof.Fastest(kinds, out string none) == Device.Cpu && none.Contains("no listed device", StringComparison.Ordinal), $"no record: {none}");
+                ProofRecords.Save(listed, backend, Proved(listed, 0.01, 0.1));
+                ProofRecords.Save(hidden, backend, Proved(hidden, 0.001, 0.1));
+                Check(DeviceProof.Fastest(kinds, out string fastest) == listed && fastest.Contains("0.01 ms, the CPU's 0.1 ms", StringComparison.Ordinal),
+                    $"the fastest listed device that agrees (one reached by name only is not picked): {fastest}");
+                ProofRecords.Save(listed, backend, Proved(listed, 0.5, 0.1));
+                Check(DeviceProof.Fastest(kinds, out string slower) == Device.Cpu && slower.Contains("0.5 ms", StringComparison.Ordinal), $"slower than the CPU: {slower}");
+                ProofRecords.Save(listed, backend, Proved(listed, 0.01, 0.1, refused: "Copy differs"));
+                Check(DeviceProof.Fastest(kinds, out string refusedWhy) == Device.Cpu, $"a refused device is not picked: {refusedWhy}");
+                ProofRecords.Save(listed, backend, Proved(listed, 0.01, 0.1));
+                WithEnvironment(new Dictionary<string, string?> { ["IDRAK_DEVICE_PROOF"] = "off" }, () =>
+                    Check(DeviceProof.Fastest(kinds, out string off) == Device.Cpu && off.Contains("IDRAK_DEVICE_PROOF=off", StringComparison.Ordinal), $"the proof off: {off}"));
+                WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = "0" }, () =>
+                    Check(DeviceProof.Fastest(kinds, out string unkept) == Device.Cpu, $"no records kept: {unkept}"));
+            });
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // A test kind whose devices the test hands it.
+    private sealed class PickKind : IDeviceKind
+    {
+        public IReadOnlyList<Device> Found { get; set; } = [];
+
+        public string Name => "pick";
+
+        public string Display => "Pick";
+
+        public string Summary => "a test kind whose devices the test makes";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public IReadOnlyList<Device> Devices => Found;
+
+        public string? UnavailableReason => null;
+
+        public string? Fix => null;
+
+        public string Why => "A test device: proves the default is picked from the proofs' records.";
+    }
+
     private sealed class FailedHook(List<DeviceFailed> events) : ITelemetryHook
     {
         public TelemetryLevel Levels => TelemetryLevel.Devices;
@@ -177,7 +240,7 @@ internal abstract partial class Tests
         public string Why => "A test device: proves a device's proof refuses what differs.";
     }
 
-    private sealed class WrongFound(WrongBackend backend, int ordinal) : IFoundDevice
+    private sealed class WrongFound(WrongBackend backend, int ordinal, bool listed = false) : IFoundDevice
     {
         public int Ordinal => ordinal;
 
@@ -191,7 +254,7 @@ internal abstract partial class Tests
 
         public string? Driver => null;
 
-        public bool Listed => false;
+        public bool Listed => listed;
 
         public string? Note => "test backend";
 

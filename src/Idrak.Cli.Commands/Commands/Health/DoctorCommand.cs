@@ -290,8 +290,8 @@ internal sealed class DoctorCommand : Command
                 Messages.T("Each device's limits (memory, subgroup size, matrix units) decide which kernels run and what models fit.")));
         }
 
-        checks.Add(new("device", Messages.T("default device"), Status.Info, Device.Default.ToString(), null,
-            Messages.T("Commands run on the default device unless --device (or the config's \"device\") names another.")));
+        checks.Add(new("device", Messages.T("default device"), Status.Info, $"{Device.Default} ({Machine.DefaultWhy})", null,
+            Messages.T("Commands run on the default device unless --device (or the config's \"device\") names another; it is picked from the devices' saved proofs: the fastest that agrees, else the CPU.")));
     }
 
     // What a device's proof found (each device but the CPU proves itself as it opens), with its kind's fix and why.

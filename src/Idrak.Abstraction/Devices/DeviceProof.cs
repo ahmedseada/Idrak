@@ -218,6 +218,66 @@ public static class DeviceProof
         return report;
     }
 
+    /// <summary>
+    /// The default device the saved proofs pick, without opening any device: among the listed devices of
+    /// <paramref name="kinds"/> (the CPU's kind aside), each whose record (its open proof's, else its full one's; the device
+    /// and driver it names this one's) shows its float32 product agreeing and faster than the CPU's in the same proof, the
+    /// fastest; the CPU when there is none, when the proof is off (IDRAK_DEVICE_PROOF=off) or the records are
+    /// (IDRAK_TUNING_CACHE=0). <paramref name="why"/> says which, with the times.
+    /// </summary>
+    public static Device Fastest(IEnumerable<IDeviceKind> kinds, out string why)
+    {
+        ArgumentNullException.ThrowIfNull(kinds);
+        if (Setting(Environment.GetEnvironmentVariable("IDRAK_DEVICE_PROOF")).Depth is null)
+        {
+            why = "the CPU: the proof is off (IDRAK_DEVICE_PROOF=off)";
+            return Device.Cpu;
+        }
+
+        if (ProofRecords.Folder() is null)
+        {
+            why = "the CPU: no proof is recorded (IDRAK_TUNING_CACHE=0)";
+            return Device.Cpu;
+        }
+
+        Device? best = null;
+        double bestMs = double.MaxValue, bestCpu = 0;
+        string? slower = null;
+        foreach (var kind in kinds)
+        {
+            if (ReferenceEquals(kind, CpuDevices.Kind))
+            {
+                continue;
+            }
+
+            foreach (var device in kind.Devices)
+            {
+                if (!device.Found.Listed || ProofRecords.Product(device) is not { } product)
+                {
+                    continue;
+                }
+
+                if (product.DeviceMs >= product.CpuMs)
+                {
+                    slower ??= string.Create(CultureInfo.InvariantCulture, $"{device}'s float32 product took {product.DeviceMs:0.####} ms, the CPU's {product.CpuMs:0.####} ms");
+                }
+                else if (product.DeviceMs < bestMs)
+                {
+                    (best, bestMs, bestCpu) = (device, product.DeviceMs, product.CpuMs);
+                }
+            }
+        }
+
+        if (best is null)
+        {
+            why = slower is null ? "the CPU: no listed device has a proof record that agrees" : $"the CPU: {slower}";
+            return Device.Cpu;
+        }
+
+        why = string.Create(CultureInfo.InvariantCulture, $"the fastest that agrees: its proof's float32 product took {bestMs:0.####} ms, the CPU's {bestCpu:0.####} ms (recorded)");
+        return best;
+    }
+
     private static DeviceException Refusal(Device device, string why) =>
         new(device.Kind, $"{device} was refused by its proof: {why}. IDRAK_DEVICE_PROOF=off opens it unproved.");
 
@@ -409,6 +469,49 @@ internal static class ProofRecords
         }
 
         return Path.Combine(folder, name + ".txt");
+    }
+
+    // The float32 product's times of the device's record (its open proof's, else its full one's), read without opening
+    // the device: the record's device and driver lines this device's; null where there is no record, the device was
+    // refused, or its product did not agree.
+    internal static (double DeviceMs, double CpuMs)? Product(Device device)
+    {
+        foreach (var depth in (ReadOnlySpan<ProofDepth>)[ProofDepth.Open, ProofDepth.Full])
+        {
+            try
+            {
+                if (File(device, depth) is not { } path || !System.IO.File.Exists(path))
+                {
+                    continue;
+                }
+
+                var found = device.Found;
+                string who = found.Uuid is { } uuid ? $"{device} {uuid:D}" : $"{device} {found.Name}";
+                var lines = System.IO.File.ReadAllLines(path);
+                if (lines.Length < 6 || lines[0] != Header || lines[1] != "device: " + who || lines[2] != "driver: " + (found.Driver ?? "")
+                    || lines.Any(l => l.StartsWith("refused: ", StringComparison.Ordinal)))
+                {
+                    continue;
+                }
+
+                foreach (var line in lines)
+                {
+                    if (line.Split('\t') is ["case", "BatchedMatMul", _, nameof(ProofOutcome.Agrees), var deviceMs, var cpuMs, _]
+                        && Number(deviceMs) is { } d && Number(cpuMs) is { } c)
+                    {
+                        return (d, c);
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return null;
     }
 
     internal static ProofReport? Load(Device device, Backend backend, ProofDepth depth)
