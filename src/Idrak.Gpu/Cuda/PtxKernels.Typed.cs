@@ -403,6 +403,21 @@ internal sealed class DescribedPlan
     /// <summary>Why the integer lane over narrow codes does not read the plan, or null.</summary>
     public string? NarrowReason { get; private set; }
 
+    /// <summary>
+    /// The int8 digits the integer lane over narrow codes carries x in (x / s = d₁ + d₂ / 254 + …, s a block of 32's largest
+    /// magnitude / 127): the fewest whose rounding passes the type's gate (ProductPrecision.Terms, from the description).
+    /// </summary>
+    public int XDigits { get; private set; }
+
+    /// <summary>
+    /// Whether the integer lane's codes are a codebook's indices (entries of whole fours of int8s at a power of two,
+    /// BookBytes): a thread's four values one word of its entry in the module's global array.
+    /// </summary>
+    public bool NarrowBook { get; private set; }
+
+    /// <summary>Each thread's offset of its four values' place in their codebook entry from thread 0's (NarrowBook).</summary>
+    public int[] NarrowWithinDeltas { get; private set; } = new int[4];
+
     /// <summary>The power of two that makes the codes' numbers whole: each int8 is number · 2^NarrowShift.</summary>
     public int NarrowShift { get; private set; }
 
@@ -434,20 +449,41 @@ internal sealed class DescribedPlan
     private string? Narrow(Dictionary<string, int> groupOf)
     {
         var d = Description;
-        if (d.HasCodebook)
+        int width = d.Code.Width;
+        bool book = width > 1;
+        if (book && (width % 4 != 0 || 32 % width != 0 || BookBytes is null || Factors.Any(f => f.Width > 1) || CodeRead != Read.Table))
         {
-            return "a codebook's codes or factors (vectors an index) have no int8 reading here";
+            return "a codebook whose entries are not whole fours of int8s at a power of two (32 values a whole number of entries), or vectors of factors, has no int8 reading here";
         }
 
-        if (Wide || d.Code.Bits > 8 || PatternValues % 32 != 0 || CodeRead is not (Read.Signed or Read.Unsigned or Read.Table))
+        if (!book && d.HasCodebook)
+        {
+            return "vectors of factors (a codebook scale) have no int8 reading here";
+        }
+
+        if (Wide || !book && d.Code.Bits > 8 || PatternValues % 32 != 0 || CodeRead is not (Read.Signed or Read.Unsigned or Read.Table))
         {
             return "the codes are not of 8 bits or fewer read as integers or a table, or a pattern block is not whole steps of 32 values";
         }
 
-        int count = 1 << d.Code.Bits;
-        var numbers = Enumerable.Range(0, count).Select(c => d.Code.Value((ulong)c) + d.CodeOffset).ToArray();
-        int shift = -1;
-        for (int s = 0; s <= 7 && shift < 0 && numbers.All(double.IsFinite); s++)
+        XDigits = ProductPrecision.Terms(d, XForm.Int8Blocks);
+        if (XDigits == 0)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"no count of int8 digits of x up to {ProductPrecision.MostTerms} passes the type's gate ({Gate:E2})");
+        }
+
+        if (book)
+        {
+            // A codebook's entries are its int8s at BookShift already (BookBytes): a thread's four values are one word of an
+            // entry, at the place its value 4t takes in it.
+            (NarrowShift, NarrowFlip, NarrowOffset, NarrowTable, NarrowBook) = (BookShift, 0, 0, null, true);
+            NarrowWithinDeltas = [0, 4 % width, 8 % width, 12 % width];
+        }
+
+        int count = book ? 1 : 1 << d.Code.Bits;
+        var numbers = book ? new[] { 0.0 } : Enumerable.Range(0, count).Select(c => d.Code.Value((ulong)c) + d.CodeOffset).ToArray();
+        int shift = book ? NarrowShift : -1;
+        for (int s = 0; s <= 7 && shift < 0 && !book && numbers.All(double.IsFinite); s++)
         {
             if (numbers.All(v => Math.ScaleB(v, s) == Math.Round(Math.ScaleB(v, s)) && Math.ScaleB(v, s) is >= -128 and <= 127))
             {
@@ -463,8 +499,8 @@ internal sealed class DescribedPlan
         var bytes = numbers.Select(v => (int)Math.ScaleB(v, shift)).ToArray();
         NarrowShift = shift;
         (NarrowFlip, NarrowOffset, NarrowTable) = (0, 0, null);
-        // A code whose bits are its int8 already (8-bit two's complement codes): no map.
-        bool found = Enumerable.Range(0, count).All(c => (byte)bytes[c] == c);
+        // A code whose bits are its int8 already (8-bit two's complement codes): no map. (A codebook's: its entries'.)
+        bool found = book || Enumerable.Range(0, count).All(c => (byte)bytes[c] == c);
         foreach (int flip in new[] { 0, count / 2 })
         {
             int offset = bytes[flip];
@@ -494,12 +530,22 @@ internal sealed class DescribedPlan
             var own = new Field[planes];
             for (int p = 0; p < planes; p++)
             {
-                var (at, s) = d.Planes[p].Place(v);
+                var (at, s) = d.Planes[p].Place(v / width);
                 own[p] = new Field(p, u / d.UnitValues * d.UnitBytes + d.BlockStart(u) + at, s, d.Planes[p].Bits, low);
                 low += d.Planes[p].Bits;
             }
 
             return own;
+        }
+
+        // Each thread's offset of a plane's fields from thread 0's: one (byte, bit) pair for every field; else (a plane of
+        // fields packed across bytes, as IQ1_S's 3-bit high bits in 16-bit words: +3 bits a thread for one value, +1 byte
+        // -5 bits for another) one offset in bits, kept as whole bytes and the bits past them.
+        var bitDeltas = new int[planes][];
+        bool sameBytes = true;
+        for (int p = 0; p < planes; p++)
+        {
+            bitDeltas[p] = new int[4];
         }
 
         for (int s = 0; s < steps; s++)
@@ -517,13 +563,28 @@ internal sealed class DescribedPlan
                         int db = other[p].Byte - fields[s][i][p].Byte, ds = other[p].Shift - fields[s][i][p].Shift;
                         if (s == 0 && i == 0)
                         {
-                            (deltaBytes[p][t], deltaShifts[p][t]) = (db, ds);
+                            (deltaBytes[p][t], deltaShifts[p][t], bitDeltas[p][t]) = (db, ds, 8 * db + ds);
                         }
-                        else if (deltaBytes[p][t] != db || deltaShifts[p][t] != ds)
+                        else if (bitDeltas[p][t] != 8 * db + ds)
                         {
                             return $"plane {p}'s fields do not follow one offset a thread in the int8 fragments (step {s}, value {i}, thread {t})";
                         }
+                        else
+                        {
+                            sameBytes &= deltaBytes[p][t] == db && deltaShifts[p][t] == ds;
+                        }
                     }
+                }
+            }
+        }
+
+        if (!sameBytes)
+        {
+            for (int p = 0; p < planes; p++)
+            {
+                for (int t = 0; t < 4; t++)
+                {
+                    (deltaBytes[p][t], deltaShifts[p][t]) = (bitDeltas[p][t] >> 3, bitDeltas[p][t] & 7);
                 }
             }
         }
@@ -1709,6 +1770,20 @@ internal static partial class PtxKernels
             }
 
             return word;
+        }
+
+        /// <summary>A value's code from its planes' fields (the first the lowest bits): a codebook's, its entry's index.</summary>
+        public string CodeOf(DescribedPlan.Field[] fields)
+        {
+            string code = FieldBits(fields[0], false);
+            for (int q = 1; q < fields.Length; q++)
+            {
+                string field = FieldBits(fields[q], false), joined = e.B();
+                e.L($"bfi.b32 {joined}, {field}, {code}, {fields[q].Low}, {fields[q].Bits};");
+                code = joined;
+            }
+
+            return code;
         }
 
         /// <summary>Group g's product of its scales (null: none) and of its minimums (null: none), float32, each read from its bits.</summary>
@@ -3522,39 +3597,72 @@ internal static partial class PtxKernels
         e.L($"div.rn.f32 {inverse}, 0f42FE0000, {most};");
         e.L($"setp.eq.f32 {zero}, {most}, 0f00000000;");
         e.L($"@{zero} mov.f32 {inverse}, 0f00000000;");
-        string word = e.B(), sum = e.B();
-        e.L($"mov.b32 {word}, 0;");
-        e.L($"mov.b32 {sum}, 0;");
-        for (int j = 0; j < 4; j++)
+        // Each value's digits: the first rint(x · 127 / max) within ±127, each next the rest times 254 so rounded (the rest
+        // of a digit exact in float32: |x · 127 / max| ≤ 127), digit d's codes in plane d of q (rows of kp a plane).
+        int digits = Math.Max(1, p.XDigits);
+        var words = new string[digits];
+        var digitSums = new string[digits];
+        for (int d = 0; d < digits; d++)
         {
-            string scaled = e.F(), code = e.B();
-            e.L($"mul.rn.f32 {scaled}, {v[j]}, {inverse};");
-            e.L($"cvt.rni.s32.f32 {code}, {scaled};");
-            e.L($"max.s32 {code}, {code}, -127;");
-            e.L($"min.s32 {code}, {code}, 127;");
-            e.L($"bfi.b32 {word}, {code}, {word}, {8 * j}, 8;");
-            e.L($"add.s32 {sum}, {sum}, {code};");
+            (words[d], digitSums[d]) = (e.B(), e.B());
+            e.L($"mov.b32 {words[d]}, 0;");
+            e.L($"mov.b32 {digitSums[d]}, 0;");
         }
 
-        // The chunks' sums by butterflies while every lane of the warp is here (p_sums is the launch's: uniform).
+        for (int j = 0; j < 4; j++)
+        {
+            string rest = e.F();
+            e.L($"mul.rn.f32 {rest}, {v[j]}, {inverse};");
+            for (int d = 0; d < digits; d++)
+            {
+                string code = e.B();
+                e.L($"cvt.rni.s32.f32 {code}, {rest};");
+                e.L($"max.s32 {code}, {code}, -127;");
+                e.L($"min.s32 {code}, {code}, 127;");
+                e.L($"bfi.b32 {words[d]}, {code}, {words[d]}, {8 * j}, 8;");
+                e.L($"add.s32 {digitSums[d]}, {digitSums[d]}, {code};");
+                if (d < digits - 1)
+                {
+                    string back = e.F(), left = e.F(), next = e.F();
+                    e.L($"cvt.rn.f32.s32 {back}, {code};");
+                    e.L($"sub.rn.f32 {left}, {rest}, {back};");
+                    e.L($"mul.rn.f32 {next}, {left}, 0f437E0000;");
+                    rest = next;
+                }
+            }
+        }
+
+        // The chunks' sums by butterflies while every lane of the warp is here (p_sums is the launch's: uniform), each
+        // digit's apart (exact), then the digits' sum d₁ + d₂ / 254 + … of the chunk.
         int group = chunk / 4;
         string sumsDone = e.Label("SUMS_DONE");
         e.L($"@!{hasSums} bra {sumsDone};");
-        for (int lanes = 1; lanes < group; lanes *= 2)
+        for (int d = 0; d < digits; d++)
         {
-            string other = e.B();
-            e.L($"shfl.sync.bfly.b32 {other}, {sum}, {lanes}, 31, -1;");
-            e.L($"add.s32 {sum}, {sum}, {other};");
+            for (int lanes = 1; lanes < group; lanes *= 2)
+            {
+                string other = e.B();
+                e.L($"shfl.sync.bfly.b32 {other}, {digitSums[d]}, {lanes}, 31, -1;");
+                e.L($"add.s32 {digitSums[d]}, {digitSums[d]}, {other};");
+            }
         }
 
         e.Mark(sumsDone);
         e.L($"@{outside} bra {done};");
-        string qAt = e.W(), firstWide = e.W();
+        string qAt = e.W(), firstWide = e.W(), plane = e.W();
         e.L($"mul.wide.u32 {qAt}, {row}, {kp};");
         e.L($"cvt.u64.u32 {firstWide}, {first};");
         e.L($"add.u64 {qAt}, {qAt}, {firstWide};");
         e.L($"add.u64 {qAt}, {qAt}, {q};");
-        e.L($"st.global.b32 [{qAt}], {word};");
+        e.L($"mul.wide.u32 {plane}, {m}, {kp};");
+        for (int d = 0; d < digits; d++)
+        {
+            e.L($"st.global.b32 [{qAt}], {words[d]};");
+            if (d < digits - 1)
+            {
+                e.L($"add.u64 {qAt}, {qAt}, {plane};");
+            }
+        }
 
         // The block's scale, and (p_sums) the chunk's sum of codes, by the first lane of each: at [block or chunk, row].
         string ms = e.B(), lead = e.B(), isLead = e.P(), block = e.B(), sAt = e.W();
@@ -3576,7 +3684,16 @@ internal static partial class PtxKernels
         e.L($"mad.lo.u32 {chunkAt}, {chunkAt}, {ms}, {row};");
         e.L($"mul.wide.u32 {sumAt}, {chunkAt}, 4;");
         e.L($"add.u64 {sumAt}, {sumAt}, {sums};");
-        e.L($"cvt.rn.f32.s32 {sumF}, {sum};");
+        e.L($"cvt.rn.f32.s32 {sumF}, {digitSums[digits - 1]};");
+        for (int d = digits - 2; d >= 0; d--)
+        {
+            string lower = e.F(), shifted = e.F(), joined = e.F();
+            e.L($"cvt.rn.f32.s32 {lower}, {digitSums[d]};");
+            e.L($"div.rn.f32 {shifted}, {sumF}, 0f437E0000;");
+            e.L($"add.rn.f32 {joined}, {lower}, {shifted};");
+            sumF = joined;
+        }
+
         e.L($"@{isSumLead} st.global.f32 [{sumAt}], {sumF};");
         e.Mark(noSums);
         e.Mark(done);
@@ -3915,7 +4032,7 @@ internal static partial class PtxKernels
     // One x stage of the narrow integer product (64 values of k): the tile's rows of int8 codes, their two blocks' scales,
     // and (minimums) their chunks' code sums, each [block][row] as floats.
     private static int DescribedNarrowXStage(DescribedPlan p, NarrowTile tile) =>
-        tile.RowsX * DescribedNarrowXRow + 4 * 2 * tile.RowsX + (p.Factors.Any(f => f.Min) ? 4 * (64 / p.NarrowChunk) * tile.RowsX : 0);
+        tile.RowsX * DescribedNarrowXRow * Math.Max(1, p.XDigits) + 4 * 2 * tile.RowsX + (p.Factors.Any(f => f.Min) ? 4 * (64 / p.NarrowChunk) * tile.RowsX : 0);
 
     /// <summary>Dynamic shared memory of the narrow integer product in tile shape <paramref name="shape"/>: the tables, two x stages and two W stages.</summary>
     internal static int DescribedNarrowShared(DescribedPlan p, int align, int shape) =>
@@ -3943,7 +4060,8 @@ internal static partial class PtxKernels
         var (chunks, stride) = DescribedRow(spanBytes, align);
         int chunk = p.NarrowChunk, planes = p.Description.Planes.Count, parts = chunk == 32 ? 1 : 2, sumPlanes = 64 / chunk;
         bool mins = p.Factors.Any(f => f.Min);
-        int xStage = DescribedNarrowXStage(p, tile), scaleAt = rowsX * DescribedNarrowXRow, sumAt = scaleAt + 4 * 2 * rowsX;
+        int digits = Math.Max(1, p.XDigits), planeStride = rowsX * DescribedNarrowXRow;
+        int xStage = DescribedNarrowXStage(p, tile), scaleAt = planeStride * digits, sumAt = scaleAt + 4 * 2 * rowsX;
         int tables = DescribedTablesBytes(p), narrowAt = tables, xBase = tables + DescribedNarrowTableBytes(p), wBase = xBase + 2 * xStage;
         int wStage = rowsW * stride;
         float unit = MathF.ScaleB(1f, -p.NarrowShift);
@@ -4004,9 +4122,11 @@ internal static partial class PtxKernels
         e.L($"shl.b32 {msBytes}, {msBytes}, 2;");
         var wCopies = DescribedCopies(e, tid, threads, rowsW, chunks, stride, n0, n, lastRow, rb, w);
 
-        // x's code copies: rowsX rows of 4 chunks of 16 bytes, (rr, cc) of copy index tid + threads · j.
+        // x's code copies: rowsX rows of 4 chunks of 16 bytes, (rr, cc) of copy index tid + threads · j, each digit's plane.
         int xCopies = rowsX * 4 / threads;
-        var xCopy = new (string Size, string At, string Dst)[xCopies];
+        var xCopy = new (string Size, string At, string Dst)[xCopies * digits];
+        string planeBytes = e.W();
+        e.L($"mul.wide.u32 {planeBytes}, {m}, {kp};");
         for (int j = 0; j < xCopies; j++)
         {
             string index = e.B(), rr = e.B(), cc = e.B(), inside = e.P(), r = e.B(), at = e.W(), size = e.B(), dst = e.B(), ccv = e.W();
@@ -4025,6 +4145,13 @@ internal static partial class PtxKernels
             e.L($"shl.b32 {cc}, {cc}, 4;");
             e.L($"add.u32 {dst}, {dst}, {cc};");
             xCopy[j] = (size, at, dst);
+            for (int d = 1; d < digits; d++)
+            {
+                string atD = e.W(), dstD = e.B();
+                e.L($"add.u64 {atD}, {xCopy[(d - 1) * xCopies + j].At}, {planeBytes};");
+                e.L($"add.u32 {dstD}, {dst}, {d * planeStride};");
+                xCopy[d * xCopies + j] = (size, atD, dstD);
+            }
         }
 
         // The scales' and sums' copies of a stage: 2 blocks (and sumPlanes chunks) of rowsX floats, 16 bytes each, copy
@@ -4162,6 +4289,15 @@ internal static partial class PtxKernels
             maxShift[qp] = p.NarrowDeltaShifts[qp].Max();
         }
 
+        // A codebook's entries (NarrowBook): the module's global array, and the thread's place in an entry (4t's).
+        string? bookAt = null, within = null;
+        if (p.NarrowBook)
+        {
+            bookAt = e.W();
+            e.L($"mov.u64 {bookAt}, described_book;");
+            within = e.OfThread(t, p.NarrowWithinDeltas);
+        }
+
         var acc = new string[tile.TilesW * tile.TilesX * 4];
         for (int c = 0; c < acc.Length; c++)
         {
@@ -4259,8 +4395,32 @@ internal static partial class PtxKernels
                         reads[(ar, pb)] = read;
                     }
 
-                    low[ar] = NarrowInt8(e, p, read.CodeWord(fields[..4]), byteTable);
-                    high[ar] = NarrowInt8(e, p, read.CodeWord(fields[4..]), byteTable);
+                    if (p.NarrowBook)
+                    {
+                        // A codebook's: each four values one word of their entry (its index from the planes' fields), at the
+                        // place value 4t (16 + 4t) takes in it.
+                        int width = p.Description.Code.Width;
+                        for (int half = 0; half < 2; half++)
+                        {
+                            string index = read.CodeOf(fields[4 * half]), at = e.W(), word = e.B();
+                            e.L($"mul.wide.u32 {at}, {index}, {width};");
+                            e.L($"add.u64 {at}, {at}, {bookAt};");
+                            if (within is not null)
+                            {
+                                string wide = e.W();
+                                e.L($"cvt.u64.u32 {wide}, {within};");
+                                e.L($"add.u64 {at}, {at}, {wide};");
+                            }
+
+                            e.L($"ld.global.nc.b32 {word}, [{at}+{(32 * step + 16 * half) % width}];");
+                            (half == 0 ? low : high)[ar] = word;
+                        }
+                    }
+                    else
+                    {
+                        low[ar] = NarrowInt8(e, p, read.CodeWord(fields[..4]), byteTable);
+                        high[ar] = NarrowInt8(e, p, read.CodeWord(fields[4..]), byteTable);
+                    }
                     for (int part = 0; part < parts; part++)
                     {
                         var (sc, mn) = read.ScaleAndMin(p.NarrowGroups[step][part]);
@@ -4288,8 +4448,13 @@ internal static partial class PtxKernels
 
                 for (int pair = 0; pair < tile.TilesX / 2; pair++)
                 {
-                    string[] b = [e.B(), e.B(), e.B(), e.B()];
-                    e.L($"ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{{b[0]}, {b[1]}, {b[2]}, {b[3]}}}, [{bAt}+{pair * 16 * DescribedNarrowXRow + ks * 32}];");
+                    var bd = new string[digits][];
+                    for (int d = 0; d < digits; d++)
+                    {
+                        bd[d] = [e.B(), e.B(), e.B(), e.B()];
+                        e.L($"ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{{bd[d][0]}, {bd[d][1]}, {bd[d][2]}, {bd[d][3]}}}, [{bAt}+{d * planeStride + pair * 16 * DescribedNarrowXRow + ks * 32}];");
+                    }
+
                     for (int half = 0; half < 2; half++)
                     {
                         int jx = 2 * pair + half;
@@ -4307,14 +4472,18 @@ internal static partial class PtxKernels
 
                         for (int ia = 0; ia < tile.TilesW; ia++)
                         {
-                            var dots = new string[parts][];
+                            var dots = new string[digits, parts][];
                             for (int part = 0; part < parts; part++)
                             {
-                                dots[part] = [e.B(), e.B(), e.B(), e.B()];
                                 string a = chunk == 32 ? $"{{{low[2 * ia]}, {low[2 * ia + 1]}, {high[2 * ia]}, {high[2 * ia + 1]}}}"
                                     : part == 0 ? $"{{{low[2 * ia]}, {low[2 * ia + 1]}}}" : $"{{{high[2 * ia]}, {high[2 * ia + 1]}}}";
-                                string bs = chunk == 32 ? $"{{{b[2 * half]}, {b[2 * half + 1]}}}" : $"{{{b[2 * half + part]}}}";
-                                e.L($"mma.sync.aligned.m16n8k{chunk}.row.col.s32.s8.s8.s32 {{{dots[part][0]}, {dots[part][1]}, {dots[part][2]}, {dots[part][3]}}}, {a}, {bs}, {{{magic}, {magic}, {magic}, {magic}}};");
+                                for (int d = 0; d < digits; d++)
+                                {
+                                    var b = bd[d];
+                                    dots[d, part] = [e.B(), e.B(), e.B(), e.B()];
+                                    string bs = chunk == 32 ? $"{{{b[2 * half]}, {b[2 * half + 1]}}}" : $"{{{b[2 * half + part]}}}";
+                                    e.L($"mma.sync.aligned.m16n8k{chunk}.row.col.s32.s8.s8.s32 {{{dots[d, part][0]}, {dots[d, part][1]}, {dots[d, part][2]}, {dots[d, part][3]}}}, {a}, {bs}, {{{magic}, {magic}, {magic}, {magic}}};");
+                                }
                             }
 
                             for (int c = 0; c < 4; c++)
@@ -4322,9 +4491,25 @@ internal static partial class PtxKernels
                                 int ar = 2 * ia + c / 2, col = c % 2, index = (ia * tile.TilesX + jx) * 4 + c;
                                 for (int part = 0; part < parts; part++)
                                 {
-                                    string bits = e.F(), dot = e.F(), value = e.F();
-                                    e.L($"mov.b32 {bits}, {dots[part][c]};");
-                                    e.L($"sub.rn.f32 {dot}, {bits}, {DescribedEmit.Immediate(MagicValue, false)};");
+                                    // The digits' dot products, each exact (|sum| < 2^22) less the magic, joined d₁ + (d₂ + …) / 254.
+                                    string dot = "", value = e.F();
+                                    for (int d = digits - 1; d >= 0; d--)
+                                    {
+                                        string bits = e.F(), exact = e.F();
+                                        e.L($"mov.b32 {bits}, {dots[d, part][c]};");
+                                        e.L($"sub.rn.f32 {exact}, {bits}, {DescribedEmit.Immediate(MagicValue, false)};");
+                                        if (d == digits - 1)
+                                        {
+                                            dot = exact;
+                                        }
+                                        else
+                                        {
+                                            string joined = e.F();
+                                            e.L($"fma.rn.f32 {joined}, {dot}, {DescribedEmit.Immediate(1.0 / 254, false)}, {exact};");
+                                            dot = joined;
+                                        }
+                                    }
+
                                     e.L($"mul.rn.f32 {value}, {dot}, {scale[ar, part]};");
                                     if (minimum[ar, part] is { } mnc)
                                     {

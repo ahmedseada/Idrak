@@ -1104,8 +1104,8 @@ internal sealed unsafe partial class CudaBackend
     // the launch; the scales' and sums' addresses.
     private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, DescribedFunctions functions, Storage x, int m, int k, int kp, bool sums)
     {
-        int ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = m * kp / 4;
-        var layout = new Rounding(k, kp, chunk, sums);
+        int digits = Math.Max(1, plan.XDigits), ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = digits * m * kp / 4;
+        var layout = new Rounding(k, kp, chunk, sums, digits);
         if (_rounded is { } kept && ReferenceEquals(kept.X, x) && kept.M == m && kept.Layout == layout && kept.Launch == Volatile.Read(ref _launches))
         {
             _rounded = null;
@@ -1131,7 +1131,7 @@ internal sealed unsafe partial class CudaBackend
 
     // x's int8 rounding for the integer products over narrow codes, as DescribedQuantize lays it out: rows of K values in
     // rows of Kp codes, the chunks' sums (Sums) of Chunk codes.
-    private readonly record struct Rounding(int K, int Kp, int Chunk, bool Sums);
+    private readonly record struct Rounding(int K, int Kp, int Chunk, bool Sums, int Digits = 1);
 
     // The layouts of the last two prompt roundings of different row lengths (the latest first): a norm writing rows of one
     // of those lengths rounds them so as it writes them (RoundingAhead), for the products after it.
@@ -1151,9 +1151,9 @@ internal sealed unsafe partial class CudaBackend
     // norm's columns (padded codes) or the norm does not take the row.
     private bool AddRmsNormRounded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, Rounding layout)
     {
-        if (layout.Kp != cols || cols % 32 != 0 || (long)rows * cols > int.MaxValue / 2)
+        if (layout.Kp != cols || layout.Digits != 1 || cols % 32 != 0 || (long)rows * cols > int.MaxValue / 2)
         {
-            return false;
+            return false;                                                  // (its kernel writes x's first digit only)
         }
 
         int ms = (rows + 3) & ~3, codes = rows * cols / 4;
@@ -1219,7 +1219,7 @@ internal sealed unsafe partial class CudaBackend
     {
         >= DescribedHalfLane and < DescribedHalfLane + 16 => new XRounding(XForm.Float16, 1),
         >= DescribedMmaLane and < DescribedMmaLane + 16 => new XRounding(XForm.BFloat16, 1),
-        >= DescribedNarrowLane and < DescribedNarrowLane + 16 => new XRounding(XForm.Int8Blocks, 1),
+        >= DescribedNarrowLane and < DescribedNarrowLane + 16 => new XRounding(XForm.Int8Blocks, Math.Max(1, plan.XDigits)),
         >= DescribedIntLane and < DescribedIntLane + 4 => new XRounding(XForm.Int8Blocks, 1),
         _ => XRounding.Exact,
     };
@@ -1391,7 +1391,7 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedIntLane and < DescribedIntLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, int8 tensor cores (the codes' byte planes exact, x rounded to int8 a block of 32){(lane == DescribedIntLane ? "" : $", k split in {DescribedSplits[lane - DescribedIntLane]}")}"),
         >= DescribedNarrowLane and < DescribedNarrowLane + 16 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x rounded to int8 a block of 32; {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsW} x {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsX} tiles){((lane - DescribedNarrowLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedNarrowLane) % 4]}")}"),
+            $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x as int8 digits a block of 32; {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsW} x {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsX} tiles){((lane - DescribedNarrowLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedNarrowLane) % 4]}")}"),
         _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"lane {lane}"),
     };
 
