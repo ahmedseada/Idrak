@@ -23,6 +23,19 @@ public enum XForm : byte
 
     /// <summary>E4M3 terms a block of 32 values, each block's power-of-two scale putting its largest magnitude within E4M3's range (MX).</summary>
     E4M3Blocks,
+
+    /// <summary>
+    /// E2M1 digits a block of 32 values, each digit's scale the least power of two (UE8M0) at or above its block's largest
+    /// magnitude / 6: the first digit x rounded to E2M1 at that scale, each next digit the rest so (kind::mxf4's x).
+    /// </summary>
+    E2M1Blocks,
+
+    /// <summary>
+    /// E2M1 digits a block of 16 values, each digit's scale an unsigned E4M3 (UE4M3, rounded up) at or above its block's
+    /// largest magnitude / 6 under the row's power of two: the first digit x rounded to E2M1 at that scale, each next digit
+    /// the rest so (kind::mxf4nvf4's x).
+    /// </summary>
+    E2M1Blocks16,
 }
 
 /// <summary>How a product's route takes x: its form and the digits or terms x is carried in (<see cref="ProductPrecision"/>).</summary>
@@ -128,7 +141,12 @@ public static class ProductPrecision
     /// magnitude / 127, and a block's RMS at least its largest magnitude / √32); float terms of p significand bits,
     /// (2^(1−p) / √12)^D (each term's rounding uniform within half an ulp, at most 2^(1−p) of the rest); E4M3 a block of 32
     /// as float terms of 4 bits (its block scale keeps a block's values at or above E4M3's normal numbers but for those far
-    /// below the block's largest, which the int8 form's bound covers). 0 for x as it is.
+    /// below the block's largest, which the int8 form's bound covers); E2M1 digits a block of B values as the int8 form's
+    /// bound is made (E2M1's numbers span only 12 times, so no float-terms reading holds): a block's RMS at least its largest
+    /// magnitude / √B, a digit's error uniform within half the step at the codes' extreme (step 2 at 6: within ± the
+    /// scale s, RMS 2s / √12), the rest's largest magnitude at most that half step, and the scale at most r times the
+    /// block's largest (its own rounding included: r = 1/3 for a power of two at or above it / 6, (1 + 2⁻³) / 6 for a UE4M3
+    /// rounded up), so √B · 2 / √12 · r^D. 0 for x as it is.
     /// </summary>
     public static double XError(XRounding rounding) => rounding.Form switch
     {
@@ -137,6 +155,8 @@ public static class ProductPrecision
         XForm.Float16 => Math.Pow(Math.ScaleB(1, 1 - 11) / Math.Sqrt(12), rounding.Terms),
         XForm.BFloat16 => Math.Pow(Math.ScaleB(1, 1 - 8) / Math.Sqrt(12), rounding.Terms),
         XForm.E4M3Blocks => Math.Pow(Math.ScaleB(1, 1 - 4) / Math.Sqrt(12), rounding.Terms),
+        XForm.E2M1Blocks => Math.Sqrt(32) * 2 / Math.Sqrt(12) * Math.Pow(1.0 / 3, rounding.Terms),
+        XForm.E2M1Blocks16 => Math.Sqrt(16) * 2 / Math.Sqrt(12) * Math.Pow((1 + Math.ScaleB(1, -3)) / 6, rounding.Terms),
         _ => double.PositiveInfinity,
     };
 

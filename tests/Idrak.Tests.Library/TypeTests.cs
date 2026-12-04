@@ -73,6 +73,10 @@ internal abstract partial class Tests
         Check(ProductPrecision.Terms(F16.Type.Description, XForm.Float16) == 2, "F16: two float16 terms of x");
         Check(ProductPrecision.Terms(BF16.Type.Description, XForm.BFloat16) == 3, "BF16: three bfloat16 terms of x");
         Check(ProductPrecision.Terms(Idrak.Types.MXFP4.Type.Description, XForm.E4M3Blocks) == 2, "MXFP4: two E4M3 terms of x");
+        Check(ProductPrecision.Terms(Idrak.Types.MXFP4.Type.Description, XForm.E2M1Blocks16) == 3, "MXFP4: three E2M1 digits of x a block of 16 (UE4M3)");
+        Check(ProductPrecision.Terms(Idrak.Types.TQ1_0.Type.Description, XForm.E2M1Blocks16) == 3, "TQ1_0: three E2M1 digits of x a block of 16 (UE4M3)");
+        Check(ProductPrecision.Terms(Idrak.Types.TQ1_0.Type.Description, XForm.E2M1Blocks) == 4, "TQ1_0: four E2M1 digits of x a block of 32 (UE8M0)");
+        Check(ProductPrecision.Terms(Idrak.Types.MXFP4.Type.Description, XForm.E2M1Blocks) == 0, "MXFP4: no E2M1 digits of x a block of 32 within four pass");
         Check(ProductPrecision.Terms(F32.Type.Description, XForm.Int8Blocks) == 3, "F32: three int8 digits of x");
         Check(ProductPrecision.XError(XRounding.Exact) == 0 && ProductPrecision.Passes(F32.Type.Description, XRounding.Exact), "x as it is passes every gate");
     }
