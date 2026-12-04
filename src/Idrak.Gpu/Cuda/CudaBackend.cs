@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Idrak.Abstraction.Operations;
@@ -1384,9 +1385,17 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         ulong Mk, ulong Kn, ulong Mn);
 
     // The register-blocked product of `p` into `cAt`: the tile from the SM count, then measured once per shape (both
-    // tiles add k terms in the same order). Once known, read without allocating (no candidate array, no closure).
+    // tiles add k terms in the same order). Once known, read without allocating (no candidate array, no closure). An
+    // inference pass's product (x · W, neither transposed, one batch entry, k and n whole fours on 16 bytes) measures the
+    // register-tiled kernels too (FloatTiled).
     private void FloatTileRows(int gemmTile, in FloatProduct p, ulong cAt)
     {
+        if (FloatTiledTakes(p, cAt))
+        {
+            FloatTiled(gemmTile, p, cAt);
+            return;
+        }
+
         var key = new TuneKey(TuneOp.FloatTile, (p.TransA ? 2 : 0) + (p.TransB ? 1 : 0), TuneSizes.Class(p.Rows), p.N, p.K, TuneSizes.Class(p.Count),
             p.Beta == 0f ? 0 : 1);
         if (!TryTuned(key, FloatTiles, gemmTile, out int tile))
@@ -1395,6 +1404,108 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
 
         LaunchFloatTile(p, tile, cAt);
+    }
+
+    // The register-tiled float32 product's kernels (PtxKernels.GemmTiled, a module loaded on first use), or null where it
+    // does not load.
+    private IntPtr[]? _gemmTiled;
+    private bool _gemmTiledTried;
+
+    private IntPtr[]? GemmTiled()
+    {
+        if (_gemmTiledTried)
+        {
+            return _gemmTiled;
+        }
+
+        lock (_typedLock)
+        {
+            if (!_gemmTiledTried)
+            {
+                var (names, source) = PtxKernels.GemmTiledModule();
+                _gemmTiled = LoadDynamicModule("gemm_tiled", names, source, static _ => 0, out _) is { } kernels ? [.. names.Select(name => kernels[name])] : null;
+                _gemmTiledTried = true;
+            }
+
+            return _gemmTiled;
+        }
+    }
+
+    // Whether the register-tiled kernels take `p`: an inference pass's product (neither operand transposed, one batch entry),
+    // k and n whole fours and the operands on 16 bytes (float4 loads and stores), the module loads, and the device does not
+    // offload to system memory (its measured candidates' split sums and timings would land there).
+    private bool FloatTiledTakes(in FloatProduct p, ulong cAt) =>
+        !p.TransA && !p.TransB && p.Count == 1 && p.N % 4 == 0 && p.K % 4 == 0 && ((p.A | p.B | cAt) & 15) == 0 && !Offloading && GemmTiled() is not null;
+
+    // The float32 product's candidates: gemm64_f32 and gemm128_f32 (64, 128), and the register-tiled kernels' shapes by
+    // their k splits (1000 + 100 · shape + split count: each split whole steps of 8, two at least, up to four waves of
+    // blocks on the device's multiprocessors; one where the output adds to what it holds), measured once a shape, cold as the stored products are (a pass reads each weight from
+    // memory); the formula's tile before.
+    private void FloatTiled(int gemmTile, in FloatProduct p, ulong cAt)
+    {
+        var key = new TuneKey(TuneOp.FloatTile, 8, TuneSizes.Class(p.Rows), p.N, p.K, 1, p.Beta == 0f ? 0 : 1);
+        Span<int> candidates = stackalloc int[2 + 4 * SplitCountsLength];
+        Span<int> splits = stackalloc int[SplitCountsLength];
+        int count = 0;
+        candidates[count++] = 64;
+        candidates[count++] = 128;
+        int steps = (p.K + 7) / 8;
+        for (int shape = 0; shape < PtxKernels.GemmTiles.Length; shape++)
+        {
+            // Splits up to four waves of blocks on the device's multiprocessors (two steps of 8 a split at least): more
+            // only add partial sums to write and add.
+            var (rows, columns) = PtxKernels.GemmTiles[shape];
+            long tiles = (long)((p.Rows + rows - 1) / rows) * ((p.N + columns - 1) / columns);
+            int most = p.Beta == 0f ? (int)Math.Clamp(4L * Math.Max(1, _multiprocessors) / Math.Max(1, tiles), 1, Math.Min(64, steps / 2)) : 1;
+            int splitCount = SplitCounts(Math.Max(1, most), splits);
+            for (int i = 0; i < splitCount; i++)
+            {
+                candidates[count++] = 1000 + 100 * shape + splits[i];
+            }
+        }
+
+        if (!TryTuned(key, candidates[..count], gemmTile, out int chosen))
+        {
+            chosen = MeasureFloatTiled(key, candidates[..count].ToArray(), gemmTile, p, cAt);
+        }
+
+        LaunchFloatTiled(p, chosen, cAt);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int MeasureFloatTiled(TuneKey key, int[] candidates, int gemmTile, FloatProduct p, ulong cAt)
+    {
+        if (p.Beta == 0f)
+        {
+            return Tune(key, candidates, gemmTile, t => LaunchFloatTiled(p, t, cAt), cold: true);
+        }
+
+        int chosen = gemmTile;
+        WithScratch((long)p.Rows * p.N, scratch => chosen = Tune(key, candidates, gemmTile, t => LaunchFloatTiled(p, t, scratch), cold: true));
+        return chosen;
+    }
+
+    // One candidate of FloatTiled: an old tile (64, 128), or a register-tiled shape and k split (each split's sums in
+    // scratch, then added in split order).
+    private void LaunchFloatTiled(in FloatProduct p, int candidate, ulong cAt)
+    {
+        if (candidate < 1000)
+        {
+            LaunchFloatTile(p, candidate, cAt);
+            return;
+        }
+
+        int shape = (candidate - 1000) / 100, wanted = (candidate - 1000) % 100;
+        var (rows, columns) = PtxKernels.GemmTiles[shape];
+        int steps = (p.K + 7) / 8, per = (steps + wanted - 1) / wanted * 8, used = (p.K + per - 1) / per;
+        long mn = (long)p.Rows * p.N;
+        ulong target = used == 1 ? cAt : P(_splitPartials.Get(this, (int)(used * mn)));
+        Launch(GemmTiled()![shape], (uint)((p.N + columns - 1) / columns), (uint)((p.Rows + rows - 1) / rows), (uint)used, 256, 1,
+            p.A, p.B, target, U(p.Rows), U(p.N), U(p.K), F(p.Beta), U(per), used == 1 ? 0UL : (ulong)mn);
+        if (used > 1)
+        {
+            Launch(SplitSum(), (uint)((mn + 255) / 256), 1, 256, 1, target, cAt, U((int)mn), U(used));
+        }
     }
 
     private static ReadOnlySpan<int> FloatTiles => [64, 128];
