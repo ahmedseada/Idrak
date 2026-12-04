@@ -167,7 +167,7 @@ internal sealed unsafe partial class CudaBackend
         public IntPtr Int { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedIntName(plan));
 
         // The integer product over narrow codes (zero where the module has none).
-        public IntPtr Narrow { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedNarrowName(plan, align));
+        public IntPtr[] Narrow { get; } = [.. Enumerable.Range(0, PtxKernels.NarrowTiles.Length).Select(s => kernels.GetValueOrDefault(PtxKernels.DescribedNarrowName(plan, align, s)))];
 
         // The stored lookup: a table's rows read through the plan (zero where the module has none: its shared memory past the device's).
         public IntPtr Gather { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedGatherName(plan, align, pairs));
@@ -236,9 +236,12 @@ internal sealed unsafe partial class CudaBackend
             return PtxKernels.DescribedIntShared(plan);
         }
 
-        if (name == PtxKernels.DescribedNarrowName(plan, align))
+        for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
         {
-            return PtxKernels.DescribedNarrowShared(plan, align);
+            if (name == PtxKernels.DescribedNarrowName(plan, align, shape))
+            {
+                return PtxKernels.DescribedNarrowShared(plan, align, shape);
+            }
         }
 
         if (name == PtxKernels.DescribedGatherName(plan, align, pairs))
@@ -573,11 +576,9 @@ internal sealed unsafe partial class CudaBackend
             return true;
         }
 
-        int kp = (k + 31) / 32 * 32, steps = kp / 32, codes = m * kp / 4;
+        int kp = (k + 31) / 32 * 32, steps = kp / 32;
         int per = (steps + splits - 1) / splits, used = (steps + per - 1) / per;
-        var quant = _describedQuant.Get(this, codes + m * steps);
-        ulong q = P(quant), s = q + (ulong)codes * sizeof(float);
-        Launch(functions.Quant, (uint)((m * steps + 255) / 256), 1, 256, 1, P(x), q, s, 0UL, U(m), U(k), U(kp));
+        var (q, s, _) = DescribedQuantize(plan, functions, x, m, k, kp, sums: false);
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
         t_sharedBytes = (uint)PtxKernels.DescribedIntShared(plan);
         Launch(functions.Int, (uint)((n + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile), (uint)((m + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile),
@@ -591,20 +592,32 @@ internal sealed unsafe partial class CudaBackend
         return true;
     }
 
-    // Whether the integer product over narrow codes takes the product (DescribedPlan.NarrowChunk: codes of 8 bits or fewer
-    // whose numbers are whole within int8 at a power of two): prompts (x rounded to int8 a block of 32), x in pairs, and the
-    // kernels load here (the device has int8 tensor cores: the
-    // module's target, and the kernel's shared memory within its limit).
-    private bool DescribedNarrowTakes(DescribedPlan plan, TypeDescription description, int m, int k) =>
+    // Whether the integer product over narrow codes in tile shape `shape` takes the product (DescribedPlan.NarrowChunk:
+    // codes of 8 bits or fewer whose numbers are whole within int8 at a power of two): prompts (x rounded to int8 a block
+    // of 32), x in pairs, and the shape's kernel loads here (the device has int8 tensor cores and ldmatrix, and the shape's
+    // shared memory fits what a block may take).
+    private bool DescribedNarrowTakes(DescribedPlan plan, TypeDescription description, int m, int k, int shape) =>
         plan.NarrowChunk > 0 && m > PtxKernels.TypedGemvRows[^1] && k % 2 == 0 && DescribedRow(plan, description, k, out _, out int align)
-        && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2 && Described(plan, align, true) is { Narrow: not 0, Quant: not 0 };
+        && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2 && Described(plan, align, true) is { Quant: not 0 } functions && functions.Narrow[shape] != 0;
 
-    // The integer product over narrow codes, k split in up to `splits` parts (each whole spans of W; their sums added in
-    // order): x rounded to int8 a block of 32 values once (DescribedQuant, with its codes' sums of 16 where the plan has
-    // minimums), then the codes made int8 in registers by int8 tensor cores, the factors a chunk at a time.
-    private bool RunDescribedNarrow(DescribedPlan plan, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
+    // x rounded to int8 for the integer products (DescribedQuant), a call's: the codes [m, kp], the blocks' scales
+    // [kp / 32, ms] and (minimums) the chunks' code sums [kp / chunk, ms], ms the rows rounded up to 4. Its scratch and
+    // the launch; the scales' and sums' addresses.
+    private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, DescribedFunctions functions, Storage x, int m, int k, int kp, bool sums)
     {
-        if (!DescribedNarrowTakes(plan, w.Description!, m, k) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out int align)
+        int ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = m * kp / 4;
+        var quant = _describedQuant.Get(this, codes + kp / 32 * ms + (sums ? kp / chunk * ms : 0));
+        ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = sums ? s + (ulong)(kp / 32 * ms) * sizeof(float) : 0UL;
+        Launch(functions.Quant, (uint)(((long)m * kp / 4 + 255) / 256), 1, 256, 1, P(x), q, s, sumsAt, U(m), U(k), U(kp));
+        return (q, s, sumsAt);
+    }
+
+    // The integer product over narrow codes in tile shape `shape`, k split in up to `splits` parts (each whole spans of W;
+    // their sums added in order): x rounded to int8 a block of 32 values once (DescribedQuantize, with its chunks' code
+    // sums where the plan has minimums), then the codes made int8 in registers by int8 tensor cores (PtxKernels.DescribedNarrow).
+    private bool RunDescribedNarrow(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
+    {
+        if (!DescribedNarrowTakes(plan, w.Description!, m, k, shape) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out int align)
             || Described(plan, align, true) is not { } functions)
         {
             return false;
@@ -616,15 +629,14 @@ internal sealed unsafe partial class CudaBackend
         }
 
         bool mins = plan.Factors.Any(f => f.Min);
-        int kp = DescribedPadded(plan, k), spans = kp / PtxKernels.DescribedMmaSpan(plan), blocks = kp / 32, codes = m * kp / 4;
+        var tile = PtxKernels.NarrowTiles[shape];
+        int kp = DescribedPadded(plan, k), spans = kp / PtxKernels.DescribedMmaSpan(plan);
         int per = (spans + splits - 1) / splits, used = (spans + per - 1) / per;
-        var quant = _describedQuant.Get(this, codes + m * blocks + (mins ? m * kp / 16 : 0));
-        ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sums = mins ? s + (ulong)(m * blocks) * sizeof(float) : 0UL;
-        Launch(functions.Quant, (uint)((m * blocks + 255) / 256), 1, 256, 1, P(x), q, s, sums, U(m), U(k), U(kp));
+        var (q, s, sums) = DescribedQuantize(plan, functions, x, m, k, kp, mins);
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
-        t_sharedBytes = (uint)PtxKernels.DescribedNarrowShared(plan, align);
-        Launch(functions.Narrow, (uint)((n + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile), (uint)((m + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile),
-            (uint)used, PtxKernels.DescribedMmaThreads, 1, q, s, P(w), P(target), sums, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
+        t_sharedBytes = (uint)PtxKernels.DescribedNarrowShared(plan, align, shape);
+        Launch(functions.Narrow[shape], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
+            q, s, P(w), P(target), sums, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
         if (used > 1)
         {
             var sum = SplitSum();
@@ -636,9 +648,9 @@ internal sealed unsafe partial class CudaBackend
 
     // The described lane's variants: the rows product's lanes 30 + split (log2 of the warps a group of 8 weight rows takes:
     // 0 - 3), the tensor-core product's 34 + its k split's place in DescribedSplits, the integer product's 40 + it, the integer product over narrow codes'
-    // 44 + it, the float16 tensor cores' 48 + it, the rows product reading the weights where they lie (few rows, rows of
-    // whole pattern blocks) 60 + split.
-    private const int DescribedRowsLane = 30, DescribedMmaLane = 34, DescribedIntLane = 40, DescribedNarrowLane = 44, DescribedHalfLane = 48,
+    // 80 + 4 · its tile shape (PtxKernels.NarrowTiles) + it, the float16 tensor cores' 48 + it, the rows product reading the
+    // weights where they lie (few rows, rows of whole pattern blocks) 60 + split.
+    private const int DescribedRowsLane = 30, DescribedMmaLane = 34, DescribedIntLane = 40, DescribedNarrowLane = 80, DescribedHalfLane = 48,
         DescribedDirectLane = 60;
 
 
@@ -667,7 +679,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
-        Span<int> candidates = stackalloc int[24];
+        Span<int> candidates = stackalloc int[64];
         int count = AddDescribed(plan, description, m, k, candidates);
         if (count == 0)
         {
@@ -726,14 +738,17 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        if (DescribedNarrowTakes(plan, description, m, k))
+        for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
         {
-            int spans = DescribedPadded(plan, k) / PtxKernels.DescribedMmaSpan(plan);
-            for (int s = 0; s < DescribedSplits.Length; s++)
+            if (DescribedNarrowTakes(plan, description, m, k, shape))
             {
-                if (DescribedSplits[s] == 1 || spans >= 2 * DescribedSplits[s])
+                int spans = DescribedPadded(plan, k) / PtxKernels.DescribedMmaSpan(plan);
+                for (int s = 0; s < DescribedSplits.Length; s++)
                 {
-                    into[count++] = DescribedNarrowLane + s;
+                    if (DescribedSplits[s] == 1 || spans >= 2 * DescribedSplits[s])
+                    {
+                        into[count++] = DescribedNarrowLane + 4 * shape + s;
+                    }
                 }
             }
         }
@@ -773,7 +788,7 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedMmaLane and < DescribedMmaLane + 4 => RunDescribedMma(plan!, DescribedSplits[lane - DescribedMmaLane], false, x, weight, y, m, n, k),
         >= DescribedHalfLane and < DescribedHalfLane + 4 => RunDescribedMma(plan!, DescribedSplits[lane - DescribedHalfLane], true, x, weight, y, m, n, k),
         >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
-        >= DescribedNarrowLane and < DescribedNarrowLane + 4 => RunDescribedNarrow(plan!, DescribedSplits[lane - DescribedNarrowLane], x, weight, y, m, n, k),
+        >= DescribedNarrowLane and < DescribedNarrowLane + 4 * 8 => RunDescribedNarrow(plan!, (lane - DescribedNarrowLane) / 4, DescribedSplits[(lane - DescribedNarrowLane) % 4], x, weight, y, m, n, k),
         _ => false,
     };
 
@@ -789,8 +804,8 @@ internal sealed unsafe partial class CudaBackend
             $"described lane, float16 tensor cores (values decoded in registers from the stored bytes, exact in float16; x rounded to float16, each row scaled into its range by a power of two){(lane == DescribedHalfLane ? "" : $", k split in {DescribedSplits[lane - DescribedHalfLane]}")}"),
         >= DescribedIntLane and < DescribedIntLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, int8 tensor cores (the codes' byte planes exact, x rounded to int8 a block of 32){(lane == DescribedIntLane ? "" : $", k split in {DescribedSplits[lane - DescribedIntLane]}")}"),
-        >= DescribedNarrowLane and < DescribedNarrowLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x rounded to int8 a block of 32){(lane == DescribedNarrowLane ? "" : $", k split in {DescribedSplits[lane - DescribedNarrowLane]}")}"),
+        >= DescribedNarrowLane and < DescribedNarrowLane + 4 * 8 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x rounded to int8 a block of 32; {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsW} x {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsX} tiles){((lane - DescribedNarrowLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedNarrowLane) % 4]}")}"),
         _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"lane {lane}"),
     };
 
