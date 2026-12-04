@@ -69,7 +69,7 @@ internal sealed unsafe partial class CudaBackend
         if (!TryTuned(key, candidates[..count], reference, out int lane))
         {
             var array = products.ToArray();                                // measured once a shape
-            lane = Tune(key, candidates[..count], reference, c => GroupLane(c, x, m, k, array), cold: true);
+            lane = Tune(key, candidates[..count], reference, c => GroupLane(c, x, m, k, array), cold: true, before: Spacer(x, m, k));
         }
 
         if (Kept(CudaTypePlan.Of(description)).FirstSaid(1, m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
@@ -84,7 +84,7 @@ internal sealed unsafe partial class CudaBackend
                 $"a group of {products.Length} sharing x ({string.Join(", ", products.ToArray().Select(p => p.Columns))} outputs)"));
         }
 
-        return GroupLane(lane, x, m, k, products);
+        return GroupLane(lane, x, m, k, products, sized: true);
     }
 
     // A group's lanes at most: the split launches, then the described lane's one launch by each split, staged and direct.
@@ -156,13 +156,37 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // One lane of a group: 0 each product by its own measured lane, DescribedFusedLane + split the described rows product's
-    // one launch.
-    private bool GroupLane(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products) => lane switch
+    // one launch; `sized`: in the sizes measured for it at the group's shape (GroupSizes), else the module's own.
+    private bool GroupLane(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, bool sized = false) => lane switch
     {
-        >= DescribedFusedDirectLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedDirectLane, direct: true),
-        >= DescribedFusedLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedLane),
+        >= DescribedFusedDirectLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedDirectLane, direct: true, sizes: sized ? GroupSizes(lane, x, m, k, products) : null),
+        >= DescribedFusedLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedLane, sizes: sized ? GroupSizes(lane, x, m, k, products) : null),
         _ => EachRouted(x, m, k, products),
     };
+
+    // A group's one launch's sizes at its shape (RowsSizesFor, the group's key): known, or measured on the group's operands.
+    private PtxKernels.RowsSizes? GroupSizes(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        var description = products[0].Values.Description!;
+        if (DescribedOf(description) is not { } plan || !DescribedRow(plan, description, k, out _, out int align))
+        {
+            return null;
+        }
+
+        bool direct = lane >= DescribedFusedDirectLane;
+        int split = lane - (direct ? DescribedFusedDirectLane : DescribedFusedLane), rows = DescribedRowsOf(m);
+        var key = GroupKey(description, m, k, products);
+        string kind = direct ? "_many_direct" : "_many";
+        if (RowsSizesFor(key, lane, plan, align, k % 2 == 0, rows, kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var sizes))
+        {
+            return sizes;
+        }
+
+        var array = products.ToArray();                                    // measured once a shape
+        RowsSizesFor(key, lane, plan, align, k % 2 == 0, rows, kind, PtxKernels.Epilogue.None, direct, (x, m, k), (Backend: this, x, m, k, array, split, direct),
+            static (st, z) => st.Backend.RunDescribedMany(st.x, st.m, st.k, st.array, st.split, st.direct, z), out sizes);
+        return sizes;
+    }
 
     /// <summary>Tests: the lane a few rows' group settled on (GroupLane's: 0 each product by its own lane), or null where none is measured yet.</summary>
     internal int? StoredGroupChoice(Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products)
@@ -266,11 +290,11 @@ internal sealed unsafe partial class CudaBackend
         var key = EpilogueKey(0, activation, description, m, n, k);
         if (!TryTuned(key, candidates[..count], 0, out int lane))
         {
-            lane = Tune(key, candidates[..count], 0, c => GatedLane(c, activation, x, m, k, array, hidden), cold: true);
+            lane = Tune(key, candidates[..count], 0, c => GatedLane(c, activation, x, m, k, array, hidden), cold: true, before: Spacer(x, m, k));
         }
 
         SayEpilogue(key, 0, description, m, n, k, lane, count);
-        return GatedLane(lane, activation, x, m, k, array, hidden);
+        return GatedLane(lane, activation, x, m, k, array, hidden, sized: true);
     }
 
     // Each epilogue shape is recorded once (ProductRoutes.Chose), measured here or read from the tuning cache: what the
@@ -319,12 +343,24 @@ internal sealed unsafe partial class CudaBackend
     internal bool StoredRoutedLane(int lane, Storage x, Storage weight, Storage y, int m, int n, int k) =>
         RunRouted(lane, DescribedOf(weight.Description), x, weight, y, m, n, k);
 
-    // 0 the grouped products, then act(gate) · up as a pass of its own; DescribedFusedLane + split the described lane's.
-    private bool GatedLane(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden)
+    // 0 the grouped products, then act(gate) · up as a pass of its own; DescribedFusedLane + split the described lane's,
+    // `sized`: in the sizes measured for it at the shape (else the module's own).
+    private bool GatedLane(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden,
+        bool sized = false)
     {
         if (lane >= DescribedFusedLane)
         {
-            return RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane);
+            PtxKernels.RowsSizes? sizes = null;
+            var description = products[0].Values.Description!;
+            if (sized && DescribedOf(description) is { } plan && DescribedRow(plan, description, k, out _, out int align))
+            {
+                RowsSizesFor(EpilogueKey(0, activation, description, m, products[0].Columns, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
+                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), PtxKernels.Epilogue.Gated, false, (x, m, k), (Backend: this, activation, x, m, k, products, hidden, split: lane - DescribedFusedLane),
+                    static (st, z) => st.Backend.RunDescribedGated(st.activation, st.x, st.m, st.k, st.products, st.hidden, st.split, z), out var measured);
+                sizes = measured;
+            }
+
+            return RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane, sizes);
         }
 
         if (!FewMany(x, m, k, products))
@@ -359,21 +395,34 @@ internal sealed unsafe partial class CudaBackend
         var key = EpilogueKey(1, 0, description, m, n, k);
         if (!TryTuned(key, candidates[..count], 0, out int lane))
         {
-            lane = Tune(key, candidates[..count], 0, c => AddNormLane(c, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset), cold: true);
+            lane = Tune(key, candidates[..count], 0, c => AddNormLane(c, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset), cold: true,
+                before: Spacer(x, m, k));
         }
 
         SayEpilogue(key, 1, description, m, n, k, lane, count);
-        return AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset);
+        return AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true);
     }
 
     // 0 the product (the routed few-row lane), then residual + y and its norm as a pass of its own; DescribedFusedLane +
-    // split the described lane's.
+    // split the described lane's, `sized`: in the sizes measured for it at the shape (else the module's own).
     private bool AddNormLane(int lane, Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
-        Storage normalized, float eps, float offset)
+        Storage normalized, float eps, float offset, bool sized = false)
     {
         if (lane >= DescribedFusedLane)
         {
-            return RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane);
+            PtxKernels.RowsSizes? sizes = null;
+            var description = weight.Description!;
+            if (sized && DescribedOf(description) is { } plan && DescribedRow(plan, description, k, out _, out int align))
+            {
+                RowsSizesFor(EpilogueKey(1, 0, description, m, n, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
+                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), PtxKernels.Epilogue.AddNorm, false, (x, m, k),
+                    (Backend: this, x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, split: lane - DescribedFusedLane),
+                    static (st, z) => st.Backend.RunDescribedAddNorm(st.x, st.weight, st.m, st.n, st.k, st.residual, st.sum, st.gain, st.normalized, st.eps, st.offset,
+                        st.split, z), out var measured);
+                sizes = measured;
+            }
+
+            return RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane, sizes);
         }
 
         if (!StoredRouted(x, weight, y, m, n, k))

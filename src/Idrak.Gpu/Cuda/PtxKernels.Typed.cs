@@ -749,13 +749,26 @@ internal static partial class PtxKernels
     // 1.5 · 2^23 as float32 bits and as a number: an integer v in [-2^22, 2^22) added to the bits is 1.5 · 2^23 + v.
     private const int MagicBits = 0x4B400000;
 
-    // The rows product's ring of staged spans a warp: two (measured, Q4_K few rows: three and four stages cost more in
-    // blocks a multiprocessor holds than they hide; 2048 rows of 6144, split 3: 14.6 us against 17.4 and 17.5).
-    private const int DescribedStages = 2;
     private const double MagicValue = 12582912.0;
 
     /// <summary>The rows of x the rows product is compiled for (more: the grid's y over chunks of the last).</summary>
     internal static ReadOnlySpan<int> DescribedRowCounts => [1, 2, 4, 8, 16];
+
+    /// <summary>
+    /// The rows product's sizes, each a kernel of its own: <see cref="RowsSizes.Stages"/> the ring of spans a warp stages
+    /// (the staged kernels), <see cref="RowsSizes.Span"/> the pattern blocks a span, <see cref="RowsSizes.Turn"/> the pattern
+    /// blocks a warp reads where they lie a turn and <see cref="RowsSizes.Ahead"/> those it asks the L2 for before the wait
+    /// for the kernels before (the direct ones). The module's kernels are in <see cref="RowsSizes.First"/>; the others are
+    /// candidates measured for each shape and lane on the device (CudaBackend.Typed.cs, RowsSizesFor).
+    /// </summary>
+    internal readonly record struct RowsSizes(int Stages, int Span, int Turn, int Ahead)
+    {
+        /// <summary>The sizes of the module's own kernels, used before (or without) a measurement: two stages, a span of about 128 bytes a row, two pattern blocks a turn and ahead.</summary>
+        public static RowsSizes First(DescribedPlan p) => new(2, DescribedSpan(p), 2, 2);
+
+        /// <summary>The kernel names' suffix of these sizes: none for the module's own.</summary>
+        public string Suffix(DescribedPlan p) => this == First(p) ? "" : string.Create(CultureInfo.InvariantCulture, $"_s{Stages}p{Span}t{Turn}a{Ahead}");
+    }
 
     /// <summary>The tensor-core product's threads, and its tile of x rows and weight rows.</summary>
     internal const int DescribedMmaThreads = 128, DescribedMmaTile = 64;
@@ -763,7 +776,7 @@ internal static partial class PtxKernels
     // x's staged rows in the tensor-core product: 64 bfloat16 values and 16 bytes of padding (ldmatrix rows in distinct banks).
     private const int DescribedXRow = 144;
 
-    /// <summary>The rows product's span: pattern blocks a warp stages at once (about 128 bytes a row).</summary>
+    /// <summary>The rows product's span before it is measured (RowsSizes.First): pattern blocks a warp stages at once, about 128 bytes a row.</summary>
     internal static int DescribedSpan(DescribedPlan p) => 1 << (int)Math.Floor(Math.Log2(Math.Max(1, 128 / p.PatternBytes)));
 
     /// <summary>The tensor-core product's span of W: values staged at once (whole pattern blocks, a multiple of 64).</summary>
@@ -775,6 +788,13 @@ internal static partial class PtxKernels
 
     internal static string DescribedRowsName(DescribedPlan p, int align, bool pairs, int rows) =>
         DescribedModuleName(p, align, pairs) + string.Create(CultureInfo.InvariantCulture, $"_rows{rows}");
+
+    /// <summary>
+    /// The name of a rows product kernel in sizes <paramref name="sizes"/>: <paramref name="kind"/> its suffix ("", "_direct",
+    /// "_many", "_many_direct", an epilogue's), the sizes' own where they are not the module's (RowsSizes.First).
+    /// </summary>
+    internal static string DescribedRowsName(DescribedPlan p, int align, bool pairs, int rows, string kind, RowsSizes sizes) =>
+        DescribedRowsName(p, align, pairs, rows) + kind + sizes.Suffix(p);
 
     internal static string DescribedMmaName(DescribedPlan p, int align, int shape) => DescribedModuleName(p, align, true) + string.Create(CultureInfo.InvariantCulture, $"_mma{NarrowTiles[shape].RowsW}x{NarrowTiles[shape].RowsX}");
 
@@ -987,12 +1007,38 @@ internal static partial class PtxKernels
     /// Dynamic shared memory of the rows product of <paramref name="rows"/> rows of x: with <paramref name="epilogue"/> Gated
     /// two weights' stages and sums (the gate's and the up's), with AddNorm the outputs' squares and the last block's tree too.
     /// </summary>
-    internal static int DescribedRowsShared(DescribedPlan p, int align, int rows, Epilogue epilogue = Epilogue.None, bool direct = false)
+    internal static int DescribedRowsShared(DescribedPlan p, int align, int rows, Epilogue epilogue = Epilogue.None, bool direct = false, RowsSizes? sizes = null)
     {
+        var z = sizes ?? RowsSizes.First(p);
         int weights = epilogue == Epilogue.Gated ? 2 : 1;
-        int bytes = DescribedTablesBytes(p) + weights * (8 * (direct ? 0 : DescribedStages) * DescribedRowsBlock * DescribedRow(DescribedSpan(p) * p.PatternBytes, align).Stride
+        int bytes = DescribedTablesBytes(p) + weights * (8 * (direct ? 0 : z.Stages) * DescribedRowsBlock * DescribedRow(z.Span * p.PatternBytes, align).Stride
             + 8 * DescribedRowsBlock * rows * (p.Wide ? 8 : 4));
         return epilogue == Epilogue.AddNorm ? bytes + DescribedNormBytes(rows) : bytes;
+    }
+
+    /// <summary>
+    /// A module of one rows product kernel (<paramref name="kind"/> as <see cref="DescribedRowsName(DescribedPlan, int, bool, int, string, RowsSizes)"/>
+    /// names it) in sizes <paramref name="sizes"/>, with the plan's tables: a measured candidate's kernel, loaded only where
+    /// it is timed or chosen. Its features as <see cref="DescribedModule"/>'s.
+    /// </summary>
+    internal static (string Name, string Source) DescribedRowsModule(DescribedPlan p, int align, bool pairs, int rows, string kind, RowsSizes sizes,
+        CudaFeatures features = CudaFeatures.Every)
+    {
+        bool before = t_asyncCopy;
+        t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
+        try
+        {
+            var sb = new StringBuilder(t_asyncCopy ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
+            int words = DescribedModuleTables(sb, p);
+            bool direct = kind.EndsWith("_direct", StringComparison.Ordinal), many = kind.StartsWith("_many", StringComparison.Ordinal);
+            var epilogue = kind == EpilogueSuffix(Epilogue.Gated) ? Epilogue.Gated : kind == EpilogueSuffix(Epilogue.AddNorm) ? Epilogue.AddNorm : Epilogue.None;
+            DescribedRows(sb, p, align, pairs, rows, words, many, epilogue, direct, sizes);
+            return (DescribedRowsName(p, align, pairs, rows, kind, sizes), sb.ToString());
+        }
+        finally
+        {
+            t_asyncCopy = before;
+        }
     }
 
     // The fused residual and norm's own shared memory: each output's square (64 rows of W by the rows of x), the last block's
@@ -1046,25 +1092,8 @@ internal static partial class PtxKernels
         // The least ISA and target the module's instructions need (the loader raises both to the driver's and the device's).
         bool newer = t_asyncCopy || mma || whole || narrow;
         var sb = new StringBuilder(newer ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
-        sb.AppendLine();
-        sb.AppendLine(".extern .shared .align 16 .b8 described_smem[];");
-        var words = (p.BookGlobal ? Array.Empty<double>() : p.CodeTable ?? []).Concat(p.Factors.SelectMany(f => f.Table ?? [])).Select(v => BitConverter.SingleToUInt32Bits((float)v)).ToArray();
-        if (words.Length > 0)
-        {
-            sb.AppendLine(CultureInfo.InvariantCulture, $".const .align 4 .b32 described_tables[{words.Length}] = {{{string.Join(", ", words.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
-        }
-
-        // The code's table in its narrowest exact form, read through the cache where it lives (no copy of it a block).
-        if (p.BookBytes is { } book)
-        {
-            sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b8 described_book[{book.Length}] = {{{string.Join(", ", book.Select(v => ((byte)v).ToString(CultureInfo.InvariantCulture)))}}};");
-        }
-        else if (p.BookWords is { } bookWords)
-        {
-            sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b32 described_book[{bookWords.Length}] = {{{string.Join(", ", bookWords.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
-        }
-
-        sb.AppendLine();
+        int tableWords = DescribedModuleTables(sb, p);
+        var words = new int[tableWords];
         var names = new List<string>();
         foreach (int rows in DescribedRowCounts)
         {
@@ -1119,7 +1148,7 @@ internal static partial class PtxKernels
             names.Add(DescribedWidenName(p, align, pairs));
         }
 
-        if (DescribedGatherShared(p) <= sharedLimit)
+        if (DescribedGatherShared(p, 32) <= sharedLimit)
         {
             DescribedGather(sb, p, align, pairs, words.Length);
             names.Add(DescribedGatherName(p, align, pairs));
@@ -1152,6 +1181,32 @@ internal static partial class PtxKernels
         }
 
         return ([.. names], sb.ToString());
+    }
+
+    // A module's shared memory and the plan's tables: the factors' tables (and the code's where it lives in shared memory)
+    // as one constant array a block copies, and the code's table in its narrowest exact form where it is read through the
+    // cache (described_book: no copy of it a block). Returns the constant array's words.
+    private static int DescribedModuleTables(StringBuilder sb, DescribedPlan p)
+    {
+        sb.AppendLine();
+        sb.AppendLine(".extern .shared .align 16 .b8 described_smem[];");
+        var words = (p.BookGlobal ? Array.Empty<double>() : p.CodeTable ?? []).Concat(p.Factors.SelectMany(f => f.Table ?? [])).Select(v => BitConverter.SingleToUInt32Bits((float)v)).ToArray();
+        if (words.Length > 0)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $".const .align 4 .b32 described_tables[{words.Length}] = {{{string.Join(", ", words.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
+        }
+
+        if (p.BookBytes is { } book)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b8 described_book[{book.Length}] = {{{string.Join(", ", book.Select(v => ((byte)v).ToString(CultureInfo.InvariantCulture)))}}};");
+        }
+        else if (p.BookWords is { } bookWords)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b32 described_book[{bookWords.Length}] = {{{string.Join(", ", bookWords.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
+        }
+
+        sb.AppendLine();
+        return words.Length;
     }
 
     // A kernel body's instructions with registers named as it asks for them (declared once it is written).
@@ -1936,7 +1991,11 @@ internal static partial class PtxKernels
 
     // Copies the plan's tables (`words` 32-bit entries) from constant memory into the first bytes of shared memory: each
     // thread every `threads`-th entry, then a barrier.
-    private static void DescribedTables(DescribedEmit e, string tid, string smem, int words, int threads)
+    private static void DescribedTables(DescribedEmit e, string tid, string smem, int words, int threads) =>
+        DescribedTables(e, tid, smem, words, threads.ToString(CultureInfo.InvariantCulture));
+
+    // The same, the block's threads in a register (or an immediate).
+    private static void DescribedTables(DescribedEmit e, string tid, string smem, int words, string threads)
     {
         if (words == 0)
         {
@@ -2122,15 +2181,16 @@ internal static partial class PtxKernels
     // in turn, then a fixed tree) and stores sum · 1 / sqrt(squares / n + eps) · (gain + offset) into p_out, as
     // add_rms_norm_affine_f32 computes it.
     private static void DescribedRows(StringBuilder sb, DescribedPlan p, int align, bool pairs, int rows, int tableWords, bool many = false, Epilogue epilogue = Epilogue.None,
-        bool direct = false)
+        bool direct = false, RowsSizes? rowsSizes = null)
     {
         var e = new DescribedEmit();
+        var sizes = rowsSizes ?? RowsSizes.First(p);
         bool wide = p.Wide;
         string ft = wide ? "f64" : "f32";
         int weights = epilogue == Epilogue.Gated ? 2 : 1;
-        int eb = wide ? 8 : 4, span = DescribedSpan(p), spanBytes = span * p.PatternBytes;
+        int eb = wide ? 8 : 4, span = sizes.Span, spanBytes = span * p.PatternBytes;
         var (chunks, stride) = DescribedRow(spanBytes, align);
-        int stages = direct ? 0 : DescribedStages, stageBytes = DescribedRowsBlock * stride, tables = DescribedTablesBytes(p), redAt = tables + weights * 8 * stages * stageBytes;
+        int stages = direct ? 0 : sizes.Stages, stageBytes = DescribedRowsBlock * stride, tables = DescribedTablesBytes(p), redAt = tables + weights * 8 * stages * stageBytes;
         int redBytes = 8 * DescribedRowsBlock * rows * eb, normAt = redAt + weights * redBytes;
 
         // p_split: log2 of the warps a group of 8 weight rows takes (1, 2, 4 or 8, measured per shape): the block's 8 warps
@@ -2249,7 +2309,7 @@ internal static partial class PtxKernels
             copies[wi] = direct ? [] : DescribedCopies(e, lane, 32, DescribedRowsBlock, chunks, stride, row0, n, last, rb, ws[wi]);
         }
 
-        // The warp's ring of two stages (a pair: the gate's two, then the up's two).
+        // The warp's ring of stages (a pair: the gate's, then the up's).
         string ring = e.B();
         e.L($"mul.lo.u32 {ring}, {warp}, {weights * stages * stageBytes};");
         e.L($"add.u32 {ring}, {ring}, {smem};");
@@ -2310,28 +2370,42 @@ internal static partial class PtxKernels
         string kThread = "";
         if (!direct)
         {
-            // The warp's spans i = sub, sub + warps, ... through its two stages: span i read while span i + warps is copied.
-            string i = e.B(), so = e.B(), next = e.B(), soNext = e.B(), any = e.P(), more = e.P();
-            string loop = e.Label("SPAN"), end = e.Label("SPANS_DONE"), noIssue = e.Label("NO_ISSUE"), noFirst = e.Label("NO_FIRST");
+            // The warp's spans i = sub, sub + warps, ... through its ring of `stages` stages: span i read while the next
+            // stages - 1 are copied (the first stages - 1 issued before the wait for the kernels before: weights).
+            string i = e.B(), so = e.B(), next = e.B(), soNext = e.B(), ahead = e.B(), soAhead = e.B(), any = e.P(), more = e.P(), wrap = e.P();
+            string loop = e.Label("SPAN"), end = e.Label("SPANS_DONE"), noIssue = e.Label("NO_ISSUE");
+            int ringBytes = stages * stageBytes;
             e.L($"mov.u32 {i}, {sub};");
             e.L($"mov.u32 {so}, 0;");
-            e.L($"setp.ge.u32 {any}, {i}, {spans};");
-            e.L($"@{any} bra {noFirst};");
-            Issue(i, so);
-            e.Mark(noFirst);
-            e.Commit();
+            for (int a = 0; a < stages - 1; a++)
+            {
+                string noFirst = e.Label("NO_FIRST"), first = e.B();
+                e.L($"mad.lo.u32 {first}, {warps}, {a}, {i};");
+                e.L($"setp.ge.u32 {any}, {first}, {spans};");
+                e.L($"@{any} bra {noFirst};");
+                Issue(first, (a * stageBytes).ToString(CultureInfo.InvariantCulture));
+                e.Mark(noFirst);
+                e.Commit();
+            }
+
             e.L($"{WaitMark}");                                              // x and the outputs after the kernels before
             e.Mark(loop);
             e.L($"setp.ge.u32 {any}, {i}, {spans};");
             e.L($"@{any} bra {end};");
             e.L($"add.u32 {next}, {i}, {warps};");
-            e.L($"sub.u32 {soNext}, {stageBytes}, {so};");
-            e.L($"setp.ge.u32 {more}, {next}, {spans};");
+            e.L($"add.u32 {soNext}, {so}, {stageBytes};");
+            e.L($"setp.ge.u32 {wrap}, {soNext}, {ringBytes};");
+            e.L($"@{wrap} sub.u32 {soNext}, {soNext}, {ringBytes};");
+            e.L($"mad.lo.u32 {ahead}, {warps}, {stages - 1}, {i};");
+            e.L($"add.u32 {soAhead}, {so}, {(stages - 1) * stageBytes};");
+            e.L($"setp.ge.u32 {wrap}, {soAhead}, {ringBytes};");
+            e.L($"@{wrap} sub.u32 {soAhead}, {soAhead}, {ringBytes};");
+            e.L($"setp.ge.u32 {more}, {ahead}, {spans};");
             e.L($"@{more} bra {noIssue};");
-            Issue(next, soNext);
+            Issue(ahead, soAhead);
             e.Mark(noIssue);
             e.Commit();
-            e.WaitGroup(1);
+            e.WaitGroup(stages - 1);
             e.L($"bar.warp.sync -1;");
 
             // Span i: its pattern blocks j = 0 .. count - 1 at this row's offset in the stage.
@@ -2410,11 +2484,10 @@ internal static partial class PtxKernels
         }
         else
         {
-            // Direct: the warp's pattern blocks pb = sub, sub + warps, ... read where they lie (through the cache), two a
-            // turn (each lane's loads of both in one stretch, the second's issued before the first's are used: Q4_K,
-            // 2048 rows of 6144, 8 warps a group, 12.84 us one a turn, 12.23 two, 12.56 four), then the last one alone;
-            // rows of whole pattern blocks only (the caller's).
-            string pb = e.B(), second = e.B(), anyBlock = e.P();
+            // Direct: the warp's pattern blocks pb = sub, sub + warps, ... read where they lie (through the cache), sizes.Turn
+            // a turn (each lane's loads of them in one stretch, the later ones' issued before the first's are used), then
+            // the last ones one at a time; rows of whole pattern blocks only (the caller's).
+            string pb = e.B(), lastOfTurn = e.B(), anyBlock = e.P();
             string loop = e.Label("DPAIR"), single = e.Label("DSINGLE"), end = e.Label("DBLOCKS_DONE");
 
             // Pattern block `which`'s addresses (its plane bases, x's at its values), then its values times x's.
@@ -2458,9 +2531,9 @@ internal static partial class PtxKernels
 
             e.L($"mov.u32 {pb}, {sub};");
 
-            // The lane's first two pattern blocks into the L2 (weights: no kernel writes them) before the wait for the
-            // kernels before: a programmatic dependent's blocks read them while those end.
-            for (int ahead = 0; ahead < 2; ahead++)
+            // The lane's first sizes.Ahead pattern blocks into the L2 (weights: no kernel writes them) before the wait for
+            // the kernels before: a programmatic dependent's blocks read them while those end.
+            for (int ahead = 0; ahead < sizes.Ahead; ahead++)
             {
                 string at = e.B(), early = e.W(), beyond = e.P();
                 e.L($"mad.lo.u32 {at}, {warps}, {ahead}, {pb};");
@@ -2478,17 +2551,25 @@ internal static partial class PtxKernels
 
             e.L($"{WaitMark}");
             e.Mark(loop);
-            e.L($"add.u32 {second}, {pb}, {warps};");
-            e.L($"setp.ge.u32 {anyBlock}, {second}, {blocks};");
+            e.L($"mad.lo.u32 {lastOfTurn}, {warps}, {sizes.Turn - 1}, {pb};");
+            e.L($"setp.ge.u32 {anyBlock}, {lastOfTurn}, {blocks};");
             e.L($"@{anyBlock} bra {single};");
             Direct(pb);
-            Direct(second);
-            e.L($"add.u32 {pb}, {second}, {warps};");
+            for (int j = 1; j < sizes.Turn; j++)
+            {
+                string which = e.B();
+                e.L($"mad.lo.u32 {which}, {warps}, {j}, {pb};");
+                Direct(which);
+            }
+
+            e.L($"mad.lo.u32 {pb}, {warps}, {sizes.Turn}, {pb};");
             e.L($"bra {loop};");
             e.Mark(single);
             e.L($"setp.ge.u32 {anyBlock}, {pb}, {blocks};");
             e.L($"@{anyBlock} bra {end};");
             Direct(pb);
+            e.L($"add.u32 {pb}, {pb}, {warps};");
+            e.L($"bra {single};");
             e.Mark(end);
         }
 
@@ -2725,7 +2806,7 @@ internal static partial class PtxKernels
             _ => ".param .u64 p_w, .param .u64 p_y,\n    .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_rb, .param .u32 p_split",
         };
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{DescribedRowsName(p, align, pairs, rows)}}{{(many ? "_many" : EpilogueSuffix(epilogue))}}{{(direct ? "_direct" : "")}}(
+            .visible .entry {{DescribedRowsName(p, align, pairs, rows)}}{{(many ? "_many" : EpilogueSuffix(epilogue))}}{{(direct ? "_direct" : "")}}{{sizes.Suffix(p)}}(
                 .param .u64 p_x, {{parameters}}
             )
             .maxntid {{DescribedRowsThreads}}, 1, 1
@@ -4376,36 +4457,42 @@ internal static partial class PtxKernels
 
         """);
 
-    /// <summary>The stored lookup's threads: a group of four lanes a pattern block, 16 pattern blocks a block.</summary>
-    internal const int DescribedGatherThreads = 64;
+    /// <summary>
+    /// The stored lookup's threads a block at most: a group of four lanes a pattern block, the block's threads (a launch's,
+    /// measured: CudaBackend.Typed.cs, GatherThreads) a quarter as many pattern blocks.
+    /// </summary>
+    internal const int DescribedGatherThreads = 256;
 
     // A group's stage of one pattern block: its bytes, 8 past them (a load wider than a field), 16-byte aligned.
     private static int DescribedGatherStage(DescribedPlan p) => (p.PatternBytes + 8 + 15) / 16 * 16;
 
     internal static string DescribedGatherName(DescribedPlan p, int align, bool pairs) => DescribedModuleName(p, align, pairs) + "_gather";
 
-    /// <summary>Dynamic shared memory of the stored lookup: the tables and each group's stage.</summary>
-    internal static int DescribedGatherShared(DescribedPlan p) => DescribedTablesBytes(p) + DescribedGatherThreads / 4 * DescribedGatherStage(p);
+    /// <summary>Dynamic shared memory of the stored lookup in blocks of <paramref name="threads"/> threads: the tables and each group's stage.</summary>
+    internal static int DescribedGatherShared(DescribedPlan p, int threads = DescribedGatherThreads) => DescribedTablesBytes(p) + threads / 4 * DescribedGatherStage(p);
 
     // The stored lookup (Gather of a table stored as the plan's type): y [count, dim] = the rows p_ids names of the table
     // (p_vocab rows of p_rb bytes as stored), each row's values read through the plan from its stored bytes, as the CPU's
     // described read writes them; an id outside the table gives zeros. Block b takes row b / p_chunks and its pattern
     // blocks 16 (b mod p_chunks) .. + 15: group g's four lanes copy block g's bytes as stored into the group's stage, then
-    // lane t decodes the values it reads in each step (2t + 0, 1, 8, 9) and stores those within the row. Nothing of the
-    // table is written anywhere but y's values.
+    // lane t decodes the values it reads in each step (2t + 0, 1, 8, 9) and stores those within the row; the block's
+    // threads (any whole groups up to DescribedGatherThreads) its groups. Nothing of the table is written anywhere but y's
+    // values.
     private static void DescribedGather(StringBuilder sb, DescribedPlan p, int align, bool pairs, int tableWords)
     {
         var e = new DescribedEmit();
-        int stage = DescribedGatherStage(p), tables = DescribedTablesBytes(p), groups = DescribedGatherThreads / 4;
+        int stage = DescribedGatherStage(p), tables = DescribedTablesBytes(p);
         var (pointers, values) = DescribedParameters(e, ["p_table", "p_ids", "p_y"], ["p_count", "p_dim", "p_vocab", "p_rb", "p_chunks"]);
         var (table, ids, y) = (pointers[0], pointers[1], pointers[2]);
         var (dim, vocab, rb, chunksPerRow) = (values[1], values[2], values[3], values[4]);
-        string tid = e.B(), g = e.B(), t = e.B(), smem = e.B(), block = e.B(), row = e.B(), chunk = e.B(), j = e.B(), blocks = e.B();
+        string tid = e.B(), g = e.B(), t = e.B(), smem = e.B(), block = e.B(), row = e.B(), chunk = e.B(), j = e.B(), blocks = e.B(), threads = e.B(), groups = e.B();
         e.L($"mov.u32 {tid}, %tid.x;");
+        e.L($"mov.u32 {threads}, %ntid.x;");
+        e.L($"shr.u32 {groups}, {threads}, 2;");
         e.L($"shr.u32 {g}, {tid}, 2;");
         e.L($"and.b32 {t}, {tid}, 3;");
         e.L($"mov.u32 {smem}, described_smem;");
-        DescribedTables(e, tid, smem, tableWords, DescribedGatherThreads);
+        DescribedTables(e, tid, smem, tableWords, threads);
         var (codeTable, factorTables) = DescribedTableBases(e, p, smem);
         e.L($"mov.u32 {block}, %ctaid.x;");
         e.L($"div.u32 {row}, {block}, {chunksPerRow};");

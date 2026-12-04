@@ -131,6 +131,29 @@ internal sealed class CudaTypePlan
         /// <summary>Keeps the kernels loaded for (<paramref name="align"/>, <paramref name="pairs"/>) (the caller holds its load lock).</summary>
         public void Keep(int align, bool pairs, object? functions) => Volatile.Write(ref _functions, [.. _functions, (align, pairs, functions)]);
 
+        // Kernels in sizes other than the module's (measured candidates and choices), each a module of its own, by name; 0
+        // where one did not load. Few entries, walked.
+        private (string Name, IntPtr Function)[] _variants = [];
+
+        /// <summary>The kernel <paramref name="name"/> in sizes of its own: found (0 where it did not load) or not yet.</summary>
+        public bool TryVariant(string name, out IntPtr function)
+        {
+            foreach (var entry in Volatile.Read(ref _variants))
+            {
+                if (entry.Name == name)
+                {
+                    function = entry.Function;
+                    return true;
+                }
+            }
+
+            function = IntPtr.Zero;
+            return false;
+        }
+
+        /// <summary>Keeps kernel <paramref name="name"/> (the caller holds its load lock).</summary>
+        public void KeepVariant(string name, IntPtr function) => Volatile.Write(ref _variants, [.. _variants, (name, function)]);
+
         /// <summary>Whether the product's shape is reported for the first time (true once a shape).</summary>
         public bool FirstSaid(int rows, int columns, int depth) => FirstSaid(0, rows, columns, depth, 0, 0);
 
