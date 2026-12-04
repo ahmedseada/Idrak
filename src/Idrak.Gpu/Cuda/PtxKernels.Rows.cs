@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Cuda;
 // such as a softmax over a 150k-token vocabulary), and matrix products with few rows (token-by-token decoding).
 internal static partial class PtxKernels
 {
-    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_rows_f32", "gemm128_f32", "gemm64_f32", "gemv_multi_f32", "attention_flash_f32", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
+    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_rows_f32", "gemm128_f32", "gemm64_f32", "gemv_multi_f32", "attention_flash_f32", "attention_flash4_f32", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
 
     /// <summary>Threads of a <c>gemm128_f32</c> / <c>gemm64_f32</c> block.</summary>
     public const int GemmThreads = 256;
@@ -567,6 +567,7 @@ internal static partial class PtxKernels
         AttentionDecode(sb);
         AttentionDecode(sb, rows: true);
         AttentionFlash(sb);
+        AttentionFlash(sb, fours: true);
         AttentionBackward(sb);
         AttentionSpans(sb);
         AttentionSpansBackward(sb);
@@ -622,10 +623,10 @@ internal static partial class PtxKernels
     // sum update per row (online softmax), and the lanes then split the head dimension to add Σ_p weight_p · v_p.
     // Every query row reads each key and value once per block instead of once per row. Optionally stores each row's
     // log-sum-exp (for a backward pass). Grid: x = ⌈rowsPerHead / 32⌉, y = heads.
-    private static void AttentionFlash(StringBuilder sb)
+    private static void AttentionFlash(StringBuilder sb, bool fours = false)
     {
         const int T = FlashTile, D = FlashMaxDim, Rows = 8;
-        const string name = "attention_flash_f32";
+        string name = fours ? "attention_flash4_f32" : "attention_flash_f32";
         var s = new StringBuilder();
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .visible .entry {{name}}(
@@ -648,6 +649,11 @@ internal static partial class PtxKernels
                 .reg .b32 %r<48>;
                 .reg .b64 %rd<24>;
                 .reg .pred %dv<4>;
+                .reg .f32 %w<{{Rows}}>;
+                .reg .f32 %c<{{Rows}}>;
+                .reg .f32 %q<4>;
+                .reg .f32 %kk<4>;
+                .reg .b32 %x<8>;
                 .shared .align 16 .f32 fa_q[{{T * D}}];
                 .shared .align 16 .f32 fa_k[{{T * D}}];
                 .shared .align 16 .f32 fa_v[{{T * D}}];
@@ -695,7 +701,42 @@ internal static partial class PtxKernels
                 add.u64 %rd14, %rd3, %rd12;
                 mul.lo.u32 %r13, %r4, {{T}};
             """);
-        // Query tile: fa_q[r, d] for rows row0 + r (zeros past the head's rows).
+        // Query tile: fa_q[r, d] for rows row0 + r (zeros past the head's rows); `fours` (dim a multiple of 4): four values
+        // a thread's load and store, %x0 = dim / 4, %x1 the tile's fours.
+        if (fours)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                    shr.u32 %x0, %r4, 2;
+                    mul.lo.u32 %x1, %x0, {{T}};
+                    mov.u32 %r14, %r6;
+                QL:
+                    setp.ge.u32 %p1, %r14, %x1;
+                    @%p1 bra QL_END;
+                    div.u32 %r15, %r14, %x0;
+                    rem.u32 %r16, %r14, %x0;
+                    add.u32 %r17, %r9, %r15;
+                    setp.lt.u32 %p2, %r17, %r1;
+                    mad.lo.u32 %r18, %r17, %x0, %r16;
+                    mul.wide.u32 %rd15, %r18, 16;
+                    add.u64 %rd15, %rd15, %rd10;
+                    mov.f32 %q0, 0f00000000;
+                    mov.f32 %q1, 0f00000000;
+                    mov.f32 %q2, 0f00000000;
+                    mov.f32 %q3, 0f00000000;
+                    @%p2 ld.global.v4.f32 {%q0, %q1, %q2, %q3}, [%rd15];
+                    shl.b32 %x2, %r16, 2;
+                    mad.lo.u32 %r19, %r15, {{D}}, %x2;
+                    shl.b32 %r19, %r19, 2;
+                    mov.u32 %r20, fa_q;
+                    add.u32 %r19, %r19, %r20;
+                    st.shared.v4.f32 [%r19], {%q0, %q1, %q2, %q3};
+                    add.u32 %r14, %r14, 128;
+                    bra QL;
+                QL_END:
+                """);
+        }
+        else
+        {
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
                 mov.u32 %r14, %r6;
             QL:
@@ -719,6 +760,8 @@ internal static partial class PtxKernels
                 bra QL;
             QL_END:
             """);
+        }
+
         // Per-row limits (last position each row may see) and the block's last position.
         for (int i = 0; i < Rows; i++)
         {
@@ -773,6 +816,14 @@ internal static partial class PtxKernels
                 setp.gt.u32 %p4, %r39, %r36;
                 @%p4 bra TILE_END;
                 bar.sync 0;
+            """);
+        if (fours)
+        {
+            AttentionFlashFoursTile(s, T, D);
+        }
+        else
+        {
+        s.AppendLine(CultureInfo.InvariantCulture, $$"""
                 mov.u32 %r14, %r6;
             KL:
                 setp.ge.u32 %p1, %r14, %r13;
@@ -808,12 +859,20 @@ internal static partial class PtxKernels
                 KL_END:
                     bar.sync 0;
                 """);
+        }
+
         for (int i = 0; i < Rows; i++)
         {
             s.AppendLine(CultureInfo.InvariantCulture, $"    mov.f32 %s{i}, 0f00000000;");
         }
 
-        // Scores: lane = position; fa_k[d, lane], fa_q[warp·8 + i, d] (broadcast).
+        // Scores: lane = position; fa_k[d, lane], fa_q[warp·8 + i, d] (broadcast); ours: four dimensions at a time, unrolled.
+        if (fours)
+        {
+            AttentionFlashFoursDot(s, T, D, Rows);
+        }
+        else
+        {
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
                 mov.u32 %r40, fa_k;
                 shl.b32 %r41, %r7, 2;
@@ -839,6 +898,10 @@ internal static partial class PtxKernels
                 add.u32 %r44, %r44, 1;
                 bra DOT;
             DOT_END:
+            """);
+        }
+
+        s.AppendLine(CultureInfo.InvariantCulture, $$"""
                 add.u32 %r45, %r39, %r7;
                 mov.u32 %r46, fa_v;
                 shl.b32 %r47, %r7, 2;
@@ -887,6 +950,12 @@ internal static partial class PtxKernels
                 s.AppendLine(CultureInfo.InvariantCulture, $"    mul.f32 %o{i * 4 + j}, %o{i * 4 + j}, %f10;");
             }
 
+            if (fours)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    mov.f32 %w{i}, %f11;");     // row i's weights: the values' pass below takes every row's
+                continue;
+            }
+
             s.AppendLine($"    mov.u32 %r47, %r46;");
             s.AppendLine("    mov.u32 %r20, 0;");
             s.AppendLine(CultureInfo.InvariantCulture, $"PV{i}:");
@@ -909,6 +978,11 @@ internal static partial class PtxKernels
             s.AppendLine("    add.u32 %r20, %r20, 1;");
             s.AppendLine(CultureInfo.InvariantCulture, $"    bra PV{i};");
             s.AppendLine(CultureInfo.InvariantCulture, $"PV{i}_END:");
+        }
+
+        if (fours)
+        {
+            AttentionFlashFoursValues(s, T, D, Rows);
         }
 
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
@@ -955,6 +1029,110 @@ internal static partial class PtxKernels
             }
             """);
         sb.AppendLine(s.ToString());
+    }
+
+    // attention_flash4_f32's tile of keys and values (dim a multiple of 4): four values a thread's load of each, %x0 = dim
+    // / 4 and %x1 the tile's fours; fa_v[key, d] stored four at a time, fa_k[d, key] (transposed) one at a time; keys past
+    // the capacity zero.
+    private static void AttentionFlashFoursTile(StringBuilder s, int t, int d) => s.AppendLine(CultureInfo.InvariantCulture, $$"""
+            mov.u32 %r14, %r6;
+        KL:
+            setp.ge.u32 %p1, %r14, %x1;
+            @%p1 bra KL_END;
+            div.u32 %r15, %r14, %x0;
+            rem.u32 %r16, %r14, %x0;
+            add.u32 %r17, %r39, %r15;
+            setp.lt.u32 %p2, %r17, %r3;
+            mad.lo.u32 %r18, %r17, %x0, %r16;
+            mul.wide.u32 %rd15, %r18, 16;
+            add.u64 %rd16, %rd15, %rd13;
+            add.u64 %rd17, %rd15, %rd14;
+            mov.f32 %kk0, 0f00000000;
+            mov.f32 %kk1, 0f00000000;
+            mov.f32 %kk2, 0f00000000;
+            mov.f32 %kk3, 0f00000000;
+            mov.f32 %q0, 0f00000000;
+            mov.f32 %q1, 0f00000000;
+            mov.f32 %q2, 0f00000000;
+            mov.f32 %q3, 0f00000000;
+            @%p2 ld.global.v4.f32 {%kk0, %kk1, %kk2, %kk3}, [%rd16];
+            @%p2 ld.global.v4.f32 {%q0, %q1, %q2, %q3}, [%rd17];
+            shl.b32 %x2, %r16, 2;
+            mad.lo.u32 %r19, %r15, {{d}}, %x2;
+            shl.b32 %r19, %r19, 2;
+            mov.u32 %r20, fa_v;
+            add.u32 %r19, %r19, %r20;
+            st.shared.v4.f32 [%r19], {%q0, %q1, %q2, %q3};
+            mad.lo.u32 %r19, %x2, {{t}}, %r15;
+            shl.b32 %r19, %r19, 2;
+            mov.u32 %r20, fa_k;
+            add.u32 %r19, %r19, %r20;
+            st.shared.f32 [%r19], %kk0;
+            st.shared.f32 [%r19+{{t * 4}}], %kk1;
+            st.shared.f32 [%r19+{{2 * t * 4}}], %kk2;
+            st.shared.f32 [%r19+{{3 * t * 4}}], %kk3;
+            add.u32 %r14, %r14, 128;
+            bra KL;
+        KL_END:
+            bar.sync 0;
+        """);
+
+    // attention_flash4_f32's scores: lane p's position against the warp's rows, four dimensions a step unrolled to the
+    // largest head size (each step's four keys' values loaded, then each row's four query values at once by a broadcast
+    // load); each score adds its terms in dimension order, as attention_flash_f32's does.
+    private static void AttentionFlashFoursDot(StringBuilder s, int t, int d, int rows)
+    {
+        s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                mov.u32 %r40, fa_k;
+                shl.b32 %r41, %r7, 2;
+                add.u32 %r40, %r40, %r41;
+                mov.u32 %r42, fa_q;
+                mul.lo.u32 %r43, %r8, {{rows * d * 4}};
+                add.u32 %r42, %r42, %r43;
+            """);
+        for (int g = 0; g < d / 4; g++)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $"    setp.le.u32 %p5, %r4, {4 * g};");
+            s.AppendLine("    @%p5 bra DOT_END;");
+            for (int j = 0; j < 4; j++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.f32 %kk{j}, [%r40+{(4 * g + j) * t * 4}];");
+            }
+
+            for (int i = 0; i < rows; i++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.v4.f32 {{%q0, %q1, %q2, %q3}}, [%r42+{i * d * 4 + 16 * g}];");
+                for (int j = 0; j < 4; j++)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    fma.rn.f32 %s{i}, %q{j}, %kk{j}, %s{i};");
+                }
+            }
+        }
+
+        s.AppendLine("DOT_END:");
+    }
+
+    // attention_flash4_f32's values: for each of the tile's 32 positions in order, the lane's four dimensions of its value
+    // loaded once and added to every row's output with the row's weight there (from the position's lane): each output
+    // adds the same terms in the same order as attention_flash_f32's row by row pass.
+    private static void AttentionFlashFoursValues(StringBuilder s, int t, int d, int rows)
+    {
+        for (int p = 0; p < t; p++)
+        {
+            for (int j = 0; j < 4; j++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    @%dv{j} ld.shared.f32 %pv{j}, [%r46+{p * d * 4 + 128 * j}];");
+            }
+
+            for (int i = 0; i < rows; i++)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    shfl.sync.idx.b32 %f13, %w{i}, {p}, 31, 0xffffffff;");
+                for (int j = 0; j < 4; j++)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    @%dv{j} fma.rn.f32 %o{i * 4 + j}, %f13, %pv{j}, %o{i * 4 + j};");
+                }
+            }
+        }
     }
 
     // Backward of attention_flash_f32 (causal offset 0, keys and values [heads, capacity, dim]), recomputing the weights

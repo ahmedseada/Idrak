@@ -285,7 +285,9 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
-        Launch(K("attention_flash_f32"), (uint)((rowsPerHead + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
+        // Four values a load where the head size is whole fours and the operands lie on 16 bytes (attention_flash4_f32).
+        bool fours = dim % 4 == 0 && ((P(q) | P(keys) | P(values)) & 15) == 0;
+        Launch(K(fours ? "attention_flash4_f32" : "attention_flash_f32"), (uint)((rowsPerHead + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), P(position), P(y), logSumExp is null ? 0UL : P(logSumExp),
             U(rowsPerHead), U(steps), U(capacity), U(dim), F(scale), U(variant.Window), F(variant.Softcap));
     }
