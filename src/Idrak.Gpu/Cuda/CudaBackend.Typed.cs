@@ -172,6 +172,9 @@ internal sealed unsafe partial class CudaBackend
 
         // The stored lookup: a table's rows read through the plan (zero where the module has none: its shared memory past the device's).
         public IntPtr Gather { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedGatherName(plan, align, pairs));
+
+        // Every kernel of the module (a measured split given to each: MeasureCarveout).
+        public IEnumerable<IntPtr> All => kernels.Values;
     }
 
     // A wide plan's x widened to float64 (a call's, in queue order).
@@ -180,13 +183,136 @@ internal sealed unsafe partial class CudaBackend
     private DescribedFunctions? Described(DescribedPlan plan, int align, bool pairs) =>
         Kept(plan.Owner!).TryFunctions(align, pairs, out var functions) ? (DescribedFunctions?)functions : LoadDescribed(plan, align, pairs);
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    // The split of each SM's L1 and shared memory a type's kernels prefer (OneCarveout): the most L1 where its codes are read
-    // through a table in global memory (DescribedPlan.BookGlobal, read through L1: IQ1_S's grid; in the most shared memory
-    // its step's products took 2 to 4 times as long, tg32 440 -> 234), else the most shared memory (the staged products and
-    // the tensor cores' tiles hold their blocks in it; in the most L1, Q4_K's tg32 508 -> 493, MXFP4's 471 -> 447).
-    private static int Carveout(DescribedPlan plan) => plan.BookGlobal ? 0 : 100;
+    // The split of each SM's L1 and shared memory (OneCarveout: the percent of it shared memory, -1 the driver's own) a
+    // type's kernels prefer: measured once a type (MeasureCarveout), else its candidates' first. The candidates are both
+    // ends and the driver's own, the description ordering them only: the most L1 first where its codes are read through a
+    // table in global memory (DescribedPlan.BookGlobal, a word a code through L1: IQ1_S's grid, whose step's products took
+    // 2 to 4 times as long in the most shared memory, tg32 440 -> 234 here), else the most shared memory first (the staged
+    // products and the tensor cores' tiles hold their blocks in it; in the most L1 Q4_K's tg32 508 -> 493 here).
+    private static int[] CarveoutCandidates(DescribedPlan plan) => plan.BookGlobal ? [0, 100, -1] : [100, 0, -1];
 
+    private static TuneKey CarveoutKey(DescribedPlan plan) => new(TuneOp.ProductRoute, 9000, 0, 0, 0, 3, 0, plan.Owner!.KeyNumber);
+
+    private int Carveout(DescribedPlan plan)
+    {
+        var candidates = CarveoutCandidates(plan);
+        TryTuned(CarveoutKey(plan), candidates, candidates[0], out int chosen);
+        return chosen;
+    }
+
+    // The type's split measured once (before its first product's lanes are), where it is not known: each candidate given to
+    // every kernel of the type loaded so far, then the product's lanes at one row (a decoding step's: x's first row, the
+    // weight `weight`) each timed as a step runs it (ReplayTime: replayed, the weight rotated past the L2, the norm before
+    // each run), the candidate's time its fastest lane's; the candidates' first kept unless another is 3 % faster. Without
+    // graphs or room for the copies, the first.
+    private void EnsureCarveout(DescribedPlan plan, TypeDescription description, Storage x, Storage weight, int n, int k)
+    {
+        var candidates = CarveoutCandidates(plan);
+        if (!TryTuned(CarveoutKey(plan), candidates, candidates[0], out _))
+        {
+            MeasureCarveout(plan, description, x, weight, n, k, candidates);
+        }
+    }
+
+    // One row's output for MeasureCarveout's runs (y of n floats).
+    private readonly KeptScratch _carveoutY = new();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void MeasureCarveout(DescribedPlan plan, TypeDescription description, Storage x, Storage weight, int n, int k, int[] candidates)
+    {
+        using var operation = EnterOperation();
+        lock (_measuring)
+        {
+            var key = CarveoutKey(plan);
+            if (TryTuned(key, candidates, candidates[0], out _) || !GraphsRecorded || _streamGate.IsReadLockHeld && !_streamGate.IsWriteLockHeld)
+            {
+                return;
+            }
+
+            Span<int> found = stackalloc int[64];
+            int count = AddDescribed(plan, description, 1, k, found);
+            int[] lanes = found[..count].ToArray();
+            if (lanes.Length == 0)
+            {
+                return;
+            }
+
+            MakeCurrent();
+            _streamGate.EnterWriteLock();
+            var scores = new float[candidates.Length];
+            int chosen = candidates[0];
+            try
+            {
+                MakeTuneEvents();
+                var y = _carveoutY.Get(this, n);
+                var spacer = Spacer(x, 1, k);
+                t_timing = true;
+                for (int c = 0; c < candidates.Length; c++)
+                {
+                    ApplyCarveout(plan, candidates[c]);
+                    float best = float.PositiveInfinity;
+                    foreach (int lane in lanes)
+                    {
+                        if (RunRouted(lane, plan, x, weight, y, 1, n, k))      // its kernels loaded, outside the timing
+                        {
+                            best = MathF.Min(best, ReplayTime([weight], w => RunRouted(lane, plan, x, w[0], y, 1, n, k), spacer));
+                        }
+                    }
+
+                    scores[c] = best;
+                }
+
+                int fastest = 0;
+                for (int c = 1; c < candidates.Length; c++)
+                {
+                    fastest = scores[c] < scores[fastest] ? c : fastest;
+                }
+
+                chosen = float.IsFinite(scores[fastest]) && scores[fastest] < TuneTiming.Margin * scores[0] ? candidates[fastest] : candidates[0];
+            }
+            finally
+            {
+                t_timing = false;
+                ApplyCarveout(plan, chosen);
+                _streamGate.ExitWriteLock();
+            }
+
+            var medians = LogTuning ? scores.Select(s => s / scores[0]).ToArray() : null;
+            if (LogTuning)
+            {
+                Console.Error.WriteLine("idrak tune carveout times (us a run, the fastest lane's): " + string.Join(", ",
+                    candidates.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={1000 * scores[i]:F2}"))));
+            }
+
+            KeepMeasured(key, candidates, candidates[0], chosen, medians, [float.NaN], "replayed, the fastest lane at one row");
+        }
+    }
+
+    // Gives `percent` (OneCarveout; -1 the driver's own) to every kernel of the type loaded on this device.
+    private void ApplyCarveout(DescribedPlan plan, int percent)
+    {
+        var (modules, variants) = Kept(plan.Owner!).Loaded();
+        foreach (var module in modules)
+        {
+            if (module is DescribedFunctions functions)
+            {
+                foreach (var function in functions.All)
+                {
+                    if (function != IntPtr.Zero)
+                    {
+                        OneCarveout(function, percent);
+                    }
+                }
+            }
+        }
+
+        foreach (var function in variants)
+        {
+            OneCarveout(function, percent);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private DescribedFunctions? LoadDescribed(DescribedPlan plan, int align, bool pairs)
     {
         lock (_typedLock)
@@ -459,7 +585,7 @@ internal sealed unsafe partial class CudaBackend
         (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool>? run, out PtxKernels.RowsSizes sizes, Storage[]? rotated = null)
     {
         sizes = PtxKernels.RowsSizes.First(plan);
-        Span<int> candidates = stackalloc int[4], values = stackalloc int[4];
+        Span<int> candidates = stackalloc int[16], values = stackalloc int[16];
         int before = 0, split = LaneSplit(lane);
         for (int place = 0; place < SizePlaces; place++)
         {
@@ -539,16 +665,17 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The rows product's sizes measured in turn: two of the staged or direct kernels' own, then the lanes a row takes and
-    // the warps a block (both kinds').
-    private const int SizePlaces = 4;
+    // the warps a block together (both kinds'): measured one after the other, the first's choice at the module's warps
+    // decided where the second went, and the step's best pair was never timed (MXFP4's 1x6144->2048: 16 lanes then its
+    // warps, 14.7 us in the step, where 8 lanes x 32 warps took 13.2).
+    private const int SizePlaces = 3;
 
     // A size's place in its choice's key (and the size before it, the place's own measurement): places 0 and 1 as they
-    // were keyed before the lanes and warps were sizes (a saved choice names the same measurement), the lanes' 20 + the
-    // size before, the warps' 70 + log2 of the lanes chosen.
+    // were keyed before, the lanes and warps' 50 + the size before.
     private static int SizeKeyOf(int place, int before) => place switch
     {
-        < 3 => place * 10 + before,
-        _ => 70 + BitOperations.Log2((uint)Math.Max(1, before)),
+        < 2 => place * 10 + before,
+        _ => 50 + before,
     };
 
     // The split of a rows lane (log2 of the warps a group of rows takes): each kind's lanes count it from their first.
@@ -569,7 +696,7 @@ internal sealed unsafe partial class CudaBackend
         int span = PtxKernels.RowsSizes.First(plan).Span;
         ReadOnlySpan<int> values = (direct, place) switch
         {
-            (_, 2) or (_, 3) => [4, 8, 16, 32],
+            (_, 2) => [4004, 4008, 4016, 4032, 8004, 8008, 8016, 8032, 16004, 16008, 16016, 16032, 32004, 32008, 32016, 32032],
             (false, 0) => [1, 2, 3, 4],
             (false, _) => span > 1 ? [span / 2, span, 2 * span] : [span, 2 * span],
             (true, 0) => [1, 2, 4],
@@ -579,10 +706,10 @@ internal sealed unsafe partial class CudaBackend
         return values.Length;
     }
 
+    // The lanes and warps' place holds both: lanes · 1000 + warps.
     private static int SizeOf(PtxKernels.RowsSizes sizes, bool direct, int place) => (direct, place) switch
     {
-        (_, 2) => sizes.Lanes,
-        (_, 3) => sizes.Warps,
+        (_, 2) => sizes.Lanes * 1000 + sizes.Warps,
         (false, 0) => sizes.Stages,
         (false, _) => sizes.Span,
         (true, 0) => sizes.Turn,
@@ -591,8 +718,7 @@ internal sealed unsafe partial class CudaBackend
 
     private static PtxKernels.RowsSizes WithSize(PtxKernels.RowsSizes sizes, bool direct, int place, int value) => (direct, place) switch
     {
-        (_, 2) => sizes with { Lanes = value },
-        (_, 3) => sizes with { Warps = value },
+        (_, 2) => sizes with { Lanes = value / 1000, Warps = value % 1000 },
         (false, 0) => sizes with { Stages = value },
         (false, _) => sizes with { Span = value },
         (true, 0) => sizes with { Turn = value },
@@ -1086,6 +1212,18 @@ internal sealed unsafe partial class CudaBackend
     private const int DescribedRowsLane = 30, DescribedMmaLane = 100, DescribedIntLane = 40, DescribedNarrowLane = 80, DescribedHalfLane = 120,
         DescribedDirectLane = 60;
 
+    // How a described lane takes x (ProductPrecision): the rows products as it is (float32; a wide plan's in float64); the
+    // integer products rounded to int8 a block of 32; the tensor cores' to bfloat16 or (each row in its power of two) float16.
+    // A lane is offered only where its rounding passes the type's gate (DescribedPlan.Admits).
+    private static XRounding RoutedRounding(int lane, DescribedPlan plan) => lane switch
+    {
+        >= DescribedHalfLane and < DescribedHalfLane + 16 => new XRounding(XForm.Float16, 1),
+        >= DescribedMmaLane and < DescribedMmaLane + 16 => new XRounding(XForm.BFloat16, 1),
+        >= DescribedNarrowLane and < DescribedNarrowLane + 16 => new XRounding(XForm.Int8Blocks, 1),
+        >= DescribedIntLane and < DescribedIntLane + 4 => new XRounding(XForm.Int8Blocks, 1),
+        _ => XRounding.Exact,
+    };
+
 
     /// <summary>
     /// The product of a stored weight by the described lane: its variants that take the shape, the fastest measured once
@@ -1127,6 +1265,8 @@ internal sealed unsafe partial class CudaBackend
             var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
             if (!TryTuned(key, candidates[..count], candidates[0], out lane))
             {
+                using var from = MeasuredFrom();                           // the product's neighbour, before anything is measured
+                EnsureCarveout(plan, description, x, weight, n, k);       // the type's split first: its lanes are measured in it
                 lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k);
             }
         }
@@ -1144,7 +1284,7 @@ internal sealed unsafe partial class CudaBackend
     private int AddDescribed(DescribedPlan plan, TypeDescription description, int m, int k, Span<int> into)
     {
         int count = 0;
-        if (DescribedIntTakes(plan, description, m, k))
+        if (DescribedIntTakes(plan, description, m, k) && plan.Admits(RoutedRounding(DescribedIntLane, plan)))
         {
             int steps = (k + 31) / 32;
             for (int s = 0; s < DescribedSplits.Length; s++)
@@ -1160,7 +1300,7 @@ internal sealed unsafe partial class CudaBackend
         {
             for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
             {
-                if (!DescribedMmaTakes(plan, description, m, k, half, shape))
+                if (!DescribedMmaTakes(plan, description, m, k, half, shape) || !plan.Admits(RoutedRounding(half ? DescribedHalfLane : DescribedMmaLane, plan)))
                 {
                     continue;
                 }
@@ -1178,7 +1318,7 @@ internal sealed unsafe partial class CudaBackend
 
         for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
         {
-            if (DescribedNarrowTakes(plan, description, m, k, shape))
+            if (DescribedNarrowTakes(plan, description, m, k, shape) && plan.Admits(RoutedRounding(DescribedNarrowLane, plan)))
             {
                 int spans = DescribedPadded(plan, k) / PtxKernels.DescribedMmaSpan(plan);
                 for (int s = 0; s < DescribedSplits.Length; s++)
@@ -1302,6 +1442,35 @@ internal sealed unsafe partial class CudaBackend
             : null;
     }
 
+    /// <summary>
+    /// How the described lane's way <paramref name="way"/> takes x (its sizes' ways: as the rows product does), or the
+    /// measured choice's at the shape (way −1; null before it is measured): a proof holds it to the type's gate.
+    /// </summary>
+    public override XRounding? StoredProductRounding(int way, TypeDescription description, int m, int n, int k)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        if (DescribedOf(description) is not { } plan)
+        {
+            return null;
+        }
+
+        Span<int> candidates = stackalloc int[64];
+        int lanes = AddDescribed(plan, description, m, k, candidates);
+        if (way >= 0)
+        {
+            return way < lanes ? RoutedRounding(candidates[way], plan) : way - lanes < SizeWays(plan, description, m, k).Length ? XRounding.Exact : null;
+        }
+
+        if (lanes == 0)
+        {
+            return null;
+        }
+
+        bool few = m <= PtxKernels.TypedGemvRows[^1];
+        var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, lanes, 0, plan.Owner!.KeyNumber);
+        return lanes == 1 ? RoutedRounding(candidates[0], plan) : TryTuned(key, candidates[..lanes], candidates[0], out int lane) ? RoutedRounding(lane, plan) : null;
+    }
+
     // The rows product's sizes a proof runs besides the module's own: each size's other candidates whose shared memory and
     // threads fit here, the others the module's, on the 8-warp lanes (a size's code is the same for every split; 4 warps a
     // block on the 4-warp lanes), staged and (few rows of whole pattern blocks) direct.
@@ -1314,7 +1483,7 @@ internal sealed unsafe partial class CudaBackend
 
         var ways = new List<(int, PtxKernels.RowsSizes)>();
         var first = PtxKernels.RowsSizes.First(plan);
-        Span<int> values = stackalloc int[4];
+        Span<int> values = stackalloc int[16];
         foreach (bool direct in (ReadOnlySpan<bool>)[false, true])
         {
             if (direct && (m > PtxKernels.TypedGemvRows[^1] || k % plan.PatternValues != 0))

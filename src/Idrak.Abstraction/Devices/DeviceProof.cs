@@ -1249,9 +1249,15 @@ internal static class ProofCases
         }
 
         var got = new float[m * n];
-        string? Judge(string what)
+        double gate = ProductPrecision.Gate(type.Description);
+        string? Judge(string what, XRounding? declared)
         {
             y.Device.Backend.Download(y.Device, got);
+            if (declared is { } rounding)
+            {
+                return JudgeDeclared(what, rounding);
+            }
+
             var worst = new double[ways.Length];
             for (int v = 0; v < ways.Length; v++)
             {
@@ -1273,7 +1279,52 @@ internal static class ProofCases
                    + string.Join(", ", worst.Select((e, v) => string.Create(CultureInfo.InvariantCulture, $"{e:E2} with {names[v]}")));
         }
 
-        if (Judge("the measured choice") is { } chosen)
+        // A way that says how it takes x (Backend.StoredProductRounding): within float32 arithmetic of the float64 product of
+        // x as it says (each output within 1e-5 of its terms' magnitude), its rounding within the type's gate as derived
+        // (ProductPrecision.XError) and as measured: each row's relative RMS error against the float64 product of x as it
+        // is at most the gate.
+        string? JudgeDeclared(string what, XRounding rounding)
+        {
+            if (!ProductPrecision.Passes(type.Description, rounding))
+            {
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"{what} takes {rounding}, whose error {ProductPrecision.XError(rounding):E2} passes the type's gate {gate:E2}");
+            }
+
+            var taken = Rounded(xs, m, k, rounding);
+            double agree = 0, error = 0;
+            for (int r = 0; r < m; r++)
+            {
+                double err2 = 0, exact2 = 0;
+                for (int c = 0; c < n; c++)
+                {
+                    int i = r * n + c;
+                    if (double.IsNaN(sums[0][i]))
+                    {
+                        continue;
+                    }
+
+                    double sum = 0, magnitude = 0;
+                    for (int j = 0; j < k; j++)
+                    {
+                        double term = taken[r * k + j] * w[(long)c * k + j];
+                        sum += term;
+                        magnitude += Math.Abs(term);
+                    }
+
+                    agree = Math.Max(agree, float.IsFinite(got[i]) ? Math.Abs(got[i] - sum) / Math.Max(magnitude, double.Epsilon) : double.PositiveInfinity);
+                    err2 += (got[i] - sums[0][i]) * (got[i] - sums[0][i]);
+                    exact2 += sums[0][i] * sums[0][i];
+                }
+
+                error = Math.Max(error, exact2 > 0 ? Math.Sqrt(err2 / exact2) : 0);
+            }
+
+            return agree <= 1e-5 && error <= gate ? null : string.Create(CultureInfo.InvariantCulture,
+                $"{what} ({rounding}): {agree:E2} of the terms' magnitudes off the float64 product of x so taken, a row's relative error {error:E2} against x as it is (the type's gate {gate:E2})");
+        }
+
+        if (Judge("the measured choice", device.StoredProductRounding(-1, type.Description, m, n, k)) is { } chosen)
         {
             return chosen;
         }
@@ -1281,13 +1332,113 @@ internal static class ProofCases
         int count = device.StoredProductWays(type.Description, m, k);
         for (int way = 0; way < count; way++)
         {
-            if (device.StoredProductWay(way, x.Device, weight.Device, y.Device, m, n, k) is { } name && Judge(name) is { } off)
+            if (device.StoredProductWay(way, x.Device, weight.Device, y.Device, m, n, k) is { } name
+                && Judge(name, device.StoredProductRounding(way, type.Description, m, n, k)) is { } off)
             {
                 return off;
             }
         }
 
         return null;
+    }
+
+    // x as `rounding` takes it, each row of k values (ProductPrecision's forms, as the kernels compute them in float32):
+    // int8 digits a block of 32 (scale = largest / 127, q = x · (127 / largest), each digit rint of the rest, within ±127, the
+    // rest times 254); float16 terms in each row's power-of-two scale (the one bringing its largest into [2^14, 2^15));
+    // bfloat16 terms (each the rest rounded to nearest even); E4M3 terms a block of 32 in its power-of-two scale.
+    private static double[] Rounded(float[] xs, int m, int k, XRounding rounding)
+    {
+        var taken = new double[xs.Length];
+        for (int r = 0; r < m; r++)
+        {
+            var row = xs.AsSpan(r * k, k);
+            switch (rounding.Form)
+            {
+                case XForm.Exact:
+                    for (int j = 0; j < k; j++)
+                    {
+                        taken[r * k + j] = row[j];
+                    }
+
+                    break;
+                case XForm.Int8Blocks:
+                    for (int b = 0; b < k; b += 32)
+                    {
+                        int end = Math.Min(k, b + 32);
+                        float most = 0f;
+                        for (int j = b; j < end; j++)
+                        {
+                            most = MathF.Max(most, MathF.Abs(row[j]));
+                        }
+
+                        float scale = most / 127f, inverse = most == 0f ? 0f : 127f / most;
+                        for (int j = b; j < end; j++)
+                        {
+                            float rest = row[j] * inverse;
+                            double value = 0, place = 1;
+                            for (int d = 0; d < rounding.Terms; d++)
+                            {
+                                float digit = Math.Clamp(MathF.Round(rest, MidpointRounding.ToEven), -127f, 127f);
+                                value += digit * place;
+                                rest = (rest - digit) * 254f;
+                                place /= 254;
+                            }
+
+                            taken[r * k + j] = value * scale;
+                        }
+                    }
+
+                    break;
+                case XForm.Float16:
+                {
+                    float rowMost = 0f;
+                    foreach (float v in row)
+                    {
+                        rowMost = MathF.Max(rowMost, MathF.Abs(v));
+                    }
+
+                    int exponent = (int)((BitConverter.SingleToUInt32Bits(rowMost) >> 23) & 0xFF);
+                    float rowScale = exponent is 0 or 255 ? 1f : BitConverter.UInt32BitsToSingle((uint)Math.Clamp(268 - Math.Max(exponent, 1), 1, 254) << 23);
+                    for (int j = 0; j < k; j++)
+                    {
+                        float rest = row[j] * rowScale;
+                        double value = 0;
+                        for (int d = 0; d < rounding.Terms; d++)
+                        {
+                            float term = (float)(Half)rest;
+                            value += term;
+                            rest -= term;
+                        }
+
+                        taken[r * k + j] = value / rowScale;
+                    }
+
+                    break;
+                }
+
+                case XForm.BFloat16:
+                    for (int j = 0; j < k; j++)
+                    {
+                        float rest = row[j];
+                        double value = 0;
+                        for (int d = 0; d < rounding.Terms; d++)
+                        {
+                            uint bits = BitConverter.SingleToUInt32Bits(rest);
+                            float term = BitConverter.UInt32BitsToSingle((bits + 0x7FFFu + ((bits >> 16) & 1u)) & 0xFFFF0000u);
+                            value += term;
+                            rest -= term;
+                        }
+
+                        taken[r * k + j] = value;
+                    }
+
+                    break;
+                default:
+                    throw new NotSupportedException($"The proof has no emulation of {rounding}.");
+            }
+        }
+
+        return taken;
     }
 
     public static readonly ProofCase StoredMatMul = new("StoredMatMul", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>

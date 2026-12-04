@@ -1747,6 +1747,48 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
     }
 
+    // Whether this thread's next launch may run again as it is (MarkRepeatable): its outputs none of its inputs, nothing
+    // kept between launches. A measurement replays such a launch before each timed run when it is the launch right before
+    // the product measured (Spacer): the product's own neighbour in the step.
+    [ThreadStatic]
+    private static bool t_repeatable;
+
+    // Marks this thread's next launch repeatable where none of `outputs` is one of `inputs` (device addresses).
+    private static void MarkRepeatable(ReadOnlySpan<ulong> outputs, ReadOnlySpan<ulong> inputs)
+    {
+        foreach (ulong output in outputs)
+        {
+            if (inputs.Contains(output) || outputs.Count(output) > 1)
+            {
+                return;
+            }
+        }
+
+        t_repeatable = true;
+    }
+
+    // The last launch where it was repeatable (its launch index, function, grid, block, shared bytes, arguments), else none.
+    private (long Index, IntPtr Function, uint GridX, uint GridY, uint GridZ, uint BlockX, uint BlockY, uint BlockZ, uint Shared, ulong[] Args)? _lastRepeatable;
+
+    private void KeepLast(bool repeatable, long index, IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared,
+        ReadOnlySpan<ulong> args) =>
+        _lastRepeatable = repeatable ? (index, function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args.ToArray()) : null;
+
+    // The launch right before now where it was repeatable (no launch since), to run again before a measurement's runs; else null.
+    private Action? Predecessor()
+    {
+        if (_lastRepeatable is not { } last || last.Index != Volatile.Read(ref _launches))
+        {
+            return null;
+        }
+
+        return () =>
+        {
+            t_sharedBytes = last.Shared;
+            LaunchGrid(last.Function, last.GridX, last.GridY, last.GridZ, last.BlockX, last.BlockY, last.BlockZ, last.Args);
+        };
+    }
+
     /// <summary>
     /// Launches a kernel. Every argument is widened to a 64-bit slot; the driver reads each
     /// parameter's actual size from the slot's start, which on little-endian hosts is the value itself.
@@ -1760,10 +1802,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     private void LaunchGrid(IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, ReadOnlySpan<ulong> args)
     {
         // This launch's settings, taken and reset first: a launch refused below must not leave them to the next one.
-        Interlocked.Increment(ref _launches);
+        long index = Interlocked.Increment(ref _launches);
         uint shared = t_sharedBytes;
-        bool cooperative = t_cooperative;
-        (t_sharedBytes, t_cooperative) = (0, false);
+        bool cooperative = t_cooperative, repeatable = t_repeatable;
+        (t_sharedBytes, t_cooperative, t_repeatable) = (0, false, false);
+        KeepLast(repeatable && !cooperative, index, function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args);
         if (_signatures.TryGetValue(function, out var signature) && signature.Parameters != args.Length)
         {
             throw new InvalidOperationException(

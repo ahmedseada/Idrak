@@ -151,6 +151,7 @@ internal sealed class DescribedPlan
         (Description, Code, CodeRead, CodeTable, PatternValues, PatternBytes, DeltaBytes, DeltaShifts, Slots, Groups, Factors) =
             (description, code, read, table, patternValues, patternBytes, deltaBytes, deltaShifts, slots, groups, factors);
         Wide = read is Read.WideSigned or Read.WideUnsigned or Read.Long or Read.ULong or Read.Double;
+        Gate = ProductPrecision.Gate(description);
         IntegerBytes = description is { Values: 1, Code.Kind: NumberKind.Integer, CodeOffset: 0, Planes: [{ Offset: 0, Group: 1, Places: null, Radix: 0 } plane] } && (description.Scales?.Count ?? 0) == 0
             && (description.Mins?.Count ?? 0) == 0 && plane.Bits == description.Code.Bits && plane.Bits % 8 == 0 && plane.Bits <= 64 && description.Bytes == plane.Bits / 8
             ? plane.Bits / 8 : 0;
@@ -165,6 +166,12 @@ internal sealed class DescribedPlan
 
     /// <summary>The description read.</summary>
     public TypeDescription Description { get; }
+
+    /// <summary>The most relative error a lane's rounding of x may add to the type's products (<see cref="ProductPrecision.Gate"/>, from the description).</summary>
+    public double Gate { get; }
+
+    /// <summary>Whether a lane taking x as <paramref name="rounding"/> passes the type's gate.</summary>
+    public bool Admits(XRounding rounding) => ProductPrecision.XError(rounding) <= Gate;
 
     /// <summary>The description as a kernel's name part: a stable hash of its canonical text (the same description, the same kernels).</summary>
     public string Code { get; }

@@ -65,6 +65,7 @@ internal sealed unsafe partial class CudaBackend
         Span<int> candidates = stackalloc int[GroupLanes];
         int count = GroupCandidates(products, m, k, candidates);
         var key = GroupKey(description, m, k, products);
+        using var from = TunedKnown(key) ? default : MeasuredFrom();      // the group's neighbour, before its reference is measured
         int reference = GroupReference(x, m, k, products, candidates[..count]);
         if (!TryTuned(key, candidates[..count], reference, out int lane))
         {
@@ -313,6 +314,7 @@ internal sealed unsafe partial class CudaBackend
         var key = EpilogueKey(0, activation, description, m, n, k);
         if (!TryTuned(key, candidates[..count], 0, out int lane))
         {
+            using var from = MeasuredFrom();                               // the pass's neighbour, before anything is measured
             var spacer = Spacer(x, m, k);
             var list = candidates[..count].ToArray();
             lane = Tune(key, list, 0, c => GatedLane(c, activation, x, m, k, array, hidden, sized: true), cold: true, before: spacer,
@@ -430,6 +432,7 @@ internal sealed unsafe partial class CudaBackend
         var key = EpilogueKey(1, 0, description, m, n, k);
         if (!TryTuned(key, candidates[..count], 0, out int lane))
         {
+            using var from = MeasuredFrom();                               // the pass's neighbour, before anything is measured
             var spacer = Spacer(x, m, k);
             var list = candidates[..count].ToArray();
             lane = Tune(key, list, 0, c => AddNormLane(c, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), cold: true,

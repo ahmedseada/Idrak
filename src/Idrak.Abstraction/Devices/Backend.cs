@@ -607,6 +607,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual string? StoredProductWay(int way, Storage x, Storage weight, Storage y, int m, int n, int k) => null;
 
+    /// <summary>
+    /// How way <paramref name="way"/> of the stored product (below <see cref="StoredProductWays"/>; −1 the choice
+    /// StoredMatMul took last at the shape) takes x, so a proof can hold it to the type's precision gate
+    /// (<see cref="ProductPrecision"/>): null where the device does not say (its product is then held to the documented
+    /// roundings of x).
+    /// </summary>
+    public virtual XRounding? StoredProductRounding(int way, TypeDescription description, int m, int n, int k) => null;
+
     // Whether this device has a kernel of its own for the operation (a refused one falls back only then).
     private bool OwnsKernel(int operation) => (_ownKernels ??= Operations.Kernels.OwnKernels(this)).Has(operation);
 

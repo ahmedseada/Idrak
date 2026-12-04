@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+namespace Idrak.Abstraction.Devices;
+
+/// <summary>What a product's route rounds x to before it multiplies (<see cref="XRounding"/>).</summary>
+public enum XForm : byte
+{
+    /// <summary>x as it is (float32): nothing rounded.</summary>
+    Exact,
+
+    /// <summary>
+    /// int8 digits a block of 32 values: the block's scale its largest magnitude / 127, the first digit round(x / scale)
+    /// within ±127, each next digit the rest times 254 rounded so (x / scale = d₁ + d₂ / 254 + d₃ / 254² …).
+    /// </summary>
+    Int8Blocks,
+
+    /// <summary>float16 terms, each row brought into float16's range by a power of two: x = t₁ + t₂ + …, each term the rest rounded to float16.</summary>
+    Float16,
+
+    /// <summary>bfloat16 terms: x = t₁ + t₂ + …, each term the rest rounded to bfloat16.</summary>
+    BFloat16,
+
+    /// <summary>E4M3 terms a block of 32 values, each block's power-of-two scale putting its largest magnitude within E4M3's range (MX).</summary>
+    E4M3Blocks,
+}
+
+/// <summary>How a product's route takes x: its form and the digits or terms x is carried in (<see cref="ProductPrecision"/>).</summary>
+/// <param name="Form">The form.</param>
+/// <param name="Terms">The digits or terms (1: x rounded once; 0 for <see cref="XForm.Exact"/>).</param>
+public readonly record struct XRounding(XForm Form, int Terms)
+{
+    /// <summary>x as it is.</summary>
+    public static XRounding Exact => new(XForm.Exact, 0);
+
+    /// <inheritdoc />
+    public override string ToString() => Form == XForm.Exact ? "x exact (float32)" : $"x as {Terms} {Form} term{(Terms == 1 ? "" : "s")}";
+}
+
+/// <summary>
+/// The precision gate of a product that rounds x: the error a route adds stays at most an eighth of the error the type's
+/// own weights carry, and never needs to be below float32 arithmetic (<see cref="Floor"/>, the gate of a type whose values
+/// are stored as themselves). Everything here follows from the type's description and the rounding's own arithmetic,
+/// never from a type's name: the type's error scale from its codes' step against the block scale that puts a block's
+/// extreme at the codes' extreme (<see cref="WeightError"/>), each rounding's error from its digits' or terms' width
+/// (<see cref="XError"/>), and the digits or terms a form needs from the two (<see cref="Terms"/>).
+/// </summary>
+public static class ProductPrecision
+{
+    /// <summary>The gate's floor: float32 arithmetic's (the bound of a type whose values carry no rounding of their own).</summary>
+    public const double Floor = 1e-6;
+
+    /// <summary>The share of the type's own error a route may add (the total error then grows by under 1 %).</summary>
+    public const double Share = 1.0 / 8;
+
+    /// <summary>The most digits or terms <see cref="Terms"/> tries.</summary>
+    public const int MostTerms = 4;
+
+    /// <summary>
+    /// The relative error the type's rounding of its values carries, from its description: a block's scale puts the
+    /// block's extreme at the codes' extreme number, so a value is off by up to half the codes' step there, of the block's
+    /// half range: the step at the extremes (the larger of the two ends') over the range of the codes' numbers (each code's
+    /// number plus the code offset; a codebook's every entry; a plane of digits only its digits' codes). 0 for a type with
+    /// no scale: its values are its codes' numbers themselves, nothing rounded (its gate is <see cref="Floor"/>).
+    /// </summary>
+    public static double WeightError(TypeDescription description)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        if (description.Scales is not { Count: > 0 } || description.Code.Bits > 16)
+        {
+            return description.Scales is { Count: > 0 } && description.Code.Kind == NumberKind.Float ? Math.ScaleB(1, -description.Code.Mantissa - 1)
+                : description.Scales is { Count: > 0 } ? 1.0 / Math.Max(1, Math.ScaleB(1, description.Code.Bits) - 1) : 0;
+        }
+
+        var numbers = new SortedSet<double>();
+        var code = description.Code;
+        for (ulong c = 0; c < 1UL << code.Bits; c++)
+        {
+            if (!Reachable(description, c))
+            {
+                continue;
+            }
+
+            for (int i = 0; i < code.Width; i++)
+            {
+                double v = code.Value(c, i) + description.CodeOffset;
+                if (double.IsFinite(v))
+                {
+                    numbers.Add(v);
+                }
+            }
+        }
+
+        if (numbers.Count < 2)
+        {
+            return 0;
+        }
+
+        double top = numbers.Max, bottom = numbers.Min;
+        double topStep = top - numbers.GetViewBetween(bottom, top).Reverse().Skip(1).First();
+        double bottomStep = numbers.GetViewBetween(bottom, top).Skip(1).First() - bottom;
+        return Math.Max(topStep, bottomStep) / (top - bottom);
+    }
+
+    // Whether code bits `c` can be stored: a plane of digits holds digits below its radix only.
+    private static bool Reachable(TypeDescription d, ulong c)
+    {
+        int low = 0;
+        foreach (var plane in d.Planes)
+        {
+            if (plane.Radix != 0 && (c >> low & ((1UL << plane.Bits) - 1)) >= (ulong)plane.Radix)
+            {
+                return false;
+            }
+
+            low += plane.Bits;
+        }
+
+        return true;
+    }
+
+    /// <summary>The gate of <paramref name="description"/>: the most relative error a route may add, <see cref="Share"/> of <see cref="WeightError"/>, at least <see cref="Floor"/>.</summary>
+    public static double Gate(TypeDescription description) => Math.Max(Share * WeightError(description), Floor);
+
+    /// <summary>
+    /// The most relative error (of the RMS) <paramref name="rounding"/> puts in x: int8 digits a block of 32, √32 / (√12 ·
+    /// 127 · 254^(D−1)) (a digit's rounding uniform within half its step, s / (2 · 254^(D−1)), s the block's largest
+    /// magnitude / 127, and a block's RMS at least its largest magnitude / √32); float terms of p significand bits,
+    /// (2^(1−p) / √12)^D (each term's rounding uniform within half an ulp, at most 2^(1−p) of the rest); E4M3 a block of 32
+    /// as float terms of 4 bits (its block scale keeps a block's values at or above E4M3's normal numbers but for those far
+    /// below the block's largest, which the int8 form's bound covers). 0 for x as it is.
+    /// </summary>
+    public static double XError(XRounding rounding) => rounding.Form switch
+    {
+        XForm.Exact => 0,
+        XForm.Int8Blocks => Math.Sqrt(32) / (Math.Sqrt(12) * 127) / Math.Pow(254, rounding.Terms - 1),
+        XForm.Float16 => Math.Pow(Math.ScaleB(1, 1 - 11) / Math.Sqrt(12), rounding.Terms),
+        XForm.BFloat16 => Math.Pow(Math.ScaleB(1, 1 - 8) / Math.Sqrt(12), rounding.Terms),
+        XForm.E4M3Blocks => Math.Pow(Math.ScaleB(1, 1 - 4) / Math.Sqrt(12), rounding.Terms),
+        _ => double.PositiveInfinity,
+    };
+
+    /// <summary>Whether <paramref name="rounding"/> passes the gate of <paramref name="description"/>.</summary>
+    public static bool Passes(TypeDescription description, XRounding rounding) => XError(rounding) <= Gate(description);
+
+    /// <summary>The fewest digits or terms of <paramref name="form"/> that pass the gate of <paramref name="description"/> (1 to <see cref="MostTerms"/>), or 0 where none does.</summary>
+    public static int Terms(TypeDescription description, XForm form)
+    {
+        if (form == XForm.Exact)
+        {
+            return 0;
+        }
+
+        double gate = Gate(description);
+        for (int terms = 1; terms <= MostTerms; terms++)
+        {
+            if (XError(new XRounding(form, terms)) <= gate)
+            {
+                return terms;
+            }
+        }
+
+        return 0;
+    }
+}

@@ -154,6 +154,10 @@ internal sealed class CudaTypePlan
         /// <summary>Keeps kernel <paramref name="name"/> (the caller holds its load lock).</summary>
         public void KeepVariant(string name, IntPtr function) => Volatile.Write(ref _variants, [.. _variants, (name, function)]);
 
+        /// <summary>Every module's kernels kept (what <see cref="Keep"/> was given, null where they did not load) and every variant loaded.</summary>
+        public (object?[] Modules, IntPtr[] Variants) Loaded() =>
+            ([.. Volatile.Read(ref _functions).Select(f => f.Functions)], [.. Volatile.Read(ref _variants).Select(v => v.Function).Where(f => f != IntPtr.Zero)]);
+
         /// <summary>Whether the product's shape is reported for the first time (true once a shape).</summary>
         public bool FirstSaid(int rows, int columns, int depth) => FirstSaid(0, rows, columns, depth, 0, 0);
 

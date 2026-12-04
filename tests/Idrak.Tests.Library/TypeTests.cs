@@ -4,6 +4,7 @@
 using System.Globalization;
 using Idrak;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Types;
 using Idrak.Layers;
 using Idrak.Models;
@@ -34,7 +35,47 @@ internal abstract partial class Tests
         ("types: safetensors tensors read as their dtypes' types, their bytes as stored", TypesSafetensors),
         ("types: a Qwen3 checkpoint in bfloat16 loads its projections and table as stored, or written as any type", TypesLoadTyped),
         ("types: norm gains and biases load as their checkpoint stores them (bfloat16 kept, never written as the weights' type), the logits and greedy text a float32 twin's", TypesStoredVectors),
+        ("types: the precision gate follows from each description: the weights' error from the codes' step at their extremes, x's digits and terms from it", TypesPrecisionGate),
     ];
+
+    // The gate of the built-in types, from their descriptions alone (ProductPrecision): each type's own error the step at the
+    // codes' extremes over their range (IQ1_S's codebook its grid's values ±1/8: 0.25 over 2.25; a type of no scale: none,
+    // its gate float32's), and the digits or terms of x each form
+    // needs (routes.md's measurements on Qwen3-1.7B: one int8 digit fails Q4_K, Q8_0, IQ4_NL, Q4_1 and Q5_0, passes MXFP4 and
+    // IQ1_S; float16 needs two terms, bfloat16 three).
+    private static void TypesPrecisionGate(Device device)
+    {
+        _ = device;
+        static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-12 * Math.Max(1, Math.Abs(b));
+        var errors = new (IElementType Type, double Error)[]
+        {
+            (Idrak.Types.Q8_0.Type, 1.0 / 255), (Idrak.Types.Q4_K.Type, 1.0 / 15), (Idrak.Types.Q4_1.Type, 1.0 / 15), (Idrak.Types.Q5_0.Type, 1.0 / 31),
+            (Idrak.Types.IQ4_NL.Type, 24.0 / 240), (Idrak.Types.MXFP4.Type, 2.0 / 12), (Idrak.Types.IQ1_S.Type, 0.25 / 2.25),
+            (F16.Type, 0), (BF16.Type, 0), (F32.Type, 0),
+        };
+        foreach (var (type, error) in errors)
+        {
+            double got = ProductPrecision.WeightError(type.Description);
+            Check(Close(got, error), $"{type}: its error {got:E3}, expected {error:E3}");
+            Check(Close(ProductPrecision.Gate(type.Description), Math.Max(error / 8, ProductPrecision.Floor)), $"{type}: its gate");
+        }
+
+        foreach (var type in new IElementType[] { Idrak.Types.Q8_0.Type, Idrak.Types.Q4_K.Type, Idrak.Types.Q4_1.Type, Idrak.Types.Q5_0.Type, Idrak.Types.IQ4_NL.Type })
+        {
+            Check(ProductPrecision.Terms(type.Description, XForm.Int8Blocks) == 2, $"{type}: two int8 digits of x");
+        }
+
+        foreach (var type in new IElementType[] { Idrak.Types.MXFP4.Type, Idrak.Types.IQ1_S.Type })
+        {
+            Check(ProductPrecision.Terms(type.Description, XForm.Int8Blocks) == 1, $"{type}: one int8 digit of x");
+        }
+
+        Check(ProductPrecision.Terms(F16.Type.Description, XForm.Float16) == 2, "F16: two float16 terms of x");
+        Check(ProductPrecision.Terms(BF16.Type.Description, XForm.BFloat16) == 3, "BF16: three bfloat16 terms of x");
+        Check(ProductPrecision.Terms(Idrak.Types.MXFP4.Type.Description, XForm.E4M3Blocks) == 2, "MXFP4: two E4M3 terms of x");
+        Check(ProductPrecision.Terms(F32.Type.Description, XForm.Int8Blocks) == 3, "F32: three int8 digits of x");
+        Check(ProductPrecision.XError(XRounding.Exact) == 0 && ProductPrecision.Passes(F32.Type.Description, XRounding.Exact), "x as it is passes every gate");
+    }
 
     // A type given by a description (the aliens below, and the type defined outside the library): the interface's two
     // members, every other one its default.

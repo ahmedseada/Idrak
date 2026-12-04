@@ -561,12 +561,137 @@ internal sealed unsafe partial class CudaBackend
         return chosen;
     }
 
-    // A pass's kernel before a product's timed run (Tune's `before`): the RMS norm of x's m rows of k values (x its own
+    // The timing events, made the first time a measurement needs them.
+    private void MakeTuneEvents()
+    {
+        if (_tuneEvents.Start == IntPtr.Zero)
+        {
+            Check(cuEventCreate(out var start, 0), nameof(cuEventCreate));
+            Check(cuEventCreate(out var end, 0), nameof(cuEventCreate));
+            _tuneEvents = (start, end);
+        }
+    }
+
+    // One run's time (ms) as a decoding step runs it, `run` on the operands `rotated` or a copy of them (rotated past the L2,
+    // RotationCopies), `before` recorded before each run: a graph of the runs as MeasureReplayed records them, warmed by 3
+    // replays and timed by the median of 5. NaN where there is no room for the copies or the recording fails. The caller
+    // holds the measuring lock and the stream gate for writing.
+    private float ReplayTime(Storage[] rotated, Action<Storage[]> run, Action? before)
+    {
+        var copies = RotationCopies(rotated, out ulong block, out int capacity);
+        if (copies is null)
+        {
+            return float.NaN;
+        }
+
+        (IntPtr Executable, IntPtr Graph, List<Storage> Owned)? recorded = null;
+        try
+        {
+            float once = TimeRuns(0, 1, _ =>
+            {
+                before?.Invoke();
+                run(copies[0]);
+            });
+            int runs = (int)Math.Clamp(MathF.Ceiling(ReplayMs / Math.Max(once, 1e-4f)), 1, ReplayMaxRuns);
+            runs = Math.Min(ReplayMaxRuns, (runs + copies.Length - 1) / copies.Length * copies.Length);
+            recorded = RecordRuns(() =>
+            {
+                for (int r = 0; r < runs; r++)
+                {
+                    before?.Invoke();
+                    run(copies[r % copies.Length]);
+                }
+            });
+            if (recorded is not { } graph)
+            {
+                return float.NaN;
+            }
+
+            float Once()
+            {
+                Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
+                Check(cuGraphLaunch(graph.Executable, _stream), nameof(cuGraphLaunch));
+                Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));
+                Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
+                Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
+                return ms / runs;
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                Once();
+            }
+
+            var times = new float[5];
+            for (int i = 0; i < times.Length; i++)
+            {
+                times[i] = Once();
+            }
+
+            Array.Sort(times);
+            return times[2];
+        }
+        finally
+        {
+            if (recorded is { } done)
+            {
+                cuGraphExecDestroy(done.Executable);
+                cuGraphDestroy(done.Graph);
+                done.Owned.ForEach(o => o.Release());
+            }
+
+            if (block != 0)
+            {
+                lock (_pool)
+                {
+                    ReturnDeviceBlockLocked(block, capacity);
+                }
+            }
+        }
+    }
+
+    // The kernel a product's measurement runs before each timed run (Spacer), held from the measurement's start (the launch
+    // right before the product, MeasuredFrom) through every measurement inside it (its sizes, its type's split), whose
+    // own launches come between: null outside one.
+    private Action? _measuredBefore;
+
+    // Holds the launch right before now (where it is repeatable) as the spacer of the measurements made until the scope is
+    // disposed, unless an outer measurement holds one already (MeasuredFrom: `using var from = MeasuredFrom();`).
+    private MeasuredScope MeasuredFrom()
+    {
+        bool outer = _measuredBefore is null;
+        if (outer)
+        {
+            _measuredBefore = Predecessor();
+        }
+
+        return new MeasuredScope(this, outer);
+    }
+
+    private readonly struct MeasuredScope(CudaBackend backend, bool outer) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (outer)
+            {
+                backend._measuredBefore = null;
+            }
+        }
+    }
+
+    // A pass's kernel before a product's timed run (Tune's `before`): the step's own kernel before the product where it can
+    // run again (Predecessor: a norm, the activation, attention; IQ1_S's 1x6144->2048 in 8 lanes x 16 warps took 13.0 us
+    // after a norm and 18.1 after the activation, its own neighbour, 17.3 in the step); else the RMS norm of x's m rows of k values (x its own
     // gain) into scratch, as a step's products follow its norms and short kernels; null where x's rows take no norm.
     private readonly KeptScratch _spacer = new();
 
     private Action? Spacer(Storage x, int m, int k)
     {
+        if ((_measuredBefore ?? Predecessor()) is { } neighbour)
+        {
+            return neighbour;                                              // the product's own neighbour in the step
+        }
+
         if (m <= 0 || k <= 0 || (long)m * k > int.MaxValue || x.Length < (long)m * k)
         {
             return null;

@@ -115,6 +115,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             }
         }
 
+        MarkRepeatable([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]);
         RunDecode(attention, counters, splits, minChunk, P(position));
     }
 
@@ -266,14 +267,19 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
+        MarkRepeatable([P(y)], [P(x), P(gain)]);
         if (!LaunchNorm(K(Whole(cols, x, gain, y) ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
+            t_repeatable = false;
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
         }
     }
 
-    public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind) =>
+    public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
+    {
+        MarkRepeatable([P(y)], [P(gate), P(up)]);
         Launch1D(K("gated_act_f32"), n, P(gate), P(up), P(y), U(kind), U(n));
+    }
 
     public override void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags) =>
         Launch1D(K("gated_act_bwd_f32"), n, P(gate), P(up), P(dy), P(dgate), P(dup), U(kind), U(flags), U(n));
@@ -376,9 +382,11 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
+        MarkRepeatable([P(sum), P(y)], [P(a), P(b), P(gain)]);
         if (!LaunchNorm(K(Whole(cols, a, b, sum, gain, y) ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols,
             P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
+            t_repeatable = false;
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
         }
     }
