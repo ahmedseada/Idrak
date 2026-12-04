@@ -196,30 +196,103 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
     }
 
-    // Whether this device launches the library's kernels as programmatic dependents: compute 9.0 and later report
-    // griddepcontrol (a kernel's launch and its blocks' start overlap the last blocks of the kernel before it).
-    private bool DependentLaunches => _limits.ComputeMajor >= 9;
+    // Whether this device launches the library's kernels as programmatic dependents: compute 9.0 and later have
+    // griddepcontrol (a kernel's launch and its blocks' start overlap the last blocks of the kernel before it); without it
+    // (an older device, or IDRAK_CUDA_HIDE=pdl) each kernel starts once the one before has ended, as before part eight.
+    private bool DependentLaunches => (_limits.Features & CudaFeatures.DependentLaunch) != 0;
 
-    // Loads one of the library's modules, as a programmatic dependent's where the device launches them so (`dependent`;
-    // else, or where the driver does not compile that text, as it is).
+    // Loads one of the library's modules at the PTX ISA and target of this driver and device (CudaDeviceLimits.PtxVersion,
+    // Target), as a programmatic dependent's where the device launches them so (`dependent`). A text the driver does not
+    // compile so falls back, never fails there: the same without the dependent launch, then the text as it is written
+    // (its own declared ISA and target, the least it needs); each fallback is kept in KernelPaths.
     private IntPtr LoadLibraryModule(string ptx, string what, out bool dependent)
     {
         dependent = false;
+        string? failed = null;
+        if (_limits.PlainOnly)
+        {
+            // IDRAK_CUDA_HIDE=plain: a driver that compiles only the plain texts, as written (every fallback runs).
+            if (PtxKernels.DeclaredVersionNumber(ptx) > 60 || PtxKernels.TargetNumber(PtxKernels.DeclaredTarget(ptx)) > 50)
+            {
+                throw new CudaException($"{PtxKernels.DeclaredVersion(ptx)} {PtxKernels.DeclaredTarget(ptx).ToString()} is not plain ({CudaDeviceLimits.HideVariable}: plain)");
+            }
+
+            KeepPath($"{what}: as written ({PtxKernels.DeclaredVersion(ptx)}, {PtxKernels.DeclaredTarget(ptx).ToString()}; {CudaDeviceLimits.HideVariable}: plain)");
+            return LoadModule(ptx, what);
+        }
+
         if (DependentLaunches)
         {
             try
             {
-                var module = LoadModule(PtxKernels.Dependent(ptx), what);
+                var module = LoadModule(PtxKernels.Retarget(PtxKernels.Dependent(ptx), _limits.PtxVersion, _limits.Target), what);
                 dependent = true;
                 return module;
             }
-            catch (CudaException)
+            catch (CudaException e)
             {
-                // The text as it is below (a kernel the dependent text does not compile).
+                failed = e.Message;                                      // the text without the dependent launch below
             }
         }
 
-        return LoadModule(ptx, what);
+        try
+        {
+            var module = LoadModule(PtxKernels.Retarget(ptx, _limits.PtxVersion, _limits.Target), what);
+            if (failed is not null)
+            {
+                KeepPath($"{what}: launched one after another (its dependent text did not load: {Short(failed)})");
+            }
+
+            return module;
+        }
+        catch (CudaException e)
+        {
+            var declared = PtxKernels.DeclaredTarget(ptx).ToString();
+            if (PtxKernels.DeclaredVersionNumber(ptx) > _limits.PtxVersion || PtxKernels.TargetNumber(declared) > _limits.ComputeCapability)
+            {
+                // What the driver or device the backend runs as (IDRAK_CUDA_HIDE) would refuse, refused here too.
+                throw new CudaException($"{what}: it declares {PtxKernels.DeclaredVersion(ptx)} and {declared}; the driver takes PTX "
+                                        + $"{CudaDeviceLimits.Dotted(_limits.PtxVersion)}, the device compute {CudaDeviceLimits.Dotted(_limits.ComputeCapability)}: {e.Message}");
+            }
+
+            var module = LoadModule(ptx, what);                          // as written: throws where even that does not load
+            KeepPath($"{what}: loaded as written ({PtxKernels.DeclaredVersion(ptx)}, {declared}); PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target} did not: {Short(e.Message)}");
+            return module;
+        }
+
+        static string Short(string message) => message.Length > 200 ? message[..200] + "..." : message;
+    }
+
+    // What the kernels run as: the PTX ISA, target and features, then each module that fell back to a plainer text.
+    private readonly List<string> _paths = [];
+
+    private void KeepPath(string line)
+    {
+        lock (_paths)
+        {
+            if (!_paths.Contains(line))
+            {
+                _paths.Add(line);
+            }
+        }
+    }
+
+    /// <summary>
+    /// What this device's kernels run as (the proof records it): the driver's PTX ISA and the one the modules declare, their
+    /// target, the features they use (and what IDRAK_CUDA_HIDE took away), then each module that loaded a plainer text.
+    /// </summary>
+    public override IReadOnlyList<string> KernelPaths
+    {
+        get
+        {
+            string header = $"PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} (the driver's {CudaDeviceLimits.Dotted(_limits.DriverPtxVersion)}), target sm_{_limits.Target}, "
+                            + $"compute {CudaDeviceLimits.Dotted(_limits.ComputeCapability)}; features: {CudaDeviceLimits.NamesOf(_limits.Features)}"
+                            + (_limits.Lowered is { } lowered ? $" ({CudaDeviceLimits.HideVariable}: {lowered})" : "");
+            lock (_paths)
+            {
+                return [header, .. _paths];
+            }
+        }
     }
 
     private readonly IntPtr _fill, _affine, _axpy, _mulAdd, _add, _sub, _mul, _clipFactor;
@@ -279,10 +352,10 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         Check(cuDeviceTotalMem(out nuint memory, device), nameof(cuDeviceTotalMem));
         _totalMemory = (long)memory;
         Check(cuDeviceGetAttribute(out _multiprocessors, AttributeMultiprocessorCount, device), nameof(cuDeviceGetAttribute));
-        Check(cuDeviceGetAttribute(out _computeMajor, AttributeComputeCapabilityMajor, device), nameof(cuDeviceGetAttribute));
-        Check(cuDeviceGetAttribute(out _computeMinor, AttributeComputeCapabilityMinor, device), nameof(cuDeviceGetAttribute));
-        // Kernel shapes from what the device reports (KernelShapes); the main module is generated for them.
+        // Kernel shapes from what the device reports (KernelShapes); the main module is generated for them. The compute
+        // capability every gate reads is the limits' (IDRAK_CUDA_COMPUTE may lower it: as a lower device runs).
         _limits = CudaDeviceLimits.Read(device, (long)memory);
+        (_computeMajor, _computeMinor) = (_limits.ComputeMajor, _limits.ComputeMinor);
         Capabilities = Capabilities with { SpanAttentionHeadDim = SpanHeadDim(_limits) };   // the span kernels this device holds
         _shapes = KernelShapes.Derive(_limits, out string? unsupported)
                   ?? throw new CudaException($"{Marshal.PtrToStringAnsi((IntPtr)name)} cannot run the Idrak kernels: {unsupported}.");
@@ -290,7 +363,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         string cuda = cuDriverGetVersion(out int version) == 0 ? $", CUDA {version / 1000}.{version % 1000 / 10} driver" : "";
         _driverVersion = cuda.Length > 0 ? version : 0;
         _deviceName = Marshal.PtrToStringAnsi((IntPtr)name) ?? "";
-        Name = $"{_deviceName} ({memory / (1024 * 1024)} MiB, {_multiprocessors} SMs, compute {_computeMajor}.{_computeMinor}{cuda})";
+        Name = $"{_deviceName} ({memory / (1024 * 1024)} MiB, {_multiprocessors} SMs, compute {_limits.ReportedCapability / 10}.{_limits.ReportedCapability % 10}{cuda}"
+               + (_limits.Lowered is { } lowered ? $"; run {lowered})" : ")");
         long? cap = separate?.MemoryLimit;
         _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimit, separate?.Name ?? $"cuda:{ordinal}");
         if (separate is not null)

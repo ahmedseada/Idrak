@@ -191,7 +191,21 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         {
             var owned = TakeCaptureBlocks();
             Check(cuStreamEndCapture(_stream, out IntPtr graph), nameof(cuStreamEndCapture));
-            int result = cuGraphInstantiateWithFlags(out IntPtr executable, graph, 0);
+            int result;
+            IntPtr executable;
+            try
+            {
+                result = cuGraphInstantiateWithFlags(out executable, graph, 0);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // A driver before CUDA 11.4 has no cuGraphInstantiateWithFlags: the recording fails as any refused one
+                // does (its caller runs the steps as they are).
+                cuGraphDestroy(graph);
+                owned.ForEach(o => o.Release());
+                throw new CudaException("the CUDA driver has no cuGraphInstantiateWithFlags (CUDA 11.4): graphs are not recorded");
+            }
+
             if (result != 0)
             {
                 cuGraphDestroy(graph);

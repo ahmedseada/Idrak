@@ -1009,12 +1009,41 @@ internal static partial class PtxKernels
 
     /// <summary>
     /// The module of a plan's kernels: the rows products (and, for few rows, their fused variants whose shared memory fits
-    /// <paramref name="sharedLimit"/>, the device's most a block may take), the tensor-core product (a float32 plan, x in
-    /// pairs), the widening of x to float64 (a wide plan).
+    /// <paramref name="sharedLimit"/>, the device's most a block may take), the tensor-core products (a float32 plan, x in
+    /// pairs) of the kinds <paramref name="features"/> has, the widening of x to float64 (a wide plan). Copies into shared
+    /// memory are cp.async where the features have it, else a load and a store; the module declares sm_80 where any of
+    /// its instructions needs it (cp.async, the mma shapes, ldmatrix), else sm_50 as the main module does.
     /// </summary>
-    internal static (string[] Names, string Source) DescribedModule(DescribedPlan p, int align, bool pairs, int sharedLimit = int.MaxValue)
+    internal static (string[] Names, string Source) DescribedModule(DescribedPlan p, int align, bool pairs, int sharedLimit = int.MaxValue,
+        CudaFeatures features = CudaFeatures.Every)
     {
-        var sb = new StringBuilder($".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n");
+        bool before = t_asyncCopy;
+        t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
+        try
+        {
+            return DescribedModuleText(p, align, pairs, sharedLimit, features);
+        }
+        finally
+        {
+            t_asyncCopy = before;
+        }
+    }
+
+    // Whether the described kernels being generated on this thread copy by cp.async (DescribedModule's features).
+    [ThreadStatic]
+    private static bool t_asyncCopy;
+
+    private static (string[] Names, string Source) DescribedModuleText(DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
+    {
+        bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
+        bool bf16 = matrix && (features & CudaFeatures.MmaBFloat16) != 0, f16 = matrix && (features & CudaFeatures.MmaHalf) != 0;
+        bool int8 = matrix && (features & CudaFeatures.MmaInt8) != 0;
+        bool mma = !p.Wide && pairs && (bf16 && DescribedMmaShared(p, align) <= sharedLimit || f16 && p.ExactHalf && DescribedMmaShared(p, align) <= sharedLimit);
+        bool whole = int8 && p.IntegerBytes > 0 && pairs && align == 16 && DescribedIntShared(p) <= sharedLimit;
+        bool narrow = int8 && p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align) <= sharedLimit;
+        // The least ISA and target the module's instructions need (the loader raises both to the driver's and the device's).
+        bool newer = t_asyncCopy || mma || whole || narrow;
+        var sb = new StringBuilder(newer ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
         sb.AppendLine();
         sb.AppendLine(".extern .shared .align 16 .b8 described_smem[];");
         var words = (p.BookGlobal ? Array.Empty<double>() : p.CodeTable ?? []).Concat(p.Factors.SelectMany(f => f.Table ?? [])).Select(v => BitConverter.SingleToUInt32Bits((float)v)).ToArray();
@@ -1058,19 +1087,20 @@ internal static partial class PtxKernels
             }
         }
 
-        if (!p.Wide && pairs)
+        if (mma && bf16)
         {
             DescribedMma(sb, p, align, words.Length);
             names.Add(DescribedMmaName(p, align));
             DescribedPack(sb, p, align);
             names.Add(DescribedPackName(p, align));
-            if (p.ExactHalf)
-            {
-                DescribedMma(sb, p, align, words.Length, half: true);
-                names.Add(DescribedHalfMmaName(p, align));
-                DescribedHalfPack(sb, p, align);
-                names.Add(DescribedHalfPackName(p, align));
-            }
+        }
+
+        if (mma && f16 && p.ExactHalf)
+        {
+            DescribedMma(sb, p, align, words.Length, half: true);
+            names.Add(DescribedHalfMmaName(p, align));
+            DescribedHalfPack(sb, p, align);
+            names.Add(DescribedHalfPackName(p, align));
         }
 
         if (p.Wide)
@@ -1085,7 +1115,6 @@ internal static partial class PtxKernels
             names.Add(DescribedGatherName(p, align, pairs));
         }
 
-        bool whole = p.IntegerBytes > 0 && pairs && align == 16, narrow = p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align) <= sharedLimit;
         if (whole || narrow)
         {
             DescribedQuant(sb, p);
@@ -1140,6 +1169,83 @@ internal static partial class PtxKernels
             $"    .reg .b32 %e<{Math.Max(1, _b)}>;\n    .reg .f32 %f<{Math.Max(1, _f)}>;\n    .reg .b64 %w<{Math.Max(1, _w)}>;\n    .reg .f64 %g<{Math.Max(1, _g)}>;\n    .reg .pred %q<{Math.Max(1, _p)}>;\n    .reg .b16 %s<{Math.Max(1, _h)}>;\n");
 
         public override string ToString() => _s.ToString();
+
+        // Whether this kernel's copies into shared memory are cp.async (DescribedModule's features), else loads and stores.
+        public bool Async { get; } = t_asyncCopy;
+
+        // A copy of `bytes` (16 or 4) bytes at global `src` into shared `dst`, of which the first `size` (a register, or a
+        // number) are read and the rest written as zeros, where `guard` holds (null: always). cp.async (`cache`: cg or ca)
+        // where the device has it; else a load the thread waits for (none where size is 0; a window of 16 aligned bytes
+        // lies in one granule of the allocation, so a load of it with any byte inside reads mapped memory), its bytes past
+        // size zeroed, and a store.
+        public void Copy(string? guard, string dst, string src, int bytes, string size, string cache = "cg")
+        {
+            string at = guard is null ? "" : $"@{guard} ";
+            if (Async)
+            {
+                L($"{at}cp.async.{cache}.shared.global [{dst}], [{src}], {bytes}, {size};");
+                return;
+            }
+
+            int words = bytes / 4;
+            var v = new string[words];
+            for (int i = 0; i < words; i++)
+            {
+                v[i] = B();
+                L($"mov.b32 {v[i]}, 0;");
+            }
+
+            string regs = words == 1 ? v[0] : "{" + string.Join(", ", v) + "}", op = words == 1 ? "u32" : $"v{words}.u32";
+            bool whole = size == bytes.ToString(CultureInfo.InvariantCulture);
+            string? read = guard;
+            if (!whole)
+            {
+                read = P();
+                L($"setp.ne.u32 {read}, {size}, 0;");
+                if (guard is not null)
+                {
+                    L($"and.pred {read}, {read}, {guard};");
+                }
+            }
+
+            L($"{(read is null ? "" : $"@{read} ")}ld.global.{op} {regs}, [{src}];");
+            if (!whole)
+            {
+                string all = B();
+                L($"mov.b32 {all}, -1;");
+                for (int i = 0; i < words; i++)
+                {
+                    string left = B(), keep = B();
+                    L($"sub.s32 {left}, {size}, {4 * i};");
+                    L($"max.s32 {left}, {left}, 0;");
+                    L($"min.s32 {left}, {left}, 4;");
+                    L($"shl.b32 {left}, {left}, 3;");
+                    L($"shl.b32 {keep}, {all}, {left};");                   // a shift of 32 gives 0: every byte kept
+                    L($"not.b32 {keep}, {keep};");
+                    L($"and.b32 {v[i]}, {v[i]}, {keep};");
+                }
+            }
+
+            L($"{at}st.shared.{op} [{dst}], {regs};");
+        }
+
+        // The end of a stage's copies (cp.async.commit_group), and the wait until all but the last `pending` stages have
+        // landed (cp.async.wait_group): nothing where the copies are loads and stores (they land before the thread goes on).
+        public void Commit()
+        {
+            if (Async)
+            {
+                L($"cp.async.commit_group;");
+            }
+        }
+
+        public void WaitGroup(int pending)
+        {
+            if (Async)
+            {
+                L($"cp.async.wait_group {pending};");
+            }
+        }
 
         // A per-thread constant of t (0 .. 3): `values[t]`, by a product where they are a multiple of t, else selections;
         // null where every thread's is 0.
@@ -1924,7 +2030,7 @@ internal static partial class PtxKernels
             e.L($"min.s64 {left}, {left}, 16;");
             e.L($"cvt.u32.u64 {size}, {left};");
             e.L($"add.u32 {to}, {stage}, {dst};");
-            e.L($"@{valid} cp.async.cg.shared.global [{to}], [{src}], 16, {size};");
+            e.Copy(valid, to, src, 16, size);
         }
     }
 
@@ -2163,7 +2269,7 @@ internal static partial class PtxKernels
             e.L($"@{any} bra {noFirst};");
             Issue(i, so);
             e.Mark(noFirst);
-            e.L($"cp.async.commit_group;");
+            e.Commit();
             e.L($"{WaitMark}");                                              // x and the outputs after the kernels before
             e.Mark(loop);
             e.L($"setp.ge.u32 {any}, {i}, {spans};");
@@ -2174,8 +2280,8 @@ internal static partial class PtxKernels
             e.L($"@{more} bra {noIssue};");
             Issue(next, soNext);
             e.Mark(noIssue);
-            e.L($"cp.async.commit_group;");
-            e.L($"cp.async.wait_group 1;");
+            e.Commit();
+            e.WaitGroup(1);
             e.L($"bar.warp.sync -1;");
 
             // Span i: its pattern blocks j = 0 .. count - 1 at this row's offset in the stage.
@@ -2250,7 +2356,7 @@ internal static partial class PtxKernels
             e.L($"mov.u32 {i}, {next};");
             e.L($"bra {loop};");
             e.Mark(end);
-            e.L($"cp.async.wait_group 0;");
+            e.WaitGroup(0);
         }
         else
         {
@@ -2843,7 +2949,7 @@ internal static partial class PtxKernels
                 string src = e.W(), to = e.B();
                 e.L($"add.u64 {src}, {at}, {kb};");
                 e.L($"add.u32 {to}, {stage}, {dst};");
-                e.L($"cp.async.cg.shared.global [{to}], [{src}], 16, {size};");
+                e.Copy(null, to, src, 16, size);
             }
         }
 
@@ -2892,7 +2998,7 @@ internal static partial class PtxKernels
         e.L($"mul.lo.u32 {kAt}, {i}, {spanValues};");
         IssueX(kAt, xso);
         e.Mark(noFirst);
-        e.L($"cp.async.commit_group;");
+        e.Commit();
         e.Mark(spanLoop);
         e.L($"setp.ge.u32 {any}, {i}, {sp1};");
         e.L($"@{any} bra {spansDone};");
@@ -2938,8 +3044,8 @@ internal static partial class PtxKernels
                 e.Mark(noNext);
             }
 
-            e.L($"cp.async.commit_group;");
-            e.L($"cp.async.wait_group 1;");
+            e.Commit();
+            e.WaitGroup(1);
             e.L($"bar.sync 0;");
             string aAt = e.B();
             e.L($"add.u32 {aAt}, {xs}, {xso};");
@@ -2989,7 +3095,7 @@ internal static partial class PtxKernels
         e.L($"mov.u32 {i}, {next};");
         e.L($"bra {spanLoop};");
         e.Mark(spansDone);
-        e.L($"cp.async.wait_group 0;");
+        e.WaitGroup(0);
 
         // y's plane z: tile (mt, nt)'s value c at row m0 + 32 wm + 16 mt + g (+ 8 for c ≥ 2), column n0 + 32 wn + 8 nt + 2t
         // (+ 1 for odd c), times the column's scale.
@@ -3274,12 +3380,12 @@ internal static partial class PtxKernels
             e.L($"mul.wide.u32 {xk}, {step}, 32;");
             e.L($"add.u64 {xSrc}, {xFrom}, {xk};");
             e.L($"add.u32 {xDst}, {xTo}, {so};");
-            e.L($"cp.async.cg.shared.global [{xDst}], [{xSrc}], 16, {xSize};");
+            e.Copy(null, xDst, xSrc, 16, xSize);
             e.L($"cvt.u64.u32 {stepWide}, {step};");
             e.L($"shl.b64 {stepWide}, {stepWide}, 2;");
             e.L($"add.u64 {sSrc}, {sFrom}, {stepWide};");
             e.L($"add.u32 {sDst}, {sTo}, {so};");
-            e.L($"@{sThread} cp.async.ca.shared.global [{sDst}], [{sSrc}], 4, {sSize};");
+            e.Copy(sThread, sDst, sSrc, 4, sSize, "ca");
             e.L($"mul.wide.u32 {wSpan}, {step}, {32 * bytes};");
             e.L($"add.u32 {wStage}, {smem}, {so};");
             e.L($"add.u32 {wStage}, {wStage}, {wAt};");
@@ -3327,7 +3433,7 @@ internal static partial class PtxKernels
         e.L($"@{any} bra {noFirst};");
         Issue(i, so);
         e.Mark(noFirst);
-        e.L($"cp.async.commit_group;");
+        e.Commit();
         e.Mark(loop);
         e.L($"setp.ge.u32 {any}, {i}, {sp1};");
         e.L($"@{any} bra {done};");
@@ -3337,8 +3443,8 @@ internal static partial class PtxKernels
         e.L($"@{more} bra {noIssue};");
         Issue(next, soNext);
         e.Mark(noIssue);
-        e.L($"cp.async.commit_group;");
-        e.L($"cp.async.wait_group 1;");
+        e.Commit();
+        e.WaitGroup(1);
         e.L($"bar.sync 0;");
         string base0 = e.B(), aAt = e.B();
         e.L($"add.u32 {base0}, {smem}, {so};");
@@ -3460,7 +3566,7 @@ internal static partial class PtxKernels
         e.L($"mov.u32 {i}, {next};");
         e.L($"bra {loop};");
         e.Mark(done);
-        e.L($"cp.async.wait_group 0;");
+        e.WaitGroup(0);
         DescribedStores(e, acc, y, m, n, z, wm, wn, m0, n0, g, t);
         e.L($"ret;");
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
@@ -3611,7 +3717,7 @@ internal static partial class PtxKernels
                 string src = e.W(), to = e.B();
                 e.L($"add.u64 {src}, {at}, {kb};");
                 e.L($"add.u32 {to}, {stage}, {dst};");
-                e.L($"cp.async.cg.shared.global [{to}], [{src}], 16, {size};");
+                e.Copy(null, to, src, 16, size);
             }
         }
 
@@ -3704,7 +3810,7 @@ internal static partial class PtxKernels
         e.L($"mul.lo.u32 {kAt}, {i}, {spanValues};");
         IssueX(kAt, xso);
         e.Mark(noFirst);
-        e.L($"cp.async.commit_group;");
+        e.Commit();
         e.Mark(spanLoop);
         e.L($"setp.ge.u32 {any}, {i}, {sp1};");
         e.L($"@{any} bra {spansDone};");
@@ -3748,8 +3854,8 @@ internal static partial class PtxKernels
                 e.Mark(noNext);
             }
 
-            e.L($"cp.async.commit_group;");
-            e.L($"cp.async.wait_group 1;");
+            e.Commit();
+            e.WaitGroup(1);
             e.L($"bar.sync 0;");
             string aAt = e.B();
             e.L($"add.u32 {aAt}, {xs}, {xso};");
@@ -3887,7 +3993,7 @@ internal static partial class PtxKernels
         e.L($"mov.u32 {i}, {next};");
         e.L($"bra {spanLoop};");
         e.Mark(spansDone);
-        e.L($"cp.async.wait_group 0;");
+        e.WaitGroup(0);
         DescribedStores(e, acc, y, m, n, z, wm, wn, m0, n0, g, t);
         e.L($"ret;");
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""

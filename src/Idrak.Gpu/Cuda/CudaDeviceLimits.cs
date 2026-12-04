@@ -40,8 +40,87 @@ internal sealed record CudaDeviceLimits
     public required int MaxGridZ { get; init; }
     public long MemoryBytes { get; init; }
 
-    /// <summary>Compute capability as one number (8.6 → 86).</summary>
+    /// <summary>Compute capability as one number (8.6 → 86): the one the backend uses (IDRAK_CUDA_HIDE's compute= may lower it).</summary>
     public int ComputeCapability => ComputeMajor * 10 + ComputeMinor;
+
+    /// <summary>The compute capability the device itself reports, as one number (0 where none was read).</summary>
+    public int ReportedCapability { get; init; }
+
+    /// <summary>
+    /// The PTX ISA the modules declare (<c>.version</c>, as one number: 9.3 → 93): the highest the installed driver
+    /// JIT-compiles (<see cref="PtxProbe.Highest"/>), or a lower one IDRAK_CUDA_HIDE's ptx= names (as an older driver).
+    /// </summary>
+    public int PtxVersion { get; init; }
+
+    /// <summary>The highest PTX ISA the installed driver JIT-compiles (as one number), whatever IDRAK_CUDA_HIDE says.</summary>
+    public int DriverPtxVersion { get; init; }
+
+    /// <summary>
+    /// The target the modules declare (<c>.target sm_NN</c>, as one number): the compute capability, where the PTX ISA
+    /// takes it, else the highest architecture below it that the ISA takes (<see cref="PtxProbe.Target"/>).
+    /// </summary>
+    public int Target { get; init; }
+
+    /// <summary>
+    /// The PTX features the library's kernels use here: those both the compute capability and the PTX ISA have
+    /// (<see cref="FeaturesOf"/>), less any IDRAK_CUDA_HIDE names. A kernel that needs a feature is generated only where it
+    /// is here; the path without it stays (the rows product, synchronous copies, launches one after another).
+    /// </summary>
+    public CudaFeatures Features { get; init; }
+
+    /// <summary>What IDRAK_CUDA_HIDE took away (the device's name says it), or null.</summary>
+    public string? Lowered { get; init; }
+
+    /// <summary>
+    /// IDRAK_CUDA_HIDE's "plain": every module's text is taken only as written and only where it is plain (PTX 6.0 and
+    /// sm_50), as a driver that compiles nothing else would: each module's fallbacks run (proving them).
+    /// </summary>
+    public bool PlainOnly { get; init; }
+
+    /// <summary>
+    /// The environment variable that runs a device as a lower one would (comma-separated): feature names
+    /// (<see cref="FeatureNames"/>), compute=7.5 (a lower compute capability: its features only) and ptx=7.8 (a lower PTX
+    /// ISA, as an older driver JIT-compiles: the features it has, the targets it takes) and plain (only the plain texts
+    /// load, as written: every fallback runs).
+    /// </summary>
+    public const string HideVariable = "IDRAK_CUDA_HIDE";
+
+    /// <summary>The names IDRAK_CUDA_HIDE takes, and the features each hides ("mma": every kind).</summary>
+    public static IReadOnlyList<(string Name, CudaFeatures Feature)> FeatureNames { get; } =
+    [
+        ("pdl", CudaFeatures.DependentLaunch), ("cp.async", CudaFeatures.AsyncCopy), ("ldmatrix", CudaFeatures.LoadMatrix),
+        ("mma.int8", CudaFeatures.MmaInt8), ("mma.bf16", CudaFeatures.MmaBFloat16), ("mma.f16", CudaFeatures.MmaHalf),
+        ("mma.fp8", CudaFeatures.MmaFloat8), ("mma.fp4", CudaFeatures.MmaFloat4),
+        ("mma", CudaFeatures.MmaInt8 | CudaFeatures.MmaBFloat16 | CudaFeatures.MmaHalf | CudaFeatures.MmaFloat8 | CudaFeatures.MmaFloat4),
+        ("optin", CudaFeatures.SharedOptin),
+    ];
+
+    /// <summary>
+    /// The features of compute capability <paramref name="capability"/> under PTX ISA <paramref name="ptx"/> (both as one
+    /// number), as the PTX ISA gives each instruction's least target and version: griddepcontrol sm_90 and 7.8, launched by
+    /// cuLaunchKernelEx (a CUDA 12.0 driver, which takes PTX 8.0: a lower ISA runs as such a driver would); cp.async,
+    /// mma.sync m16n8k32 int8, m16n8k16 bfloat16 and float16 (and the f16x2 / bf16x2 conversions) sm_80 and 7.0; ldmatrix
+    /// sm_75 and 6.5; mma.sync m16n8k32 of float8 (e4m3, e5m2) sm_89 and 8.4; of float4 (e2m1, kind::f8f6f4) the
+    /// architecture-specific sm_120a (compute 12.x) and 8.7; shared memory a kernel opts in to past its static limit
+    /// compute 7.0 (where the device reports more than the static limit).
+    /// </summary>
+    public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
+        (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
+        | (capability >= 80 && ptx >= 70 ? CudaFeatures.AsyncCopy | CudaFeatures.MmaInt8 | CudaFeatures.MmaBFloat16 | CudaFeatures.MmaHalf : 0)
+        | (capability >= 75 && ptx >= 65 ? CudaFeatures.LoadMatrix : 0)
+        | (capability >= 89 && ptx >= 84 ? CudaFeatures.MmaFloat8 : 0)
+        | (capability / 10 == 12 && ptx >= 87 ? CudaFeatures.MmaFloat4 : 0)
+        | (capability >= 70 && optin ? CudaFeatures.SharedOptin : 0);
+
+    /// <summary>The features' names, as IDRAK_CUDA_HIDE takes them ("none" where there are none).</summary>
+    public static string NamesOf(CudaFeatures features)
+    {
+        var names = FeatureNames.Where(f => f.Name != "mma" && (features & f.Feature) != 0).Select(f => f.Name).ToArray();
+        return names.Length == 0 ? "none" : string.Join(", ", names);
+    }
+
+    /// <summary>A PTX ISA or compute capability as one number written as text: 93 → "9.3".</summary>
+    public static string Dotted(int number) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{number / 10}.{number % 10}");
 
     // CUdevice_attribute values (cuda.h).
     private const int MaxThreadsPerBlockAttribute = 1, MaxGridDimYAttribute = 6, MaxGridDimZAttribute = 7, MaxSharedPerBlockAttribute = 8,
@@ -49,22 +128,34 @@ internal sealed record CudaDeviceLimits
         BusWidthAttribute = 37, L2SizeAttribute = 38, MaxThreadsPerMultiprocessorAttribute = 39, MaxSharedPerMultiprocessorAttribute = 81,
         MaxRegistersPerMultiprocessorAttribute = 82, MaxSharedPerBlockOptinAttribute = 97, MaxBlocksPerMultiprocessorAttribute = 106, CooperativeLaunchAttribute = 95;
 
-    /// <summary>Reads the limits of device <paramref name="device"/> (an attribute the driver does not know reads as 0).</summary>
+    /// <summary>
+    /// Reads the limits of device <paramref name="device"/> (an attribute the driver does not know reads as 0), its PTX ISA
+    /// and target from what the installed driver JIT-compiles (a context of the device current: <see cref="PtxProbe"/>),
+    /// lowered as IDRAK_CUDA_HIDE says (<see cref="Lower"/>).
+    /// </summary>
     public static CudaDeviceLimits Read(int device, long memoryBytes)
     {
         int Get(int attribute) => cuDeviceGetAttribute(out int value, attribute, device) == 0 ? value : 0;
         int shared = Get(MaxSharedPerBlockAttribute);
-        return new CudaDeviceLimits
+        int major = Get(AttributeComputeCapabilityMajor), minor = Get(AttributeComputeCapabilityMinor);
+        int optin = Math.Max(shared, Get(MaxSharedPerBlockOptinAttribute));
+        int capability = major * 10 + minor, ptx = PtxProbe.Highest(capability);
+        var limits = new CudaDeviceLimits
         {
-            ComputeMajor = Get(AttributeComputeCapabilityMajor),
-            ComputeMinor = Get(AttributeComputeCapabilityMinor),
+            ComputeMajor = major,
+            ComputeMinor = minor,
+            ReportedCapability = capability,
+            PtxVersion = ptx,
+            DriverPtxVersion = ptx,
+            Target = PtxProbe.Target(ptx, capability),
+            Features = FeaturesOf(capability, ptx, optin > shared),
             Multiprocessors = Get(AttributeMultiprocessorCount),
             WarpSize = Get(WarpSizeAttribute),
             MaxThreadsPerBlock = Get(MaxThreadsPerBlockAttribute),
             MaxThreadsPerMultiprocessor = Get(MaxThreadsPerMultiprocessorAttribute),
             MaxBlocksPerMultiprocessor = Get(MaxBlocksPerMultiprocessorAttribute),
             SharedPerBlock = shared,
-            SharedPerBlockOptin = Math.Max(shared, Get(MaxSharedPerBlockOptinAttribute)),
+            SharedPerBlockOptin = optin,
             SharedPerMultiprocessor = Get(MaxSharedPerMultiprocessorAttribute),
             RegistersPerBlock = Get(MaxRegistersPerBlockAttribute),
             RegistersPerMultiprocessor = Get(MaxRegistersPerMultiprocessorAttribute),
@@ -77,7 +168,210 @@ internal sealed record CudaDeviceLimits
             MaxGridZ = Get(MaxGridDimZAttribute),
             MemoryBytes = memoryBytes,
         };
+        return limits.Lower(Environment.GetEnvironmentVariable(HideVariable), PtxProbe.Target);
     }
+
+    /// <summary>
+    /// These limits as a lower device or an older driver would give them, as <paramref name="hide"/> says (comma or space
+    /// separated): compute=7.5 a lower compute capability (none not below the device's), ptx=7.8 a lower PTX ISA (none not
+    /// below the driver's), and feature names (<see cref="FeatureNames"/>) taken away. The features are those both the
+    /// lower capability and ISA have, less the names; the target the ISA takes (<paramref name="target"/>: the ISA and the
+    /// capability, as <see cref="PtxProbe.Target"/>); without <see cref="CudaFeatures.SharedOptin"/> a block's shared
+    /// memory the static limit. So the paths a lower card or driver takes run, and are proven, on this one. An unknown
+    /// name or number throws.
+    /// </summary>
+    public CudaDeviceLimits Lower(string? hide, Func<int, int, int>? target = null)
+    {
+        if (string.IsNullOrWhiteSpace(hide))
+        {
+            return this;
+        }
+
+        int capability = ComputeCapability, ptx = PtxVersion;
+        bool plainOnly = false;
+        var features = Features;
+        var said = new List<string>();
+        foreach (var name in hide.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name.StartsWith("compute=", StringComparison.OrdinalIgnoreCase) || name.StartsWith("ptx=", StringComparison.OrdinalIgnoreCase))
+            {
+                bool isCompute = name[0] is 'c' or 'C';
+                string value = name[(name.IndexOf('=') + 1)..];
+                var parts = value.Split('.');
+                if (parts.Length != 2 || !int.TryParse(parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int high)
+                    || !int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int low) || low > 9
+                    || high < (isCompute ? 5 : 6))
+                {
+                    throw new CudaException($"{HideVariable}: '{name}' is not {(isCompute ? "compute=X.Y (5.0 the least the kernels are written for)" : "ptx=X.Y (6.0 the least the kernels are written for)")}");
+                }
+
+                int number = high * 10 + low;
+                if (isCompute && number < capability)
+                {
+                    capability = number;
+                    said.Add("as compute " + Dotted(number));
+                }
+                else if (!isCompute && number < ptx)
+                {
+                    ptx = number;
+                    said.Add("as PTX " + Dotted(number));
+                }
+
+                continue;
+            }
+
+            if (string.Equals(name, "plain", StringComparison.OrdinalIgnoreCase))
+            {
+                plainOnly = true;
+                said.Add("plain texts only");
+                continue;
+            }
+
+            int at = -1;
+            for (int i = 0; i < FeatureNames.Count; i++)
+            {
+                if (string.Equals(FeatureNames[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    at = i;
+                }
+            }
+
+            if (at < 0)
+            {
+                throw new CudaException($"{HideVariable}: unknown '{name}' (known: compute=X.Y, ptx=X.Y, plain, {string.Join(", ", FeatureNames.Select(f => f.Name))})");
+            }
+
+            features &= ~FeatureNames[at].Feature;
+            said.Add("no " + FeatureNames[at].Name);
+        }
+
+        if (said.Count == 0)
+        {
+            return this;
+        }
+
+        features &= FeaturesOf(capability, ptx, true);
+        return this with
+        {
+            ComputeMajor = capability / 10,
+            ComputeMinor = capability % 10,
+            PtxVersion = ptx,
+            Target = target?.Invoke(ptx, capability) ?? Math.Min(Target, capability),
+            Features = features,
+            SharedPerBlockOptin = (features & CudaFeatures.SharedOptin) != 0 ? SharedPerBlockOptin : SharedPerBlock,
+            Lowered = string.Join(", ", said),
+            PlainOnly = plainOnly,
+        };
+    }
+}
+
+/// <summary>
+/// What the installed CUDA driver JIT-compiles, found by loading a kernel of nothing (a context current): the highest PTX
+/// ISA it takes, and the highest target a PTX ISA takes for a compute capability. Nothing is read from a list of drivers.
+/// </summary>
+internal static unsafe class PtxProbe
+{
+    // The PTX ISA tried first (as one number): 12.9, then down by tenths to 6.0 (the least the kernels are written for).
+    private const int Newest = 129, Oldest = 60;
+
+    // What was found, by the question asked (the driver is the process's).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Ptx, int Target), bool> s_loads = new();
+
+    /// <summary>The highest PTX ISA the driver JIT-compiles a kernel at, for sm_50 or the device's own target; 60 where none answers.</summary>
+    public static int Highest(int capability)
+    {
+        for (int ptx = Newest; ptx >= Oldest; ptx--)
+        {
+            if (ptx % 10 <= 9 && (Loads(ptx, 50) || Loads(ptx, capability)))
+            {
+                return ptx;
+            }
+        }
+
+        return Oldest;
+    }
+
+    /// <summary>
+    /// The target a module at PTX ISA <paramref name="ptx"/> declares on a device of compute capability
+    /// <paramref name="capability"/>: the capability itself where the driver takes it at that ISA, else the highest
+    /// architecture below it the PTX ISA names that it takes (sm_90, 89, 87, 86, 80, 75, 72, 70, 62, 61, 60, 53, 52), else sm_50.
+    /// </summary>
+    public static int Target(int ptx, int capability)
+    {
+        if (Loads(ptx, capability))
+        {
+            return capability;
+        }
+
+        foreach (int target in (ReadOnlySpan<int>)[90, 89, 87, 86, 80, 75, 72, 70, 62, 61, 60, 53, 52])
+        {
+            if (target < capability && Loads(ptx, target))
+            {
+                return target;
+            }
+        }
+
+        return 50;
+    }
+
+    // Whether the driver JIT-compiles an empty kernel declaring PTX ISA `ptx` and target sm_`target`.
+    private static bool Loads(int ptx, int target) => s_loads.GetOrAdd((ptx, target), static key =>
+    {
+        string text = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $".version {key.Ptx / 10}.{key.Ptx % 10}\n.target sm_{key.Target}\n.address_size 64\n.visible .entry idrak_probe()\n{{\n    ret;\n}}\n");
+        byte[] image = System.Text.Encoding.ASCII.GetBytes(text + "\0");
+        fixed (byte* p = image)
+        {
+            if (cuModuleLoadDataEx(out IntPtr module, p, 0, null, null) != 0)
+            {
+                return false;
+            }
+
+            cuModuleUnload(module);
+            return true;
+        }
+    });
+}
+
+/// <summary>
+/// The PTX features the library's CUDA kernels may use (<see cref="CudaDeviceLimits.Features"/>), each from the compute
+/// capability the PTX ISA gives it (<see cref="CudaDeviceLimits.FeaturesOf"/>): a kernel needing one is generated only where
+/// the device has it, and every operation keeps a path without it.
+/// </summary>
+[Flags]
+internal enum CudaFeatures
+{
+    None = 0,
+
+    /// <summary>griddepcontrol: kernels launched as programmatic dependents (compute 9.0).</summary>
+    DependentLaunch = 1,
+
+    /// <summary>cp.async: copies from global into shared memory that do not hold the thread (compute 8.0).</summary>
+    AsyncCopy = 2,
+
+    /// <summary>ldmatrix: a warp's fragments read from shared memory at once (compute 7.5).</summary>
+    LoadMatrix = 4,
+
+    /// <summary>mma.sync m16n8k32 and m16n8k16 of int8 operands into int32 sums (compute 8.0).</summary>
+    MmaInt8 = 8,
+
+    /// <summary>mma.sync m16n8k16 of bfloat16 operands into float32 sums, and cvt.rn.bf16x2.f32 (compute 8.0).</summary>
+    MmaBFloat16 = 16,
+
+    /// <summary>mma.sync m16n8k16 of float16 operands into float32 sums, and cvt.rn.f16x2.f32 (compute 8.0).</summary>
+    MmaHalf = 32,
+
+    /// <summary>A kernel's shared memory past what a block may declare, where it opts in (compute 7.0, as the device reports).</summary>
+    SharedOptin = 64,
+
+    /// <summary>mma.sync m16n8k32 of float8 operands (e4m3, e5m2) into float32 sums (compute 8.9, PTX 8.4); no kernel uses it yet.</summary>
+    MmaFloat8 = 128,
+
+    /// <summary>mma.sync of float4 operands (e2m1, kind::f8f6f4; the architecture-specific sm_120a, PTX 8.7); no kernel uses it yet.</summary>
+    MmaFloat4 = 256,
+
+    /// <summary>Every feature (a module's text generated as on the newest device).</summary>
+    Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4,
 }
 
 /// <summary>

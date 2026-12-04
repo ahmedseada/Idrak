@@ -134,11 +134,17 @@ internal sealed class DevicesCommand : Command
             }
 
             failed |= error is not null || report is null || report.Differing.Count > 0;
+            foreach (var path in report?.Paths ?? [])
+            {
+                context.Write($"{device,-10} {path}");                      // what the kernels ran as (the backend's own words)
+            }
+
             context.Write(Messages.T("{0}: {1} ({2:0} ms)", device, error ?? report?.Summary ?? "-", report?.Milliseconds ?? 0));
             json.Add((JsonNode)new JsonObject
             {
                 ["device"] = device.ToString(),
                 ["summary"] = report?.Summary,
+                ["paths"] = new JsonArray([.. (report?.Paths ?? []).Select(p => (JsonNode)p)]),
                 ["refused"] = new JsonArray([.. (report?.Refused ?? []).Select(r => (JsonNode)r)]),
                 ["error"] = error,
                 ["ms"] = report?.Milliseconds,

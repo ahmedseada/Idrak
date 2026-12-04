@@ -190,23 +190,32 @@ internal sealed unsafe partial class CudaBackend
                 return (DescribedFunctions?)known;
             }
 
+            // The module of the device's own features (CudaDeviceLimits.Features): its tensor-core kernels only where the
+            // device has their kinds, cp.async copies only where it has them (else loads and stores), its target the least
+            // those need (sm_80, else sm_50 as the main module's): the rows product and the lookup run on every device.
+            // A module that does not load so loads plain (no feature: the rows product and the lookup, synchronous copies, PTX
+            // 6.0 and sm_50 at least), never failing the type there; KernelPaths says so.
             DescribedFunctions? functions = null;
-            if (BelowTarget(PtxKernels.TensorCoreTarget) is { } below)
+            string moduleName = PtxKernels.DescribedModuleName(plan, align, pairs);
+            var (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features);
+            var kernels = BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below ? null
+                : LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out below);
+            if (kernels is null && _limits.Features != CudaFeatures.None)
+            {
+                (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None);
+                kernels = LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out string? plain);
+                string why = (below ?? "").Replace(moduleName + ": ", "", StringComparison.Ordinal);
+                KeepPath(kernels is null ? $"{moduleName}: did not load ({why}); plain neither ({plain})" : $"{moduleName}: plain, no feature (its features' text did not load: {why})");
+                below = plain ?? below;
+            }
+
+            if (kernels is null)
             {
                 TypedUnavailableReason = below;
             }
             else
             {
-                var (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin);
-                var kernels = LoadDynamicModule(PtxKernels.DescribedModuleName(plan, align, pairs), names, source, name => DescribedShared(plan, align, pairs, name), out string? reason);
-                if (kernels is null)
-                {
-                    TypedUnavailableReason = reason;
-                }
-                else
-                {
-                    functions = new DescribedFunctions(kernels, plan, align, pairs);
-                }
+                functions = new DescribedFunctions(kernels, plan, align, pairs);
             }
 
             kept.Keep(align, pairs, functions);

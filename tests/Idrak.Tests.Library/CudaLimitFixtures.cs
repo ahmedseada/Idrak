@@ -33,6 +33,11 @@ internal static class CudaLimitFixtures
         {
             ComputeMajor = major,
             ComputeMinor = minor,
+            ReportedCapability = cc,
+            PtxVersion = 93,                                                              // a driver taking PTX 9.3 (CUDA 13)
+            DriverPtxVersion = 93,
+            Target = cc,
+            Features = CudaDeviceLimits.FeaturesOf(cc, 93, optinKiB > 48),
             Multiprocessors = multiprocessors,
             WarpSize = 32,
             MaxThreadsPerBlock = 1024,

@@ -588,6 +588,12 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual string KernelsIdentity => ProofRecords.Build(GetType().Assembly);
 
+    /// <summary>
+    /// What this device's kernels run as, one line each, recorded with its proof (<see cref="ProofReport.Paths"/>): a GPU's
+    /// instruction set version, target and features, and each module that loaded a plainer text than its own. None by default.
+    /// </summary>
+    public virtual IReadOnlyList<string> KernelPaths => [];
+
     // Whether this device has a kernel of its own for the operation (a refused one falls back only then).
     private bool OwnsKernel(int operation) => (_ownKernels ??= Operations.Kernels.OwnKernels(this)).Has(operation);
 

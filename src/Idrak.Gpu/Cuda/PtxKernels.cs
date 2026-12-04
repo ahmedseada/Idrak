@@ -178,6 +178,71 @@ internal static partial class PtxKernels
         return sb.ToString();
     }
 
+    /// <summary>
+    /// <paramref name="ptx"/> declaring PTX ISA <paramref name="version"/> and target sm_<paramref name="target"/> (both
+    /// as one number, 9.3 → 93), each where it is above what the text declares (a text never declares less than its
+    /// instructions need): every module is loaded at what the installed driver and the device take.
+    /// </summary>
+    internal static string Retarget(string ptx, int version, int target)
+    {
+        ReadOnlySpan<char> text = ptx;
+        var sb = new StringBuilder(ptx.Length + 16);
+        int position = 0;
+        if (text.IndexOf(".version ", StringComparison.Ordinal) is >= 0 and var at)
+        {
+            int start = at + ".version ".Length, end = start;
+            while (end < text.Length && (char.IsAsciiDigit(text[end]) || text[end] == '.'))
+            {
+                end++;
+            }
+
+            sb.Append(text[..start]);
+            bool known = Version.TryParse(text[start..end], out var declared);
+            sb.Append(known && declared!.Major * 10 + declared.Minor >= version ? text[start..end]
+                : string.Create(CultureInfo.InvariantCulture, $"{version / 10}.{version % 10}"));
+            position = end;
+        }
+
+        if (text.IndexOf(".target sm_", StringComparison.Ordinal) is >= 0 and var t && t >= position)
+        {
+            int start = t + ".target sm_".Length, end = start;
+            while (end < text.Length && char.IsAsciiDigit(text[end]))
+            {
+                end++;
+            }
+
+            sb.Append(text[position..start]);
+            bool known = int.TryParse(text[start..end], NumberStyles.None, CultureInfo.InvariantCulture, out int sm);
+            sb.Append(known && sm >= target ? text[start..end] : target.ToString(CultureInfo.InvariantCulture));
+            position = end;
+        }
+
+        sb.Append(text[position..]);
+        return sb.ToString();
+    }
+
+    /// <summary>The PTX ISA a module declares as one number (6.0 → 60), or 0 where it declares none.</summary>
+    internal static int DeclaredVersionNumber(string ptx) =>
+        Version.TryParse(DeclaredVersion(ptx).AsSpan("PTX ".Length), out var v) ? v.Major * 10 + v.Minor : 0;
+
+    /// <summary>The PTX ISA a module declares ("PTX 6.0"), or "PTX ?" where it declares none.</summary>
+    internal static string DeclaredVersion(string ptx)
+    {
+        ReadOnlySpan<char> text = ptx;
+        if (text.IndexOf(".version ", StringComparison.Ordinal) is not (>= 0 and var at))
+        {
+            return "PTX ?";
+        }
+
+        int start = at + ".version ".Length, end = start;
+        while (end < text.Length && (char.IsAsciiDigit(text[end]) || text[end] == '.'))
+        {
+            end++;
+        }
+
+        return "PTX " + text[start..end].ToString();
+    }
+
     /// <summary>A kernel declared in PTX text: its name, where its <c>.entry</c> starts, and its parameter list (the text
     /// between the parentheses; null when the declaration has no closing one).</summary>
     internal readonly record struct PtxEntry(string Name, int Start, Range? Parameters);

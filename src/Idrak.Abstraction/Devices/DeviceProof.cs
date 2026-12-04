@@ -67,6 +67,9 @@ public sealed record ProvedCase(string Operation, string? Type, ProofOutcome Out
 /// <param name="Milliseconds">How long the proof (or reading its record) took.</param>
 public sealed record ProofReport(string Device, ProofDepth Depth, IReadOnlyList<ProvedCase> Cases, IReadOnlyList<string> Refused, string? DeviceRefused, bool Recorded, double Milliseconds)
 {
+    /// <summary>What the device's kernels ran as when the cases ran (<see cref="Backend.KernelPaths"/>), recorded with them.</summary>
+    public IReadOnlyList<string> Paths { get; init; } = [];
+
     /// <summary>The cases whose results agree.</summary>
     public int Agreeing => Cases.Count(c => c.Outcome == ProofOutcome.Agrees);
 
@@ -321,7 +324,7 @@ public static class DeviceProof
         }
 
         var report = new ProofReport(device.ToString(), depth, cases, [.. Refusals(backend), .. typesRefused], deviceRefused, Recorded: false,
-            Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            Stopwatch.GetElapsedTime(start).TotalMilliseconds) { Paths = backend.KernelPaths };
         if (record)
         {
             ProofRecords.Save(device, backend, report);
@@ -533,9 +536,16 @@ internal static class ProofRecords
 
             string? refused = lines[5].StartsWith("refused: ", StringComparison.Ordinal) ? lines[5]["refused: ".Length..] : null;
             var cases = new List<ProvedCase>();
+            var paths = new List<string>();
             foreach (var line in lines.Skip(refused is null ? 5 : 6))
             {
                 var parts = line.Split('\t');
+                if (parts is ["path", { } kernelPath])
+                {
+                    paths.Add(kernelPath);
+                    continue;
+                }
+
                 if (parts is not ["case", var op, var type, var outcome, var deviceMs, var cpuMs, var difference] || !Enum.TryParse<ProofOutcome>(outcome, out var o))
                 {
                     return null;
@@ -544,7 +554,7 @@ internal static class ProofRecords
                 cases.Add(new ProvedCase(op, type == "-" ? null : type, o, difference == "-" ? null : difference, Number(deviceMs), Number(cpuMs)));
             }
 
-            return new ProofReport(device.ToString(), depth, cases, [], refused, Recorded: true, 0);
+            return new ProofReport(device.ToString(), depth, cases, [], refused, Recorded: true, 0) { Paths = paths };
         }
         catch (IOException)
         {
@@ -580,6 +590,11 @@ internal static class ProofRecords
             foreach (var c in report.Cases)
             {
                 text.Append(CultureInfo.InvariantCulture, $"case\t{c.Operation}\t{c.Type ?? "-"}\t{c.Outcome}\t{Ms(c.DeviceMs)}\t{Ms(c.CpuMs)}\t{(c.Difference is { } d ? Line(d) : "-")}\n");
+            }
+
+            foreach (var kernelPath in report.Paths)
+            {
+                text.Append("path\t").Append(Line(kernelPath)).Append('\n');
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
