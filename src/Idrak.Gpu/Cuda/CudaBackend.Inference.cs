@@ -115,7 +115,151 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             }
         }
 
-        RunDecode(attention, counters, splits, minChunk, P(position));
+        RunDecode(attention, counters, splits, minChunk, P(position), DecodeSizesFor(variant, attention, counters, splits, minChunk));
+    }
+
+    // Decoding attention's kernel sizes (PtxKernels.DecodeSizes) at the shape, after its split count and least chunk: the
+    // warps a block, the positions a warp takes a turn, then (more than one split) the splits merged a step, each measured
+    // in turn among its candidates (threads the device's blocks take) over the same filled lengths, replayed as the splits
+    // are; the main module's (DecodeSizes.First) where nothing is measured (forced splits, the formulas). Keyed by the
+    // rows' class, the head size and the split count, not the capacity: a cache that grows keeps its rows' sums' order
+    // while its split count stays (the sizes order a row's sums). Read without allocating once known.
+    private PtxKernels.DecodeSizes DecodeSizesFor(int variant, in DecodeAttention attention, Storage counters, int splits, int minChunk)
+    {
+        var sizes = PtxKernels.DecodeSizes.First;
+        if (DecodeSizesForced is { } forced)
+        {
+            return forced;
+        }
+
+        if (DecodeSplits is not null)
+        {
+            return sizes;
+        }
+
+        Span<int> candidates = stackalloc int[5];
+        int before = 0;
+        for (int place = 0; place < (splits > 1 ? 3 : 2); place++)
+        {
+            int count = 0, first = DecodeSize(sizes, place);
+            ReadOnlySpan<int> offered = place switch
+            {
+                0 => [2, 4, 8, 16, 32],
+                1 => [1, 2, 4],
+                _ => [2, 4, 8],
+            };
+            foreach (int value in offered)
+            {
+                if ((sizes with { Warps = place == 0 ? value : sizes.Warps }).Threads <= _limits.MaxThreadsPerBlock)
+                {
+                    candidates[count++] = value;
+                }
+            }
+
+            var key = new TuneKey(TuneOp.DecodeSizes, variant, TuneSizes.Class(attention.Rows), attention.Dim, splits, place * 1000 + before);
+            if (!TryTuned(key, candidates[..count], first, out int chosen))
+            {
+                chosen = MeasureDecodeSize(key, candidates[..count].ToArray(), first, place, sizes, attention, counters, splits, minChunk);
+            }
+
+            sizes = WithDecodeSize(sizes, place, chosen);
+            before = chosen;
+        }
+
+        return sizes;
+    }
+
+    private static int DecodeSize(PtxKernels.DecodeSizes sizes, int place) => place switch
+    {
+        0 => sizes.Warps,
+        1 => sizes.Positions,
+        _ => sizes.Merge,
+    };
+
+    private static PtxKernels.DecodeSizes WithDecodeSize(PtxKernels.DecodeSizes sizes, int place, int value) => place switch
+    {
+        0 => sizes with { Warps = value },
+        1 => sizes with { Positions = value },
+        _ => sizes with { Merge = value },
+    };
+
+    // One decoding size measured over the filled lengths of DecodeTuneLengths (scratch positions), replayed with the caches
+    // rotated past the L2 (MeasureDecode's way).
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int MeasureDecodeSize(TuneKey key, int[] candidates, int first, int place, PtxKernels.DecodeSizes sizes, DecodeAttention attention, Storage counters,
+        int splits, int minChunk)
+    {
+        int[] lengths = DecodeTuneLengths(attention.Capacity);
+        Storage? positions = null;
+        ulong At(int i)
+        {
+            if (positions is null)
+            {
+                positions = Allocate(lengths.Length, zeroed: false);
+                Upload([.. lengths.Select(n => n - 1f)], positions);
+            }
+
+            return P(positions) + (ulong)(4 * i);
+        }
+
+        try
+        {
+            return Tune(key, candidates, first, c =>
+            {
+                for (int i = 0; i < lengths.Length; i++)
+                {
+                    RunDecode(attention, counters, splits, minChunk, At(i), WithDecodeSize(sizes, place, c));
+                }
+            }, part: (c, i) => RunDecode(attention, counters, splits, minChunk, At(i), WithDecodeSize(sizes, place, c)), parts: lengths.Length,
+                replay: new Replayed([attention.Keys, attention.Values], (c, i, kv) => RunDecode(attention with { Keys = kv[0], Values = kv[1] }, counters, splits, minChunk, At(i),
+                    WithDecodeSize(sizes, place, c)), lengths.Length));
+        }
+        finally
+        {
+            positions?.Release();
+        }
+    }
+
+    // Decoding attention's kernels in sizes other than the main module's, each a module of its own loaded once (0 where it
+    // did not load): what the device measured, on its backend. Few entries, walked.
+    private (bool Rows, PtxKernels.DecodeSizes Sizes, IntPtr Function)[] _decodeKernels = [];
+
+    private IntPtr DecodeKernel(bool rows, PtxKernels.DecodeSizes sizes)
+    {
+        if (sizes == PtxKernels.DecodeSizes.First)
+        {
+            return K(rows ? "attention_rows_f32" : "attention_decode_f32");
+        }
+
+        foreach (var (r, z, function) in Volatile.Read(ref _decodeKernels))
+        {
+            if (r == rows && z == sizes)
+            {
+                return function;
+            }
+        }
+
+        return LoadDecodeKernel(rows, sizes);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private IntPtr LoadDecodeKernel(bool rows, PtxKernels.DecodeSizes sizes)
+    {
+        lock (_typedLock)
+        {
+            foreach (var (r, z, function) in _decodeKernels)
+            {
+                if (r == rows && z == sizes)
+                {
+                    return function;
+                }
+            }
+
+            var (name, source) = PtxKernels.DecodeModule(rows, sizes);
+            IntPtr loaded = LoadDynamicModule(name, [name], source, static _ => 0, out _) is { } kernels ? kernels[name] : IntPtr.Zero;
+            Volatile.Write(ref _decodeKernels, [.. _decodeKernels, (rows, sizes, loaded)]);
+            return loaded;
+        }
     }
 
     // Split counts decoding attention is measured with: SplitCounts up to `limit`, and the formula's choice in order.
@@ -189,18 +333,19 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     private readonly record struct DecodeAttention(int Format, Storage Q, Storage Keys, Storage Values, Storage Y, int RowsPerHead, int Steps, int Capacity,
         int Dim, float Scale, AttentionVariant Variant, int Rows, Storage? Starts = null, int HeadsPerRow = 1);
 
-    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at)
+    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at, PtxKernels.DecodeSizes? sizes = null)
     {
+        var z = sizes ?? PtxKernels.DecodeSizes.First;
         if (splits == 1)
         {
-            LaunchDecode(a, 1, 1, a.Y, counters, at);
+            LaunchDecode(a, 1, 1, a.Y, counters, at, z);
             return;
         }
 
         var part = Allocate(a.Rows * splits * (a.Dim + 2), zeroed: false);
         try
         {
-            LaunchDecode(a, splits, minChunk, part, counters, at);
+            LaunchDecode(a, splits, minChunk, part, counters, at, z);
         }
         finally
         {
@@ -208,20 +353,31 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
     }
 
-    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at)
+    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at, PtxKernels.DecodeSizes sizes)
     {
+        // A variant that did not load runs as the main module's.
+        IntPtr function = DecodeKernel(a.Format == 3, sizes);
+        if (function == IntPtr.Zero)
+        {
+            sizes = PtxKernels.DecodeSizes.First;
+            function = DecodeKernel(a.Format == 3, sizes);
+        }
+
         if (a.Format == 3)
         {
-            Launch(K("attention_rows_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+            Launch(function, (uint)a.Rows, (uint)splits, 1, (uint)sizes.Threads, 1,
                 P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), P(a.Starts!), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale),
                 U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(a.HeadsPerRow), U(a.Rows));
             return;
         }
 
-        Launch(K("attention_decode_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+        Launch(function, (uint)a.Rows, (uint)splits, 1, (uint)sizes.Threads, 1,
             P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale), U(minChunk),
             U(a.Variant.Window), F(a.Variant.Softcap), U(a.Rows));
     }
+
+    /// <summary>Tests and benchmarks: decoding attention's kernel sizes, instead of the measured ones.</summary>
+    internal static PtxKernels.DecodeSizes? DecodeSizesForced { get; set; }
 
     /// <summary>Tests and benchmarks: the least positions per block of decoding attention, instead of the measured one.</summary>
     internal static int? DecodeMinChunk { get; set; }

@@ -42,6 +42,12 @@ internal enum TuneOp : byte
     /// most of a 256-thread block idle.
     /// </summary>
     RowThreads,
+
+    /// <summary>
+    /// Decoding attention's kernel sizes (PtxKernels.DecodeSizes; variant: the kernel's tuning variant; then the rows'
+    /// class, the head size, the split count, the size's place and the size before it).
+    /// </summary>
+    DecodeSizes,
 }
 
 /// <summary>

@@ -1879,91 +1879,136 @@ internal static partial class PtxKernels
         sb.AppendLine(s.ToString());
     }
 
+    /// <summary>
+    /// Decoding attention's sizes, each a kernel of its own: <see cref="DecodeSizes.Warps"/> the warps a block (over the
+    /// block's chunk of positions), <see cref="DecodeSizes.Positions"/> the positions a warp takes a turn (every key and
+    /// value load of all of them issued before any is used) and <see cref="DecodeSizes.Merge"/> the splits the last block
+    /// merges a step (their loads issued together). The main module's kernels are in <see cref="DecodeSizes.First"/>; the
+    /// others are candidates measured for each shape on the device (CudaBackend.Inference.cs, DecodeSizesFor).
+    /// </summary>
+    internal readonly record struct DecodeSizes(int Warps, int Positions, int Merge)
+    {
+        /// <summary>The main module's sizes: 8 warps, two positions a turn, four splits a merge step.</summary>
+        public static DecodeSizes First => new(RowThreads / 32, 2, 4);
+
+        /// <summary>The threads a block.</summary>
+        public int Threads => 32 * Warps;
+
+        /// <summary>The kernel name's suffix: none for the main module's.</summary>
+        public string Suffix => this == First ? "" : string.Create(CultureInfo.InvariantCulture, $"_w{Warps}p{Positions}m{Merge}");
+    }
+
+    /// <summary>The name of decoding attention's kernel (<paramref name="rows"/>: attention_rows_f32) in <paramref name="sizes"/>.</summary>
+    internal static string DecodeName(bool rows, DecodeSizes sizes) => (rows ? "attention_rows_f32" : "attention_decode_f32") + sizes.Suffix;
+
+    /// <summary>A module of decoding attention's kernel in sizes other than the main module's (a measured candidate or choice).</summary>
+    internal static (string Name, string Source) DecodeModule(bool rows, DecodeSizes sizes)
+    {
+        var sb = new StringBuilder(".version 6.0\n.target sm_50\n.address_size 64\n");
+        AttentionDecode(sb, rows, sizes);
+        return (DecodeName(rows, sizes), sb.ToString());
+    }
+
     // Attention of one query row over the filled part of a key/value cache (see Backend.AttentionDecode), from its
     // window's start with a window (%r28; the splits share the window's positions) and with soft-capped scores with a
-    // cap (%p0 in the loop). One block
-    // per row; warp w takes positions w, w + 8, … two a turn (every key and value load of both issued before any is used),
-    // with the lanes splitting the head dimension (lane + 32·i), keeping a running maximum, softmax sum and weighted value
-    // sum (online softmax: a turn's two scores at once, the first's terms added before the second's). The warps' partial
-    // results are then
-    // combined in shared memory: part[w] = (max, sum, acc[256]).
+    // cap (%p0 in the loop). One block of the sizes' warps per row; warp w takes positions w, w + warps, … P a turn (every
+    // key and value load of all of them issued before any is used), with the lanes splitting the head dimension (lane +
+    // 32·i), keeping a running maximum, softmax sum and weighted value sum (online softmax: a turn's P scores at once,
+    // each position's terms added in position order). The warps' partial results are then combined in shared memory:
+    // part[w] = (max, sum, acc[256]).
     // Block y of n takes ⌈length / n⌉ positions, at least `minchunk` (measured per shape: with a short filled length the
     // blocks beyond it find nothing to read and only add an empty part, so a short cache runs on fewer blocks than the
     // split count recorded for a full one).
     // rows (attention_rows_f32, a float32 cache): rows of different lengths decoded together (Backend.AttentionRows): row i
     // of head h also starts no earlier than starts[(h / hpr) · steps + i % steps], the start of its sequence; a row left
     // with no position (padding) writes zeros from its first block and returns before any barrier (the whole block alike).
-    private static void AttentionDecode(StringBuilder sb, bool rows = false)
+    private static void AttentionDecode(StringBuilder sb, bool rows = false, DecodeSizes? decodeSizes = null)
     {
+        var sizes = decodeSizes ?? DecodeSizes.First;
+        int positions = sizes.Positions, merge = sizes.Merge;
         const int Stride = (2 + DecodeMaxDim) * 4;
         const string stride = "%s_dim";
         const string laneOffset = "mov.u64 %rd7, %rd8;";
         const int step = 128;
 
-        // Element i of this lane (dimension lane + 32·i) of the cached row at %rd{base}, as a float in %{kind}f{i}: a
-        // register per element and per row kind (k keys, v values), so the 8 loads of a
-        // position are in flight together (one register written under each element's predicate made every load wait
-        // for the previous element's fma).
-        string Load(int i, string baseRegister, char kind) => string.Create(CultureInfo.InvariantCulture, $"@%p{1 + i} ld.global.f32 %{kind}f{i}, [{baseRegister}+{step * i}];");
+        // Element i of this lane (dimension lane + 32·i) of position p's cached row at `baseRegister`, as a float in
+        // %{kind}q{8p + i}: a register per element, position and row kind (k keys, v values), so every load of a turn is
+        // in flight together (one register written under each element's predicate made every load wait for the
+        // previous element's fma).
+        static string Load(int p, int i, string baseRegister, char kind) =>
+            string.Create(CultureInfo.InvariantCulture, $"@%p{1 + i} ld.global.f32 %{kind}q{8 * p + i}, [{baseRegister}+{step * i}];");
+        string registers = string.Create(CultureInfo.InvariantCulture, $"""
+                .reg .f32 %kq<{8 * positions}>;
+                .reg .f32 %vq<{8 * positions}>;
+                .reg .f32 %sc<{positions}>;
+                .reg .f32 %se<{positions}>;
+                .reg .f32 %ss<{positions}>;
+                .reg .b64 %ka<{positions}>;
+                .reg .b64 %va<{positions}>;
+                .reg .u32 %pi<{positions}>;
+                .reg .pred %pv<{positions}>;
+                .reg .f32 %mx<{merge}>;
+                .reg .f32 %ms<{merge}>;
+                .reg .f32 %mv<{merge}>;
+                .reg .b64 %ma<{merge}>;
+                .reg .pred %mp<{merge}>;
+                .reg .pred %mq;
+            """);
 
-        // The same of the warp's second position of a turn (%kg, %vg).
-        string LoadNext(int i, string baseRegister, char kind) => string.Create(CultureInfo.InvariantCulture, $"@%p{1 + i} ld.global.f32 %{kind}g{i}, [{baseRegister}+{step * i}];");
-        const string registers = "    .reg .f32 %kf<8>;\n    .reg .f32 %vf<8>;\n    .reg .f32 %kg<8>;\n    .reg .f32 %vg<8>;";
-
-        // The merge's reads of splits %r8 .. %r8 + 3 (those below the split count %r23; part rows %rd2 bytes apart from %rd3,
-        // %rd10 - %rd12 the next three): each one's float at `offset` (-1: the dimension's value, at %rd4) into reg0 .. reg3,
-        // `init` where there is none, all four issued before any is used.
-        static string MergeLoads(string reg, int offset, string init = NegInf)
+        // The merge's reads of splits %r8 .. %r8 + merge - 1 (those below the split count %r23; part rows %rd2 bytes apart
+        // from %rd3): each one's float at `offset` (-1: the dimension's value, at %rd4) into reg0 .., `init` where there is
+        // none, all issued before any is used.
+        string MergeLoads(string reg, int offset, string init = NegInf)
         {
             var s = new StringBuilder();
-            string[] at = ["%rd3", "%rd10", "%rd11", "%rd12"];
-            for (int u = 0; u < 4; u++)
+            for (int u = 0; u < merge; u++)
             {
+                string at = u == 0 ? "%rd3" : string.Create(CultureInfo.InvariantCulture, $"%ma{u}");
                 s.AppendLine(CultureInfo.InvariantCulture, $"add.u32 %r30, %r8, {u};");
-                s.AppendLine(CultureInfo.InvariantCulture, $"setp.lt.u32 %p{3 + u}, %r30, %r23;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"setp.lt.u32 %mp{u}, %r30, %r23;");
                 if (u > 0)
                 {
-                    s.AppendLine(CultureInfo.InvariantCulture, $"add.u64 {at[u]}, {at[u - 1]}, %rd2;");
+                    s.AppendLine(CultureInfo.InvariantCulture, $"add.u64 {at}, {(u == 1 ? "%rd3" : string.Create(CultureInfo.InvariantCulture, $"%ma{u - 1}"))}, %rd2;");
                 }
 
                 s.AppendLine(CultureInfo.InvariantCulture, $"mov.f32 {reg}{u}, {init};");
                 if (offset < 0)
                 {
-                    s.AppendLine(CultureInfo.InvariantCulture, $"add.u64 %rd5, {at[u]}, %rd4;");
-                    s.AppendLine(CultureInfo.InvariantCulture, $"@%p{3 + u} ld.global.cg.f32 {reg}{u}, [%rd5];");
+                    s.AppendLine(CultureInfo.InvariantCulture, $"add.u64 %rd5, {at}, %rd4;");
+                    s.AppendLine(CultureInfo.InvariantCulture, $"@%mp{u} ld.global.cg.f32 {reg}{u}, [%rd5];");
                 }
                 else
                 {
-                    s.AppendLine(CultureInfo.InvariantCulture, $"@%p{3 + u} ld.global.cg.f32 {reg}{u}, [{at[u]}+{offset}];");
+                    s.AppendLine(CultureInfo.InvariantCulture, $"@%mp{u} ld.global.cg.f32 {reg}{u}, [{at}+{offset}];");
                 }
             }
 
             return s.ToString();
         }
 
-        // The four splits merged into the running (maximum %f1, sum %f3, dimension's value %f5) in split order: M' =
+        // The step's splits merged into the running (maximum %f1, sum %f3, dimension's value %f5) in split order: M' =
         // max(M, max_j), the sums scaled by e^(M - M') and the split's by e^(max_j - M') (a split past the count, or
         // empty, -inf: nothing; split 0 is never empty, so M is finite after it).
-        static string MergeOnline()
+        string MergeOnline()
         {
             var s = new StringBuilder();
-            for (int u = 0; u < 4; u++)
+            for (int u = 0; u < merge; u++)
             {
-                s.AppendLine(CultureInfo.InvariantCulture, $"max.f32 %f4, %f1, %kf{u};");
+                s.AppendLine(CultureInfo.InvariantCulture, $"max.f32 %f4, %f1, %mx{u};");
                 s.AppendLine("sub.f32 %f2, %f1, %f4;");
                 s.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f2, %f2, {Log2E};");
                 s.AppendLine("ex2.approx.ftz.f32 %f2, %f2;");
-                s.AppendLine(CultureInfo.InvariantCulture, $"sub.f32 %f6, %kf{u}, %f4;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"sub.f32 %f6, %mx{u}, %f4;");
                 s.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f6, %f6, {Log2E};");
                 s.AppendLine("ex2.approx.ftz.f32 %f6, %f6;");
-                s.AppendLine(CultureInfo.InvariantCulture, $"setp.eq.f32 %p7, %kf{u}, {NegInf};");
-                s.AppendLine("@%p7 mov.f32 %f2, 0f3F800000;");
-                s.AppendLine("@%p7 mov.f32 %f6, 0f00000000;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"setp.eq.f32 %mq, %mx{u}, {NegInf};");
+                s.AppendLine("@%mq mov.f32 %f2, 0f3F800000;");
+                s.AppendLine("@%mq mov.f32 %f6, 0f00000000;");
                 s.AppendLine("mul.f32 %f3, %f3, %f2;");
-                s.AppendLine(CultureInfo.InvariantCulture, $"fma.rn.f32 %f3, %kg{u}, %f6, %f3;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"fma.rn.f32 %f3, %ms{u}, %f6, %f3;");
                 s.AppendLine("mul.f32 %f5, %f5, %f2;");
-                s.AppendLine(CultureInfo.InvariantCulture, $"fma.rn.f32 %f5, %vf{u}, %f6, %f5;");
-                s.AppendLine("@!%p7 mov.f32 %f1, %f4;");
+                s.AppendLine(CultureInfo.InvariantCulture, $"fma.rn.f32 %f5, %mv{u}, %f6, %f5;");
+                s.AppendLine("@!%mq mov.f32 %f1, %f4;");
             }
 
             return s.ToString();
@@ -2027,81 +2072,125 @@ internal static partial class PtxKernels
             mul.wide.u32 %rd10, %r15, {stride};
             shl.b64 %rd10, %rd10, 2;
             add.u64 %rd10, %rd10, %rd7;
-            add.u64 %rd11, %rd5, %rd10;
-            add.u64 %rd12, %rd6, %rd10;
-            add.u32 %r29, %r15, %nwarps;
-            setp.lt.u32 %p16, %r29, %r10;
-            mul.wide.u32 %rd14, %r29, {stride};
-            shl.b64 %rd14, %rd14, 2;
-            add.u64 %rd14, %rd14, %rd7;
-            add.u64 %rd13, %rd5, %rd14;
-            add.u64 %rd14, %rd6, %rd14;
-            selp.b64 %rd13, %rd13, %rd11, %p16;
-            selp.b64 %rd14, %rd14, %rd12, %p16;
-            mov.f32 %f2, {Zero};
-            mov.f32 %f19, {Zero};
+            add.u64 %ka0, %rd5, %rd10;
+            add.u64 %va0, %rd6, %rd10;
+            mov.u32 %pi0, %r15;
             """);
 
-        // The warp's next two positions (the second, past the chunk, reads the first's row and counts as -inf): every key
-        // and value load of both issued before any is used.
+        // The turn's later positions (each past the chunk reads the first's row and counts as -inf).
+        for (int p = 1; p < positions; p++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"""
+                add.u32 %pi{p}, %pi{p - 1}, %nwarps;
+                setp.lt.u32 %pv{p}, %pi{p}, %r10;
+                mul.wide.u32 %rd14, %pi{p}, {stride};
+                shl.b64 %rd14, %rd14, 2;
+                add.u64 %rd14, %rd14, %rd7;
+                add.u64 %ka{p}, %rd5, %rd14;
+                add.u64 %va{p}, %rd6, %rd14;
+                selp.b64 %ka{p}, %ka{p}, %ka0, %pv{p};
+                selp.b64 %va{p}, %va{p}, %va0, %pv{p};
+                """);
+        }
+
+        for (int p = 0; p < positions; p++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"mov.f32 %sc{p}, {Zero};");
+        }
+
+        // Every key and value load of the turn's positions issued before any is used.
         for (int i = 0; i < 8; i++)
         {
-            b.AppendLine(Load(i, "%rd11", 'k'));
-            b.AppendLine(LoadNext(i, "%rd13", 'k'));
+            for (int p = 0; p < positions; p++)
+            {
+                b.AppendLine(Load(p, i, string.Create(CultureInfo.InvariantCulture, $"%ka{p}"), 'k'));
+            }
         }
 
         for (int i = 0; i < 8; i++)
         {
-            b.AppendLine(Load(i, "%rd12", 'v'));
-            b.AppendLine(LoadNext(i, "%rd14", 'v'));
+            for (int p = 0; p < positions; p++)
+            {
+                b.AppendLine(Load(p, i, string.Create(CultureInfo.InvariantCulture, $"%va{p}"), 'v'));
+            }
         }
 
         for (int i = 0; i < 8; i++)
         {
-            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f2, %f{10 + i}, %kf{i}, %f2;");
-            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f19, %f{10 + i}, %kg{i}, %f19;");
+            for (int p = 0; p < positions; p++)
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %sc{p}, %f{10 + i}, %kq{8 * p + i}, %sc{p};");
+            }
         }
 
         foreach (int offset in new[] { 16, 8, 4, 2, 1 })
         {
-            b.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %f3, %f2, {offset}, 31, 0xffffffff;");
-            b.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %f0, %f19, {offset}, 31, 0xffffffff;");
-            b.AppendLine("add.f32 %f2, %f2, %f3;");
-            b.AppendLine("add.f32 %f19, %f19, %f0;");
+            for (int p = 0; p < positions; p++)
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %ss{p}, %sc{p}, {offset}, 31, 0xffffffff;");
+            }
+
+            for (int p = 0; p < positions; p++)
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"add.f32 %sc{p}, %sc{p}, %ss{p};");
+            }
         }
 
-        // Both scores into the running maximum and sums at once: m' = max(m, s, s2), the sums and the values' scaled by
-        // e^(m - m') and each position's e^(s - m') added, the first's before the second's.
+        // The turn's scores into the running maximum and sums at once: m' = max(m, s0, s1, ...), the sums and the values'
+        // scaled by e^(m - m') and each position's e^(s - m') added in position order.
+        for (int p = 0; p < positions; p++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %sc{p}, %sc{p}, %s_scale;");
+        }
+
+        for (int p = 0; p < positions; p++)
+        {
+            b.AppendLine(SoftcapPtx(string.Create(CultureInfo.InvariantCulture, $"%sc{p}"), "%s_softcap", "%p0", "%f18"));
+        }
+
+        for (int p = 1; p < positions; p++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"@!%pv{p} mov.f32 %sc{p}, {NegInf};");
+        }
+
+        b.AppendLine("max.f32 %f4, %f20, %sc0;");
+        for (int p = 1; p < positions; p++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"max.f32 %f4, %f4, %sc{p};");
+        }
+
         b.AppendLine($"""
-            mul.f32 %f2, %f2, %s_scale;
-            mul.f32 %f19, %f19, %s_scale;
-            {SoftcapPtx("%f2", "%s_softcap", "%p0", "%f18")}
-            {SoftcapPtx("%f19", "%s_softcap", "%p0", "%f18")}
-            @!%p16 mov.f32 %f19, {NegInf};
-            max.f32 %f4, %f20, %f2;
-            max.f32 %f4, %f4, %f19;
             sub.f32 %f5, %f20, %f4;
             mul.f32 %f5, %f5, {Log2E};
             ex2.approx.ftz.f32 %f5, %f5;
-            sub.f32 %f6, %f2, %f4;
-            mul.f32 %f6, %f6, {Log2E};
-            ex2.approx.ftz.f32 %f6, %f6;
-            sub.f32 %f31, %f19, %f4;
-            mul.f32 %f31, %f31, {Log2E};
-            ex2.approx.ftz.f32 %f31, %f31;
-            fma.rn.f32 %f21, %f21, %f5, %f6;
-            add.f32 %f21, %f21, %f31;
             """);
+        for (int p = 0; p < positions; p++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"""
+                sub.f32 %se{p}, %sc{p}, %f4;
+                mul.f32 %se{p}, %se{p}, {Log2E};
+                ex2.approx.ftz.f32 %se{p}, %se{p};
+                """);
+        }
+
+        b.AppendLine("fma.rn.f32 %f21, %f21, %f5, %se0;");
+        for (int p = 1; p < positions; p++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"add.f32 %f21, %f21, %se{p};");
+        }
+
         for (int i = 0; i < 8; i++)
         {
             b.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f{22 + i}, %f{22 + i}, %f5;");
-            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f{22 + i}, %f6, %vf{i}, %f{22 + i};");
-            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f{22 + i}, %f31, %vg{i}, %f{22 + i};");
+            for (int p = 0; p < positions; p++)
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f{22 + i}, %se{p}, %vq{8 * p + i}, %f{22 + i};");
+            }
         }
 
         b.AppendLine(CultureInfo.InvariantCulture, $"""
             mov.f32 %f20, %f4;
-            add.u32 %r15, %r29, %nwarps;
+            add.u32 %r15, %pi{positions - 1}, %nwarps;
             bra DL;
             DL_END:
             mul.lo.u32 %r16, %warp, {Stride};
@@ -2198,7 +2287,7 @@ internal static partial class PtxKernels
         // With several splits, the last block of this row to finish (counted per row, reset afterwards) merges the
         // splits' partial results: part[row, split] = (max, sum, acc[dim]) over its chunk of cached positions (max -inf
         // when empty); y[row] = Σ acc·e^(max - M) / Σ sum·e^(max - M), M the largest max: one pass over the splits in
-        // split order (each dimension's thread four splits' parts at a time, their loads issued together), the running
+        // split order (each dimension's thread `merge` splits' parts at a time, their loads issued together), the running
         // maximum, sum and value rescaled as each split comes. Same launch, same order of sums.
         b.AppendLine($"""
             @!%p14 bra DONE;
@@ -2242,12 +2331,12 @@ internal static partial class PtxKernels
             FL:
             setp.ge.u32 %p1, %r8, %r23;
             @%p1 bra FL_END;
-            {MergeLoads("%kf", 0)}
-            {MergeLoads("%kg", 4, Zero)}
-            {MergeLoads("%vf", -1, Zero)}
+            {MergeLoads("%mx", 0)}
+            {MergeLoads("%ms", 4, Zero)}
+            {MergeLoads("%mv", -1, Zero)}
             {MergeOnline()}
-            add.u64 %rd3, %rd12, %rd2;
-            add.u32 %r8, %r8, 4;
+            add.u64 %rd3, {(merge == 1 ? "%rd3" : string.Create(CultureInfo.InvariantCulture, $"%ma{merge - 1}"))}, %rd2;
+            add.u32 %r8, %r8, {merge};
             bra FL;
             FL_END:
             rcp.rn.f32 %f3, %f3;
@@ -2261,16 +2350,16 @@ internal static partial class PtxKernels
             """);
         if (rows)
         {
-            RowBlock(sb, "attention_rows_f32", ["q", "keys", "values", "pos", "y", "part", "counters", "starts"],
+            RowBlock(sb, DecodeName(true, sizes), ["q", "keys", "values", "pos", "y", "part", "counters", "starts"],
                 [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("u32", "dim"), ("f32", "scale"), ("u32", "minchunk"), ("u32", "window"), ("f32", "softcap"),
                     ("u32", "hpr")],
-                b.ToString(), sharedFloats: RowThreads / 32 * (2 + DecodeMaxDim), registers: registers);
+                b.ToString(), sharedFloats: sizes.Warps * (2 + DecodeMaxDim), maxThreads: sizes == DecodeSizes.First ? 0 : sizes.Threads, registers: registers);
         }
         else
         {
-            RowBlock(sb, "attention_decode_f32", ["q", "keys", "values", "pos", "y", "part", "counters"],
+            RowBlock(sb, DecodeName(false, sizes), ["q", "keys", "values", "pos", "y", "part", "counters"],
                 [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("u32", "dim"), ("f32", "scale"), ("u32", "minchunk"), ("u32", "window"), ("f32", "softcap")],
-                b.ToString(), sharedFloats: RowThreads / 32 * (2 + DecodeMaxDim), registers: registers);
+                b.ToString(), sharedFloats: sizes.Warps * (2 + DecodeMaxDim), maxThreads: sizes == DecodeSizes.First ? 0 : sizes.Threads, registers: registers);
 
         }
     }
