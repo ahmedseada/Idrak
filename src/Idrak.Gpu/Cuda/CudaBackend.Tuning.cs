@@ -15,9 +15,10 @@ namespace Idrak.Gpu.Cuda;
 // (SMs, tiles) is the default: it is used while measuring is impossible (a graph is being recorded, the profiler runs,
 // no device memory for scratch) and with IDRAK_AUTOTUNE=0, and a candidate replaces it only when its median time is
 // clearly faster (TuneTiming: after a warm-up until the GPU's clocks settle, timed in pairs with the formula's choice),
-// so timing noise and a drifting clock do not move the choice. Decoding-sized products are timed with a cold L2 cache
-// (each timed run after a read of twice the L2 size the device reports), as decoding meets them: every layer's
-// weights pass through the cache between two uses of one layer, so timings of warm repeats favour other choices. Each
+// so timing noise and a drifting clock do not move the choice. Stored products are timed as a pass runs them, their
+// weights rotated past the L2 (ProductReplay): every layer's weights pass through the cache between two uses of one
+// layer, so timings of warm repeats favour other choices; without graphs or room for the copies, cold (each timed run
+// after a read of twice the L2 size the device reports). Each
 // choice is measured with the kernel that then runs (a fused kernel's choice is its own, keyed by its variant, never the
 // plain kernel's of the same shape). Measured choices are kept per GPU, driver and library build in the user's cache
 // folder (TuningCache; IDRAK_TUNING_CACHE=0 turns that off), so the next start reads them instead of measuring again.
@@ -296,8 +297,23 @@ internal sealed unsafe partial class CudaBackend
     /// <c>operands</c>, which are <see cref="Rotated"/> themselves or a copy of them in their order. The copies are
     /// rotated past the L2, so each run reads them from memory as a model's pass reads its weights; what the runs read
     /// besides stays where the L2 holds it, as a pass's activations do (none rotated: a run's operands are all such).
+    /// <c>Before</c>: a pass's kernel recorded before each run (timed with it, the same for every candidate).
     /// </summary>
-    private sealed record Replayed(Storage[] Rotated, Action<int, int, Storage[]> Run, int Parts = 1);
+    private sealed record Replayed(Storage[] Rotated, Action<int, int, Storage[]> Run, int Parts = 1, Action? Before = null);
+
+    // How a stored product's candidates (a lane, a group's or a fused pass's lane, a rows size) are timed: x's `m` rows a
+    // few, as a decoding step runs them, recorded into graphs and replayed, the weights `rotated` past the L2 (each run reads
+    // its copy from memory, as a step reads each layer's), each run after `before`, a short kernel of the step (an RMS norm:
+    // a step's products follow its norms and short kernels, and a product's weights are read ahead before it waits for the
+    // kernel before). Timed cold (each run alone after a read of twice the L2), the step disagreed: Q5_0's 1x6144->2048
+    // timed its direct lane at 16 lanes a row against the staged at 4 lanes a row and 16 warps 2 % apart, 14.5 and 17.3 us
+    // in the step; replayed without the norm before each run (each run right after the one before), the step's order of the
+    // rows sizes was turned round (Q5_0's staged 1x6144->2048: 8 lanes a row 6 % faster than 4, 21.2 against 17.3 us in the
+    // step). A prompt's (null: cold, after the norm): its pass is launched by the host a kernel at a time, the device idle
+    // between them, each product alone as a cold run is; back to back, in graphs or launched so, consecutive runs overlapped
+    // as the pass's never do and favoured k splits (84 split sums in Q4_K's prompt against 28: pp128 14,300 -> 13,600).
+    private static Replayed? ProductReplay(Storage[] rotated, Action<int, Storage[]> run, Action? before, int m = 1) =>
+        m > PtxKernels.TypedGemvRows[^1] ? null : new(rotated, (c, _, ops) => run(c, ops), Before: before);
 
     // Measurements one at a time on a device: they share the timing events and the work stream, and two threads measuring
     // at once read each other's events (CUDA_ERROR_NOT_READY) and time each other's kernels. Reentrant: a candidate's first
@@ -404,7 +420,18 @@ internal sealed unsafe partial class CudaBackend
 
     // GPU time a replayed measurement's graph is sized to take (ms): enough runs that the replay's own start is a small
     // part of it.
-    private const float ReplayMs = 0.25f;
+    private const float ReplayMs = 0.15f;
+
+    // Rounds of paired timings a replayed measurement takes (TuneTiming.Choose): each timing a graph of many runs, steady
+    // where a single launch is not; half the eight of single launches (a model's every lane measured at its own sizes,
+    // about 900 measurements, took 60 s of GPU time at eight).
+    private const int ReplayRounds = 4;
+
+    // When the last replayed measurement ended (a Stopwatch timestamp): one within BusyMs of it warms up for BusyWarmMs of
+    // GPU time only (TuneTiming.Warm settles the clocks over at least WarmMinMs after a pause).
+    private long _measuredAt;
+    private const double BusyMs = 200;
+    private const float BusyWarmMs = 5f;
 
     // Runs a replayed measurement's graph holds at most, and copies of its rotated operands at most (the copies of a small
     // weight that would pass twice the L2 are bounded so: past them the runs read what the L2 keeps).
@@ -439,13 +466,18 @@ internal sealed unsafe partial class CudaBackend
                     int candidate = list[c], part = p;
 
                     // The runs a graph holds: from one run's time as launched (an upper bound of its time in the graph).
-                    float once = TimeRuns(candidate, 1, k => replay.Run(k, part, copies[0]));
+                    float once = TimeRuns(candidate, 1, k =>
+                    {
+                        replay.Before?.Invoke();
+                        replay.Run(k, part, copies[0]);
+                    });
                     int runs = (int)Math.Clamp(MathF.Ceiling(ReplayMs / Math.Max(once, 1e-4f)), 1, ReplayMaxRuns);
                     runs = Math.Min(ReplayMaxRuns, (runs + copies.Length - 1) / copies.Length * copies.Length);
                     if (RecordRuns(() =>
                     {
                         for (int r = 0; r < runs; r++)
                         {
+                            replay.Before?.Invoke();
                             replay.Run(candidate, part, copies[r % copies.Length]);
                         }
                     }) is not { } recorded)
@@ -457,20 +489,25 @@ internal sealed unsafe partial class CudaBackend
                 }
             }
 
+            void RunPart(int index) => Check(cuGraphLaunch(graphs[index].Executable, _stream), nameof(cuGraphLaunch));
+
             t_timing = true;
+            // A measurement right after another finds the device at its clocks: a short warm-up (the clocks drop only
+            // after a pause).
+            bool busy = Stopwatch.GetElapsedTime(Volatile.Read(ref _measuredAt)).TotalMilliseconds < BusyMs;
             TuneTiming.Warm(() =>
             {
                 Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
-                foreach (var g in graphs)
+                for (int index = 0; index < graphs.Length; index++)
                 {
-                    Check(cuGraphLaunch(g.Executable, _stream), nameof(cuGraphLaunch));
+                    RunPart(index);
                 }
 
                 Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));
                 Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
                 Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
                 return ms;
-            });
+            }, minMs: busy ? BusyWarmMs : TuneTiming.WarmMinMs);
 
             float Time(int c)
             {
@@ -479,7 +516,7 @@ internal sealed unsafe partial class CudaBackend
                 {
                     var g = graphs[c * parts + p];
                     Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
-                    Check(cuGraphLaunch(g.Executable, _stream), nameof(cuGraphLaunch));
+                    RunPart(c * parts + p);
                     Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));
                     Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
                     Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
@@ -489,11 +526,17 @@ internal sealed unsafe partial class CudaBackend
                 return (float)Math.Exp(logs / parts);
             }
 
-            chosen = list[TuneTiming.Choose(list, fallback, Time, medians: medians, confirmation: confirmation)];
+            chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation)];
+            if (LogTuning)
+            {
+                Console.Error.WriteLine("idrak tune times (us a run): " + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{c}={1000f * Enumerable.Range(0, 5).Select(_ => Time(i)).Order().ElementAt(2):F2}"))));
+            }
         }
         finally
         {
             t_timing = false;
+            Volatile.Write(ref _measuredAt, Stopwatch.GetTimestamp());
             foreach (var g in graphs)
             {
                 if (g.Executable != IntPtr.Zero)

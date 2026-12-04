@@ -259,7 +259,9 @@ internal sealed unsafe partial class CudaBackend
 
     // Loads a module whose kernels take `dynamicBytes(kernel)` of dynamic shared memory, judged first by the device's
     // reported limits: static shared memory within what a block may declare, static and dynamic within what it may opt in to.
-    private Dictionary<string, IntPtr>? LoadDynamicModule(string moduleName, string[] names, string source, Func<string, int> dynamicBytesOf, out string? reason)
+    // `carveout`: the split of each SM's L1 and shared memory its kernels prefer (OneCarveout), or −1: the driver's.
+    private Dictionary<string, IntPtr>? LoadDynamicModule(string moduleName, string[] names, string source, Func<string, int> dynamicBytesOf, out string? reason,
+        int carveout = -1)
     {
         reason = null;
 
@@ -291,6 +293,11 @@ internal sealed unsafe partial class CudaBackend
                     if (dynamicBytesOf(kernel) is > 0 and var dynamicBytes)
                     {
                         Check(cuFuncSetAttribute(function, FunctionAttributeMaxDynamicSharedSizeBytes, dynamicBytes), $"cuFuncSetAttribute({kernel})");
+                    }
+
+                    if (carveout >= 0)
+                    {
+                        OneCarveout(function, carveout);
                     }
 
                     signatures.Add(new(function, (kernel, counts[kernel])));

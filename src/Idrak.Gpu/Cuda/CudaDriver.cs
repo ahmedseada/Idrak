@@ -142,6 +142,9 @@ internal static unsafe partial class CudaDriver
 
     public const int FunctionAttributeMaxDynamicSharedSizeBytes = 8;
 
+    /// <summary>CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: the percent of each SM's L1 and shared memory a kernel prefers as shared memory (a hint).</summary>
+    public const int FunctionAttributePreferredSharedMemoryCarveout = 9;
+
     [LibraryImport(Library)]
     public static partial int cuFuncSetAttribute(IntPtr function, int attribute, int value);
 

@@ -537,6 +537,17 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         return instances;
     }
 
+    // A type's product kernels all prefer one split of each SM's L1 and shared memory (`percent` of it shared memory, the
+    // type's own: CudaBackend.Typed.cs, Carveout): a kernel launched as a programmatic dependent starts on SMs that still
+    // hold the kernel before it, in that kernel's split, and with each kernel in a split of its own (the driver's choice,
+    // by its shared memory) a product's time hung on the product before it: Q4_K's 1x6144->2048 reading its weights where
+    // they lie took 12.6 us after itself and 19.0 right after the staged gate/up group, the staged one 12.5 and 17.3 right
+    // after the direct group, and no measurement of one kernel could say what the step would run. In one split a product
+    // takes the same time after any other. The short kernels between them (norms, attention, the activation) keep the
+    // driver's split: their blocks fit beside either (all in the most shared memory, IQ1_S's step lost 5 %). A hint the
+    // driver may refuse (an older device).
+    private static void OneCarveout(IntPtr function, int percent) => _ = cuFuncSetAttribute(function, FunctionAttributePreferredSharedMemoryCarveout, percent);
+
     // Loads a module and keeps it for the dispose (LoadImage does the loading).
     private IntPtr LoadModule(string ptx, string what = "the Idrak kernels")
     {

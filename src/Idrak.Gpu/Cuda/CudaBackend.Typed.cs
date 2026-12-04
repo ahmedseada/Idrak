@@ -181,6 +181,12 @@ internal sealed unsafe partial class CudaBackend
         Kept(plan.Owner!).TryFunctions(align, pairs, out var functions) ? (DescribedFunctions?)functions : LoadDescribed(plan, align, pairs);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    // The split of each SM's L1 and shared memory a type's kernels prefer (OneCarveout): the most L1 where its codes are read
+    // through a table in global memory (DescribedPlan.BookGlobal, read through L1: IQ1_S's grid; in the most shared memory
+    // its step's products took 2 to 4 times as long, tg32 440 -> 234), else the most shared memory (the staged products and
+    // the tensor cores' tiles hold their blocks in it; in the most L1, Q4_K's tg32 508 -> 493, MXFP4's 471 -> 447).
+    private static int Carveout(DescribedPlan plan) => plan.BookGlobal ? 0 : 100;
+
     private DescribedFunctions? LoadDescribed(DescribedPlan plan, int align, bool pairs)
     {
         lock (_typedLock)
@@ -200,11 +206,11 @@ internal sealed unsafe partial class CudaBackend
             string moduleName = PtxKernels.DescribedModuleName(plan, align, pairs);
             var (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features);
             var kernels = BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below ? null
-                : LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out below);
+                : LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out below, Carveout(plan));
             if (kernels is null && (_limits.Features & ~CudaFeatures.Graphs) != CudaFeatures.None)
             {
                 (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None);
-                kernels = LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out string? plain);
+                kernels = LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out string? plain, Carveout(plan));
                 string why = (below ?? "").Replace(moduleName + ": ", "", StringComparison.Ordinal);
                 KeepPath(kernels is null ? $"{moduleName}: did not load ({why}); plain neither ({plain})" : $"{moduleName}: plain, no feature (its features' text did not load: {why})");
                 below = plain ?? below;
@@ -361,7 +367,7 @@ internal sealed unsafe partial class CudaBackend
     // A rows product kernel in sizes other than the module's (a measured candidate, or a measured choice: RowsSizesFor), a
     // module of its own loaded once a type and device and kept in the type's CUDA plan; 0 where its shared memory passes
     // what a block may take here or it does not load.
-    private IntPtr RowsVariant(DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.RowsSizes sizes, int shared)
+    private IntPtr RowsVariant(DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.RowsSizes sizes, int shared, bool parallel = false)
     {
         var kept = Kept(plan.Owner!);
         string name = PtxKernels.DescribedRowsName(plan, align, pairs, rows, kind, sizes);
@@ -370,13 +376,55 @@ internal sealed unsafe partial class CudaBackend
             return known;
         }
 
-        return LoadRowsVariant(kept, plan, align, pairs, rows, kind, sizes, shared, name);
+        return LoadRowsVariant(kept, plan, align, pairs, rows, kind, sizes, shared, name, parallel);
+    }
+
+    // Loads the rows product's kernels in `sizes` that are not loaded yet side by side (each a module of its own, the
+    // driver's compiler on a thread of its own), as a measurement's candidates: one after another, their compiles took most
+    // of a model's first run (Q5_0: 97 s to measure every lane at its own sizes).
+    private void PreloadRowsVariants(DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.Epilogue epilogue, bool direct,
+        PtxKernels.RowsSizes[] sizes)
+    {
+        var kept = Kept(plan.Owner!);
+        var missing = sizes.Where(z => z != PtxKernels.RowsSizes.First(plan) && !kept.TryVariant(PtxKernels.DescribedRowsName(plan, align, pairs, rows, kind, z), out _))
+            .Distinct().ToArray();
+        if (missing.Length < 2)
+        {
+            return;
+        }
+
+        Parallel.ForEach(missing, z => RowsVariant(plan, align, pairs, rows, kind, z, PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, z), parallel: true));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private IntPtr LoadRowsVariant(CudaTypePlan.OnDevice kept, DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.RowsSizes sizes, int shared,
-        string name)
+        string name, bool parallel = false)
     {
+        if (parallel)
+        {
+            // Compiled outside the lock (each its own module); kept under it, the first kept where two raced.
+            IntPtr loaded = IntPtr.Zero;
+            if (shared <= _limits.SharedPerBlockOptin)
+            {
+                var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features);
+                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is null && LoadDynamicModule(kernel, [kernel], source, _ => shared, out _, Carveout(plan)) is { } kernels)
+                {
+                    loaded = kernels[kernel];
+                }
+            }
+
+            lock (_typedLock)
+            {
+                if (kept.TryVariant(name, out IntPtr known))
+                {
+                    return known;
+                }
+
+                kept.KeepVariant(name, loaded);
+                return loaded;
+            }
+        }
+
         lock (_typedLock)
         {
             if (kept.TryVariant(name, out IntPtr known))
@@ -388,7 +436,7 @@ internal sealed unsafe partial class CudaBackend
             if (shared <= _limits.SharedPerBlockOptin)
             {
                 var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features);
-                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is null && LoadDynamicModule(kernel, [kernel], source, _ => shared, out _) is { } kernels)
+                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is null && LoadDynamicModule(kernel, [kernel], source, _ => shared, out _, Carveout(plan)) is { } kernels)
                 {
                     function = kernels[kernel];
                 }
@@ -408,7 +456,7 @@ internal sealed unsafe partial class CudaBackend
     // before it); `run(state, sizes)` the lane's launch in those sizes (no closure unless a size is measured). False where
     // `run` is null and a size would be measured (`sizes` then as far as they are known).
     private bool RowsSizesFor<TState>(TuneKey key, int lane, DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.Epilogue epilogue, bool direct,
-        (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, bool>? run, out PtxKernels.RowsSizes sizes)
+        (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool>? run, out PtxKernels.RowsSizes sizes, Storage[]? rotated = null)
     {
         sizes = PtxKernels.RowsSizes.First(plan);
         Span<int> candidates = stackalloc int[4], values = stackalloc int[4];
@@ -434,7 +482,15 @@ internal sealed unsafe partial class CudaBackend
             var sizeKey = key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(place, before) };
             if (!stays && !TryTuned(sizeKey, values[..count], first, out chosen))
             {
-                // The candidates whose kernels load here (each loaded once a type and device: its first measurement).
+                // The candidates whose kernels load here (each loaded once a type and device: its first measurement), the
+                // driver compiling those not loaded yet side by side.
+                var compiled = new PtxKernels.RowsSizes[count];
+                for (int i = 0; i < count; i++)
+                {
+                    compiled[i] = WithSize(sizes, direct, place, values[i]);
+                }
+
+                PreloadRowsVariants(plan, align, pairs, rows, kind, epilogue, direct, compiled);
                 int loads = 0;
                 for (int i = 0; i < count; i++)
                 {
@@ -454,7 +510,7 @@ internal sealed unsafe partial class CudaBackend
                         return false;
                     }
 
-                    chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run);
+                    chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run, rotated ?? []);
                 }
             }
 
@@ -475,8 +531,12 @@ internal sealed unsafe partial class CudaBackend
     // One size's measurement (RowsSizesFor), its closure here.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureSize<TState>(TuneKey key, int[] values, int first, PtxKernels.RowsSizes sizes, bool direct, int place, (Storage X, int M, int K) before,
-        TState state, Func<TState, PtxKernels.RowsSizes, bool> run) =>
-        Tune(key, values, first, v => run(state, WithSize(sizes, direct, place, v)), cold: true, before: Spacer(before.X, before.M, before.K));
+        TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool> run, Storage[] rotated)
+    {
+        var spacer = Spacer(before.X, before.M, before.K);
+        return Tune(key, values, first, v => run(state, WithSize(sizes, direct, place, v), null), cold: true, before: spacer,
+            replay: rotated.Length == 0 ? null : ProductReplay(rotated, (v, ops) => run(state, WithSize(sizes, direct, place, v), ops), spacer, before.M));
+    }
 
     // The rows product's sizes measured in turn: two of the staged or direct kernels' own, then the lanes a row takes and
     // the warps a block (both kinds').
@@ -566,8 +626,8 @@ internal sealed unsafe partial class CudaBackend
         var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, 0, 0, plan.Owner!.KeyNumber);
         RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), direct ? "_direct" : "", PtxKernels.Epilogue.None, direct, (x, m, k),
             (Backend: this, plan, x, weight, y, m, n, k, lane),
-            static (st, z) => st.Backend.RunDescribedRows(st.plan, st.x, st.weight, st.y, st.m, st.n, st.k,
-                st.lane - (st.lane >= DescribedDirectLane ? DescribedDirectLane : DescribedRowsLane), st.lane >= DescribedDirectLane, z), out var sizes);
+            static (st, z, w) => st.Backend.RunDescribedRows(st.plan, st.x, w?[0] ?? st.weight, st.y, st.m, st.n, st.k,
+                st.lane - (st.lane >= DescribedDirectLane ? DescribedDirectLane : DescribedRowsLane), st.lane >= DescribedDirectLane, z), out var sizes, [weight]);
         return sizes;
     }
 
@@ -1150,19 +1210,17 @@ internal sealed unsafe partial class CudaBackend
         return count;
     }
 
-    // Timed cold (each run alone, after the L2 holds none of its operands), prompts as few rows: a model's pass reads each
-    // weight from memory, and a weight the L2 holds while its candidates are timed warm favours tiles that read it more
-    // than once (F16's 128x2048->6144 took 64 x 64 tiles, the weight read twice, at 57.6 us in the prompt where one read
-    // of 128 x 128 tiles takes less). Not replayed in graphs (MeasureReplayed), the weight rotated past the L2: there the
-    // runs are timed beside each other, and a step's products beside its other kernels run otherwise (Q5_0's down product,
-    // 1x6144->2048: 20.4 us reading the weights where they lie and 21.0 staged replayed, 17.9 and 21.6 in the step),
-    // so the decoding products chose lanes slower in the step (Q5_0 tg32 392 -> 366, MXFP4 419 -> 400), the prompts'
-    // tiles slower in the prompt (Q4_K pp128 13,690 -> 12,990, F16 10,360 -> 9,710).
+    // Each lane at its own measured sizes (a rows lane's sizes measured in its first run), as a pass runs it (ProductReplay):
+    // at the module's sizes the lanes' order is not theirs (Q5_0's 1x6144->2048: the direct lane of one warp a group of 8
+    // rows 4.4 times the staged lane's time at the module's sizes, at 32 lanes a row and 32 warps a block the fastest, 14.6
+    // us in the step against 17.1).
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureRouted(TuneKey key, int[] candidates, Storage x, Storage weight, Storage y, int m, int n, int k)
     {
         var plan = DescribedOf(weight.Description);
-        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k), cold: true, before: Spacer(x, m, k));
+        var spacer = Spacer(x, m, k);
+        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true), cold: true, before: spacer,
+            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true), spacer, m));
     }
 
     // One variant of the described lane's product (StoredRouted's candidates); `sized`: a rows lane in the sizes measured

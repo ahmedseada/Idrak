@@ -53,7 +53,7 @@ internal sealed unsafe partial class CudaBackend
 
     // A few rows' group: of the group's one launches (the described rows product's by each warp split: DescribedFusedLane +
     // split; each output as its own launch by that lane computes it) and the split launches (each product by its own
-    // measured lane: 0), the fastest measured once a shape on the real operands, cold as the products are (Tune; the
+    // measured lane: 0), the fastest measured once a shape on the real operands as the products are (ProductReplay; the
     // reference is the grouped launch of the first product's own lane, where it has one).
     private bool FewMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
@@ -69,7 +69,10 @@ internal sealed unsafe partial class CudaBackend
         if (!TryTuned(key, candidates[..count], reference, out int lane))
         {
             var array = products.ToArray();                                // measured once a shape
-            lane = Tune(key, candidates[..count], reference, c => GroupLane(c, x, m, k, array), cold: true, before: Spacer(x, m, k));
+            var spacer = Spacer(x, m, k);
+            var list = candidates[..count].ToArray();
+            lane = Tune(key, list, list.Contains(reference) ? reference : list[0], c => GroupLane(c, x, m, k, array, sized: true), cold: true, before: spacer,
+                replay: ProductReplay(Weights(array), (c, w) => GroupLane(c, x, m, k, WithWeights(array, w), sized: true), spacer));
         }
 
         if (Kept(CudaTypePlan.Of(description)).FirstSaid(1, m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
@@ -184,8 +187,28 @@ internal sealed unsafe partial class CudaBackend
 
         var array = products.ToArray();                                    // measured once a shape
         RowsSizesFor(key, lane, plan, align, k % 2 == 0, rows, kind, PtxKernels.Epilogue.None, direct, (x, m, k), (Backend: this, x, m, k, array, split, direct),
-            static (st, z) => st.Backend.RunDescribedMany(st.x, st.m, st.k, st.array, st.split, st.direct, z), out sizes);
+            static (st, z, w) => st.Backend.RunDescribedMany(st.x, st.m, st.k, WithWeights(st.array, w), st.split, st.direct, z), out sizes, Weights(array));
         return sizes;
+    }
+
+    // A group's weights (the operands a replayed measurement rotates past the L2), and the group with `weights` in their
+    // places (a copy of them; the group itself where null).
+    private static Storage[] Weights((Storage Values, Storage Output, int Columns)[] products) => [.. products.Select(p => p.Values)];
+
+    private static (Storage Values, Storage Output, int Columns)[] WithWeights((Storage Values, Storage Output, int Columns)[] products, Storage[]? weights)
+    {
+        if (weights is null)
+        {
+            return products;
+        }
+
+        var copy = new (Storage Values, Storage Output, int Columns)[products.Length];
+        for (int i = 0; i < copy.Length; i++)
+        {
+            copy[i] = (weights[i], products[i].Output, products[i].Columns);
+        }
+
+        return copy;
     }
 
     /// <summary>Tests: the lane a few rows' group settled on (GroupLane's: 0 each product by its own lane), or null where none is measured yet.</summary>
@@ -221,7 +244,7 @@ internal sealed unsafe partial class CudaBackend
     // The fused epilogues are candidates, not defaults: each shape measures, once and on the real operands, the products
     // followed by the pass of its own (GatedActivation, AddRmsNormAffine: 0) against the described lane's fused pass by each
     // warp split of its rows product (DescribedFusedLane + split, where it reads the description), and a fused one runs
-    // only where it is clearly faster (Tune's fallback is the composition), timed cold as the few-row products are. The
+    // only where it is clearly faster (Tune's fallback is the composition), timed as the few-row products are. The
     // key's F is the description's number (its fields' fingerprint, the same in every run: CudaTypePlan.KeyNumber).
 
     // The described lane's fused passes: DescribedFusedLane + split (log2 of the warps a group of 8 rows takes, 0 - 3); a
@@ -290,7 +313,10 @@ internal sealed unsafe partial class CudaBackend
         var key = EpilogueKey(0, activation, description, m, n, k);
         if (!TryTuned(key, candidates[..count], 0, out int lane))
         {
-            lane = Tune(key, candidates[..count], 0, c => GatedLane(c, activation, x, m, k, array, hidden), cold: true, before: Spacer(x, m, k));
+            var spacer = Spacer(x, m, k);
+            var list = candidates[..count].ToArray();
+            lane = Tune(key, list, 0, c => GatedLane(c, activation, x, m, k, array, hidden, sized: true), cold: true, before: spacer,
+                replay: ProductReplay(Weights(array), (c, w) => GatedLane(c, activation, x, m, k, WithWeights(array, w), hidden, sized: true), spacer));
         }
 
         SayEpilogue(key, 0, description, m, n, k, lane, count);
@@ -364,7 +390,8 @@ internal sealed unsafe partial class CudaBackend
             {
                 RowsSizesFor(EpilogueKey(0, activation, description, m, products[0].Columns, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
                     PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), PtxKernels.Epilogue.Gated, false, (x, m, k), (Backend: this, activation, x, m, k, products, hidden, split: lane - DescribedFusedLane),
-                    static (st, z) => st.Backend.RunDescribedGated(st.activation, st.x, st.m, st.k, st.products, st.hidden, st.split, z), out var measured);
+                    static (st, z, w) => st.Backend.RunDescribedGated(st.activation, st.x, st.m, st.k, WithWeights(st.products, w), st.hidden, st.split, z), out var measured,
+                    Weights(products));
                 sizes = measured;
             }
 
@@ -403,8 +430,10 @@ internal sealed unsafe partial class CudaBackend
         var key = EpilogueKey(1, 0, description, m, n, k);
         if (!TryTuned(key, candidates[..count], 0, out int lane))
         {
-            lane = Tune(key, candidates[..count], 0, c => AddNormLane(c, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset), cold: true,
-                before: Spacer(x, m, k));
+            var spacer = Spacer(x, m, k);
+            var list = candidates[..count].ToArray();
+            lane = Tune(key, list, 0, c => AddNormLane(c, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), cold: true,
+                before: spacer, replay: ProductReplay([weight], (c, w) => AddNormLane(c, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), spacer));
         }
 
         SayEpilogue(key, 1, description, m, n, k, lane, count);
@@ -425,8 +454,8 @@ internal sealed unsafe partial class CudaBackend
                 RowsSizesFor(EpilogueKey(1, 0, description, m, n, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
                     PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), PtxKernels.Epilogue.AddNorm, false, (x, m, k),
                     (Backend: this, x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, split: lane - DescribedFusedLane),
-                    static (st, z) => st.Backend.RunDescribedAddNorm(st.x, st.weight, st.m, st.n, st.k, st.residual, st.sum, st.gain, st.normalized, st.eps, st.offset,
-                        st.split, z), out var measured);
+                    static (st, z, w) => st.Backend.RunDescribedAddNorm(st.x, w?[0] ?? st.weight, st.m, st.n, st.k, st.residual, st.sum, st.gain, st.normalized, st.eps, st.offset,
+                        st.split, z), out var measured, [weight]);
                 sizes = measured;
             }
 
