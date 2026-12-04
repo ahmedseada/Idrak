@@ -181,7 +181,8 @@ internal static partial class PtxKernels
     /// <summary>
     /// <paramref name="ptx"/> declaring PTX ISA <paramref name="version"/> and target sm_<paramref name="target"/> (both
     /// as one number, 9.3 → 93), each where it is above what the text declares (a text never declares less than its
-    /// instructions need): every module is loaded at what the installed driver and the device take.
+    /// instructions need): every module is loaded at what the installed driver and the device take. An architecture-specific
+    /// target (sm_NNa, sm_NNf: <see cref="CudaDeviceLimits.SpecificTarget"/>) is kept as declared.
     /// </summary>
     internal static string Retarget(string ptx, int version, int target)
     {
@@ -213,7 +214,8 @@ internal static partial class PtxKernels
 
             sb.Append(text[position..start]);
             bool known = int.TryParse(text[start..end], NumberStyles.None, CultureInfo.InvariantCulture, out int sm);
-            sb.Append(known && sm >= target ? text[start..end] : target.ToString(CultureInfo.InvariantCulture));
+            bool specific = end < text.Length && char.IsAsciiLetter(text[end]);     // sm_NNa / sm_NNf: that target alone has its instructions
+            sb.Append(specific || (known && sm >= target) ? text[start..end] : target.ToString(CultureInfo.InvariantCulture));
             position = end;
         }
 

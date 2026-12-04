@@ -62,6 +62,16 @@ internal sealed record CudaDeviceLimits
     public int Target { get; init; }
 
     /// <summary>
+    /// The architecture-specific target a module declares when it uses instructions only such targets have (the block-scaled
+    /// and float4 mma kinds, the float4 conversions, ldmatrix of packed 4- and 6-bit codes, setmaxnreg): the family target
+    /// sm_NNf where the driver loads it here (<see cref="CudaFeatures.TargetFamily"/>: it names the least, loading on the
+    /// family's later capabilities too), else sm_NNa (<see cref="CudaFeatures.TargetArch"/>), else null: no module uses such
+    /// an instruction here and each takes its plainer path.
+    /// </summary>
+    public string? SpecificTarget => (Features & CudaFeatures.TargetFamily) != 0 ? $"sm_{ComputeCapability}f"
+        : (Features & CudaFeatures.TargetArch) != 0 ? $"sm_{ComputeCapability}a" : null;
+
+    /// <summary>
     /// The PTX features the library's kernels use here: those both the compute capability and the PTX ISA have
     /// (<see cref="FeaturesOf"/>), less any IDRAK_CUDA_HIDE names. A kernel that needs a feature is generated only where it
     /// is here; the path without it stays (the rows product, synchronous copies, launches one after another).
@@ -93,6 +103,7 @@ internal sealed record CudaDeviceLimits
         ("mma.fp8", CudaFeatures.MmaFloat8), ("mma.fp4", CudaFeatures.MmaFloat4),
         ("mma", CudaFeatures.MmaInt8 | CudaFeatures.MmaBFloat16 | CudaFeatures.MmaHalf | CudaFeatures.MmaFloat8 | CudaFeatures.MmaFloat4),
         ("optin", CudaFeatures.SharedOptin), ("graphs", CudaFeatures.Graphs),
+        ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily),
     ];
 
     /// <summary>
@@ -103,7 +114,9 @@ internal sealed record CudaDeviceLimits
     /// sm_75 and 6.5; mma.sync m16n8k32 of float8 (e4m3, e5m2) sm_89 and 8.4; of float4 (e2m1, kind::f8f6f4) the
     /// architecture-specific sm_120a (compute 12.x) and 8.7; shared memory a kernel opts in to past its static limit
     /// compute 7.0 (where the device reports more than the static limit); recorded graphs a CUDA 11.4 driver
-    /// (cuGraphInstantiateWithFlags), which takes PTX 7.4, on any capability.
+    /// (cuGraphInstantiateWithFlags), which takes PTX 7.4, on any capability; the architecture-specific target sm_NNa from
+    /// compute 9.0 and PTX 8.0, the family target sm_NNf from compute 10.0 and PTX 8.8, each only where the driver also
+    /// loads it (<see cref="PtxProbe.Specific"/>: the ISA's least for each architecture is the driver's to say).
     /// </summary>
     public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
         (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
@@ -112,7 +125,30 @@ internal sealed record CudaDeviceLimits
         | (capability >= 89 && ptx >= 84 ? CudaFeatures.MmaFloat8 : 0)
         | (capability / 10 == 12 && ptx >= 87 ? CudaFeatures.MmaFloat4 : 0)
         | (capability >= 70 && optin ? CudaFeatures.SharedOptin : 0)
-        | (ptx >= 74 ? CudaFeatures.Graphs : 0);
+        | (ptx >= 74 ? CudaFeatures.Graphs : 0)
+        | (capability >= 90 && ptx >= 80 ? CudaFeatures.TargetArch : 0)
+        | (capability >= 100 && ptx >= 88 ? CudaFeatures.TargetFamily : 0);
+
+    /// <summary>
+    /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
+    /// <paramref name="ptx"/> for compute capability <paramref name="capability"/> (<paramref name="loads"/>: the ISA, the
+    /// capability and the suffix, 'a' or 'f'), and less the float4 mma kinds where neither loads (they need one).
+    /// </summary>
+    public static CudaFeatures Specific(CudaFeatures features, int capability, int ptx, Func<int, int, char, bool> loads)
+    {
+        ArgumentNullException.ThrowIfNull(loads);
+        if ((features & CudaFeatures.TargetArch) != 0 && !loads(ptx, capability, 'a'))
+        {
+            features &= ~CudaFeatures.TargetArch;
+        }
+
+        if ((features & CudaFeatures.TargetFamily) != 0 && !loads(ptx, capability, 'f'))
+        {
+            features &= ~CudaFeatures.TargetFamily;
+        }
+
+        return (features & (CudaFeatures.TargetArch | CudaFeatures.TargetFamily)) == 0 ? features & ~CudaFeatures.MmaFloat4 : features;
+    }
 
     /// <summary>The features' names, as IDRAK_CUDA_HIDE takes them ("none" where there are none).</summary>
     public static string NamesOf(CudaFeatures features)
@@ -150,7 +186,7 @@ internal sealed record CudaDeviceLimits
             PtxVersion = ptx,
             DriverPtxVersion = ptx,
             Target = PtxProbe.Target(ptx, capability),
-            Features = FeaturesOf(capability, ptx, optin > shared),
+            Features = Specific(FeaturesOf(capability, ptx, optin > shared), capability, ptx, PtxProbe.Specific),
             Multiprocessors = Get(AttributeMultiprocessorCount),
             WarpSize = Get(WarpSizeAttribute),
             MaxThreadsPerBlock = Get(MaxThreadsPerBlockAttribute),
@@ -170,7 +206,7 @@ internal sealed record CudaDeviceLimits
             MaxGridZ = Get(MaxGridDimZAttribute),
             MemoryBytes = memoryBytes,
         };
-        return limits.Lower(Environment.GetEnvironmentVariable(HideVariable), PtxProbe.Target);
+        return limits.Lower(Environment.GetEnvironmentVariable(HideVariable), PtxProbe.Target, PtxProbe.Specific);
     }
 
     /// <summary>
@@ -178,11 +214,12 @@ internal sealed record CudaDeviceLimits
     /// separated): compute=7.5 a lower compute capability (none not below the device's), ptx=7.8 a lower PTX ISA (none not
     /// below the driver's), and feature names (<see cref="FeatureNames"/>) taken away. The features are those both the
     /// lower capability and ISA have, less the names; the target the ISA takes (<paramref name="target"/>: the ISA and the
-    /// capability, as <see cref="PtxProbe.Target"/>); without <see cref="CudaFeatures.SharedOptin"/> a block's shared
-    /// memory the static limit. So the paths a lower card or driver takes run, and are proven, on this one. An unknown
-    /// name or number throws.
+    /// capability, as <see cref="PtxProbe.Target"/>); the architecture-specific targets only at the device's own
+    /// capability (a lower one's would not load here) and where the lower ISA loads them (<paramref name="specific"/>, as
+    /// <see cref="PtxProbe.Specific"/>); without <see cref="CudaFeatures.SharedOptin"/> a block's shared memory the static
+    /// limit. So the paths a lower card or driver takes run, and are proven, on this one. An unknown name or number throws.
     /// </summary>
-    public CudaDeviceLimits Lower(string? hide, Func<int, int, int>? target = null)
+    public CudaDeviceLimits Lower(string? hide, Func<int, int, int>? target = null, Func<int, int, char, bool>? specific = null)
     {
         if (string.IsNullOrWhiteSpace(hide))
         {
@@ -253,6 +290,12 @@ internal sealed record CudaDeviceLimits
         }
 
         features &= FeaturesOf(capability, ptx, true);
+        if (capability != ComputeCapability)
+        {
+            features &= ~(CudaFeatures.TargetArch | CudaFeatures.TargetFamily);
+        }
+
+        features = Specific(features, capability, ptx, specific ?? ((_, _, _) => true));
         return this with
         {
             ComputeMajor = capability / 10,
@@ -314,11 +357,17 @@ internal static unsafe class PtxProbe
         return 50;
     }
 
-    // Whether the driver JIT-compiles an empty kernel declaring PTX ISA `ptx` and target sm_`target`.
-    private static bool Loads(int ptx, int target)
+    /// <summary>
+    /// Whether the driver JIT-compiles a module at PTX ISA <paramref name="ptx"/> declaring the architecture-specific target
+    /// of compute capability <paramref name="capability"/>: sm_NNa (<paramref name="suffix"/> 'a') or the family's sm_NNf ('f').
+    /// </summary>
+    public static bool Specific(int ptx, int capability, char suffix) => Loads(ptx, capability, suffix);
+
+    // Whether the driver JIT-compiles an empty kernel declaring PTX ISA `ptx` and target sm_`target` (and `suffix`, 'a' or 'f', where given).
+    private static bool Loads(int ptx, int target, char suffix = '\0')
     {
         string text = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $".version {ptx / 10}.{ptx % 10}\n.target sm_{target}\n.address_size 64\n.visible .entry idrak_probe()\n{{\n    ret;\n}}\n");
+            $".version {ptx / 10}.{ptx % 10}\n.target sm_{target}{(suffix == '\0' ? "" : suffix.ToString())}\n.address_size 64\n.visible .entry idrak_probe()\n{{\n    ret;\n}}\n");
         byte[] image = System.Text.Encoding.ASCII.GetBytes(text + "\0");
         fixed (byte* p = image)
         {
@@ -367,7 +416,10 @@ internal enum CudaFeatures
     /// <summary>mma.sync m16n8k32 of float8 operands (e4m3, e5m2) into float32 sums (compute 8.9, PTX 8.4); no kernel uses it yet.</summary>
     MmaFloat8 = 128,
 
-    /// <summary>mma.sync of float4 operands (e2m1, kind::f8f6f4; the architecture-specific sm_120a, PTX 8.7); no kernel uses it yet.</summary>
+    /// <summary>
+    /// mma.sync of float4 operands (e2m1, kind::f8f6f4 and the block-scaled kinds: compute 12.x and PTX 8.7, in a module
+    /// declaring <see cref="CudaDeviceLimits.SpecificTarget"/>, so only where one loads); no kernel uses it yet.
+    /// </summary>
     MmaFloat4 = 256,
 
     /// <summary>
@@ -377,8 +429,22 @@ internal enum CudaFeatures
     /// </summary>
     Graphs = 512,
 
+    /// <summary>
+    /// The architecture-specific target sm_NNa loads (compute 9.0 and PTX 8.0 at the least, where the driver loads it): the
+    /// instructions only that capability has (on compute 12.x at PTX 8.7: the block-scaled mma kinds, kind::mxf4, the
+    /// float4 and float6 conversions, ldmatrix of packed 4- and 6-bit codes, setmaxnreg).
+    /// </summary>
+    TargetArch = 1024,
+
+    /// <summary>
+    /// The family target sm_NNf loads (compute 10.0 and PTX 8.8 at the least, where the driver loads it): the
+    /// architecture-specific instructions the whole family shares, in a module the family's later capabilities load too.
+    /// </summary>
+    TargetFamily = 2048,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
-    Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs,
+    Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
+            | TargetArch | TargetFamily,
 }
 
 /// <summary>

@@ -286,7 +286,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     {
         get
         {
-            string header = $"PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} (the driver's {CudaDeviceLimits.Dotted(_limits.DriverPtxVersion)}), target sm_{_limits.Target}, "
+            string header = $"PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} (the driver's {CudaDeviceLimits.Dotted(_limits.DriverPtxVersion)}), target sm_{_limits.Target}{(_limits.SpecificTarget is { } specific ? $" ({specific} for the architecture's own instructions)" : "")}, "
                             + $"compute {CudaDeviceLimits.Dotted(_limits.ComputeCapability)}; features: {CudaDeviceLimits.NamesOf(_limits.Features)}"
                             + (_limits.Lowered is { } lowered ? $" ({CudaDeviceLimits.HideVariable}: {lowered})" : "");
             lock (_paths)
