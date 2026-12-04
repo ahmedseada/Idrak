@@ -11,7 +11,45 @@ namespace Idrak.Gpu.Cuda;
 internal sealed unsafe partial class CudaBackend
 {
     public override bool StoredMatMulManyKernel(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products) =>
-        m <= PtxKernels.TypedGemvRows[^1] && FewMany(x, m, k, products);
+        m <= PtxKernels.TypedGemvRows[^1] ? FewMany(x, m, k, products) : PromptMany(x, m, k, products);
+
+    // A prompt's group (more than a few rows): each product by its own measured lane (RoutedLane, as its own launch takes
+    // it), x rounded to int8 once where every product takes the integer lane over narrow codes (the products of one type
+    // round x alike: the codes, scales and sums each product's own launch would make), then each lane's launch on that
+    // rounding: two of q/k/v's three roundings and one of gate/up's two not launched. False where a product takes another
+    // lane (the caller runs each on its own).
+    private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description || DescribedOf(description) is not { } plan
+            || !DescribedRow(plan, description, k, out _, out int align) || Described(plan, align, true) is not { } functions || functions.Quant == 0)
+        {
+            return false;
+        }
+
+        Span<int> lanes = stackalloc int[3];
+        for (int i = 0; i < products.Length; i++)
+        {
+            if (RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k) is not { } lane
+                || lane is < DescribedNarrowLane or >= DescribedNarrowLane + 16)
+            {
+                return false;
+            }
+
+            lanes[i] = lane;
+        }
+
+        var rounded = DescribedQuantize(plan, functions, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
+        for (int i = 0; i < products.Length; i++)
+        {
+            int shape = (lanes[i] - DescribedNarrowLane) / 4, splits = DescribedSplits[(lanes[i] - DescribedNarrowLane) % 4];
+            if (!RunDescribedNarrow(plan, shape, splits, x, products[i].Values, products[i].Output, m, products[i].Columns, k, rounded))
+            {
+                throw new InvalidOperationException($"The narrow lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
+            }
+        }
+
+        return true;
+    }
 
     // A few rows' group: of the group's one launches (the described rows product's by each warp split: DescribedFusedLane +
     // split; each output as its own launch by that lane computes it) and the split launches (each product by its own
@@ -149,7 +187,8 @@ internal sealed unsafe partial class CudaBackend
         return true;
     }
 
-    public override bool StoredMatMulManyAvailable(int m) => m <= PtxKernels.TypedGemvRows[^1];
+    // Few rows (the grouped launches) and prompts (PromptMany: one rounding of x for the group's integer lanes).
+    public override bool StoredMatMulManyAvailable(int m) => m > 0;
 
     // CUDA reads a stored type where its described lane has a plan of it (the type's CUDA plan slot); any other type's
     // product goes through the host.

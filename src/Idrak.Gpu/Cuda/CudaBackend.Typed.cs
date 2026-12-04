@@ -619,7 +619,9 @@ internal sealed unsafe partial class CudaBackend
     // The integer product over narrow codes in tile shape `shape`, k split in up to `splits` parts (each whole spans of W;
     // their sums added in order): x rounded to int8 a block of 32 values once (DescribedQuantize, with its chunks' code
     // sums where the plan has minimums), then the codes made int8 in registers by int8 tensor cores (PtxKernels.DescribedNarrow).
-    private bool RunDescribedNarrow(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
+    // `rounded`: x as DescribedQuantize rounded it already for this plan (a group sharing x), not rounded again.
+    private bool RunDescribedNarrow(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k,
+        (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
     {
         if (!DescribedNarrowTakes(plan, w.Description!, m, k, shape) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out int align)
             || Described(plan, align, true) is not { } functions)
@@ -636,7 +638,7 @@ internal sealed unsafe partial class CudaBackend
         var tile = PtxKernels.NarrowTiles[shape];
         int kp = DescribedPadded(plan, k), spans = kp / PtxKernels.DescribedMmaSpan(plan);
         int per = (spans + splits - 1) / splits, used = (spans + per - 1) / per;
-        var (q, s, sums) = DescribedQuantize(plan, functions, x, m, k, kp, mins);
+        var (q, s, sums) = rounded ?? DescribedQuantize(plan, functions, x, m, k, kp, mins);
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
         t_sharedBytes = (uint)PtxKernels.DescribedNarrowShared(plan, align, shape);
         Launch(functions.Narrow[shape], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
