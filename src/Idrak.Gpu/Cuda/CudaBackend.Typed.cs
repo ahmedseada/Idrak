@@ -149,13 +149,13 @@ internal sealed unsafe partial class CudaBackend
         public IntPtr[] RowsAddNorm { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
             .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedFusedName(plan, align, pairs, r, PtxKernels.Epilogue.AddNorm)))];
 
-        public IntPtr Mma { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedMmaName(plan, align));
+        public IntPtr[] Mma { get; } = [.. Enumerable.Range(0, PtxKernels.NarrowTiles.Length).Select(s => kernels.GetValueOrDefault(PtxKernels.DescribedMmaName(plan, align, s)))];
 
         // x packed to bfloat16 pairs for the tensor-core product (zero where the module has none).
         public IntPtr Pack { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedPackName(plan, align));
 
         // The float16 tensor-core product and its packing of x (zero where the module has none: values not all float16).
-        public IntPtr HalfMma { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedHalfMmaName(plan, align));
+        public IntPtr[] HalfMma { get; } = [.. Enumerable.Range(0, PtxKernels.NarrowTiles.Length).Select(s => kernels.GetValueOrDefault(PtxKernels.DescribedHalfMmaName(plan, align, s)))];
 
         public IntPtr HalfPack { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedHalfPackName(plan, align));
 
@@ -226,9 +226,12 @@ internal sealed unsafe partial class CudaBackend
     // A described kernel's dynamic shared memory, by its name.
     private static int DescribedShared(DescribedPlan plan, int align, bool pairs, string name)
     {
-        if (name == PtxKernels.DescribedMmaName(plan, align))
+        for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
         {
-            return PtxKernels.DescribedMmaShared(plan, align);
+            if (name == PtxKernels.DescribedMmaName(plan, align, shape) || name == PtxKernels.DescribedHalfMmaName(plan, align, shape))
+            {
+                return PtxKernels.DescribedMmaShared(plan, align, shape);
+            }
         }
 
         if (name == PtxKernels.DescribedIntName(plan))
@@ -494,19 +497,19 @@ internal sealed unsafe partial class CudaBackend
     // float16; bfloat16 where every value is exactly a bfloat16; both measured where both hold them. Where neither holds
     // them (a float32 code) there is none: rounding the weights would narrow them (StoredReference found the float32 type's
     // bfloat16 way 1.2e-3 off the product of x rounded to bfloat16).
-    private bool DescribedMmaTakes(DescribedPlan plan, TypeDescription description, int m, int k, bool half) =>
+    private bool DescribedMmaTakes(DescribedPlan plan, TypeDescription description, int m, int k, bool half, int shape) =>
         m > PtxKernels.TypedGemvRows[^1] && !plan.Wide && plan.Factors.Length == 0 && k % 2 == 0
         && (half ? plan.ExactHalf : plan.ExactBFloat16) && DescribedRow(plan, description, k, out _, out int align)
         && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2
-        && Described(plan, align, true) is { } functions && (half ? functions.HalfMma != 0 && functions.HalfPack != 0 : functions.Mma != 0 && functions.Pack != 0);
+        && Described(plan, align, true) is { } functions && (half ? functions.HalfMma[shape] != 0 && functions.HalfPack != 0 : functions.Mma[shape] != 0 && functions.Pack != 0);
 
     // The described tensor-core product, k split in up to `splits` parts (each whole spans of W; their sums added in order):
     // x packed once (bfloat16 pairs, DescribedPack; or float16 pairs, each row brought into float16's range by a power of
-    // two the outputs undo, DescribedHalfPack), then 64 x 64 tiles by the kind's tensor cores, each B fragment's values
-    // decoded in registers from the stored bytes (PtxKernels.DescribedMma).
-    private bool RunDescribedMma(DescribedPlan plan, int splits, bool half, Storage x, Storage w, Storage y, int m, int n, int k)
+    // two the outputs undo, DescribedHalfPack), then the tile shape's tiles by the kind's tensor cores, the weights the mma's
+    // A, decoded in registers from the stored bytes or their stored pairs themselves (PtxKernels.DescribedMma).
+    private bool RunDescribedMma(DescribedPlan plan, int shape, int splits, bool half, Storage x, Storage w, Storage y, int m, int n, int k)
     {
-        if (!DescribedMmaTakes(plan, w.Description!, m, k, half) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out int align)
+        if (!DescribedMmaTakes(plan, w.Description!, m, k, half, shape) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out int align)
             || Described(plan, align, true) is not { } functions)
         {
             return false;
@@ -531,15 +534,16 @@ internal sealed unsafe partial class CudaBackend
         }
 
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
-        t_sharedBytes = (uint)PtxKernels.DescribedMmaShared(plan, align);
-        uint gridX = (uint)((n + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile), gridY = (uint)((m + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile);
+        var tile = PtxKernels.NarrowTiles[shape];
+        t_sharedBytes = (uint)PtxKernels.DescribedMmaShared(plan, align, shape);
+        uint gridX = (uint)((n + tile.RowsW - 1) / tile.RowsW), gridY = (uint)((m + tile.RowsX - 1) / tile.RowsX);
         if (half)
         {
-            Launch(functions.HalfMma, gridX, gridY, (uint)used, PtxKernels.DescribedMmaThreads, 1, px, P(w), P(target), scales, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
+            Launch(functions.HalfMma[shape], gridX, gridY, (uint)used, (uint)tile.Threads, 1, px, P(w), P(target), scales, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
         }
         else
         {
-            Launch(functions.Mma, gridX, gridY, (uint)used, PtxKernels.DescribedMmaThreads, 1, px, P(w), P(target), U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
+            Launch(functions.Mma[shape], gridX, gridY, (uint)used, (uint)tile.Threads, 1, px, P(w), P(target), U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
         }
 
         if (used > 1)
@@ -650,7 +654,7 @@ internal sealed unsafe partial class CudaBackend
     // 0 - 3), the tensor-core product's 34 + its k split's place in DescribedSplits, the integer product's 40 + it, the integer product over narrow codes'
     // 80 + 4 · its tile shape (PtxKernels.NarrowTiles) + it, the float16 tensor cores' 48 + it, the rows product reading the
     // weights where they lie (few rows, rows of whole pattern blocks) 60 + split.
-    private const int DescribedRowsLane = 30, DescribedMmaLane = 34, DescribedIntLane = 40, DescribedNarrowLane = 80, DescribedHalfLane = 48,
+    private const int DescribedRowsLane = 30, DescribedMmaLane = 100, DescribedIntLane = 40, DescribedNarrowLane = 80, DescribedHalfLane = 120,
         DescribedDirectLane = 60;
 
 
@@ -694,7 +698,7 @@ internal sealed unsafe partial class CudaBackend
             var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
             if (!TryTuned(key, candidates[..count], candidates[0], out lane))
             {
-                lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k, few);
+                lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k);
             }
         }
 
@@ -725,14 +729,19 @@ internal sealed unsafe partial class CudaBackend
 
         foreach (bool half in (ReadOnlySpan<bool>)[true, false])
         {
-            if (DescribedMmaTakes(plan, description, m, k, half))
+            for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
             {
+                if (!DescribedMmaTakes(plan, description, m, k, half, shape))
+                {
+                    continue;
+                }
+
                 int spans = DescribedPadded(plan, k) / PtxKernels.DescribedMmaSpan(plan);
                 for (int s = 0; s < DescribedSplits.Length; s++)
                 {
                     if (DescribedSplits[s] == 1 || spans >= 2 * DescribedSplits[s])
                     {
-                        into[count++] = (half ? DescribedHalfLane : DescribedMmaLane) + s;
+                        into[count++] = (half ? DescribedHalfLane : DescribedMmaLane) + 4 * shape + s;
                     }
                 }
             }
@@ -772,12 +781,15 @@ internal sealed unsafe partial class CudaBackend
         return count;
     }
 
-    // Timed cold for few rows (a decoding step reads each weight from memory), warm for prompts.
+    // Timed cold (each run after the L2 holds none of its operands), prompts as few rows: a model's pass reads each
+    // weight from memory, and a weight the L2 holds while its candidates are timed warm favours tiles that read it more
+    // than once (F16's 128x2048->6144 took 64 x 64 tiles, the weight read twice, at 57.6 us in the prompt where one read
+    // of 128 x 128 tiles takes less).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int MeasureRouted(TuneKey key, int[] candidates, Storage x, Storage weight, Storage y, int m, int n, int k, bool few)
+    private int MeasureRouted(TuneKey key, int[] candidates, Storage x, Storage weight, Storage y, int m, int n, int k)
     {
         var plan = DescribedOf(weight.Description);
-        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k), cold: few);
+        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k), cold: true);
     }
 
     // One variant of the described lane's product (StoredRouted's candidates).
@@ -785,10 +797,10 @@ internal sealed unsafe partial class CudaBackend
     {
         >= DescribedRowsLane and < DescribedRowsLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedRowsLane),
         >= DescribedDirectLane and < DescribedDirectLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedDirectLane, direct: true),
-        >= DescribedMmaLane and < DescribedMmaLane + 4 => RunDescribedMma(plan!, DescribedSplits[lane - DescribedMmaLane], false, x, weight, y, m, n, k),
-        >= DescribedHalfLane and < DescribedHalfLane + 4 => RunDescribedMma(plan!, DescribedSplits[lane - DescribedHalfLane], true, x, weight, y, m, n, k),
+        >= DescribedMmaLane and < DescribedMmaLane + 16 => RunDescribedMma(plan!, (lane - DescribedMmaLane) / 4, DescribedSplits[(lane - DescribedMmaLane) % 4], false, x, weight, y, m, n, k),
+        >= DescribedHalfLane and < DescribedHalfLane + 16 => RunDescribedMma(plan!, (lane - DescribedHalfLane) / 4, DescribedSplits[(lane - DescribedHalfLane) % 4], true, x, weight, y, m, n, k),
         >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
-        >= DescribedNarrowLane and < DescribedNarrowLane + 4 * 8 => RunDescribedNarrow(plan!, (lane - DescribedNarrowLane) / 4, DescribedSplits[(lane - DescribedNarrowLane) % 4], x, weight, y, m, n, k),
+        >= DescribedNarrowLane and < DescribedNarrowLane + 16 => RunDescribedNarrow(plan!, (lane - DescribedNarrowLane) / 4, DescribedSplits[(lane - DescribedNarrowLane) % 4], x, weight, y, m, n, k),
         _ => false,
     };
 
@@ -798,13 +810,13 @@ internal sealed unsafe partial class CudaBackend
             $"described lane, rows product (values decoded in registers from the stored bytes; {1 << (lane - DescribedRowsLane)} warps a group of 8 rows)"),
         >= DescribedDirectLane and < DescribedDirectLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, rows product reading the stored bytes where they lie (decoded in registers; {1 << (lane - DescribedDirectLane)} warps a group of 8 rows)"),
-        >= DescribedMmaLane and < DescribedMmaLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"described lane, bfloat16 tensor cores (values decoded in registers from the stored bytes, x and the values rounded to bfloat16){(lane == DescribedMmaLane ? "" : $", k split in {DescribedSplits[lane - DescribedMmaLane]}")}"),
-        >= DescribedHalfLane and < DescribedHalfLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"described lane, float16 tensor cores (values decoded in registers from the stored bytes, exact in float16; x rounded to float16, each row scaled into its range by a power of two){(lane == DescribedHalfLane ? "" : $", k split in {DescribedSplits[lane - DescribedHalfLane]}")}"),
+        >= DescribedMmaLane and < DescribedMmaLane + 16 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, bfloat16 tensor cores (the values exactly bfloat16, the weights the mma's A; x rounded to bfloat16; {PtxKernels.NarrowTiles[(lane - DescribedMmaLane) / 4].RowsW} x {PtxKernels.NarrowTiles[(lane - DescribedMmaLane) / 4].RowsX} tiles){((lane - DescribedMmaLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedMmaLane) % 4]}")}"),
+        >= DescribedHalfLane and < DescribedHalfLane + 16 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, float16 tensor cores (the values exactly float16, the weights the mma's A; x rounded to float16, each row scaled into its range by a power of two; {PtxKernels.NarrowTiles[(lane - DescribedHalfLane) / 4].RowsW} x {PtxKernels.NarrowTiles[(lane - DescribedHalfLane) / 4].RowsX} tiles){((lane - DescribedHalfLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedHalfLane) % 4]}")}"),
         >= DescribedIntLane and < DescribedIntLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, int8 tensor cores (the codes' byte planes exact, x rounded to int8 a block of 32){(lane == DescribedIntLane ? "" : $", k split in {DescribedSplits[lane - DescribedIntLane]}")}"),
-        >= DescribedNarrowLane and < DescribedNarrowLane + 4 * 8 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        >= DescribedNarrowLane and < DescribedNarrowLane + 16 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x rounded to int8 a block of 32; {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsW} x {PtxKernels.NarrowTiles[(lane - DescribedNarrowLane) / 4].RowsX} tiles){((lane - DescribedNarrowLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedNarrowLane) % 4]}")}"),
         _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"lane {lane}"),
     };

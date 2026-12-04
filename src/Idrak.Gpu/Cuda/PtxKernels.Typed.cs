@@ -761,7 +761,7 @@ internal static partial class PtxKernels
     internal const int DescribedMmaThreads = 128, DescribedMmaTile = 64;
 
     // x's staged rows in the tensor-core product: 64 bfloat16 values and 16 bytes of padding (ldmatrix rows in distinct banks).
-    private const int DescribedXRow = 144, DescribedXStage = DescribedMmaTile * DescribedXRow;
+    private const int DescribedXRow = 144;
 
     /// <summary>The rows product's span: pattern blocks a warp stages at once (about 128 bytes a row).</summary>
     internal static int DescribedSpan(DescribedPlan p) => 1 << (int)Math.Floor(Math.Log2(Math.Max(1, 128 / p.PatternBytes)));
@@ -776,11 +776,11 @@ internal static partial class PtxKernels
     internal static string DescribedRowsName(DescribedPlan p, int align, bool pairs, int rows) =>
         DescribedModuleName(p, align, pairs) + string.Create(CultureInfo.InvariantCulture, $"_rows{rows}");
 
-    internal static string DescribedMmaName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_mma";
+    internal static string DescribedMmaName(DescribedPlan p, int align, int shape) => DescribedModuleName(p, align, true) + string.Create(CultureInfo.InvariantCulture, $"_mma{NarrowTiles[shape].RowsW}x{NarrowTiles[shape].RowsX}");
 
     internal static string DescribedPackName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_pack";
 
-    internal static string DescribedHalfMmaName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_mmah";
+    internal static string DescribedHalfMmaName(DescribedPlan p, int align, int shape) => DescribedModuleName(p, align, true) + string.Create(CultureInfo.InvariantCulture, $"_mmah{NarrowTiles[shape].RowsW}x{NarrowTiles[shape].RowsX}");
 
     internal static string DescribedHalfPackName(DescribedPlan p, int align) => DescribedModuleName(p, align, true) + "_packh";
 
@@ -1003,9 +1003,9 @@ internal static partial class PtxKernels
     internal static string DescribedFusedName(DescribedPlan p, int align, bool pairs, int rows, Epilogue epilogue) =>
         DescribedRowsName(p, align, pairs, rows) + EpilogueSuffix(epilogue);
 
-    /// <summary>Dynamic shared memory of the tensor-core product.</summary>
-    internal static int DescribedMmaShared(DescribedPlan p, int align) =>
-        DescribedTablesBytes(p) + 2 * DescribedXStage + 2 * DescribedMmaTile * DescribedRow(DescribedMmaSpan(p) / p.PatternValues * p.PatternBytes, align).Stride;
+    /// <summary>Dynamic shared memory of the tensor-core product in tile shape <paramref name="shape"/> (NarrowTiles): the tables, two x stages and two W stages.</summary>
+    internal static int DescribedMmaShared(DescribedPlan p, int align, int shape) =>
+        DescribedTablesBytes(p) + 2 * NarrowTiles[shape].RowsX * DescribedXRow + 2 * NarrowTiles[shape].RowsW * DescribedRow(DescribedMmaSpan(p) / p.PatternValues * p.PatternBytes, align).Stride;
 
     /// <summary>
     /// The module of a plan's kernels: the rows products (and, for few rows, their fused variants whose shared memory fits
@@ -1038,7 +1038,8 @@ internal static partial class PtxKernels
         bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
         bool bf16 = matrix && (features & CudaFeatures.MmaBFloat16) != 0, f16 = matrix && (features & CudaFeatures.MmaHalf) != 0;
         bool int8 = matrix && (features & CudaFeatures.MmaInt8) != 0;
-        bool mma = !p.Wide && pairs && (bf16 && DescribedMmaShared(p, align) <= sharedLimit || f16 && p.ExactHalf && DescribedMmaShared(p, align) <= sharedLimit);
+        var floatShapes = Enumerable.Range(0, NarrowTiles.Length).Where(s => !p.Wide && pairs && p.Factors.Length == 0 && DescribedMmaShared(p, align, s) <= sharedLimit).ToArray();
+        bool mma = floatShapes.Length > 0 && (bf16 && p.ExactBFloat16 || f16 && p.ExactHalf);
         bool whole = int8 && p.IntegerBytes > 0 && pairs && align == 16 && DescribedIntShared(p) <= sharedLimit;
         var shapes = Enumerable.Range(0, NarrowTiles.Length).Where(s => int8 && p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align, s) <= sharedLimit).ToArray();
         bool narrow = shapes.Length > 0;
@@ -1090,16 +1091,24 @@ internal static partial class PtxKernels
 
         if (mma && bf16 && p.ExactBFloat16)
         {
-            DescribedMma(sb, p, align, words.Length);
-            names.Add(DescribedMmaName(p, align));
+            foreach (int shape in floatShapes)
+            {
+                DescribedMma(sb, p, align, words.Length, shape);
+                names.Add(DescribedMmaName(p, align, shape));
+            }
+
             DescribedPack(sb, p, align);
             names.Add(DescribedPackName(p, align));
         }
 
         if (mma && f16 && p.ExactHalf)
         {
-            DescribedMma(sb, p, align, words.Length, half: true);
-            names.Add(DescribedHalfMmaName(p, align));
+            foreach (int shape in floatShapes)
+            {
+                DescribedMma(sb, p, align, words.Length, shape, half: true);
+                names.Add(DescribedHalfMmaName(p, align, shape));
+            }
+
             DescribedHalfPack(sb, p, align);
             names.Add(DescribedHalfPackName(p, align));
         }
@@ -1773,6 +1782,43 @@ internal static partial class PtxKernels
             && plan.Slots[index].Fields.SequenceEqual(plan.Slots[index + 1].Fields) && plan.WithinDeltas.All(d => d % 2 == 0);
 
         /// <summary>Slot <paramref name="index"/>'s value in a register (float32; float64 for a wide plan).</summary>
+        /// <summary>
+        /// Values <paramref name="index"/> and index + 1 as one register of two 16-bit numbers of the tensor-core kind
+        /// (<paramref name="half"/>: float16, else bfloat16), straight from their stored bits where they are that kind's
+        /// bits: no factors, no codebook, no code offset, each one 16-bit field at bit 0 of one plane at no thread's own
+        /// bit, the second the two bytes after the first. Null where they are not.
+        /// </summary>
+        public string? KindPair(int index, bool half)
+        {
+            if (plan.Factors.Length != 0 || plan.Description.Code.Width != 1 || plan.Description.CodeOffset != 0 || plan.Description.Code.Bits != 16
+                || plan.CodeRead != (half ? DescribedPlan.Read.Half : DescribedPlan.Read.High)
+                || plan.Slots[index].Fields is not [var first] || plan.Slots[index + 1].Fields is not [var second]
+                || first.Plane != second.Plane || first.Shift != 0 || second.Shift != 0 || first.Bits != 16 || second.Bits != 16
+                || second.Byte != first.Byte + 2 || deltaShift[first.Plane] is not null || MaxShift(first.Plane) != 0)
+            {
+                return null;
+            }
+
+            var (reg, bit, wide) = Bytes(first.Plane, first.Byte, 4);
+            if (!wide && bit == 0)
+            {
+                return reg;
+            }
+
+            string word = e.B();
+            if (wide)
+            {
+                string shifted = e.W();
+                e.L($"shr.b64 {shifted}, {reg}, {bit};");
+                e.L($"cvt.u32.u64 {word}, {shifted};");
+            }
+            else
+            {
+                e.L($"shr.b32 {word}, {reg}, {bit};");
+            }
+
+            return word;
+        }
         public string Value(int index)
         {
             var slot = plan.Slots[index];
@@ -2859,59 +2905,63 @@ internal static partial class PtxKernels
         e.Mark(end);
     }
 
-    // The tensor-core product (a bfloat16 run's prompts): y [m, n] = x16 [m, kp] · Wᵀ
-    // is given), x16 x's bfloat16 rows of kp (zero past k), W n rows of p_rb bytes as stored, k split over the grid's z
-    // (each split p_per of W's spans, its sums into y's plane z: p_y holds as many planes of [m, n] as the grid's z). A
-    // block of 4 warps (2 × 2) computes 64 × 64 outputs; per W span (whole pattern blocks, a multiple of 64 values) its rows
-    // are staged as stored, per 64 values x's rows; both in two stages by cp.async, the next while this one is read. In each
-    // k16 step a lane's B fragment of each of its 4 tiles is weight row 8 nt + g's values 2t + 0, 1, 8, 9 of the step,
-    // decoded in registers and rounded to bfloat16 pairs; A by ldmatrix.
-    // `half`: float16 tensor cores (x as DescribedHalfPack packs it, each row scaled by a power of two its p_xs entry
-    // undoes on the outputs), else bfloat16.
-    private static void DescribedMma(StringBuilder sb, DescribedPlan p, int align, int tableWords, bool half = false)
+    // The tensor-core product over 16-bit kinds (prompts of a plan with no factors whose values are exactly that kind's):
+    // y [m, n] = x16 [m, kp] · Wᵀ, x16 x packed to the kind's pairs (rows of kp, zero past k), W n rows of p_rb bytes as
+    // stored, k split over the grid's z (each split p_per of W's spans, its sums into y's plane z). A block of the tile's
+    // warps computes RowsW weight rows by RowsX rows of x, each warp TilesW tiles of 16 weight rows (the mma's A: lane
+    // (g, t) holds rows g and g + 8 at values 2t, 2t + 1, 2t + 8, 2t + 9 of each 16, decoded in registers from the stored
+    // bytes, or their stored pairs themselves where the values are the kind's own bits) by TilesX tiles of 8 rows of x (the
+    // B fragments by ldmatrix), as mma.sync m16n8k16 into float32 sums. W's spans (whole pattern blocks, a multiple of 64
+    // values) are staged as stored, x's rows 64 values at a time, both in two stages (cp.async where the device has it).
+    // `half`: float16 tensor cores (x as DescribedHalfPack packs it, each row scaled by a power of two its p_xs entry undoes
+    // on the outputs), else bfloat16.
+    private static void DescribedMma(StringBuilder sb, DescribedPlan p, int align, int tableWords, int shape, bool half = false)
     {
+        var tile = NarrowTiles[shape];
         var e = new DescribedEmit();
+        int threads = tile.Threads, rowsW = tile.RowsW, rowsX = tile.RowsX;
         int spanValues = DescribedMmaSpan(p), subs = spanValues / 64, spanBytes = spanValues / p.PatternValues * p.PatternBytes;
         var (chunks, stride) = DescribedRow(spanBytes, align);
-        int tables = DescribedTablesBytes(p), xBase = tables, wBase = tables + 2 * DescribedXStage, wStage = DescribedMmaTile * stride;
+        int xStage = rowsX * DescribedXRow, tables = DescribedTablesBytes(p), xBase = tables, wBase = tables + 2 * xStage, wStage = rowsW * stride;
+        string kind = half ? "f16" : "bf16";
 
         var (pointers, values) = DescribedParameters(e, half ? ["p_x", "p_w", "p_y", "p_xs"] : ["p_x", "p_w", "p_y"], ["p_m", "p_n", "p_k", "p_kp", "p_rb", "p_per"]);
         var (x, w, y) = (pointers[0], pointers[1], pointers[2]);
         var (m, n, kp, rb, per) = (values[0], values[1], values[3], values[4], values[5]);
-        string tid = e.B(), lane = e.B(), warp = e.B(), g = e.B(), t = e.B(), wm = e.B(), wn = e.B(), n0 = e.B(), m0 = e.B(), z = e.B(), smem = e.B();
+        string tid = e.B(), lane = e.B(), warp = e.B(), g = e.B(), t = e.B(), wa = e.B(), wb = e.B(), n0 = e.B(), m0 = e.B(), z = e.B(), smem = e.B();
         e.L($"mov.u32 {tid}, %tid.x;");
         e.L($"and.b32 {lane}, {tid}, 31;");
         e.L($"shr.u32 {warp}, {tid}, 5;");
         e.L($"shr.u32 {g}, {lane}, 2;");
         e.L($"and.b32 {t}, {lane}, 3;");
-        e.L($"and.b32 {wm}, {warp}, 1;");
-        e.L($"shr.u32 {wn}, {warp}, 1;");
+        e.L($"rem.u32 {wa}, {warp}, {tile.WarpsW};");
+        e.L($"div.u32 {wb}, {warp}, {tile.WarpsW};");
         e.L($"mov.u32 {n0}, %ctaid.x;");
-        e.L($"shl.b32 {n0}, {n0}, 6;");
+        e.L($"mul.lo.u32 {n0}, {n0}, {rowsW};");
         e.L($"mov.u32 {m0}, %ctaid.y;");
-        e.L($"shl.b32 {m0}, {m0}, 6;");
+        e.L($"mul.lo.u32 {m0}, {m0}, {rowsX};");
         e.L($"mov.u32 {z}, %ctaid.z;");
         e.L($"mov.u32 {smem}, described_smem;");
-        DescribedTables(e, tid, smem, tableWords, DescribedMmaThreads);
+        DescribedTables(e, tid, smem, tableWords, threads);
         var (codeTable, factorTables) = DescribedTableBases(e, p, smem);
 
         // This split's W spans [sp0, sp1).
-        string all = e.B(), sp0 = e.B(), sp1 = e.B(), lastRow = e.B();
+        string all = e.B(), sp0 = e.B(), sp1 = e.B(), lastRow = e.B(), lastX = e.B();
         e.L($"div.u32 {all}, {kp}, {spanValues};");
         e.L($"mul.lo.u32 {sp0}, {z}, {per};");
         e.L($"add.u32 {sp1}, {sp0}, {per};");
         e.L($"min.u32 {sp1}, {sp1}, {all};");
         e.L($"sub.u32 {lastRow}, {n}, 1;");
-        var wCopies = DescribedCopies(e, tid, DescribedMmaThreads, DescribedMmaTile, chunks, stride, n0, n, lastRow, rb, w);
-
-        // x's copies: 4 a thread, chunk (rr, cc) of the tile's 64 rows of 64 values.
-        var xCopy = new (string Size, string At, string Dst)[4];
-        string lastX = e.B();
         e.L($"sub.u32 {lastX}, {m}, 1;");
-        for (int j = 0; j < 4; j++)
+        var wCopies = DescribedCopies(e, tid, threads, rowsW, chunks, stride, n0, n, lastRow, rb, w);
+
+        // x's copies: rowsX rows of 8 chunks of 16 bytes (64 values), (rr, cc) of copy index tid + threads · j.
+        int xCopies = rowsX * 8 / threads;
+        var xCopy = new (string Size, string At, string Dst)[xCopies];
+        for (int j = 0; j < xCopies; j++)
         {
             string index = e.B(), rr = e.B(), cc = e.B(), inside = e.P(), r = e.B(), at = e.W(), size = e.B(), dst = e.B(), ccv = e.W();
-            e.L($"add.u32 {index}, {tid}, {DescribedMmaThreads * j};");
+            e.L($"add.u32 {index}, {tid}, {threads * j};");
             e.L($"shr.u32 {rr}, {index}, 3;");
             e.L($"and.b32 {cc}, {index}, 7;");
             e.L($"add.u32 {r}, {m0}, {rr};");
@@ -2933,7 +2983,6 @@ internal static partial class PtxKernels
         e.L($"add.u32 {xs}, {smem}, {xBase};");
         e.L($"add.u32 {ws}, {smem}, {wBase};");
 
-        // W span `which` into W stage `wso`.
         void IssueW(string which, string wso)
         {
             string first = e.W(), stage = e.B();
@@ -2942,7 +2991,6 @@ internal static partial class PtxKernels
             DescribedIssue(e, wCopies, first, stage);
         }
 
-        // x's 64 values from k index `kAt` into x stage `xso`.
         void IssueX(string kAt, string xso)
         {
             string kb = e.W(), stage = e.B();
@@ -2957,71 +3005,80 @@ internal static partial class PtxKernels
             }
         }
 
-        // The lane's ldmatrix offset of A, and its B rows (nt) with their global rows (for the span's offset).
-        string aOff = e.B(), tmp = e.B();
-        e.L($"and.b32 {aOff}, {lane}, 15;");
-        e.L($"mad.lo.u32 {aOff}, {wm}, 32, {aOff};");
-        e.L($"mul.lo.u32 {aOff}, {aOff}, {DescribedXRow};");
+        // The lane's ldmatrix row of B (x row 16 · pair + (lane & 7) + 8 · (lane >> 4) of the warp's, byte 16 · ((lane >> 3) & 1)),
+        // and its A rows (16 i + 8 h + g of the warp's weight rows) with their global rows.
+        string bOff = e.B(), tmp = e.B(), xRow0 = e.B(), wRow0 = e.B();
+        e.L($"mul.lo.u32 {xRow0}, {wb}, {8 * tile.TilesX};");
+        e.L($"mul.lo.u32 {wRow0}, {wa}, {16 * tile.TilesW};");
+        e.L($"and.b32 {bOff}, {lane}, 7;");
         e.L($"shr.u32 {tmp}, {lane}, 4;");
-        e.L($"shl.b32 {tmp}, {tmp}, 4;");
-        e.L($"add.u32 {aOff}, {aOff}, {tmp};");
-        var bRow = new string[4];
-        var bAt = new string[4];
-        for (int nt = 0; nt < 4; nt++)
+        e.L($"mad.lo.u32 {bOff}, {tmp}, 8, {bOff};");
+        e.L($"add.u32 {bOff}, {bOff}, {xRow0};");
+        e.L($"mul.lo.u32 {bOff}, {bOff}, {DescribedXRow};");
+        e.L($"shr.u32 {tmp}, {lane}, 3;");
+        e.L($"and.b32 {tmp}, {tmp}, 1;");
+        e.L($"mad.lo.u32 {bOff}, {tmp}, 16, {bOff};");
+        int aRows = 2 * tile.TilesW;
+        var aRow = new string[aRows];
+        var aAt = new string[aRows];
+        for (int ar = 0; ar < aRows; ar++)
         {
             string r = e.B();
-            bRow[nt] = e.B();
-            bAt[nt] = e.W();
-            e.L($"mad.lo.u32 {bRow[nt]}, {wn}, 32, {g};");
-            e.L($"add.u32 {bRow[nt]}, {bRow[nt]}, {8 * nt};");
-            e.L($"add.u32 {r}, {n0}, {bRow[nt]};");
+            aRow[ar] = e.B();
+            aAt[ar] = e.W();
+            e.L($"add.u32 {aRow[ar]}, {wRow0}, {g};");
+            e.L($"add.u32 {aRow[ar]}, {aRow[ar]}, {16 * (ar / 2) + 8 * (ar % 2)};");
+            e.L($"add.u32 {r}, {n0}, {aRow[ar]};");
             e.L($"min.u32 {r}, {r}, {lastRow};");
-            e.L($"mul.wide.u32 {bAt[nt]}, {r}, {rb};");
-            e.L($"add.u64 {bAt[nt]}, {bAt[nt]}, {w};");
-            e.L($"mul.lo.u32 {bRow[nt]}, {bRow[nt]}, {stride};");
+            e.L($"mul.wide.u32 {aAt[ar]}, {r}, {rb};");
+            e.L($"add.u64 {aAt[ar]}, {aAt[ar]}, {w};");
+            e.L($"mul.lo.u32 {aRow[ar]}, {aRow[ar]}, {stride};");
         }
 
         var (deltaByte, deltaShift, planeAlign) = DescribedDeltas(e, p, t, align);
         var (within, factorWithin) = DescribedWithin(e, p, t);
-        var acc = new string[32];
-        for (int c = 0; c < 32; c++)
+        var acc = new string[tile.TilesW * tile.TilesX * 4];
+        for (int c = 0; c < acc.Length; c++)
         {
             acc[c] = e.F();
             e.L($"mov.f32 {acc[c]}, 0f00000000;");
         }
 
-        // The pipeline over sub-spans of 64 values: x's stage toggles each sub-span, W's each span.
+        // The pipeline over sub-spans of 64 values: x's stage toggles each sub-span, W's each span. The first span's weights
+        // (which no kernel writes) are on their way before the wait for the kernels before (x is theirs).
         string i = e.B(), xso = e.B(), wso = e.B(), any = e.P(), kAt = e.B();
-        string spanLoop = e.Label("SPAN"), spansDone = e.Label("SPANS_DONE"), noFirst = e.Label("NO_FIRST");
+        string spanLoop = e.Label("SPAN"), spansDone = e.Label("SPANS_DONE"), noFirst = e.Label("NO_FIRST"), noFirstX = e.Label("NO_FIRST_X");
         e.L($"mov.u32 {i}, {sp0};");
         e.L($"mov.u32 {xso}, 0;");
         e.L($"mov.u32 {wso}, 0;");
         e.L($"setp.ge.u32 {any}, {i}, {sp1};");
         e.L($"@{any} bra {noFirst};");
         IssueW(i, wso);
+        e.Mark(noFirst);
+        e.L($"{WaitMark}");
+        e.L($"@{any} bra {noFirstX};");
         e.L($"mul.lo.u32 {kAt}, {i}, {spanValues};");
         IssueX(kAt, xso);
-        e.Mark(noFirst);
+        e.Mark(noFirstX);
         e.Commit();
         e.Mark(spanLoop);
         e.L($"setp.ge.u32 {any}, {i}, {sp1};");
         e.L($"@{any} bra {spansDone};");
 
-        // The span's base of each B row: the W stage, the row, the row's offset in its 16-byte window.
-        var rowBase = new string[4];
-        var planeBases = new string[4][];
-        for (int nt = 0; nt < 4; nt++)
+        var rowBase = new string[aRows];
+        var planeBases = new string[aRows][];
+        for (int ar = 0; ar < aRows; ar++)
         {
             string first = e.W(), offset = e.B();
-            rowBase[nt] = e.B();
+            rowBase[ar] = e.B();
             e.L($"mul.wide.u32 {first}, {i}, {spanBytes};");
-            e.L($"add.u64 {first}, {first}, {bAt[nt]};");
+            e.L($"add.u64 {first}, {first}, {aAt[ar]};");
             e.L($"cvt.u32.u64 {offset}, {first};");
             e.L($"and.b32 {offset}, {offset}, 15;");
-            e.L($"add.u32 {rowBase[nt]}, {ws}, {wso};");
-            e.L($"add.u32 {rowBase[nt]}, {rowBase[nt]}, {bRow[nt]};");
-            e.L($"add.u32 {rowBase[nt]}, {rowBase[nt]}, {offset};");
-            planeBases[nt] = DescribedPlaneBases(e, deltaByte, rowBase[nt]);
+            e.L($"add.u32 {rowBase[ar]}, {ws}, {wso};");
+            e.L($"add.u32 {rowBase[ar]}, {rowBase[ar]}, {aRow[ar]};");
+            e.L($"add.u32 {rowBase[ar]}, {rowBase[ar]}, {offset};");
+            planeBases[ar] = DescribedPlaneBases(e, deltaByte, rowBase[ar]);
         }
 
         string next = e.B(), xsoNext = e.B(), wsoNext = e.B(), last = e.P();
@@ -3029,8 +3086,7 @@ internal static partial class PtxKernels
         e.L($"sub.u32 {wsoNext}, {wStage}, {wso};");
         for (int sub = 0; sub < subs; sub++)
         {
-            // The next sub-span's copies: x's next 64 values, and at the span's last, the next span's W.
-            e.L($"sub.u32 {xsoNext}, {DescribedXStage}, {xso};");
+            e.L($"sub.u32 {xsoNext}, {xStage}, {xso};");
             if (sub < subs - 1)
             {
                 e.L($"mul.lo.u32 {kAt}, {i}, {spanValues};");
@@ -3051,42 +3107,54 @@ internal static partial class PtxKernels
             e.Commit();
             e.WaitGroup(1);
             e.L($"bar.sync 0;");
-            string aAt = e.B();
-            e.L($"add.u32 {aAt}, {xs}, {xso};");
-            e.L($"add.u32 {aAt}, {aAt}, {aOff};");
+            string bAt = e.B();
+            e.L($"add.u32 {bAt}, {xs}, {xso};");
+            e.L($"add.u32 {bAt}, {bAt}, {bOff};");
             var reads = new Dictionary<(int, int), DescribedBlock>();
             for (int ks = 0; ks < 4; ks++)
             {
-                var a = new string[2][];
-                for (int mt = 0; mt < 2; mt++)
-                {
-                    a[mt] = [e.B(), e.B(), e.B(), e.B()];
-                    e.L($"ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{{a[mt][0]}, {a[mt][1]}, {a[mt][2]}, {a[mt][3]}}}, [{aAt}+{mt * 16 * DescribedXRow + ks * 32}];");
-                }
-
                 int u = 64 * sub + 16 * ks, pb = u / p.PatternValues, step = u % p.PatternValues / 16;
-                var b = new string[4][];
-                for (int nt = 0; nt < 4; nt++)
+
+                // Each A row's two pairs (values 2t, 2t + 1 and 2t + 8, 2t + 9 of the step) in the kind's format.
+                var low = new string[aRows];
+                var high = new string[aRows];
+                for (int ar = 0; ar < aRows; ar++)
                 {
-                    if (!reads.TryGetValue((nt, pb), out var read))
+                    if (!reads.TryGetValue((ar, pb), out var read))
                     {
-                        read = new DescribedBlock(e, p, planeBases[nt], rowBase[nt], pb * p.PatternBytes, planeAlign, Math.Min(align, 16), deltaShift, codeTable, factorTables,
+                        read = new DescribedBlock(e, p, planeBases[ar], rowBase[ar], pb * p.PatternBytes, planeAlign, Math.Min(align, 16), deltaShift, codeTable, factorTables,
                             within: within, factorWithin: factorWithin);
-                        reads[(nt, pb)] = read;
+                        reads[(ar, pb)] = read;
                     }
 
-                    string v0 = read.Value(4 * step), v1 = read.Value(4 * step + 1), v8 = read.Value(4 * step + 2), v9 = read.Value(4 * step + 3);
-                    b[nt] = [e.B(), e.B()];
-                    e.L($"cvt.rn.{(half ? "f16x2" : "bf16x2")}.f32 {b[nt][0]}, {v1}, {v0};");
-                    e.L($"cvt.rn.{(half ? "f16x2" : "bf16x2")}.f32 {b[nt][1]}, {v9}, {v8};");
+                    string Pair(int index)
+                    {
+                        if (read.KindPair(index, half) is { } stored)
+                        {
+                            return stored;
+                        }
+
+                        string v0 = read.Value(index), v1 = read.Value(index + 1), packed = e.B();
+                        e.L($"cvt.rn.{kind}x2.f32 {packed}, {v1}, {v0};");
+                        return packed;
+                    }
+
+                    low[ar] = Pair(4 * step);
+                    high[ar] = Pair(4 * step + 2);
                 }
 
-                for (int mt = 0; mt < 2; mt++)
+                for (int pair = 0; pair < tile.TilesX / 2; pair++)
                 {
-                    for (int nt = 0; nt < 4; nt++)
+                    string[] b = [e.B(), e.B(), e.B(), e.B()];
+                    e.L($"ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{{b[0]}, {b[1]}, {b[2]}, {b[3]}}}, [{bAt}+{pair * 16 * DescribedXRow + ks * 32}];");
+                    for (int h = 0; h < 2; h++)
                     {
-                        int c = (mt * 4 + nt) * 4;
-                        e.L($"mma.sync.aligned.m16n8k16.row.col.f32.{(half ? "f16.f16" : "bf16.bf16")}.f32 {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}}, {{{a[mt][0]}, {a[mt][1]}, {a[mt][2]}, {a[mt][3]}}}, {{{b[nt][0]}, {b[nt][1]}}}, {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}};");
+                        int jx = 2 * pair + h;
+                        for (int ia = 0; ia < tile.TilesW; ia++)
+                        {
+                            int c = (ia * tile.TilesX + jx) * 4;
+                            e.L($"mma.sync.aligned.m16n8k16.row.col.f32.{kind}.{kind}.f32 {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}}, {{{low[2 * ia]}, {low[2 * ia + 1]}, {high[2 * ia]}, {high[2 * ia + 1]}}}, {{{b[2 * h]}, {b[2 * h + 1]}}}, {{{acc[c]}, {acc[c + 1]}, {acc[c + 2]}, {acc[c + 3]}}};");
+                        }
                     }
                 }
             }
@@ -3101,73 +3169,68 @@ internal static partial class PtxKernels
         e.Mark(spansDone);
         e.WaitGroup(0);
 
-        // y's plane z: tile (mt, nt)'s value c at row m0 + 32 wm + 16 mt + g (+ 8 for c ≥ 2), column n0 + 32 wn + 8 nt + 2t
-        // (+ 1 for odd c), times the column's scale.
-        string plane = e.W(), zWide = e.W(), rowOut = e.B(), colOut = e.B(), even = e.P();
-        e.L($"mul.wide.u32 {plane}, {m}, {n};");
+        // The outputs: tile (ia, jx)'s value c at x row m0 + xRow0 + 8 jx + 2t + (c & 1), weight row n0 + wRow0 + 16 ia + 8 (c >> 1) + g,
+        // times the x row's scale (float16: 1 / its power of two).
+        string yPlane = e.W(), zWide = e.W();
+        e.L($"mul.wide.u32 {yPlane}, {m}, {n};");
         e.L($"cvt.u64.u32 {zWide}, {z};");
-        e.L($"mul.lo.u64 {plane}, {plane}, {zWide};");
-        e.L($"shl.b64 {plane}, {plane}, 2;");
-        e.L($"add.u64 {y}, {y}, {plane};");
-        e.L($"mad.lo.u32 {rowOut}, {wm}, 32, {m0};");
-        e.L($"add.u32 {rowOut}, {rowOut}, {g};");
-        e.L($"mad.lo.u32 {colOut}, {wn}, 32, {n0};");
-        e.L($"shl.b32 {tmp}, {t}, 1;");
-        e.L($"add.u32 {colOut}, {colOut}, {tmp};");
-        e.L($"and.b32 {tmp}, {n}, 1;");
-        e.L($"setp.eq.u32 {even}, {tmp}, 0;");
-        for (int nt = 0; nt < 4; nt++)
+        e.L($"mul.lo.u64 {yPlane}, {yPlane}, {zWide};");
+        e.L($"shl.b64 {yPlane}, {yPlane}, 2;");
+        e.L($"add.u64 {y}, {y}, {yPlane};");
+        for (int jx = 0; jx < tile.TilesX; jx++)
         {
-            string col = e.B(), col1 = e.B(), in0 = e.P(), in1 = e.P();
-            e.L($"add.u32 {col}, {colOut}, {8 * nt};");
-            e.L($"add.u32 {col1}, {col}, 1;");
-            e.L($"setp.lt.u32 {in0}, {col}, {n};");
-            e.L($"setp.lt.u32 {in1}, {col1}, {n};");
-            for (int mt = 0; mt < 2; mt++)
+            for (int cx = 0; cx < 2; cx++)
             {
-                for (int hr = 0; hr < 2; hr++)
+                string rowX = e.B(), inX = e.P(), rowScale = e.F();
+                e.L($"add.u32 {rowX}, {m0}, {xRow0};");
+                e.L($"mad.lo.u32 {rowX}, {t}, 2, {rowX};");
+                e.L($"add.u32 {rowX}, {rowX}, {8 * jx + cx};");
+                e.L($"setp.lt.u32 {inX}, {rowX}, {m};");
+                if (half)
                 {
-                    int c = (mt * 4 + nt) * 4 + 2 * hr;
-                    string row = e.B(), inRow = e.P(), yAt = e.W(), colWide = e.W(), both = e.P(), single = e.P(), s0p = e.P(), s1p = e.P();
-                    e.L($"add.u32 {row}, {rowOut}, {16 * mt + 8 * hr};");
-                    e.L($"setp.lt.u32 {inRow}, {row}, {m};");
-                    e.L($"mul.wide.u32 {yAt}, {row}, {n};");
-                    e.L($"cvt.u64.u32 {colWide}, {col};");
-                    e.L($"add.u64 {yAt}, {yAt}, {colWide};");
-                    e.L($"shl.b64 {yAt}, {yAt}, 2;");
-                    e.L($"add.u64 {yAt}, {yAt}, {y};");
-                    e.L($"and.pred {both}, {inRow}, {in1};");
-                    e.L($"and.pred {both}, {both}, {even};");
-                    if (half)
-                    {
-                        // The row's scale undone (a power of two: exact).
-                        string sAt = e.W(), rowScale = e.F();
-                        e.L($"mov.f32 {rowScale}, 0f3F800000;");
-                        e.L($"mul.wide.u32 {sAt}, {row}, 4;");
-                        e.L($"add.u64 {sAt}, {sAt}, {pointers[3]};");
-                        e.L($"@{inRow} ld.global.f32 {rowScale}, [{sAt}];");
-                        e.L($"mul.rn.f32 {acc[c]}, {acc[c]}, {rowScale};");
-                        e.L($"mul.rn.f32 {acc[c + 1]}, {acc[c + 1]}, {rowScale};");
-                    }
+                    string scaleAt = e.W();
+                    e.L($"mov.f32 {rowScale}, 0f3F800000;");
+                    e.L($"mul.wide.u32 {scaleAt}, {rowX}, 4;");
+                    e.L($"add.u64 {scaleAt}, {scaleAt}, {pointers[3]};");
+                    e.L($"@{inX} ld.global.f32 {rowScale}, [{scaleAt}];");
+                }
 
-                    e.L($"@{both} st.global.v2.f32 [{yAt}], {{{acc[c]}, {acc[c + 1]}}};");
-                    e.L($"not.pred {single}, {both};");
-                    e.L($"and.pred {single}, {single}, {inRow};");
-                    e.L($"and.pred {s0p}, {single}, {in0};");
-                    e.L($"and.pred {s1p}, {single}, {in1};");
-                    e.L($"@{s0p} st.global.f32 [{yAt}], {acc[c]};");
-                    e.L($"@{s1p} st.global.f32 [{yAt}+4], {acc[c + 1]};");
+                for (int ia = 0; ia < tile.TilesW; ia++)
+                {
+                    for (int h = 0; h < 2; h++)
+                    {
+                        string colW = e.B(), inside = e.P(), at = e.W(), colWide = e.W();
+                        e.L($"add.u32 {colW}, {n0}, {wRow0};");
+                        e.L($"add.u32 {colW}, {colW}, {g};");
+                        e.L($"add.u32 {colW}, {colW}, {16 * ia + 8 * h};");
+                        e.L($"setp.lt.u32 {inside}, {colW}, {n};");
+                        e.L($"and.pred {inside}, {inside}, {inX};");
+                        e.L($"mul.wide.u32 {at}, {rowX}, {n};");
+                        e.L($"cvt.u64.u32 {colWide}, {colW};");
+                        e.L($"add.u64 {at}, {at}, {colWide};");
+                        e.L($"shl.b64 {at}, {at}, 2;");
+                        e.L($"add.u64 {at}, {at}, {y};");
+                        string value = acc[(ia * tile.TilesX + jx) * 4 + 2 * h + cx];
+                        if (half)
+                        {
+                            string scaled = e.F();
+                            e.L($"mul.rn.f32 {scaled}, {value}, {rowScale};");
+                            value = scaled;
+                        }
+
+                        e.L($"@{inside} st.global.f32 [{at}], {value};");
+                    }
                 }
             }
         }
 
         e.L($"ret;");
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{(half ? DescribedHalfMmaName(p, align) : DescribedMmaName(p, align))}}(
+            .visible .entry {{(half ? DescribedHalfMmaName(p, align, shape) : DescribedMmaName(p, align, shape))}}(
                 .param .u64 p_x, .param .u64 p_w, .param .u64 p_y,{{(half ? " .param .u64 p_xs," : "")}}
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_kp, .param .u32 p_rb, .param .u32 p_per
             )
-            .maxntid {{DescribedMmaThreads}}, 1, 1
+            .maxntid {{threads}}, 1, 1
             {
             """);
         sb.Append(e.Declarations());
