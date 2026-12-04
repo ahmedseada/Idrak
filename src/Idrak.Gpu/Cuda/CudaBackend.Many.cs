@@ -311,16 +311,24 @@ internal sealed unsafe partial class CudaBackend
 
     /// <summary>
     /// Tests: a fused gate/up pass run directly by <paramref name="lane"/> (DescribedFusedLane + split the described lane's:
-    /// StoredEpilogueCandidates), not measured against the composition.
+    /// StoredEpilogueCandidates), in <paramref name="sizes"/> where given (else the module's), not measured against the
+    /// composition.
     /// </summary>
     internal bool StoredGatedFused(int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden,
-        int lane = DescribedFusedLane) =>
-        lane != 0 && GatedLane(lane, activation, x, m, k, products, hidden);
+        int lane = DescribedFusedLane, PtxKernels.RowsSizes? sizes = null) =>
+        lane != 0 && (sizes is null ? GatedLane(lane, activation, x, m, k, products, hidden)
+            : RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane, sizes));
 
     /// <summary>Tests: a fused residual and norm pass run directly by <paramref name="lane"/> (as StoredGatedFused's), not measured against the composition.</summary>
     internal bool StoredAddNormFused(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
-        Storage normalized, float eps, float offset, int lane = DescribedFusedLane) =>
-        lane != 0 && AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset);
+        Storage normalized, float eps, float offset, int lane = DescribedFusedLane, PtxKernels.RowsSizes? sizes = null) =>
+        lane != 0 && (sizes is null ? AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset)
+            : RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane, sizes));
+
+    /// <summary>Tests: a group's one launch by <paramref name="lane"/> (DescribedFusedLane or DescribedFusedDirectLane + split) in <paramref name="sizes"/>.</summary>
+    internal bool StoredGroupSized(int lane, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, PtxKernels.RowsSizes sizes) =>
+        lane >= DescribedFusedDirectLane ? RunDescribedMany(x, m, k, products, lane - DescribedFusedDirectLane, direct: true, sizes: sizes)
+            : RunDescribedMany(x, m, k, products, lane - DescribedFusedLane, sizes: sizes);
 
     /// <summary>Tests: the epilogue's lanes at the shape (kind 0 the gate/up pair, 1 the residual and norm), the composition (0) first.</summary>
     internal int[] StoredEpilogueCandidates(int kind, TypeDescription description, int m, int k)

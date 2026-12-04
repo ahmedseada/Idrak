@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Collections.Concurrent;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Idrak.Gpu.Cuda;
@@ -295,7 +296,8 @@ internal sealed unsafe partial class CudaBackend
 
     // The described lane's rows product: y [m, n] = x [m, k] · Wᵀ, any row count: the variant of
     // the fewest rows that hold m, past 16 the grid's y over chunks of 16; a wide plan's x widened to float64 first. `split`:
-    // log2 of the warps a group of 8 weight rows takes (0 - 3: 1, 2, 4 or 8 warps; a block 64 >> split rows).
+    // log2 of the warps a group of weight rows takes (0 - 3: 1, 2, 4 or 8 warps; a block of the sizes' warps W, its rows
+    // W · R >> split: RowsSizes.PerBlock).
     private bool RunDescribedRows(DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, int split = 3, bool direct = false,
         PtxKernels.RowsSizes? sizes = null)
     {
@@ -329,6 +331,11 @@ internal sealed unsafe partial class CudaBackend
 
         int rows = counts[variant];
         var z = sizes ?? PtxKernels.RowsSizes.First(plan);
+        if (!z.Holds(split))
+        {
+            return false;
+        }
+
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
         IntPtr function = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsDirect[variant] : functions.Rows[variant])
             : RowsVariant(plan, align, k % 2 == 0, rows, direct ? "_direct" : "", z, shared);
@@ -344,10 +351,10 @@ internal sealed unsafe partial class CudaBackend
             Launch(functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
         }
 
-        int perBlock = 64 >> split;
+        int perBlock = z.PerBlock(split);
         t_sharedBytes = (uint)shared;
         Launch(function, (uint)((n + perBlock - 1) / perBlock), (uint)((m + rows - 1) / rows),
-            PtxKernels.DescribedRowsThreads, 1, P(input), P(w), P(y), U(m), U(n), U(k), U(rowBytes), U(split));
+            (uint)z.Threads, 1, P(input), P(w), P(y), U(m), U(n), U(k), U(rowBytes), U(split));
         return true;
     }
 
@@ -393,37 +400,39 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The rows product's sizes (PtxKernels.RowsSizes) for a lane measured at a shape: each size in turn, the staged kernels'
-    // ring of stages and then their span, the direct kernels' pattern blocks a turn and then those asked for ahead,
-    // measured among its candidates (those whose shared memory fits what a block may take here) on the real operands
-    // (cold, as the lanes are), the sizes before it as measured; the module's own (RowsSizes.First) before a measurement
-    // can be made. `key` is the lane's choice's key, its variant made the size's own (with the lane, the size's place and
-    // the size before it); `run(state, sizes)` the lane's launch in those sizes (no closure unless a size is measured).
-    // False where `run` is null and a size would be measured (`sizes` then as far as they are known).
+    // ring of stages and then their span, the direct kernels' pattern blocks a turn and then those asked for ahead, then
+    // the lanes a weight row takes and the warps a block, measured among its candidates (those whose shared memory and
+    // threads fit what a block may take here, and whose block holds the lane's group of warps) on the real operands (cold,
+    // as the lanes are), the sizes before it as measured; the module's own (RowsSizes.First) before a measurement can be
+    // made. `key` is the lane's choice's key, its variant made the size's own (with the lane, the size's place and the size
+    // before it); `run(state, sizes)` the lane's launch in those sizes (no closure unless a size is measured). False where
+    // `run` is null and a size would be measured (`sizes` then as far as they are known).
     private bool RowsSizesFor<TState>(TuneKey key, int lane, DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.Epilogue epilogue, bool direct,
         (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, bool>? run, out PtxKernels.RowsSizes sizes)
     {
         sizes = PtxKernels.RowsSizes.First(plan);
         Span<int> candidates = stackalloc int[4], values = stackalloc int[4];
-        int before = 0;
-        for (int place = 0; place < 2; place++)
+        int before = 0, split = LaneSplit(lane);
+        for (int place = 0; place < SizePlaces; place++)
         {
             int first = SizeOf(sizes, direct, place), count = 0;
             int offered = SizeCandidates(plan, direct, place, candidates);
             for (int i = 0; i < offered; i++)
             {
-                if (PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, WithSize(sizes, direct, place, candidates[i])) <= _limits.SharedPerBlockOptin)
+                var candidate = WithSize(sizes, direct, place, candidates[i]);
+                if (PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate) <= _limits.SharedPerBlockOptin
+                    && candidate.Threads <= _limits.MaxThreadsPerBlock && candidate.Holds(split))
                 {
                     values[count++] = candidates[i];
                 }
             }
 
-            if (count <= 1 || !values[..count].Contains(first))
-            {
-                break;                                                     // the module's own sizes stay
-            }
-
-            var sizeKey = key with { Variant = key.Variant * 100000 + lane * 100 + place * 10 + before };
-            if (!TryTuned(sizeKey, values[..count], first, out int chosen))
+            // A place with one candidate here, or none that loads besides the module's: its size stays the module's (where the
+            // first of a kind's two stays, so does the second, measured in its terms).
+            bool stays = count <= 1 || !values[..count].Contains(first);
+            int chosen = first;
+            var sizeKey = key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(place, before) };
+            if (!stays && !TryTuned(sizeKey, values[..count], first, out chosen))
             {
                 // The candidates whose kernels load here (each loaded once a type and device: its first measurement).
                 int loads = 0;
@@ -437,17 +446,23 @@ internal sealed unsafe partial class CudaBackend
                     }
                 }
 
-                if (loads <= 1)
+                stays = loads <= 1;
+                if (!stays)
                 {
-                    break;                                                 // the module's own sizes stay
-                }
+                    if (run is null)
+                    {
+                        return false;
+                    }
 
-                if (run is null)
-                {
-                    return false;
+                    chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run);
                 }
+            }
 
-                chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run);
+            if (stays)
+            {
+                place = place == 0 ? 1 : place;
+                before = SizeOf(sizes, direct, place);
+                continue;
             }
 
             sizes = WithSize(sizes, direct, place, chosen);
@@ -463,13 +478,38 @@ internal sealed unsafe partial class CudaBackend
         TState state, Func<TState, PtxKernels.RowsSizes, bool> run) =>
         Tune(key, values, first, v => run(state, WithSize(sizes, direct, place, v)), cold: true, before: Spacer(before.X, before.M, before.K));
 
+    // The rows product's sizes measured in turn: two of the staged or direct kernels' own, then the lanes a row takes and
+    // the warps a block (both kinds').
+    private const int SizePlaces = 4;
+
+    // A size's place in its choice's key (and the size before it, the place's own measurement): places 0 and 1 as they
+    // were keyed before the lanes and warps were sizes (a saved choice names the same measurement), the lanes' 20 + the
+    // size before, the warps' 70 + log2 of the lanes chosen.
+    private static int SizeKeyOf(int place, int before) => place switch
+    {
+        < 3 => place * 10 + before,
+        _ => 70 + BitOperations.Log2((uint)Math.Max(1, before)),
+    };
+
+    // The split of a rows lane (log2 of the warps a group of rows takes): each kind's lanes count it from their first.
+    private static int LaneSplit(int lane) => lane switch
+    {
+        >= DescribedDirectLane => lane - DescribedDirectLane,
+        >= DescribedRowsLane => lane - DescribedRowsLane,
+        >= DescribedFusedDirectLane => lane - DescribedFusedDirectLane,
+        _ => lane - DescribedFusedLane,
+    };
+
     // A rows size's candidates into `into`: the staged kernels' stages 1 - 4 and span half, once and twice the module's;
-    // the direct kernels' pattern blocks a turn 1, 2, 4 and ahead 0, 1, 2, 4. Returns how many.
+    // the direct kernels' pattern blocks a turn 1, 2, 4 and ahead 0, 1, 2, 4; the lanes a weight row takes 4, 8, 16, 32 (8,
+    // 4, 2, 1 rows a warp) and the warps a block 4, 8, 16, 32 (those the device's blocks take: RowsSizesFor). Returns how
+    // many.
     private static int SizeCandidates(DescribedPlan plan, bool direct, int place, Span<int> into)
     {
         int span = PtxKernels.RowsSizes.First(plan).Span;
         ReadOnlySpan<int> values = (direct, place) switch
         {
+            (_, 2) or (_, 3) => [4, 8, 16, 32],
             (false, 0) => [1, 2, 3, 4],
             (false, _) => span > 1 ? [span / 2, span, 2 * span] : [span, 2 * span],
             (true, 0) => [1, 2, 4],
@@ -481,6 +521,8 @@ internal sealed unsafe partial class CudaBackend
 
     private static int SizeOf(PtxKernels.RowsSizes sizes, bool direct, int place) => (direct, place) switch
     {
+        (_, 2) => sizes.Lanes,
+        (_, 3) => sizes.Warps,
         (false, 0) => sizes.Stages,
         (false, _) => sizes.Span,
         (true, 0) => sizes.Turn,
@@ -489,6 +531,8 @@ internal sealed unsafe partial class CudaBackend
 
     private static PtxKernels.RowsSizes WithSize(PtxKernels.RowsSizes sizes, bool direct, int place, int value) => (direct, place) switch
     {
+        (_, 2) => sizes with { Lanes = value },
+        (_, 3) => sizes with { Warps = value },
         (false, 0) => sizes with { Stages = value },
         (false, _) => sizes with { Span = value },
         (true, 0) => sizes with { Turn = value },
@@ -528,7 +572,7 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The described rows product over a group of 2 or 3 weights of one type sharing x (few rows) in one launch, each block
-    // one weight's 64 >> split rows: each output its own product's bits.
+    // one weight's rows (RowsSizes.PerBlock): each output its own product's bits.
     private bool RunDescribedMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, int split, bool direct = false,
         PtxKernels.RowsSizes? sizes = null)
     {
@@ -540,8 +584,14 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
+        var z = sizes ?? PtxKernels.RowsSizes.First(plan);
+        if (!z.Holds(split))
+        {
+            return false;
+        }
+
         long blocks = 0;
-        int perBlock = 64 >> split;
+        int perBlock = z.PerBlock(split);
         Span<ulong> args = stackalloc ulong[14];
         args.Clear();
         for (int i = 0; i < products.Length; i++)
@@ -566,7 +616,6 @@ internal sealed unsafe partial class CudaBackend
             Launch(functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
         }
 
-        var z = sizes ?? PtxKernels.RowsSizes.First(plan);
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
         IntPtr function = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsManyDirect : functions.RowsMany)[variant]
             : RowsVariant(plan, align, k % 2 == 0, rows, direct ? "_many_direct" : "_many", z, shared);
@@ -577,7 +626,7 @@ internal sealed unsafe partial class CudaBackend
 
         (args[0], args[7], args[8], args[9]) = (P(input), U(m), U(k), U(rowBytes));
         t_sharedBytes = (uint)shared;
-        Launch(function, (uint)blocks, 1, PtxKernels.DescribedRowsThreads, 1, args);
+        Launch(function, (uint)blocks, 1, (uint)z.Threads, 1, args);
         return true;
     }
 
@@ -605,8 +654,13 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        int n = gate.Columns, variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = 64 >> split;
         var z = sizes ?? PtxKernels.RowsSizes.First(plan);
+        if (!z.Holds(split))
+        {
+            return false;
+        }
+
+        int n = gate.Columns, variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = z.PerBlock(split);
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.Gated, sizes: z);
         var kernel = z == PtxKernels.RowsSizes.First(plan) ? functions.RowsGated[variant]
             : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), z, shared);
@@ -623,7 +677,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         t_sharedBytes = (uint)shared;
-        Launch(kernel, (uint)((n + perBlock - 1) / perBlock), 1, PtxKernels.DescribedRowsThreads, 1, P(input), P(gate.Values),
+        Launch(kernel, (uint)((n + perBlock - 1) / perBlock), 1, (uint)z.Threads, 1, P(input), P(gate.Values),
             P(hidden), P(up.Values), U(m), U(n), U(k), U(rowBytes), U(split), U(activation));
         return true;
     }
@@ -645,8 +699,13 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        int variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = 64 >> split, blocks = (n + perBlock - 1) / perBlock;
         var z = sizes ?? PtxKernels.RowsSizes.First(plan);
+        if (!z.Holds(split))
+        {
+            return false;
+        }
+
+        int variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = z.PerBlock(split), blocks = (n + perBlock - 1) / perBlock;
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.AddNorm, sizes: z);
         var kernel = z == PtxKernels.RowsSizes.First(plan) ? functions.RowsAddNorm[variant]
             : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), z, shared);
@@ -664,7 +723,7 @@ internal sealed unsafe partial class CudaBackend
 
         var parts = _describedNormParts.Get(this, blocks * m);
         t_sharedBytes = (uint)shared;
-        Launch(kernel, (uint)blocks, 1, PtxKernels.DescribedRowsThreads, 1, P(input), P(weight), P(residual), P(sum), P(gain), P(normalized),
+        Launch(kernel, (uint)blocks, 1, (uint)z.Threads, 1, P(input), P(weight), P(residual), P(sum), P(gain), P(normalized),
             P(parts), EpilogueCount(), U(m), U(n), U(k), U(rowBytes), U(split), F(eps), F(offset));
         return true;
     }
@@ -1180,13 +1239,14 @@ internal sealed unsafe partial class CudaBackend
         var (lane, sizes) = sized[way - lanes];
         bool direct = lane >= DescribedDirectLane;
         return RunDescribedRows(plan, x, weight, y, m, n, k, lane - (direct ? DescribedDirectLane : DescribedRowsLane), direct, sizes)
-            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{RoutedName(lane)}, sizes: {sizes.Stages} stages, spans of {sizes.Span} pattern blocks, {sizes.Turn} a turn, {sizes.Ahead} ahead")
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{RoutedName(lane)}, sizes: {sizes.Stages} stages, spans of {sizes.Span} pattern blocks, {sizes.Turn} a turn, {sizes.Ahead} ahead, {sizes.Lanes} lanes a row, {sizes.Warps} warps a block")
             : null;
     }
 
-    // The rows product's sizes a proof runs besides the module's own: each size's other candidates whose shared memory fits
-    // here, the others the module's, on the 8-warp lanes (a size's code is the same for every split), staged and (few rows
-    // of whole pattern blocks) direct.
+    // The rows product's sizes a proof runs besides the module's own: each size's other candidates whose shared memory and
+    // threads fit here, the others the module's, on the 8-warp lanes (a size's code is the same for every split; 4 warps a
+    // block on the 4-warp lanes), staged and (few rows of whole pattern blocks) direct.
     private (int Lane, PtxKernels.RowsSizes Sizes)[] SizeWays(DescribedPlan plan, TypeDescription description, int m, int k)
     {
         if (!DescribedRow(plan, description, k, out _, out int align))
@@ -1204,16 +1264,16 @@ internal sealed unsafe partial class CudaBackend
                 continue;
             }
 
-            for (int place = 0; place < 2; place++)
+            for (int place = 0; place < SizePlaces; place++)
             {
                 int count = SizeCandidates(plan, direct, place, values);
                 for (int i = 0; i < count; i++)
                 {
                     var sizes = WithSize(first, direct, place, values[i]);
-                    if (values[i] != SizeOf(first, direct, place)
+                    if (values[i] != SizeOf(first, direct, place) && sizes.Threads <= _limits.MaxThreadsPerBlock
                         && PtxKernels.DescribedRowsShared(plan, align, DescribedRowsOf(m), PtxKernels.Epilogue.None, direct, sizes) <= _limits.SharedPerBlockOptin)
                     {
-                        ways.Add(((direct ? DescribedDirectLane : DescribedRowsLane) + 3, sizes));
+                        ways.Add(((direct ? DescribedDirectLane : DescribedRowsLane) + (sizes.Holds(3) ? 3 : 2), sizes));
                     }
                 }
             }

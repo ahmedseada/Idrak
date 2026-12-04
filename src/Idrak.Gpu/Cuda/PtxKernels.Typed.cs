@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace Idrak.Gpu.Cuda;
@@ -743,8 +744,8 @@ internal sealed class DescribedPlan
 // anywhere decoded: not in memory, not in shared memory.
 internal static partial class PtxKernels
 {
-    /// <summary>The rows product's threads and weight rows a block.</summary>
-    internal const int DescribedRowsThreads = 256, DescribedRowsBlock = 8;
+    /// <summary>The rows staged a warp's stage (a warp's 8 groups of four lanes: each group's own row of a span).</summary>
+    internal const int DescribedRowsBlock = 8;
 
     // 1.5 · 2^23 as float32 bits and as a number: an integer v in [-2^22, 2^22) added to the bits is 1.5 · 2^23 + v.
     private const int MagicBits = 0x4B400000;
@@ -758,16 +759,32 @@ internal static partial class PtxKernels
     /// The rows product's sizes, each a kernel of its own: <see cref="RowsSizes.Stages"/> the ring of spans a warp stages
     /// (the staged kernels), <see cref="RowsSizes.Span"/> the pattern blocks a span, <see cref="RowsSizes.Turn"/> the pattern
     /// blocks a warp reads where they lie a turn and <see cref="RowsSizes.Ahead"/> those it asks the L2 for before the wait
-    /// for the kernels before (the direct ones). The module's kernels are in <see cref="RowsSizes.First"/>; the others are
-    /// candidates measured for each shape and lane on the device (CudaBackend.Typed.cs, RowsSizesFor).
+    /// for the kernels before (the direct ones), <see cref="RowsSizes.Lanes"/> the lanes a weight row takes in a warp (4, 8,
+    /// 16 or 32: 8, 4, 2 or 1 rows a warp, each row's groups of four lanes over its pattern blocks in turn, their sums added
+    /// by a butterfly) and <see cref="RowsSizes.Warps"/> the warps a block. The module's kernels are in
+    /// <see cref="RowsSizes.First"/>; the others are candidates measured for each shape and lane on the device
+    /// (CudaBackend.Typed.cs, RowsSizesFor).
     /// </summary>
-    internal readonly record struct RowsSizes(int Stages, int Span, int Turn, int Ahead)
+    internal readonly record struct RowsSizes(int Stages, int Span, int Turn, int Ahead, int Lanes = 4, int Warps = 8)
     {
-        /// <summary>The sizes of the module's own kernels, used before (or without) a measurement: two stages, a span of about 128 bytes a row, two pattern blocks a turn and ahead.</summary>
+        /// <summary>The sizes of the module's own kernels, used before (or without) a measurement: two stages, a span of about 128 bytes a row, two pattern blocks a turn and ahead, four lanes a row, 8 warps a block.</summary>
         public static RowsSizes First(DescribedPlan p) => new(2, DescribedSpan(p), 2, 2);
 
+        /// <summary>The weight rows a warp takes (its groups of four lanes a row: <see cref="Lanes"/> / 4 of them).</summary>
+        public int Rows => 32 / Lanes;
+
+        /// <summary>The threads a block.</summary>
+        public int Threads => 32 * Warps;
+
+        /// <summary>The weight rows a block of <paramref name="split"/> (log2 of the warps a group of rows takes).</summary>
+        public int PerBlock(int split) => Warps * Rows >> split;
+
+        /// <summary>Whether a block holds a group of 2^<paramref name="split"/> warps.</summary>
+        public bool Holds(int split) => split >= 0 && 1 << split <= Warps;
+
         /// <summary>The kernel names' suffix of these sizes: none for the module's own.</summary>
-        public string Suffix(DescribedPlan p) => this == First(p) ? "" : string.Create(CultureInfo.InvariantCulture, $"_s{Stages}p{Span}t{Turn}a{Ahead}");
+        public string Suffix(DescribedPlan p) => this == First(p) ? "" : string.Create(CultureInfo.InvariantCulture,
+            $"_s{Stages}p{Span}t{Turn}a{Ahead}{(Lanes == 4 && Warps == 8 ? "" : $"l{Lanes}w{Warps}")}");
     }
 
     /// <summary>The tensor-core product's threads, and its tile of x rows and weight rows.</summary>
@@ -1011,9 +1028,9 @@ internal static partial class PtxKernels
     {
         var z = sizes ?? RowsSizes.First(p);
         int weights = epilogue == Epilogue.Gated ? 2 : 1;
-        int bytes = DescribedTablesBytes(p) + weights * (8 * (direct ? 0 : z.Stages) * DescribedRowsBlock * DescribedRow(z.Span * p.PatternBytes, align).Stride
-            + 8 * DescribedRowsBlock * rows * (p.Wide ? 8 : 4));
-        return epilogue == Epilogue.AddNorm ? bytes + DescribedNormBytes(rows) : bytes;
+        int bytes = DescribedTablesBytes(p) + weights * (z.Warps * (direct ? 0 : z.Stages) * DescribedRowsBlock * DescribedRow(z.Span * p.PatternBytes, align).Stride
+            + z.Warps * z.Rows * rows * (p.Wide ? 8 : 4));
+        return epilogue == Epilogue.AddNorm ? bytes + DescribedNormBytes(rows, z) : bytes;
     }
 
     /// <summary>
@@ -1041,9 +1058,9 @@ internal static partial class PtxKernels
         }
     }
 
-    // The fused residual and norm's own shared memory: each output's square (64 rows of W by the rows of x), the last block's
-    // tree of 256 partial sums, and its flag.
-    private static int DescribedNormBytes(int rows) => 4 * 8 * DescribedRowsBlock * rows + 4 * DescribedRowsThreads + 16;
+    // The fused residual and norm's own shared memory: each output's square (the block's rows of W at most by the rows of x),
+    // the last block's tree of a partial sum a thread, and its flag.
+    private static int DescribedNormBytes(int rows, RowsSizes sizes) => 4 * sizes.Warps * sizes.Rows * rows + 4 * sizes.Threads + 16;
 
     /// <summary>The fused variants' names of the rows product (few rows): the gate/up pair's act(gate) · up, a product's residual and RMS norm.</summary>
     internal static string DescribedFusedName(DescribedPlan p, int align, bool pairs, int rows, Epilogue epilogue) =>
@@ -2093,12 +2110,14 @@ internal static partial class PtxKernels
 
     // The 16-byte cp.async copies of a staged row's window: each copy (rr, cc) of `rows` rows of `chunks` chunks, from
     // `count` copies a thread (`threads` threads), with row rr at n0 + rr of W (rows past n not copied), its address, the
-    // row's end and the copy's place in a stage.
+    // row's end and the copy's place in a stage. `distinct` rows of W where fewer than `rows`: staged row rr is W's row n0
+    // + rr % distinct, at the span rr / distinct of the turn's (`spanBytes` apart).
     private static (string Valid, string At, string End, string Dst)[] DescribedCopies(DescribedEmit e, string thread, int threads, int rows, int chunks, int stride,
-        string first, string n, string lastRow, string rb, string w)
+        string first, string n, string lastRow, string rb, string w, int distinct = 0, int spanBytes = 0)
     {
         int count = (rows * chunks + threads - 1) / threads;
         var copies = new (string, string, string, string)[count];
+        bool turned = distinct > 0 && distinct < rows;
         for (int j = 0; j < count; j++)
         {
             string index = e.B(), rr = e.B(), cc = e.B(), valid = e.P(), inside = e.P(), r = e.B(), at = e.W(), end = e.W(), dst = e.B(), ccBytes = e.W();
@@ -2106,7 +2125,14 @@ internal static partial class PtxKernels
             e.L($"div.u32 {rr}, {index}, {chunks};");
             e.L($"rem.u32 {cc}, {index}, {chunks};");
             e.L($"setp.lt.u32 {valid}, {index}, {rows * chunks};");
-            e.L($"add.u32 {r}, {first}, {rr};");
+            string own = rr;
+            if (turned)
+            {
+                own = e.B();
+                e.L($"rem.u32 {own}, {rr}, {distinct};");
+            }
+
+            e.L($"add.u32 {r}, {first}, {own};");
             e.L($"setp.lt.u32 {inside}, {r}, {n};");
             e.L($"and.pred {valid}, {valid}, {inside};");
             e.L($"min.u32 {r}, {r}, {lastRow};");
@@ -2116,6 +2142,14 @@ internal static partial class PtxKernels
             e.L($"add.u64 {end}, {end}, {at};");
             e.L($"mul.wide.u32 {ccBytes}, {cc}, 16;");
             e.L($"add.u64 {at}, {at}, {ccBytes};");
+            if (turned)
+            {
+                string which = e.B(), past = e.W();
+                e.L($"div.u32 {which}, {rr}, {distinct};");
+                e.L($"mul.wide.u32 {past}, {which}, {spanBytes};");
+                e.L($"add.u64 {at}, {at}, {past};");
+            }
+
             e.L($"mul.lo.u32 {dst}, {rr}, {stride};");
             e.L($"shl.b32 {cc}, {cc}, 4;");
             e.L($"add.u32 {dst}, {dst}, {cc};");
@@ -2190,11 +2224,15 @@ internal static partial class PtxKernels
         int weights = epilogue == Epilogue.Gated ? 2 : 1;
         int eb = wide ? 8 : 4, span = sizes.Span, spanBytes = span * p.PatternBytes;
         var (chunks, stride) = DescribedRow(spanBytes, align);
-        int stages = direct ? 0 : sizes.Stages, stageBytes = DescribedRowsBlock * stride, tables = DescribedTablesBytes(p), redAt = tables + weights * 8 * stages * stageBytes;
-        int redBytes = 8 * DescribedRowsBlock * rows * eb, normAt = redAt + weights * redBytes;
+        // R weight rows a warp, each by H groups of four lanes (group g: row g % R, the H groups' pattern blocks in turn),
+        // W warps a block of `threads`.
+        int warpRows = sizes.Rows, turns = DescribedRowsBlock / warpRows, blockWarps = sizes.Warps, threads = sizes.Threads;
+        int rowsLog = BitOperations.Log2((uint)(blockWarps * warpRows));
+        int stages = direct ? 0 : sizes.Stages, stageBytes = DescribedRowsBlock * stride, tables = DescribedTablesBytes(p), redAt = tables + weights * blockWarps * stages * stageBytes;
+        int redBytes = blockWarps * warpRows * rows * eb, normAt = redAt + weights * redBytes;
 
-        // p_split: log2 of the warps a group of 8 weight rows takes (1, 2, 4 or 8, measured per shape): the block's 8 warps
-        // are 8 >> p_split groups, each over its rows' spans; the block 64 >> p_split rows.
+        // p_split: log2 of the warps a group of R weight rows takes (1, 2, 4, ... up to W, measured per shape): the block's
+        // W warps are W >> p_split groups, each over its rows' spans; the block W · R >> p_split rows.
         string x, w, y, m, n, k, rb, row0 = e.B(), blockRow0 = e.B(), split = e.B(), rowShift = e.B();
         string[] ws;
         string act = "", residual = "", sumOut = "", gain = "", normOut = "", partials = "", counter = "", eps = "", offset0 = "";
@@ -2240,7 +2278,7 @@ internal static partial class PtxKernels
             e.L($"mov.u32 {split}, {values[6]};");
             string blockIndex = e.B(), first = e.B(), second = e.B(), p1 = e.P(), p2 = e.P(), perBlock = e.B();
             e.L($"neg.s32 {rowShift}, {split};");
-            e.L($"add.s32 {rowShift}, {rowShift}, 6;");
+            e.L($"add.s32 {rowShift}, {rowShift}, {rowsLog};");
             e.L($"mov.u32 {perBlock}, 1;");
             e.L($"shl.b32 {perBlock}, {perBlock}, {rowShift};");
             e.L($"sub.u32 {perBlock}, {perBlock}, 1;");
@@ -2273,30 +2311,39 @@ internal static partial class PtxKernels
         e.L($"shr.u32 {g}, {lane}, 2;");
         e.L($"and.b32 {t}, {lane}, 3;");
         e.L($"neg.s32 {rowShift}, {split};");
-        e.L($"add.s32 {rowShift}, {rowShift}, 6;");
+        e.L($"add.s32 {rowShift}, {rowShift}, {rowsLog};");
         e.L($"shl.b32 {blockRow0}, {row0}, {rowShift};");
         e.L($"shr.u32 {group}, {warp}, {split};");
         e.L($"mov.u32 {warps}, 1;");
         e.L($"shl.b32 {warps}, {warps}, {split};");
         e.L($"sub.u32 {sub}, {warps}, 1;");
         e.L($"and.b32 {sub}, {warp}, {sub};");
-        e.L($"mad.lo.u32 {row0}, {group}, 8, {blockRow0};");
+        e.L($"mad.lo.u32 {row0}, {group}, {warpRows}, {blockRow0};");
         e.L($"mov.u32 {xr0}, %ctaid.y;");
         e.L($"mul.lo.u32 {xr0}, {xr0}, {rows};");
         e.L($"mov.u32 {smem}, described_smem;");
-        DescribedTables(e, tid, smem, tableWords, DescribedRowsThreads);
+        DescribedTables(e, tid, smem, tableWords, threads);
         var (codeTable, factorTables) = DescribedTableBases(e, p, smem);
 
-        // Pattern blocks a row, spans a row.
+        // The group's row in the warp (gr) and its turn among the row's groups (gh), where a row takes more than one group.
+        string gr = g, gh = "";
+        if (turns > 1)
+        {
+            (gr, gh) = (e.B(), e.B());
+            e.L($"and.b32 {gr}, {g}, {warpRows - 1};");
+            e.L($"shr.u32 {gh}, {g}, {BitOperations.Log2((uint)warpRows)};");
+        }
+
+        // Pattern blocks a row, spans a row (a warp's turn of `turns` spans where a row takes more than one group).
         string blocks = e.B(), spans = e.B();
         e.L($"add.u32 {blocks}, {k}, {p.PatternValues - 1};");
         e.L($"div.u32 {blocks}, {blocks}, {p.PatternValues};");
-        e.L($"add.u32 {spans}, {blocks}, {span - 1};");
-        e.L($"div.u32 {spans}, {spans}, {span};");
+        e.L($"add.u32 {spans}, {blocks}, {span * turns - 1};");
+        e.L($"div.u32 {spans}, {spans}, {span * turns};");
 
         // This lane's weight row (clamped into the matrix: rows past n read row n - 1 and are not written).
         string own = e.B(), last = e.B();
-        e.L($"add.u32 {own}, {row0}, {g};");
+        e.L($"add.u32 {own}, {row0}, {gr};");
         e.L($"sub.u32 {last}, {n}, 1;");
         e.L($"min.u32 {own}, {own}, {last};");
         var ownAt = new string[weights];
@@ -2306,7 +2353,7 @@ internal static partial class PtxKernels
             ownAt[wi] = e.W();
             e.L($"mul.wide.u32 {ownAt[wi]}, {own}, {rb};");
             e.L($"add.u64 {ownAt[wi]}, {ownAt[wi]}, {ws[wi]};");
-            copies[wi] = direct ? [] : DescribedCopies(e, lane, 32, DescribedRowsBlock, chunks, stride, row0, n, last, rb, ws[wi]);
+            copies[wi] = direct ? [] : DescribedCopies(e, lane, 32, DescribedRowsBlock, chunks, stride, row0, n, last, rb, ws[wi], warpRows, spanBytes);
         }
 
         // The warp's ring of stages (a pair: the gate's, then the up's).
@@ -2351,7 +2398,7 @@ internal static partial class PtxKernels
         void Issue(string which, string so)
         {
             string first = e.W();
-            e.L($"mul.wide.u32 {first}, {which}, {spanBytes};");
+            e.L($"mul.wide.u32 {first}, {which}, {spanBytes * turns};");
             for (int wi = 0; wi < weights; wi++)
             {
                 string stage = e.B();
@@ -2408,10 +2455,21 @@ internal static partial class PtxKernels
             e.WaitGroup(stages - 1);
             e.L($"bar.warp.sync -1;");
 
-            // Span i: its pattern blocks j = 0 .. count - 1 at this row's offset in the stage.
+            // Span i (the group's span of turn i): its pattern blocks j = 0 .. count - 1 at this row's offset in the stage.
             string pb0 = e.B(), count = e.B(), firstWide = e.W();
-            e.L($"mul.lo.u32 {pb0}, {i}, {span};");
-            e.L($"sub.u32 {count}, {blocks}, {pb0};");
+            if (turns > 1)
+            {
+                e.L($"mad.lo.u32 {pb0}, {i}, {turns}, {gh};");
+                e.L($"mul.lo.u32 {pb0}, {pb0}, {span};");
+                e.L($"sub.s32 {count}, {blocks}, {pb0};");
+                e.L($"max.s32 {count}, {count}, 0;");
+            }
+            else
+            {
+                e.L($"mul.lo.u32 {pb0}, {i}, {span};");
+                e.L($"sub.u32 {count}, {blocks}, {pb0};");
+            }
+
             e.L($"min.u32 {count}, {count}, {span};");
             e.L($"mul.wide.u32 {firstWide}, {pb0}, {p.PatternBytes};");
             var rowBase = new string[weights];
@@ -2529,14 +2587,24 @@ internal static partial class PtxKernels
                 RowsBody(false);
             }
 
-            e.L($"mov.u32 {pb}, {sub};");
+            // Where a row takes `turns` groups of a warp, each group is a warp of its own over the row's pattern blocks
+            // (sub · turns + gh, stepping by warps · turns).
+            string dsub = sub, dwarps = warps;
+            if (turns > 1)
+            {
+                (dsub, dwarps) = (e.B(), e.B());
+                e.L($"mad.lo.u32 {dsub}, {sub}, {turns}, {gh};");
+                e.L($"mul.lo.u32 {dwarps}, {warps}, {turns};");
+            }
+
+            e.L($"mov.u32 {pb}, {dsub};");
 
             // The lane's first sizes.Ahead pattern blocks into the L2 (weights: no kernel writes them) before the wait for
             // the kernels before: a programmatic dependent's blocks read them while those end.
             for (int ahead = 0; ahead < sizes.Ahead; ahead++)
             {
                 string at = e.B(), early = e.W(), beyond = e.P();
-                e.L($"mad.lo.u32 {at}, {warps}, {ahead}, {pb};");
+                e.L($"mad.lo.u32 {at}, {dwarps}, {ahead}, {pb};");
                 e.L($"setp.ge.u32 {beyond}, {at}, {blocks};");
                 e.L($"min.u32 {at}, {at}, {blocks};");
                 for (int wi = 0; wi < weights; wi++)
@@ -2551,24 +2619,24 @@ internal static partial class PtxKernels
 
             e.L($"{WaitMark}");
             e.Mark(loop);
-            e.L($"mad.lo.u32 {lastOfTurn}, {warps}, {sizes.Turn - 1}, {pb};");
+            e.L($"mad.lo.u32 {lastOfTurn}, {dwarps}, {sizes.Turn - 1}, {pb};");
             e.L($"setp.ge.u32 {anyBlock}, {lastOfTurn}, {blocks};");
             e.L($"@{anyBlock} bra {single};");
             Direct(pb);
             for (int j = 1; j < sizes.Turn; j++)
             {
                 string which = e.B();
-                e.L($"mad.lo.u32 {which}, {warps}, {j}, {pb};");
+                e.L($"mad.lo.u32 {which}, {dwarps}, {j}, {pb};");
                 Direct(which);
             }
 
-            e.L($"mad.lo.u32 {pb}, {warps}, {sizes.Turn}, {pb};");
+            e.L($"mad.lo.u32 {pb}, {dwarps}, {sizes.Turn}, {pb};");
             e.L($"bra {loop};");
             e.Mark(single);
             e.L($"setp.ge.u32 {anyBlock}, {pb}, {blocks};");
             e.L($"@{anyBlock} bra {end};");
             Direct(pb);
-            e.L($"add.u32 {pb}, {pb}, {warps};");
+            e.L($"add.u32 {pb}, {pb}, {dwarps};");
             e.L($"bra {single};");
             e.Mark(end);
         }
@@ -2651,7 +2719,14 @@ internal static partial class PtxKernels
             }
         }
 
-        foreach (int width in new[] { 1, 2 })
+        // The four lanes of a group, then (where a row takes more than one) the row's groups: lanes 4 · R apart.
+        var widths = new List<int> { 1, 2 };
+        for (int width = 4 * warpRows; width < 32; width *= 2)
+        {
+            widths.Add(width);
+        }
+
+        foreach (int width in widths)
         {
             for (int wi = 0; wi < weights; wi++)
             {
@@ -2676,10 +2751,21 @@ internal static partial class PtxKernels
             }
         }
 
+        // The first lane of each row's first group writes the row's sums.
         string skip = e.Label("NO_PART"), notFirst = e.P(), part = e.B();
-        e.L($"setp.ne.u32 {notFirst}, {t}, 0;");
+        if (turns > 1)
+        {
+            string others = e.B();
+            e.L($"and.b32 {others}, {lane}, {3 | (32 - 4 * warpRows)};");
+            e.L($"setp.ne.u32 {notFirst}, {others}, 0;");
+        }
+        else
+        {
+            e.L($"setp.ne.u32 {notFirst}, {t}, 0;");
+        }
+
         e.L($"@{notFirst} bra {skip};");
-        e.L($"mad.lo.u32 {part}, {warp}, {DescribedRowsBlock}, {g};");
+        e.L($"mad.lo.u32 {part}, {warp}, {warpRows}, {g};");
         e.L($"mul.lo.u32 {part}, {part}, {rows * eb};");
         e.L($"add.u32 {part}, {part}, {smem};");
         for (int wi = 0; wi < weights; wi++)
@@ -2692,11 +2778,11 @@ internal static partial class PtxKernels
 
         e.Mark(skip);
         e.L($"bar.sync 0;");
-        // The block's outputs (its 64 >> p_split rows by its rows of x), each by one thread in turn: output o (row group, row
-        // g, x row) its group's warps' sums added in warp order.
+        // The block's outputs (its W · R >> p_split rows by its rows of x), each by one thread in turn: output o (row group,
+        // row g, x row) its group's warps' sums added in warp order.
         string done = e.Label("DONE"), outside = e.P(), gg = e.B(), xi = e.B(), outRow = e.B(), outX = e.B(), outputs = e.B(), grp = e.B(), rem = e.B(), o = e.B();
         string outLoop = e.Label("OUTPUT"), outNext = e.Label("OUTPUT_NEXT");
-        e.L($"mov.u32 {outputs}, {DescribedRowsBlock * DescribedRowsBlock * rows};");
+        e.L($"mov.u32 {outputs}, {blockWarps * warpRows * rows};");
         e.L($"shr.u32 {outputs}, {outputs}, {split};");
         e.L($"mov.u32 {o}, {tid};");
         e.Mark(outLoop);
@@ -2712,11 +2798,11 @@ internal static partial class PtxKernels
             e.L($"st.shared.f32 [{squareAt}+{normAt}], 0f00000000;");
         }
 
-        e.L($"div.u32 {grp}, {o}, {DescribedRowsBlock * rows};");
-        e.L($"rem.u32 {rem}, {o}, {DescribedRowsBlock * rows};");
+        e.L($"div.u32 {grp}, {o}, {warpRows * rows};");
+        e.L($"rem.u32 {rem}, {o}, {warpRows * rows};");
         e.L($"div.u32 {gg}, {rem}, {rows};");
         e.L($"rem.u32 {xi}, {rem}, {rows};");
-        e.L($"mad.lo.u32 {outRow}, {grp}, 8, {blockRow0};");
+        e.L($"mad.lo.u32 {outRow}, {grp}, {warpRows}, {blockRow0};");
         e.L($"add.u32 {outRow}, {outRow}, {gg};");
         e.L($"add.u32 {outX}, {xr0}, {xi};");
         e.L($"setp.ge.u32 {outside}, {outRow}, {n};");
@@ -2725,7 +2811,7 @@ internal static partial class PtxKernels
         e.L($"@{outside} bra {outNext};");
         string sumAt = e.B(), firstWarp = e.B();
         e.L($"shl.b32 {firstWarp}, {grp}, {split};");
-        e.L($"mad.lo.u32 {sumAt}, {firstWarp}, {DescribedRowsBlock}, {gg};");
+        e.L($"mad.lo.u32 {sumAt}, {firstWarp}, {warpRows}, {gg};");
         e.L($"mad.lo.u32 {sumAt}, {sumAt}, {rows}, {xi};");
         e.L($"mul.lo.u32 {sumAt}, {sumAt}, {eb};");
         e.L($"add.u32 {sumAt}, {sumAt}, {smem};");
@@ -2736,12 +2822,12 @@ internal static partial class PtxKernels
             string total = wide ? e.G() : e.F(), sumsDone = e.Label("SUMS_DONE");
             int at = redAt + wi * redBytes;
             e.L($"ld.shared.{ft} {total}, [{sumAt}+{at}];");
-            for (int wp = 1; wp < 8; wp++)
+            for (int wp = 1; wp < blockWarps; wp++)
             {
                 string add = wide ? e.G() : e.F(), inGroup = e.P();
                 e.L($"setp.gt.u32 {inGroup}, {warps}, {wp};");
                 e.L($"@!{inGroup} bra {sumsDone};");
-                e.L($"ld.shared.{ft} {add}, [{sumAt}+{at + wp * DescribedRowsBlock * rows * eb}];");
+                e.L($"ld.shared.{ft} {add}, [{sumAt}+{at + wp * warpRows * rows * eb}];");
                 e.L($"add.rn.{ft} {total}, {total}, {add};");
             }
 
@@ -2788,12 +2874,12 @@ internal static partial class PtxKernels
         }
 
         e.Mark(outNext);
-        e.L($"add.u32 {o}, {o}, {DescribedRowsThreads};");
+        e.L($"add.u32 {o}, {o}, {threads};");
         e.L($"bra {outLoop};");
         e.Mark(done);
         if (epilogue == Epilogue.AddNorm)
         {
-            DescribedNormTail(e, tid, smem, normAt, rows, split, m, n, partials, counter, sumOut, gain, normOut, eps, offset0);
+            DescribedNormTail(e, tid, smem, normAt, rows, sizes, split, m, n, partials, counter, sumOut, gain, normOut, eps, offset0);
         }
 
         e.L($"ret;");
@@ -2809,7 +2895,7 @@ internal static partial class PtxKernels
             .visible .entry {{DescribedRowsName(p, align, pairs, rows)}}{{(many ? "_many" : EpilogueSuffix(epilogue))}}{{(direct ? "_direct" : "")}}{{sizes.Suffix(p)}}(
                 .param .u64 p_x, {{parameters}}
             )
-            .maxntid {{DescribedRowsThreads}}, 1, 1
+            .maxntid {{threads}}, 1, 1
             {
             """);
         sb.Append(e.Declarations());
@@ -2863,16 +2949,16 @@ internal static partial class PtxKernels
     // in row order into p_part [block, row]; then the last block to finish (the count, reset by it) adds each row's parts in
     // block order (thread t's blocks t, t + 256, … in turn, then a fixed tree), scale = 1 / sqrt(squares / n + eps), and
     // p_out = p_sum · scale · (gain + offset), as add_rms_norm_affine_f32 computes it.
-    private static void DescribedNormTail(DescribedEmit e, string tid, string smem, int normAt, int rows, string split, string m, string n, string partials,
-        string counter, string sums, string gain, string output, string eps, string offset)
+    private static void DescribedNormTail(DescribedEmit e, string tid, string smem, int normAt, int rows, RowsSizes sizes, string split, string m, string n,
+        string partials, string counter, string sums, string gain, string output, string eps, string offset)
     {
-        int treeAt = normAt + 4 * 8 * DescribedRowsBlock * rows, flagAt = treeAt + 4 * DescribedRowsThreads;
+        int threads = sizes.Threads, treeAt = normAt + 4 * sizes.Warps * sizes.Rows * rows, flagAt = treeAt + 4 * threads;
         e.L($"bar.sync 0;");
         string mine = e.P(), noSquares = e.Label("NO_SQUARES");
         e.L($"setp.lt.u32 {mine}, {tid}, {m};");
         e.L($"@!{mine} bra {noSquares};");
         string perBlock = e.B(), j = e.B(), squares = e.F(), at = e.B(), loop = e.Label("SQUARES"), summed = e.Label("SQUARES_DONE"), past = e.P();
-        e.L($"mov.u32 {perBlock}, {8 * DescribedRowsBlock};");
+        e.L($"mov.u32 {perBlock}, {sizes.Warps * sizes.Rows};");
         e.L($"shr.u32 {perBlock}, {perBlock}, {split};");
         e.L($"mov.f32 {squares}, 0f00000000;");
         e.L($"mov.u32 {j}, 0;");
@@ -2935,12 +3021,12 @@ internal static partial class PtxKernels
         e.L($"add.u64 {from}, {from}, {partials};");
         e.L($"ld.global.cg.f32 {value}, [{from}];");
         e.L($"add.rn.f32 {part}, {part}, {value};");
-        e.L($"add.u32 {b}, {b}, {DescribedRowsThreads};");
+        e.L($"add.u32 {b}, {b}, {threads};");
         e.L($"bra {blockLoop};");
         e.Mark(blocksDone);
         e.L($"st.shared.f32 [{treeSlot}+{treeAt}], {part};");
         e.L($"bar.sync 0;");
-        for (int stride = DescribedRowsThreads / 2; stride >= 1; stride /= 2)
+        for (int stride = threads / 2; stride >= 1; stride /= 2)
         {
             string inTree = e.P(), other = e.F(), self = e.F();
             e.L($"setp.lt.u32 {inTree}, {tid}, {stride};");
@@ -2975,7 +3061,7 @@ internal static partial class PtxKernels
         e.L($"mul.f32 {v}, {v}, {gg};");
         e.L($"add.u64 {into}, {cellAt}, {output};");
         e.L($"st.global.f32 [{into}], {v};");
-        e.L($"add.u32 {c}, {c}, {DescribedRowsThreads};");
+        e.L($"add.u32 {c}, {c}, {threads};");
         e.L($"bra {colLoop};");
         e.Mark(colsDone);
         e.L($"bar.sync 0;");
