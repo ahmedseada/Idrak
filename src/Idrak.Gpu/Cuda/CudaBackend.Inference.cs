@@ -155,13 +155,16 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
         try
         {
+            // Replayed (MeasureReplayed): the caches rotated past the L2, as a step reads each layer's from memory.
             int splits = Tune(new TuneKey(TuneOp.DecodeSplits, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim), candidates, formula, c =>
             {
                 for (int i = 0; i < lengths.Length; i++)
                 {
                     RunDecode(attention, counters, c, 1, At(i));             // writes y, which the launch after writes again
                 }
-            }, part: (c, i) => RunDecode(attention, counters, c, 1, At(i)), parts: lengths.Length);
+            }, part: (c, i) => RunDecode(attention, counters, c, 1, At(i)), parts: lengths.Length,
+                replay: new Replayed([attention.Keys, attention.Values], (c, i, kv) => RunDecode(attention with { Keys = kv[0], Values = kv[1] }, counters, c, 1, At(i)),
+                    lengths.Length));
             int[] chunks = splits > 1 ? DecodeMinChunks(capacity, splits) : [];
             int minChunk = DecodeMinChunk ?? Tune(new TuneKey(TuneOp.DecodeMinChunk, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim, splits), chunks, 1, c =>
             {
@@ -169,7 +172,9 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
                 {
                     RunDecode(attention, counters, splits, c, At(i));
                 }
-            }, part: (c, i) => RunDecode(attention, counters, splits, c, At(i)), parts: lengths.Length);
+            }, part: (c, i) => RunDecode(attention, counters, splits, c, At(i)), parts: lengths.Length,
+                replay: new Replayed([attention.Keys, attention.Values], (c, i, kv) => RunDecode(attention with { Keys = kv[0], Values = kv[1] }, counters, splits, c, At(i)),
+                    lengths.Length));
             return (splits, minChunk);
         }
         finally
@@ -455,6 +460,8 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     private static int RowThreadsFor(int cols) => Math.Clamp((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, cols / 2)), 32, PtxKernels.RowThreads);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    // Replayed (MeasureReplayed), nothing rotated: a row kernel's operands are a pass's activations, which the L2 holds.
     private int MeasureRowThreads(TuneKey key, int formula, IntPtr function, int rows, ulong[] args) =>
-        Tune(key, RowThreadCounts, formula, threads => LaunchRows(function, rows, threads, args));
+        Tune(key, RowThreadCounts, formula, threads => LaunchRows(function, rows, threads, args),
+            replay: new Replayed([], (threads, _, _) => LaunchRows(function, rows, threads, args)));
 }

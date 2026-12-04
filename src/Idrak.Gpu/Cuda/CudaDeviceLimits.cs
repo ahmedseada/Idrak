@@ -92,7 +92,7 @@ internal sealed record CudaDeviceLimits
         ("mma.int8", CudaFeatures.MmaInt8), ("mma.bf16", CudaFeatures.MmaBFloat16), ("mma.f16", CudaFeatures.MmaHalf),
         ("mma.fp8", CudaFeatures.MmaFloat8), ("mma.fp4", CudaFeatures.MmaFloat4),
         ("mma", CudaFeatures.MmaInt8 | CudaFeatures.MmaBFloat16 | CudaFeatures.MmaHalf | CudaFeatures.MmaFloat8 | CudaFeatures.MmaFloat4),
-        ("optin", CudaFeatures.SharedOptin),
+        ("optin", CudaFeatures.SharedOptin), ("graphs", CudaFeatures.Graphs),
     ];
 
     /// <summary>
@@ -102,7 +102,8 @@ internal sealed record CudaDeviceLimits
     /// mma.sync m16n8k32 int8, m16n8k16 bfloat16 and float16 (and the f16x2 / bf16x2 conversions) sm_80 and 7.0; ldmatrix
     /// sm_75 and 6.5; mma.sync m16n8k32 of float8 (e4m3, e5m2) sm_89 and 8.4; of float4 (e2m1, kind::f8f6f4) the
     /// architecture-specific sm_120a (compute 12.x) and 8.7; shared memory a kernel opts in to past its static limit
-    /// compute 7.0 (where the device reports more than the static limit).
+    /// compute 7.0 (where the device reports more than the static limit); recorded graphs a CUDA 11.4 driver
+    /// (cuGraphInstantiateWithFlags), which takes PTX 7.4, on any capability.
     /// </summary>
     public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
         (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
@@ -110,7 +111,8 @@ internal sealed record CudaDeviceLimits
         | (capability >= 75 && ptx >= 65 ? CudaFeatures.LoadMatrix : 0)
         | (capability >= 89 && ptx >= 84 ? CudaFeatures.MmaFloat8 : 0)
         | (capability / 10 == 12 && ptx >= 87 ? CudaFeatures.MmaFloat4 : 0)
-        | (capability >= 70 && optin ? CudaFeatures.SharedOptin : 0);
+        | (capability >= 70 && optin ? CudaFeatures.SharedOptin : 0)
+        | (ptx >= 74 ? CudaFeatures.Graphs : 0);
 
     /// <summary>The features' names, as IDRAK_CUDA_HIDE takes them ("none" where there are none).</summary>
     public static string NamesOf(CudaFeatures features)
@@ -368,8 +370,15 @@ internal enum CudaFeatures
     /// <summary>mma.sync of float4 operands (e2m1, kind::f8f6f4; the architecture-specific sm_120a, PTX 8.7); no kernel uses it yet.</summary>
     MmaFloat4 = 256,
 
+    /// <summary>
+    /// Recorded graphs (cuGraphInstantiateWithFlags: a CUDA 11.4 driver, which takes PTX 7.4): decoding steps recorded and
+    /// replayed, measured choices timed in graph replays. Without it the steps run as they are, launch by launch, and the
+    /// candidates are timed as they are launched.
+    /// </summary>
+    Graphs = 512,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
-    Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4,
+    Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs,
 }
 
 /// <summary>

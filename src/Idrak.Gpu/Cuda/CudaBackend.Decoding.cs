@@ -135,6 +135,10 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
     // operations never wait for one.
     private OperationScope _recording;
 
+    // Steps are recorded where the driver records graphs (CudaFeatures.Graphs: a CUDA 11.4 driver); else they run as they
+    // are, launch by launch.
+    bool IGraphCaptureBackend.CaptureEnabled => GraphsRecorded;
+
     void IGraphCaptureBackend.BeginCapture()
     {
         var operation = EnterOperation();                          // before the stream gate, as every operation

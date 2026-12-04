@@ -200,7 +200,7 @@ internal sealed unsafe partial class CudaBackend
             var (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features);
             var kernels = BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below ? null
                 : LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out below);
-            if (kernels is null && _limits.Features != CudaFeatures.None)
+            if (kernels is null && (_limits.Features & ~CudaFeatures.Graphs) != CudaFeatures.None)
             {
                 (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None);
                 kernels = LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out string? plain);
@@ -783,10 +783,14 @@ internal sealed unsafe partial class CudaBackend
         return count;
     }
 
-    // Timed cold (each run after the L2 holds none of its operands), prompts as few rows: a model's pass reads each
+    // Timed cold (each run alone, after the L2 holds none of its operands), prompts as few rows: a model's pass reads each
     // weight from memory, and a weight the L2 holds while its candidates are timed warm favours tiles that read it more
     // than once (F16's 128x2048->6144 took 64 x 64 tiles, the weight read twice, at 57.6 us in the prompt where one read
-    // of 128 x 128 tiles takes less).
+    // of 128 x 128 tiles takes less). Not replayed in graphs (MeasureReplayed), the weight rotated past the L2: there the
+    // runs are timed beside each other, and a step's products beside its other kernels run otherwise (Q5_0's down product,
+    // 1x6144->2048: 20.4 us reading the weights where they lie and 21.0 staged replayed, 17.9 and 21.6 in the step),
+    // so the decoding products chose lanes slower in the step (Q5_0 tg32 392 -> 366, MXFP4 419 -> 400), the prompts'
+    // tiles slower in the prompt (Q4_K pp128 13,690 -> 12,990, F16 10,360 -> 9,710).
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureRouted(TuneKey key, int[] candidates, Storage x, Storage weight, Storage y, int m, int n, int k)
     {

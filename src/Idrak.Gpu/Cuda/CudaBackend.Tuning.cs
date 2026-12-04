@@ -281,9 +281,21 @@ internal sealed unsafe partial class CudaBackend
     // starts with an L2 cache holding none of its operands (decoding-sized products; see L2FlushFloats).
     // `part` and `parts`: the operation is timed as `parts` separate runs (`part(candidate, i)`, which `run` runs all of),
     // and a candidate's time is the geometric mean of its parts' times, so each part counts alike however long it takes
-    // (decoding attention at filled lengths 64 ... capacity).
-    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0) =>
-        TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts);
+    // (decoding attention at filled lengths 64 ... capacity). `replay`: the candidates are timed as a model's pass runs
+    // them, recorded into graphs and replayed, the operands it names rotated past the L2 (MeasureReplayed), where the
+    // device records graphs; else as above.
+    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0,
+        Replayed? replay = null) =>
+        TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts, replay);
+
+    /// <summary>
+    /// How a measurement's candidates run in the graphs that time them (<see cref="MeasureReplayed"/>): <c>Run(candidate,
+    /// part, operands)</c> runs the candidate (for part <c>part</c> of <see cref="Parts"/>, as Tune's parts) on
+    /// <c>operands</c>, which are <see cref="Rotated"/> themselves or a copy of them in their order. The copies are
+    /// rotated past the L2, so each run reads them from memory as a model's pass reads its weights; what the runs read
+    /// besides stays where the L2 holds it, as a pass's activations do (none rotated: a run's operands are all such).
+    /// </summary>
+    private sealed record Replayed(Storage[] Rotated, Action<int, int, Storage[]> Run, int Parts = 1);
 
     // Measurements one at a time on a device: they share the timing events and the work stream, and two threads measuring
     // at once read each other's events (CUDA_ERROR_NOT_READY) and time each other's kernels. Reentrant: a candidate's first
@@ -291,7 +303,8 @@ internal sealed unsafe partial class CudaBackend
     private Lock _measuring = new();
 
     // Tune's measuring part (its closure is created here, not on every call).
-    private int TuneMeasured(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts)
+    private int TuneMeasured(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
+        Replayed? replay)
     {
         // Inside an operation before the lock (the move guard): a thread holding it is never one a move keeps waiting while
         // another thread's operation waits for the lock.
@@ -299,16 +312,17 @@ internal sealed unsafe partial class CudaBackend
         lock (_measuring)
         {
             // Another thread may have measured it while this one waited.
-            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts);
+            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts, replay);
         }
     }
 
-    private int TuneMeasuredLocked(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts)
+    private int TuneMeasuredLocked(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
+        Replayed? replay)
     {
         long began = TuningBegan();
         try
         {
-            return TuneMeasuredTimed(key, candidates, fallback, run, cold, part, parts);
+            return TuneMeasuredTimed(key, candidates, fallback, run, cold, part, parts, replay);
         }
         finally
         {
@@ -316,37 +330,299 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts)
+    private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
+        Replayed? replay)
     {
         MakeCurrent();
-        using var use = UseStream();
-        if (_tuneEvents.Start == IntPtr.Zero)
+
+        // A replayed measurement records its graphs on the stream: the gate held for writing (as BeginCapture holds it), so
+        // no other thread's work lands in them or meets a synchronization the recording refuses; a measurement inside it (a
+        // candidate's first run settling a choice of its own) holds it again. Else for reading, as every operation; a
+        // thread already reading it (no write may follow a read) times the candidates as they are launched.
+        bool record = replay is not null && GraphsRecorded && (!_streamGate.IsReadLockHeld || _streamGate.IsWriteLockHeld);
+        if (record)
         {
-            Check(cuEventCreate(out var start, 0), nameof(cuEventCreate));
-            Check(cuEventCreate(out var end, 0), nameof(cuEventCreate));
-            _tuneEvents = (start, end);
+            _streamGate.EnterWriteLock();
+        }
+        else
+        {
+            _streamGate.EnterReadLock();
         }
 
-        // A first run of each candidate outside the timing: loads its kernel and settles the choices it needs itself.
-        foreach (int candidate in candidates)
+        try
         {
-            run(candidate);
-        }
-
-        // Cold timings: a scratch block of twice the L2 size, read by the sum kernel before each timed run (reads, so no
-        // dirty lines are left to be written back during the run). Without room for it, warm timings.
-        long flushFloats = cold ? L2FlushFloats(_limits.L2Bytes) : 0;
-        if (flushFloats > 0 && flushFloats < int.MaxValue)
-        {
-            int chosenCold = fallback;
-            var copy = candidates.ToArray();
-            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, copy, fallback, run, block, (int)flushFloats)))
+            if (_tuneEvents.Start == IntPtr.Zero)
             {
-                return chosenCold;
+                Check(cuEventCreate(out var start, 0), nameof(cuEventCreate));
+                Check(cuEventCreate(out var end, 0), nameof(cuEventCreate));
+                _tuneEvents = (start, end);
+            }
+
+            // A first run of each candidate outside the timing: loads its kernel and settles the choices it needs itself.
+            foreach (int candidate in candidates)
+            {
+                run(candidate);
+            }
+
+            if (record && MeasureReplayed(key, candidates.ToArray(), fallback, replay!) is int replayed)
+            {
+                return replayed;
+            }
+
+            // Cold timings: a scratch block of twice the L2 size, read by the sum kernel before each timed run (reads, so no
+            // dirty lines are left to be written back during the run). Without room for it, warm timings.
+            long flushFloats = cold ? L2FlushFloats(_limits.L2Bytes) : 0;
+            if (flushFloats > 0 && flushFloats < int.MaxValue)
+            {
+                int chosenCold = fallback;
+                var copy = candidates.ToArray();
+                if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, copy, fallback, run, block, (int)flushFloats)))
+                {
+                    return chosenCold;
+                }
+            }
+
+            return Measure(key, candidates.ToArray(), fallback, run, 0, 0, part, parts);
+        }
+        finally
+        {
+            if (record)
+            {
+                _streamGate.ExitWriteLock();
+            }
+            else
+            {
+                _streamGate.ExitReadLock();
+            }
+        }
+    }
+
+    /// <summary>Whether the device records graphs (<see cref="CudaFeatures.Graphs"/>: a CUDA 11.4 driver; IDRAK_CUDA_HIDE's "graphs" takes it away).</summary>
+    internal bool GraphsRecorded => (_limits.Features & CudaFeatures.Graphs) != 0;
+
+    // GPU time a replayed measurement's graph is sized to take (ms): enough runs that the replay's own start is a small
+    // part of it.
+    private const float ReplayMs = 0.25f;
+
+    // Runs a replayed measurement's graph holds at most, and copies of its rotated operands at most (the copies of a small
+    // weight that would pass twice the L2 are bounded so: past them the runs read what the L2 keeps).
+    private const int ReplayMaxRuns = 512, ReplayMaxCopies = 128;
+
+    // Times `list` as a model's pass runs them: each candidate's runs (for each part) recorded into a graph, enough to take
+    // about ReplayMs and at least one on each copy of the rotated operands, and the graph replayed whole between two
+    // events, so a time is the GPU's for runs back to back as a recorded decoding step or a prompt's queue runs them (no
+    // launch of the host's between them; a dependent launch overlapping the run before), each reading the rotated operands
+    // from memory. The candidates are compared as Measure compares them (TuneTiming.Choose over the time a run, the parts'
+    // geometric mean), after the warm-up. Null where a recording fails or there is no room for the copies (Tune's timings
+    // then). The caller holds the stream gate for writing.
+    private int? MeasureReplayed(TuneKey key, int[] list, int fallback, Replayed replay)
+    {
+        var copies = RotationCopies(replay.Rotated, out ulong block, out int blockCapacity);
+        if (copies is null)
+        {
+            return null;
+        }
+
+        int parts = Math.Max(1, replay.Parts);
+        var graphs = new (IntPtr Executable, IntPtr Graph, List<Storage> Owned, int Runs)[list.Length * parts];
+        int chosen;
+        var medians = LogTuning ? new float[list.Length] : null;
+        var confirmation = LogTuning ? new float[1] : null;
+        try
+        {
+            for (int c = 0; c < list.Length; c++)
+            {
+                for (int p = 0; p < parts; p++)
+                {
+                    int candidate = list[c], part = p;
+
+                    // The runs a graph holds: from one run's time as launched (an upper bound of its time in the graph).
+                    float once = TimeRuns(candidate, 1, k => replay.Run(k, part, copies[0]));
+                    int runs = (int)Math.Clamp(MathF.Ceiling(ReplayMs / Math.Max(once, 1e-4f)), 1, ReplayMaxRuns);
+                    runs = Math.Min(ReplayMaxRuns, (runs + copies.Length - 1) / copies.Length * copies.Length);
+                    if (RecordRuns(() =>
+                    {
+                        for (int r = 0; r < runs; r++)
+                        {
+                            replay.Run(candidate, part, copies[r % copies.Length]);
+                        }
+                    }) is not { } recorded)
+                    {
+                        return null;
+                    }
+
+                    graphs[c * parts + p] = (recorded.Executable, recorded.Graph, recorded.Owned, runs);
+                }
+            }
+
+            t_timing = true;
+            TuneTiming.Warm(() =>
+            {
+                Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
+                foreach (var g in graphs)
+                {
+                    Check(cuGraphLaunch(g.Executable, _stream), nameof(cuGraphLaunch));
+                }
+
+                Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));
+                Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
+                Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
+                return ms;
+            });
+
+            float Time(int c)
+            {
+                double logs = 0;
+                for (int p = 0; p < parts; p++)
+                {
+                    var g = graphs[c * parts + p];
+                    Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
+                    Check(cuGraphLaunch(g.Executable, _stream), nameof(cuGraphLaunch));
+                    Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));
+                    Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
+                    Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
+                    logs += Math.Log(Math.Max(ms / g.Runs, 1e-9f));
+                }
+
+                return (float)Math.Exp(logs / parts);
+            }
+
+            chosen = list[TuneTiming.Choose(list, fallback, Time, medians: medians, confirmation: confirmation)];
+        }
+        finally
+        {
+            t_timing = false;
+            foreach (var g in graphs)
+            {
+                if (g.Executable != IntPtr.Zero)
+                {
+                    cuGraphExecDestroy(g.Executable);
+                    cuGraphDestroy(g.Graph);
+                    g.Owned.ForEach(o => o.Release());
+                }
+            }
+
+            if (block != 0)
+            {
+                lock (_pool)
+                {
+                    ReturnDeviceBlockLocked(block, blockCapacity);
+                }
             }
         }
 
-        return Measure(key, candidates.ToArray(), fallback, run, 0, 0, part, parts);
+        KeepMeasured(key, list, fallback, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}"));
+        return chosen;
+    }
+
+    // The rotated operands and their copies ([copy][operand], copy 0 the operands themselves), as many sets as pass twice
+    // the L2 the device reports with the operands (at most ReplayMaxCopies; one where the operands pass it alone, there
+    // are none, or the device reports no L2): each copy its operand's words as stored, nothing widened, in one device block
+    // (`block`, 0 where none; returned by the caller). Null where there is no room for the copies on the device (never
+    // system memory, where the runs' times would mislead).
+    private Storage[][]? RotationCopies(Storage[] operands, out ulong block, out int capacity)
+    {
+        (block, capacity) = (0, 0);
+        long words = 0;
+        foreach (var o in operands)
+        {
+            words += (o.Length + 63) & ~63L;                               // each copy on 256 bytes
+        }
+
+        long twice = 2L * Math.Max(0, _limits.L2Bytes) / sizeof(float);
+        int count = operands.Length == 0 || words == 0 ? 1 : (int)Math.Clamp((twice + words - 1) / words, 1, ReplayMaxCopies);
+        var copies = new Storage[count][];
+        copies[0] = operands;
+        if (count == 1)
+        {
+            return copies;
+        }
+
+        long total = words * (count - 1);
+        if (total > int.MaxValue || (block = TryDeviceBlock((int)total, 0, useCache: true, out capacity)) == 0)
+        {
+            block = 0;
+            return null;
+        }
+
+        ulong at = block;
+        for (int c = 1; c < count; c++)
+        {
+            copies[c] = new Storage[operands.Length];
+            for (int i = 0; i < operands.Length; i++)
+            {
+                var o = operands[i];
+                var copy = new CudaStorage(this, at, o.Length);
+                if (o.Typed)
+                {
+                    copy.SetType(o.Type, o.ElementCount);
+                }
+
+                Check(cuMemcpyDtoDAsync(at, P(o), (nuint)o.ByteLength, _stream), nameof(cuMemcpyDtoDAsync));
+                copies[c][i] = copy;
+                at += (ulong)(((o.Length + 63) & ~63L) * sizeof(float));
+            }
+        }
+
+        return copies;
+    }
+
+    // Records `body`'s launches into a graph as BeginCapture and EndCapture do (the caller holds the stream gate for
+    // writing): blocks freed while it records are the graph's (Owned) until it is destroyed. Null where the driver refuses
+    // the recording or its instantiation.
+    private (IntPtr Executable, IntPtr Graph, List<Storage> Owned)? RecordRuns(Action body)
+    {
+        lock (_pool)
+        {
+            if (_captureFree is not null)
+            {
+                return null;
+            }
+
+            _captureFree = [];
+            _captureThread = Environment.CurrentManagedThreadId;
+        }
+
+        if (cuStreamBeginCapture(_stream, StreamCaptureModeRelaxed) != 0)
+        {
+            TakeCaptureBlocks().ForEach(o => o.Release());
+            return null;
+        }
+
+        List<Storage> owned;
+        IntPtr graph;
+        try
+        {
+            body();
+        }
+        catch
+        {
+            owned = TakeCaptureBlocks();
+            if (cuStreamEndCapture(_stream, out graph) == 0 && graph != IntPtr.Zero)
+            {
+                cuGraphDestroy(graph);
+            }
+
+            owned.ForEach(o => o.Release());
+            throw;
+        }
+
+        owned = TakeCaptureBlocks();
+        if (cuStreamEndCapture(_stream, out graph) != 0 || graph == IntPtr.Zero)
+        {
+            owned.ForEach(o => o.Release());
+            return null;
+        }
+
+        if (cuGraphInstantiateWithFlags(out IntPtr executable, graph, 0) != 0)
+        {
+            cuGraphDestroy(graph);
+            owned.ForEach(o => o.Release());
+            return null;
+        }
+
+        return (executable, graph, owned);
     }
 
     // What Tune returns without measuring: the formula's choice with IDRAK_AUTOTUNE=0, a choice measured before or read
@@ -466,6 +742,14 @@ internal sealed unsafe partial class CudaBackend
             t_timing = false;
         }
 
+        KeepMeasured(key, list, fallback, chosen, medians, confirmation, $"{(flush != 0 ? "cold L2" : "warm")}{(parts > 0 ? $", geometric mean of {parts} parts" : "")}");
+        return chosen;
+    }
+
+    // Keeps a measured choice (this backend's own), logs it (IDRAK_TUNE_LOG: `how` it was timed, each candidate's median
+    // ratio to the formula's choice) and saves the choices.
+    private void KeepMeasured(TuneKey key, int[] list, int fallback, int chosen, float[]? medians, float[]? confirmation, string how)
+    {
         lock (_tuned)
         {
             _tuned[key] = chosen;
@@ -475,13 +759,12 @@ internal sealed unsafe partial class CudaBackend
 
         if (medians is not null)
         {
-            Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({(flush != 0 ? "cold L2" : "warm")}{(parts > 0 ? $", geometric mean of {parts} parts" : "")}): " +
+            Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): " +
                 string.Join(", ", list.Select((c, i) => $"{c}={medians[i]:F3}")) + $" (time / formula {fallback}'s)" +
                 (float.IsNaN(confirmation![0]) ? "" : $", timed again {confirmation[0]:F3}") + $" -> {chosen}");
         }
 
         SaveTuning();
-        return chosen;
     }
 
     // Whether candidates can be timed now: not inside another measurement, not while the profiler runs or a graph is
