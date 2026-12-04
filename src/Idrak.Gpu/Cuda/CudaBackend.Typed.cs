@@ -860,10 +860,68 @@ internal sealed unsafe partial class CudaBackend
     private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, DescribedFunctions functions, Storage x, int m, int k, int kp, bool sums)
     {
         int ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = m * kp / 4;
+        var layout = new Rounding(k, kp, chunk, sums);
+        if (_rounded is { } kept && ReferenceEquals(kept.X, x) && kept.M == m && kept.Layout == layout && kept.Launch == Volatile.Read(ref _launches))
+        {
+            _rounded = null;
+            return (kept.Codes, kept.Scales, kept.Sums);                     // the norm that wrote x rounded it so (RoundingAhead)
+        }
+
+        _rounded = null;
+        if (m > PtxKernels.TypedGemvRows[^1])
+        {
+            if (_rounding0 is { } latest && latest.K != k)
+            {
+                _rounding1 = latest;                                       // the last two row lengths' layouts, the latest first
+            }
+
+            _rounding0 = layout;
+        }
+
         var quant = _describedQuant.Get(this, codes + kp / 32 * ms + (sums ? kp / chunk * ms : 0));
         ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = sums ? s + (ulong)(kp / 32 * ms) * sizeof(float) : 0UL;
         Launch(functions.Quant, (uint)(((long)m * kp / 4 + 255) / 256), 1, 256, 1, P(x), q, s, sumsAt, U(m), U(k), U(kp));
         return (q, s, sumsAt);
+    }
+
+    // x's int8 rounding for the integer products over narrow codes, as DescribedQuantize lays it out: rows of K values in
+    // rows of Kp codes, the chunks' sums (Sums) of Chunk codes.
+    private readonly record struct Rounding(int K, int Kp, int Chunk, bool Sums);
+
+    // The layouts of the last two prompt roundings of different row lengths (the latest first): a norm writing rows of one
+    // of those lengths rounds them so as it writes them (RoundingAhead), for the products after it.
+    private Rounding? _rounding0, _rounding1;
+
+    // The rounding a norm made of its output (AddRmsNormRounded): taken by the next DescribedQuantize of that output in that
+    // layout when no kernel was launched between them (the launches' count unchanged: nothing wrote x or the scratch).
+    private (Storage X, int M, Rounding Layout, long Launch, ulong Codes, ulong Scales, ulong Sums)? _rounded;
+
+    // Kernels launched on this backend (each launch counts one): what a kept rounding is checked against.
+    private long _launches;
+
+    private Rounding? RoundingAhead(int cols) => _rounding0 is { } a && a.K == cols ? a : _rounding1 is { } b && b.K == cols ? b : null;
+
+    // residual + y and its RMS norm, its outputs also rounded to int8 in `layout` (add_rms_norm_affine_quant_f32_v4: the codes
+    // DescribedQuant makes of them), kept for the products after it (_rounded). False where the layout's rows are not the
+    // norm's columns (padded codes) or the norm does not take the row.
+    private bool AddRmsNormRounded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, Rounding layout)
+    {
+        if (layout.Kp != cols || cols % 32 != 0 || (long)rows * cols > int.MaxValue / 2)
+        {
+            return false;
+        }
+
+        int ms = (rows + 3) & ~3, codes = rows * cols / 4;
+        var quant = _describedQuant.Get(this, codes + cols / 32 * ms + (layout.Sums ? cols / layout.Chunk * ms : 0));
+        ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = layout.Sums ? s + (ulong)(cols / 32 * ms) * sizeof(float) : 0UL;
+        if (!LaunchNorm(K("add_rms_norm_affine_quant_f32_v4"), rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt, U(cols), F(eps), F(offset), U(cols),
+            U(layout.Sums ? layout.Chunk / 4 : 0), U(rows)))
+        {
+            return false;
+        }
+
+        _rounded = (y, rows, layout, Volatile.Read(ref _launches), q, s, sumsAt);
+        return true;
     }
 
     // The integer product over narrow codes in tile shape `shape`, k split in up to `splits` parts (each whole spans of W;

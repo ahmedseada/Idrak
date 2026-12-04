@@ -1749,6 +1749,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     private void LaunchGrid(IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, ReadOnlySpan<ulong> args)
     {
         // This launch's settings, taken and reset first: a launch refused below must not leave them to the next one.
+        Interlocked.Increment(ref _launches);
         uint shared = t_sharedBytes;
         bool cooperative = t_cooperative;
         (t_sharedBytes, t_cooperative) = (0, false);
