@@ -150,6 +150,13 @@ internal sealed unsafe partial class CudaBackend
         public IntPtr[] RowsAddNorm { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
             .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedFusedName(plan, align, pairs, r, PtxKernels.Epilogue.AddNorm)))];
 
+        // The same reading the weights where they lie (rows of whole pattern blocks).
+        public IntPtr[] RowsGatedDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
+            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedFusedName(plan, align, pairs, r, PtxKernels.Epilogue.Gated) + "_direct"))];
+
+        public IntPtr[] RowsAddNormDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
+            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedFusedName(plan, align, pairs, r, PtxKernels.Epilogue.AddNorm) + "_direct"))];
+
         public IntPtr[] Mma { get; } = [.. Enumerable.Range(0, PtxKernels.NarrowTiles.Length).Select(s => kernels.GetValueOrDefault(PtxKernels.DescribedMmaName(plan, align, s)))];
 
         // x packed to bfloat16 pairs for the tensor-core product (zero where the module has none).
@@ -277,6 +284,11 @@ internal sealed unsafe partial class CudaBackend
                 if (name == PtxKernels.DescribedFusedName(plan, align, pairs, rows, epilogue))
                 {
                     return PtxKernels.DescribedRowsShared(plan, align, rows, epilogue);
+                }
+
+                if (name == PtxKernels.DescribedFusedName(plan, align, pairs, rows, epilogue) + "_direct")
+                {
+                    return PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct: true);
                 }
             }
         }
@@ -638,7 +650,7 @@ internal sealed unsafe partial class CudaBackend
     // warps a group of 8 rows takes), then hidden = act(gate) · up as gated_act_f32 computes it; neither product stored.
     // False where the plan, the shapes or the device do not take it.
     private bool RunDescribedGated(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
-        Storage hidden, int split, PtxKernels.RowsSizes? sizes = null)
+        Storage hidden, int split, PtxKernels.RowsSizes? sizes = null, bool direct = false)
     {
         if (products.Length != 2 || m is <= 0 or > 8 || k <= 0 || activation is < 0 or > 2)
         {
@@ -649,7 +661,8 @@ internal sealed unsafe partial class CudaBackend
         var description = gate.Values.Description;
         if (!Equals(up.Values.Description, description) || gate.Columns != up.Columns || gate.Columns <= 0
             || DescribedOf(description) is not { } plan || !DescribedRow(plan, description!, k, out int rowBytes, out int align) || (long)m * k > int.MaxValue / 2
-            || Described(plan, align, k % 2 == 0) is not { } functions || functions.RowsGated[DescribedFewVariant(m)] == 0)
+            || Described(plan, align, k % 2 == 0) is not { } functions || (direct ? functions.RowsGatedDirect : functions.RowsGated)[DescribedFewVariant(m)] == 0
+            || direct && k % plan.PatternValues != 0)
         {
             return false;
         }
@@ -661,9 +674,9 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = gate.Columns, variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = z.PerBlock(split);
-        int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.Gated, sizes: z);
-        var kernel = z == PtxKernels.RowsSizes.First(plan) ? functions.RowsGated[variant]
-            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), z, shared);
+        int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.Gated, direct, z);
+        var kernel = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsGatedDirect : functions.RowsGated)[variant]
+            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated) + (direct ? "_direct" : ""), z, shared);
         if (kernel == IntPtr.Zero)
         {
             return false;
@@ -690,11 +703,12 @@ internal sealed unsafe partial class CudaBackend
     // eps) · (gain + offset) by the last block to finish, as add_rms_norm_affine_f32 computes it; y not stored. False where
     // the plan, the shapes or the device do not take it.
     private bool RunDescribedAddNorm(Storage x, Storage weight, int m, int n, int k, Storage residual, Storage sum, Storage gain, Storage normalized,
-        float eps, float offset, int split, PtxKernels.RowsSizes? sizes = null)
+        float eps, float offset, int split, PtxKernels.RowsSizes? sizes = null, bool direct = false)
     {
         var description = weight.Description!;
         if (m is <= 0 or > 8 || n <= 0 || k <= 0 || DescribedOf(description) is not { } plan || !DescribedRow(plan, description, k, out int rowBytes, out int align)
-            || (long)m * k > int.MaxValue / 2 || Described(plan, align, k % 2 == 0) is not { } functions || functions.RowsAddNorm[DescribedFewVariant(m)] == 0)
+            || (long)m * k > int.MaxValue / 2 || Described(plan, align, k % 2 == 0) is not { } functions
+            || (direct ? functions.RowsAddNormDirect : functions.RowsAddNorm)[DescribedFewVariant(m)] == 0 || direct && k % plan.PatternValues != 0)
         {
             return false;
         }
@@ -706,9 +720,9 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = z.PerBlock(split), blocks = (n + perBlock - 1) / perBlock;
-        int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.AddNorm, sizes: z);
-        var kernel = z == PtxKernels.RowsSizes.First(plan) ? functions.RowsAddNorm[variant]
-            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), z, shared);
+        int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.AddNorm, direct, z);
+        var kernel = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsAddNormDirect : functions.RowsAddNorm)[variant]
+            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm) + (direct ? "_direct" : ""), z, shared);
         if (kernel == IntPtr.Zero)
         {
             return false;

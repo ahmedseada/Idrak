@@ -220,13 +220,17 @@ internal sealed unsafe partial class CudaBackend
 
     // The fused epilogues are candidates, not defaults: each shape measures, once and on the real operands, the products
     // followed by the pass of its own (GatedActivation, AddRmsNormAffine: 0) against the described lane's fused pass by each
-    // warp split of its rows product (DescribedFusedLane + split, where it reads the description), and a fused one runs
-    // only where it is clearly faster (Tune's fallback is the composition), timed cold as the few-row products are. The
-    // key's F is the description's number (its fields' fingerprint, the same in every run: CudaTypePlan.KeyNumber).
+    // warp split of its rows product, staged (DescribedFusedLane + split) and, for rows of whole pattern blocks, reading the
+    // weights where they lie (DescribedFusedDirectLane + split), where it reads the description, and a fused one runs only
+    // where it is clearly faster (Tune's fallback is the composition), timed cold as the few-row products are. The key's F
+    // is the description's number (its fields' fingerprint, the same in every run: CudaTypePlan.KeyNumber).
 
     // The described lane's fused passes: DescribedFusedLane + split (log2 of the warps a group of 8 rows takes, 0 - 3); a
     // group's one launch reading the weights where they lie, DescribedFusedDirectLane + split.
     private const int DescribedFusedLane = 10, DescribedFusedDirectLane = 14;
+
+    // An epilogue's candidates at most: the composition, then the fused pass by each split, staged and direct.
+    private const int EpilogueLanes = 9;
 
     private static TuneKey EpilogueKey(int kind, int detail, TypeDescription description, int m, int n, int k) =>
         new(TuneOp.ProductRoute, kind == 0 ? 4000 : 5000, m, n, k, detail, 1, CudaTypePlan.Of(description).KeyNumber);
@@ -236,7 +240,7 @@ internal sealed unsafe partial class CudaBackend
     {
         int count = 0;
         into[count++] = 0;
-        if (description is not null && DescribedFuses(kind, description, m, k))
+        if (description is not null && DescribedFuses(kind, description, m, k, false))
         {
             for (int split = 3; split >= 0; split--)
             {
@@ -244,13 +248,23 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
+        if (description is not null && DescribedFuses(kind, description, m, k, true))
+        {
+            for (int split = 3; split >= 0; split--)
+            {
+                into[count++] = DescribedFusedDirectLane + split;
+            }
+        }
+
         return count;
     }
 
-    // Whether the described lane's module has the description's fused variant for m rows (its shared memory within the device's).
-    private bool DescribedFuses(int kind, TypeDescription description, int m, int k) => m is > 0 and <= 8 && DescribedOf(description) is { } plan
+    // Whether the described lane's module has the description's fused variant for m rows (its shared memory within the
+    // device's), staged or (`direct`, rows of whole pattern blocks) reading the weights where they lie.
+    private bool DescribedFuses(int kind, TypeDescription description, int m, int k, bool direct) => m is > 0 and <= 8 && DescribedOf(description) is { } plan
         && DescribedRow(plan, description, k, out _, out int align) && (long)m * k <= int.MaxValue / 2 && Described(plan, align, k % 2 == 0) is { } functions
-        && (kind == 0 ? functions.RowsGated : functions.RowsAddNorm)[DescribedFewVariant(m)] != 0;
+        && (!direct || k % plan.PatternValues == 0)
+        && (kind == 0 ? direct ? functions.RowsGatedDirect : functions.RowsGated : direct ? functions.RowsAddNormDirect : functions.RowsAddNorm)[DescribedFewVariant(m)] != 0;
 
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
     {
@@ -259,7 +273,7 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        Span<int> candidates = stackalloc int[8];
+        Span<int> candidates = stackalloc int[EpilogueLanes];
         int count = EpilogueCandidates(kind, description, m, k, candidates);
         if (count == 1)
         {
@@ -280,7 +294,7 @@ internal sealed unsafe partial class CudaBackend
 
         var array = products.ToArray();
         int n = array[0].Columns;
-        Span<int> candidates = stackalloc int[8];
+        Span<int> candidates = stackalloc int[EpilogueLanes];
         int count = EpilogueCandidates(0, description, m, k, candidates);
         if (count == 1)
         {
@@ -303,7 +317,12 @@ internal sealed unsafe partial class CudaBackend
     {
         if (Kept(CudaTypePlan.Of(description)).FirstSaid(2 + kind, key.D, m, n, k, 0))
         {
-            string what = lane == 0 ? "the products, then the pass of its own" : $"described lane's fused pass ({1 << (lane - DescribedFusedLane)} warps a group of 8 rows)";
+            string what = lane switch
+            {
+                0 => "the products, then the pass of its own",
+                >= DescribedFusedDirectLane => $"described lane's fused pass reading the weights where they lie ({1 << (lane - DescribedFusedDirectLane)} warps a group of rows)",
+                _ => $"described lane's fused pass ({1 << (lane - DescribedFusedLane)} warps a group of rows)",
+            };
             SayStored(description, m, n, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{what} (of {count} lanes)"),
                 kind == 0 ? "gate/up pair, act(gate) · up" : "residual + y and its RMS norm");
         }
@@ -317,13 +336,13 @@ internal sealed unsafe partial class CudaBackend
     internal bool StoredGatedFused(int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden,
         int lane = DescribedFusedLane, PtxKernels.RowsSizes? sizes = null) =>
         lane != 0 && (sizes is null ? GatedLane(lane, activation, x, m, k, products, hidden)
-            : RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane, sizes));
+            : RunDescribedGated(activation, x, m, k, products, hidden, LaneSplit(lane), sizes, lane >= DescribedFusedDirectLane));
 
     /// <summary>Tests: a fused residual and norm pass run directly by <paramref name="lane"/> (as StoredGatedFused's), not measured against the composition.</summary>
     internal bool StoredAddNormFused(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
         Storage normalized, float eps, float offset, int lane = DescribedFusedLane, PtxKernels.RowsSizes? sizes = null) =>
         lane != 0 && (sizes is null ? AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset)
-            : RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane, sizes));
+            : RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, LaneSplit(lane), sizes, lane >= DescribedFusedDirectLane));
 
     /// <summary>Tests: a group's one launch by <paramref name="lane"/> (DescribedFusedLane or DescribedFusedDirectLane + split) in <paramref name="sizes"/>.</summary>
     internal bool StoredGroupSized(int lane, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, PtxKernels.RowsSizes sizes) =>
@@ -333,7 +352,7 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Tests: the epilogue's lanes at the shape (kind 0 the gate/up pair, 1 the residual and norm), the composition (0) first.</summary>
     internal int[] StoredEpilogueCandidates(int kind, TypeDescription description, int m, int k)
     {
-        Span<int> candidates = stackalloc int[8];
+        Span<int> candidates = stackalloc int[EpilogueLanes];
         return candidates[..EpilogueCandidates(kind, description, m, k, candidates)].ToArray();
     }
 
@@ -345,14 +364,16 @@ internal sealed unsafe partial class CudaBackend
     }
 
     /// <summary>Tests: the product lane a fused lane's own products take (the described rows product of the fused lane's split), for StoredRoutedLane.</summary>
-    internal static int StoredEpilogueProductLane(int fusedLane) => DescribedRowsLane + fusedLane - DescribedFusedLane;
+    internal static int StoredEpilogueProductLane(int fusedLane) =>
+        fusedLane >= DescribedFusedDirectLane ? DescribedDirectLane + fusedLane - DescribedFusedDirectLane : DescribedRowsLane + fusedLane - DescribedFusedLane;
 
     /// <summary>Tests: a stored weight's product by one of the described lane's variants (StoredRouted's candidates), not measured.</summary>
     internal bool StoredRoutedLane(int lane, Storage x, Storage weight, Storage y, int m, int n, int k) =>
         RunRouted(lane, DescribedOf(weight.Description), x, weight, y, m, n, k);
 
-    // 0 the grouped products, then act(gate) · up as a pass of its own; DescribedFusedLane + split the described lane's,
-    // `sized`: in the sizes measured for it at the shape (else the module's own).
+    // 0 the grouped products, then act(gate) · up as a pass of its own; DescribedFusedLane + split the described lane's
+    // (DescribedFusedDirectLane + split reading the weights where they lie), `sized`: in the sizes measured for it at the
+    // shape (else the module's own).
     private bool GatedLane(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden,
         bool sized = false)
     {
@@ -360,15 +381,17 @@ internal sealed unsafe partial class CudaBackend
         {
             PtxKernels.RowsSizes? sizes = null;
             var description = products[0].Values.Description!;
+            bool direct = lane >= DescribedFusedDirectLane;
             if (sized && DescribedOf(description) is { } plan && DescribedRow(plan, description, k, out _, out int align))
             {
                 RowsSizesFor(EpilogueKey(0, activation, description, m, products[0].Columns, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
-                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), PtxKernels.Epilogue.Gated, false, (x, m, k), (Backend: this, activation, x, m, k, products, hidden, split: lane - DescribedFusedLane),
-                    static (st, z) => st.Backend.RunDescribedGated(st.activation, st.x, st.m, st.k, st.products, st.hidden, st.split, z), out var measured);
+                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated) + (direct ? "_direct" : ""), PtxKernels.Epilogue.Gated, direct, (x, m, k),
+                    (Backend: this, activation, x, m, k, products, hidden, split: LaneSplit(lane), direct),
+                    static (st, z) => st.Backend.RunDescribedGated(st.activation, st.x, st.m, st.k, st.products, st.hidden, st.split, z, st.direct), out var measured);
                 sizes = measured;
             }
 
-            return RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane, sizes);
+            return RunDescribedGated(activation, x, m, k, products, hidden, LaneSplit(lane), sizes, direct);
         }
 
         if (!FewMany(x, m, k, products))
@@ -393,7 +416,7 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        Span<int> candidates = stackalloc int[8];
+        Span<int> candidates = stackalloc int[EpilogueLanes];
         int count = EpilogueCandidates(1, description, m, k, candidates);
         if (count == 1)
         {
@@ -412,7 +435,8 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // 0 the product (the routed few-row lane), then residual + y and its norm as a pass of its own; DescribedFusedLane +
-    // split the described lane's, `sized`: in the sizes measured for it at the shape (else the module's own).
+    // split the described lane's (DescribedFusedDirectLane + split reading the weights where they lie), `sized`: in the sizes
+    // measured for it at the shape (else the module's own).
     private bool AddNormLane(int lane, Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
         Storage normalized, float eps, float offset, bool sized = false)
     {
@@ -420,17 +444,18 @@ internal sealed unsafe partial class CudaBackend
         {
             PtxKernels.RowsSizes? sizes = null;
             var description = weight.Description!;
+            bool direct = lane >= DescribedFusedDirectLane;
             if (sized && DescribedOf(description) is { } plan && DescribedRow(plan, description, k, out _, out int align))
             {
                 RowsSizesFor(EpilogueKey(1, 0, description, m, n, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
-                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), PtxKernels.Epilogue.AddNorm, false, (x, m, k),
-                    (Backend: this, x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, split: lane - DescribedFusedLane),
+                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm) + (direct ? "_direct" : ""), PtxKernels.Epilogue.AddNorm, direct, (x, m, k),
+                    (Backend: this, x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, split: LaneSplit(lane), direct),
                     static (st, z) => st.Backend.RunDescribedAddNorm(st.x, st.weight, st.m, st.n, st.k, st.residual, st.sum, st.gain, st.normalized, st.eps, st.offset,
-                        st.split, z), out var measured);
+                        st.split, z, st.direct), out var measured);
                 sizes = measured;
             }
 
-            return RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane, sizes);
+            return RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, LaneSplit(lane), sizes, direct);
         }
 
         if (!StoredRouted(x, weight, y, m, n, k))

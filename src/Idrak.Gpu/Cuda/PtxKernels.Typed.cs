@@ -1048,7 +1048,8 @@ internal static partial class PtxKernels
             var sb = new StringBuilder(t_asyncCopy ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
             int words = DescribedModuleTables(sb, p);
             bool direct = kind.EndsWith("_direct", StringComparison.Ordinal), many = kind.StartsWith("_many", StringComparison.Ordinal);
-            var epilogue = kind == EpilogueSuffix(Epilogue.Gated) ? Epilogue.Gated : kind == EpilogueSuffix(Epilogue.AddNorm) ? Epilogue.AddNorm : Epilogue.None;
+            string read = direct ? kind[..^"_direct".Length] : kind;
+            var epilogue = read == EpilogueSuffix(Epilogue.Gated) ? Epilogue.Gated : read == EpilogueSuffix(Epilogue.AddNorm) ? Epilogue.AddNorm : Epilogue.None;
             DescribedRows(sb, p, align, pairs, rows, words, many, epilogue, direct, sizes);
             return (DescribedRowsName(p, align, pairs, rows, kind, sizes), sb.ToString());
         }
@@ -1130,6 +1131,13 @@ internal static partial class PtxKernels
                     {
                         DescribedRows(sb, p, align, pairs, rows, words.Length, epilogue: epilogue);
                         names.Add(DescribedFusedName(p, align, pairs, rows, epilogue));
+                    }
+
+                    // The same reading the weights where they lie (rows of whole pattern blocks: the caller's).
+                    if (DescribedRowsShared(p, align, rows, epilogue, direct: true) <= sharedLimit)
+                    {
+                        DescribedRows(sb, p, align, pairs, rows, words.Length, epilogue: epilogue, direct: true);
+                        names.Add(DescribedFusedName(p, align, pairs, rows, epilogue) + "_direct");
                     }
                 }
             }
