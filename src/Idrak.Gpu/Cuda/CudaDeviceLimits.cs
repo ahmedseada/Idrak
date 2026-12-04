@@ -103,7 +103,7 @@ internal sealed record CudaDeviceLimits
         ("mma.fp8", CudaFeatures.MmaFloat8), ("mma.fp4", CudaFeatures.MmaFloat4),
         ("mma", CudaFeatures.MmaInt8 | CudaFeatures.MmaBFloat16 | CudaFeatures.MmaHalf | CudaFeatures.MmaFloat8 | CudaFeatures.MmaFloat4),
         ("optin", CudaFeatures.SharedOptin), ("graphs", CudaFeatures.Graphs),
-        ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily),
+        ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
     ];
 
     /// <summary>
@@ -116,7 +116,8 @@ internal sealed record CudaDeviceLimits
     /// compute 7.0 (where the device reports more than the static limit); recorded graphs a CUDA 11.4 driver
     /// (cuGraphInstantiateWithFlags), which takes PTX 7.4, on any capability; the architecture-specific target sm_NNa from
     /// compute 9.0 and PTX 8.0, the family target sm_NNf from compute 10.0 and PTX 8.8, each only where the driver also
-    /// loads it (<see cref="PtxProbe.Specific"/>: the ISA's least for each architecture is the driver's to say).
+    /// loads it (<see cref="PtxProbe.Specific"/>: the ISA's least for each architecture is the driver's to say); PTX 9.3's
+    /// pragma "mma_throughput" in a kernel that issues mma.sync (compute 8.0).
     /// </summary>
     public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
         (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
@@ -127,7 +128,8 @@ internal sealed record CudaDeviceLimits
         | (capability >= 70 && optin ? CudaFeatures.SharedOptin : 0)
         | (ptx >= 74 ? CudaFeatures.Graphs : 0)
         | (capability >= 90 && ptx >= 80 ? CudaFeatures.TargetArch : 0)
-        | (capability >= 100 && ptx >= 88 ? CudaFeatures.TargetFamily : 0);
+        | (capability >= 100 && ptx >= 88 ? CudaFeatures.TargetFamily : 0)
+        | (capability >= 80 && ptx >= 93 ? CudaFeatures.MmaThroughput : 0);
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -442,9 +444,16 @@ internal enum CudaFeatures
     /// </summary>
     TargetFamily = 2048,
 
+    /// <summary>
+    /// PTX 9.3's <c>.pragma "mma_throughput";</c> at the head of a kernel that issues mma.sync (compute 8.0): the kernel
+    /// compiled for the tensor cores' throughput. A measured choice a kernel: the prompt products' lanes offer each tile
+    /// with and without it.
+    /// </summary>
+    MmaThroughput = 4096,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily,
+            | TargetArch | TargetFamily | MmaThroughput,
 }
 
 /// <summary>

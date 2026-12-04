@@ -29,8 +29,7 @@ internal sealed unsafe partial class CudaBackend
         Span<int> lanes = stackalloc int[3];
         for (int i = 0; i < products.Length; i++)
         {
-            if (RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k) is not { } lane
-                || lane is < DescribedNarrowLane or >= DescribedNarrowLane + 16)
+            if (RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k) is not { } lane || !IsNarrowLane(lane))
             {
                 return false;
             }
@@ -41,8 +40,7 @@ internal sealed unsafe partial class CudaBackend
         var rounded = DescribedQuantize(plan, functions, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
         for (int i = 0; i < products.Length; i++)
         {
-            int shape = (lanes[i] - DescribedNarrowLane) / 4, splits = DescribedSplits[(lanes[i] - DescribedNarrowLane) % 4];
-            if (!RunDescribedNarrow(plan, shape, splits, x, products[i].Values, products[i].Output, m, products[i].Columns, k, rounded))
+            if (!RunNarrowLane(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, rounded))
             {
                 throw new InvalidOperationException($"The narrow lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
             }

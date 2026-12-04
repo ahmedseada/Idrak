@@ -12,7 +12,7 @@ internal static partial class PtxKernels
     /// <summary>Threads of a <c>softmax_ce_rows_f32</c> block (a vocabulary-wide row: more loads in flight than <see cref="RowThreads"/>).</summary>
     public const int SoftmaxCrossEntropyThreads = RowThreads * 4;
 
-    public static readonly string[] DecoderNames =["rms_norm_f32", "rms_norm_backward_f32", "rope_f32", "rms_norm_affine_f32", "gated_act_f32", "gated_act_bwd_f32", "add_rms_norm_affine_f32", "rms_norm_affine_f32_v4", "add_rms_norm_affine_f32_v4", "add_rms_norm_affine_quant_f32_v4", "rms_norm_rope_f32", "rms_norm_rope2_f32", "softmax_ce_rows_f32", "norm_rope_heads_f32"];
+    public static readonly string[] DecoderNames =["rms_norm_f32", "rms_norm_backward_f32", "rope_f32", "rms_norm_affine_f32", "gated_act_f32", "gated_act_bwd_f32", "add_rms_norm_affine_f32", "rms_norm_affine_f32_v4", "add_rms_norm_affine_f32_v4", "add_rms_norm_affine_quant_f32_v4", "add_rms_norm_affine_quant2_f32_v4", "rms_norm_rope_f32", "rms_norm_rope2_f32", "softmax_ce_rows_f32", "norm_rope_heads_f32"];
 
     private static void BuildDecoder(StringBuilder sb)
     {
@@ -122,6 +122,7 @@ internal static partial class PtxKernels
         RegisterNorm(sb, "add_rms_norm_affine_f32", residual: true);
         RegisterNorm(sb, "add_rms_norm_affine_f32", residual: true, vector: true);
         RegisterNorm(sb, "add_rms_norm_affine_quant_f32", residual: true, vector: true, quant: true);
+        RegisterNorm(sb, "add_rms_norm_affine_quant2_f32", residual: true, vector: true, quant: true, digits: 2);
 
         // RMS normalization with gain of each head's vector, then the rotary embedding (as rope_f32) in one pass: rows
         // are batch·steps·heads vectors of cols values; the row's position is positions[(row / heads) % steps].
@@ -615,8 +616,10 @@ internal static partial class PtxKernels
     // by three butterflies, scale = most / 127, codes round(v · 127 / most) clamped to ±127, the same instructions):
     // the codes at p_q [rows, p_kp], the blocks' scales at p_s [p_kp / 32, ms], and with p_group (the lanes of a chunk:
     // 4 or 8; 0 none) the chunks' code sums at p_sums [p_kp / (4 p_group), ms], ms the rows rounded up to 4; p_kp the row's
-    // values (the caller's: the codes of a row are its values).
-    private static void RegisterNorm(StringBuilder sb, string name, bool residual, bool vector = false, bool quant = false)
+    // values (the caller's: the codes of a row are its values). `digits` (quant): x as that many int8 digits, as
+    // DescribedQuant makes them (the first round(v · 127 / most), the next the rest times 254 so rounded; digit d's codes in
+    // plane d of p_q, a plane [rows, p_kp]; a chunk's sum d1 + d2 / 254 of the digits' sums).
+    private static void RegisterNorm(StringBuilder sb, string name, bool residual, bool vector = false, bool quant = false, int digits = 1)
     {
         const int U = NormValues;
         var inv = CultureInfo.InvariantCulture;
@@ -780,8 +783,11 @@ internal static partial class PtxKernels
             b.AppendLine("div.rn.f32 %qf3, 0f42FE0000, %qf0;");
             b.AppendLine("setp.eq.f32 %qp0, %qf0, 0f00000000;");
             b.AppendLine("@%qp0 mov.f32 %qf3, 0f00000000;");
+            // Digit 1's codes and sum in %qa0, %qa1; digit 2's (digits 2) in %qa10, %qa11.
             b.AppendLine("mov.b32 %qa0, 0;");
             b.AppendLine("mov.b32 %qa1, 0;");
+            b.AppendLine("mov.b32 %qa10, 0;");
+            b.AppendLine("mov.b32 %qa11, 0;");
             for (int u = 0; u < U; u++)
             {
                 b.AppendLine(inv, $"mul.rn.f32 %qf4, %v{u}, %qf3;");
@@ -790,6 +796,17 @@ internal static partial class PtxKernels
                 b.AppendLine("min.s32 %qa2, %qa2, 127;");
                 b.AppendLine(inv, $"bfi.b32 %qa0, %qa2, %qa0, {8 * u}, 8;");
                 b.AppendLine("add.s32 %qa1, %qa1, %qa2;");
+                if (digits > 1)
+                {
+                    b.AppendLine("cvt.rn.f32.s32 %qf6, %qa2;");
+                    b.AppendLine("sub.rn.f32 %qf6, %qf4, %qf6;");
+                    b.AppendLine("mul.rn.f32 %qf6, %qf6, 0f437E0000;");
+                    b.AppendLine("cvt.rni.s32.f32 %qa2, %qf6;");
+                    b.AppendLine("max.s32 %qa2, %qa2, -127;");
+                    b.AppendLine("min.s32 %qa2, %qa2, 127;");
+                    b.AppendLine(inv, $"bfi.b32 %qa10, %qa2, %qa10, {8 * u}, 8;");
+                    b.AppendLine("add.s32 %qa11, %qa11, %qa2;");
+                }
             }
 
             // The chunks' sums by butterflies while the warp is whole (p_group is the launch's: uniform).
@@ -800,6 +817,12 @@ internal static partial class PtxKernels
                 b.AppendLine(inv, $"@!%qp1 bra {done}_S{lanes};");
                 b.AppendLine(inv, $"shfl.sync.bfly.b32 %qa4, %qa1, {lanes}, 31, -1;");
                 b.AppendLine("add.s32 %qa1, %qa1, %qa4;");
+                if (digits > 1)
+                {
+                    b.AppendLine(inv, $"shfl.sync.bfly.b32 %qa4, %qa11, {lanes}, 31, -1;");
+                    b.AppendLine("add.s32 %qa11, %qa11, %qa4;");
+                }
+
                 b.AppendLine(inv, $"{done}_S{lanes}:");
             }
 
@@ -812,6 +835,13 @@ internal static partial class PtxKernels
             b.AppendLine("add.u64 %qd1, %qd1, %qd2;");
             b.AppendLine("add.u64 %qd1, %qd1, %qd0;");
             b.AppendLine("st.global.b32 [%qd1], %qa0;");
+            if (digits > 1)
+            {
+                // Digit 2's plane after digit 1's: rows (p_n) · p_kp codes on.
+                b.AppendLine("mul.wide.u32 %qd5, %r2, %qa5;");
+                b.AppendLine("add.u64 %qd5, %qd5, %qd1;");
+                b.AppendLine("st.global.b32 [%qd5], %qa10;");
+            }
             // ms: the rows (p_n, %r2) rounded up to 4; the block's scale by its first lane at [c / 32, row].
             b.AppendLine("add.u32 %qa6, %r2, 3;");
             b.AppendLine("and.b32 %qa6, %qa6, -4;");
@@ -837,6 +867,14 @@ internal static partial class PtxKernels
             b.AppendLine("mul.wide.u32 %qd4, %qa8, 4;");
             b.AppendLine("add.u64 %qd4, %qd4, %qd3;");
             b.AppendLine("cvt.rn.f32.s32 %qf5, %qa1;");
+            if (digits > 1)
+            {
+                // d1 + d2 / 254, as DescribedQuant joins them.
+                b.AppendLine("cvt.rn.f32.s32 %qf7, %qa11;");
+                b.AppendLine("div.rn.f32 %qf7, %qf7, 0f437E0000;");
+                b.AppendLine("add.rn.f32 %qf5, %qf5, %qf7;");
+            }
+
             b.AppendLine("@%qp2 st.global.f32 [%qd4], %qf5;");
             b.AppendLine(inv, $"{done}:");
         }

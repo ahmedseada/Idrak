@@ -124,6 +124,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     [ThreadStatic]
     private static bool t_cooperative;
 
+    // Whether the next launch on this thread waits for the kernel before it to end, though its kernel is a programmatic
+    // dependent's (a measured choice: IndependentLane; consumed by Launch).
+    [ThreadStatic]
+    private static bool t_independent;
+
     // Kernel times per name while GpuProfiler runs (null otherwise); matrix products are keyed by kernel and shape.
     private Dictionary<string, (long Calls, long Ticks, double Flops)>? _profile;
     private (IntPtr Start, IntPtr End) _profileEvents;
@@ -1804,8 +1809,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         // This launch's settings, taken and reset first: a launch refused below must not leave them to the next one.
         long index = Interlocked.Increment(ref _launches);
         uint shared = t_sharedBytes;
-        bool cooperative = t_cooperative, repeatable = t_repeatable;
-        (t_sharedBytes, t_cooperative, t_repeatable) = (0, false, false);
+        bool cooperative = t_cooperative, repeatable = t_repeatable, independent = t_independent;
+        (t_sharedBytes, t_cooperative, t_repeatable, t_independent) = (0, false, false, false);
         KeepLast(repeatable && !cooperative, index, function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args);
         if (_signatures.TryGetValue(function, out var signature) && signature.Parameters != args.Length)
         {
@@ -1827,12 +1832,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                 pointers[i] = &values[i];
             }
 
-            LaunchStaged(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, cooperative, pointers, args);
+            LaunchStaged(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, cooperative, pointers, args, independent);
         }
     }
 
     private void LaunchStaged(IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared, bool cooperative,
-        void** pointers, ReadOnlySpan<ulong> args)
+        void** pointers, ReadOnlySpan<ulong> args, bool independent = false)
     {
         using var use = UseStream();
         if (_profile is { } profile && _captureFree is null)
@@ -1865,7 +1870,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return;
         }
 
-        if (!cooperative && _dependents.Contains(function))
+        if (!cooperative && !independent && _dependents.Contains(function))
         {
             // A programmatic dependent: launched while the kernel before it runs, it waits for it at griddepcontrol.wait.
             LaunchAttribute attribute = default;

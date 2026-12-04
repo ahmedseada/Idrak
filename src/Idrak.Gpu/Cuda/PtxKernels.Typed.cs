@@ -1174,9 +1174,11 @@ internal static partial class PtxKernels
         bool whole = int8 && p.IntegerBytes > 0 && pairs && align == 16 && DescribedIntShared(p) <= sharedLimit;
         var shapes = Enumerable.Range(0, NarrowTiles.Length).Where(s => int8 && p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align, s) <= sharedLimit).ToArray();
         bool narrow = shapes.Length > 0;
-        // The least ISA and target the module's instructions need (the loader raises both to the driver's and the device's).
+        bool throughput = narrow && (features & CudaFeatures.MmaThroughput) != 0;
+        // The least ISA and target the module's instructions need (the loader raises both to the driver's and the device's):
+        // PTX 9.3 where a kernel carries the mma_throughput pragma.
         bool newer = t_asyncCopy || mma || whole || narrow;
-        var sb = new StringBuilder(newer ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
+        var sb = new StringBuilder(newer ? $".version {(throughput ? "9.3" : "7.0")}\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
         int tableWords = DescribedModuleTables(sb, p);
         var words = new int[tableWords];
         var names = new List<string>();
@@ -1260,8 +1262,14 @@ internal static partial class PtxKernels
 
             foreach (int shape in shapes)
             {
-                DescribedNarrow(sb, p, align, words.Length, shape);
-                names.Add(DescribedNarrowName(p, align, shape));
+                for (int variant = 0; variant < NarrowVariants; variant++)
+                {
+                    if ((variant & NarrowThroughput) == 0 || throughput)
+                    {
+                        DescribedNarrow(sb, p, align, words.Length, shape, variant);
+                        names.Add(DescribedNarrowName(p, align, shape, variant));
+                    }
+                }
             }
         }
 
@@ -3509,7 +3517,8 @@ internal static partial class PtxKernels
     // whole 16-byte groups), and where p_sums is given (not 0) the codes' sums of each chunk (the plan's NarrowChunk, 16
     // where it has none), [kp / chunk, ms] as floats (the integer lane over narrow codes: its minimums). A thread takes 4
     // consecutive values (one 16-byte load where k is a multiple of 4), the 8 threads of a block of 32 consecutive lanes:
-    // the block's largest magnitude by three butterflies, its codes stored as one word a thread.
+    // the block's largest magnitude and the chunks' code sums each by one redux.sync over its lanes (the module is sm_80:
+    // K2 measured 2.65 -> 2.21 us at 128 x 2048 against butterflies), its codes stored as one word a thread.
     private static void DescribedQuant(StringBuilder sb, DescribedPlan p)
     {
         int chunk = p.NarrowChunk > 0 ? p.NarrowChunk : 16;
@@ -3585,12 +3594,15 @@ internal static partial class PtxKernels
             e.L($"max.f32 {most}, {most}, {magnitude};");
         }
 
-        foreach (int lanes in (ReadOnlySpan<int>)[1, 2, 4])
-        {
-            string other = e.F();
-            e.L($"shfl.sync.bfly.b32 {other}, {most}, {lanes}, 31, -1;");
-            e.L($"max.f32 {most}, {most}, {other};");
-        }
+        // The block's largest magnitude over its 8 lanes by one redux.sync (sm_80, as the module: a non-negative float's
+        // bits order as it does), each group of 8 lanes its own mask.
+        string mask = e.B(), laneOf = e.B(), bits = e.B();
+        e.L($"mov.u32 {laneOf}, %laneid;");
+        e.L($"and.b32 {laneOf}, {laneOf}, 24;");
+        e.L($"shl.b32 {mask}, 255, {laneOf};");
+        e.L($"mov.b32 {bits}, {most};");
+        e.L($"redux.sync.max.u32 {bits}, {bits}, {mask};");
+        e.L($"mov.b32 {most}, {bits};");
 
         string scale = e.F(), inverse = e.F(), zero = e.P();
         e.L($"div.rn.f32 {scale}, {most}, 0f42FE0000;");
@@ -3637,14 +3649,13 @@ internal static partial class PtxKernels
         int group = chunk / 4;
         string sumsDone = e.Label("SUMS_DONE");
         e.L($"@!{hasSums} bra {sumsDone};");
+        string groupMask = e.B(), groupLane = e.B();
+        e.L($"mov.u32 {groupLane}, %laneid;");
+        e.L($"and.b32 {groupLane}, {groupLane}, {32 - group};");
+        e.L($"shl.b32 {groupMask}, {(1 << group) - 1}, {groupLane};");
         for (int d = 0; d < digits; d++)
         {
-            for (int lanes = 1; lanes < group; lanes *= 2)
-            {
-                string other = e.B();
-                e.L($"shfl.sync.bfly.b32 {other}, {digitSums[d]}, {lanes}, 31, -1;");
-                e.L($"add.s32 {digitSums[d]}, {digitSums[d]}, {other};");
-            }
+            e.L($"redux.sync.add.s32 {digitSums[d]}, {digitSums[d]}, {groupMask};");    // the chunk's lanes, exact
         }
 
         e.Mark(sumsDone);
@@ -4019,9 +4030,24 @@ internal static partial class PtxKernels
     /// </summary>
     internal static readonly NarrowTile[] NarrowTiles = [new(4, 2, 1, 8), new(4, 2, 2, 8), new(2, 2, 2, 4)];
 
-    /// <summary>The integer lane over narrow codes (DescribedPlan.NarrowChunk): its kernel's name in tile shape <paramref name="shape"/>.</summary>
-    internal static string DescribedNarrowName(DescribedPlan p, int align, int shape) =>
-        DescribedModuleName(p, align, true) + string.Create(CultureInfo.InvariantCulture, $"_narrow{NarrowTiles[shape].RowsW}x{NarrowTiles[shape].RowsX}");
+    /// <summary>
+    /// The integer lane over narrow codes (DescribedPlan.NarrowChunk): its kernel's name in tile shape <paramref name="shape"/>
+    /// and variant <paramref name="variant"/> (<see cref="NarrowStreamed"/>, <see cref="NarrowThroughput"/>).
+    /// </summary>
+    internal static string DescribedNarrowName(DescribedPlan p, int align, int shape, int variant = 0) =>
+        DescribedModuleName(p, align, true) + string.Create(CultureInfo.InvariantCulture,
+            $"_narrow{NarrowTiles[shape].RowsW}x{NarrowTiles[shape].RowsX}{((variant & NarrowStreamed) != 0 ? "_sk" : "")}{((variant & NarrowThroughput) != 0 ? "_mt" : "")}");
+
+    /// <summary>
+    /// The narrow product's variants a tile shape is compiled in (bits): <see cref="NarrowStreamed"/>, stream-k (a persistent
+    /// grid, each block a contiguous run of the (tile, span) steps; a tile split between blocks has each block's sums in a
+    /// plane of partials, added in the planes' order by the block that ends last), and <see cref="NarrowThroughput"/>, PTX
+    /// 9.3's pragma "mma_throughput" (CudaFeatures.MmaThroughput). Each is a measured lane.
+    /// </summary>
+    internal const int NarrowVariants = 4, NarrowStreamed = 1, NarrowThroughput = 2;
+
+    // PTX 9.3's pragma at a kernel's head (CudaFeatures.MmaThroughput).
+    private const string ThroughputPragma = ".pragma \"mma_throughput\";";
 
     // The narrow integer product's x stage a row: 64 int8 values and 16 bytes of padding (ldmatrix's eight rows in distinct banks).
     private const int DescribedNarrowXRow = 80;
@@ -4051,9 +4077,16 @@ internal static partial class PtxKernels
     // those rows decoded by the lane itself) by TilesX tiles of 8 rows of x (the B fragments by ldmatrix), as mma.sync
     // m16n8k32 (two m16n8k16 for chunks of 16) whose int32 sums start at 1.5 · 2^23's bits: each sum read as a float less
     // 1.5 · 2^23 is the dot product exactly (|sum| < 2^22), no conversion. Nothing of a weight is written anywhere as values.
-    private static void DescribedNarrow(StringBuilder sb, DescribedPlan p, int align, int tableWords, int shape)
+    // `variant` (NarrowVariants): NarrowThroughput, the pragma "mma_throughput" at the kernel's head; NarrowStreamed, stream-k:
+    // the grid's blocks (as many as are resident) take the (tile, span) steps, tiles in order and each tile's spans in
+    // order, block b the steps [total · b / G, total · (b + 1) / G); a tile one block takes whole is stored into y, a tile
+    // split between blocks has each block's sums stored into plane j of p_parts (j its place among the tile's blocks), and
+    // the block that ends last (the tile's count in p_counts, zero before and after) adds the planes in their order into
+    // y: each output the same sums in the same order whichever block ends last.
+    private static void DescribedNarrow(StringBuilder sb, DescribedPlan p, int align, int tableWords, int shape, int variant = 0)
     {
         var tile = NarrowTiles[shape];
+        bool streamed = (variant & NarrowStreamed) != 0;
         var e = new DescribedEmit();
         int threads = tile.Threads, rowsW = tile.RowsW, rowsX = tile.RowsX;
         int spanValues = DescribedMmaSpan(p), subs = spanValues / 64, spanBytes = spanValues / p.PatternValues * p.PatternBytes;
@@ -4066,8 +4099,8 @@ internal static partial class PtxKernels
         int wStage = rowsW * stride;
         float unit = MathF.ScaleB(1f, -p.NarrowShift);
 
-        var (pointers, values) = DescribedParameters(e, ["p_q", "p_s", "p_w", "p_y", "p_sums"], ["p_m", "p_n", "p_k", "p_kp", "p_rb", "p_per"]);
-        var (q, s, w, y, xsums) = (pointers[0], pointers[1], pointers[2], pointers[3], pointers[4]);
+        var (pointers, values) = DescribedParameters(e, ["p_q", "p_s", "p_w", "p_y", "p_sums", "p_parts", "p_counts"], ["p_m", "p_n", "p_k", "p_kp", "p_rb", "p_per"]);
+        var (q, s, w, y, xsums, parts0, counts) = (pointers[0], pointers[1], pointers[2], pointers[3], pointers[4], pointers[5], pointers[6]);
         var (m, n, kp, rb, per) = (values[0], values[1], values[3], values[4], values[5]);
         string tid = e.B(), lane = e.B(), warp = e.B(), g = e.B(), t = e.B(), wa = e.B(), wb = e.B(), n0 = e.B(), m0 = e.B(), z = e.B(), smem = e.B();
         e.L($"mov.u32 {tid}, %tid.x;");
@@ -4077,11 +4110,15 @@ internal static partial class PtxKernels
         e.L($"and.b32 {t}, {lane}, 3;");
         e.L($"rem.u32 {wa}, {warp}, {tile.WarpsW};");
         e.L($"div.u32 {wb}, {warp}, {tile.WarpsW};");
-        e.L($"mov.u32 {n0}, %ctaid.x;");
-        e.L($"mul.lo.u32 {n0}, {n0}, {rowsW};");
-        e.L($"mov.u32 {m0}, %ctaid.y;");
-        e.L($"mul.lo.u32 {m0}, {m0}, {rowsX};");
-        e.L($"mov.u32 {z}, %ctaid.z;");
+        if (!streamed)
+        {
+            e.L($"mov.u32 {n0}, %ctaid.x;");
+            e.L($"mul.lo.u32 {n0}, {n0}, {rowsW};");
+            e.L($"mov.u32 {m0}, %ctaid.y;");
+            e.L($"mul.lo.u32 {m0}, {m0}, {rowsX};");
+            e.L($"mov.u32 {z}, %ctaid.z;");
+        }
+
         e.L($"mov.u32 {smem}, described_smem;");
         DescribedTables(e, tid, smem, tableWords, threads);
         var (codeTable, factorTables) = DescribedTableBases(e, p, smem);
@@ -4112,9 +4149,57 @@ internal static partial class PtxKernels
         // This split's W spans [sp0, sp1); x's scale and sum rows' stride (ms floats, the rows rounded up to 4).
         string all = e.B(), sp0 = e.B(), sp1 = e.B(), lastRow = e.B(), lastX = e.B(), msBytes = e.B();
         e.L($"div.u32 {all}, {kp}, {spanValues};");
-        e.L($"mul.lo.u32 {sp0}, {z}, {per};");
-        e.L($"add.u32 {sp1}, {sp0}, {per};");
-        e.L($"min.u32 {sp1}, {sp1}, {all};");
+        string? tileIndex = null, tilesN = null, unitLoop = null, unitsDone = null, it = null, itEnd = null, total = null, blocksG = null, blockB = null;
+        if (streamed)
+        {
+            // Stream-k: the steps total = tiles · all (tiles of RowsW weight rows by RowsX rows of x, the weight rows' tiles
+            // first), block b of G its run [total · b / G, total · (b + 1) / G); each unit of the run a tile's spans.
+            string tilesM = e.B(), wideAll = e.W(), wideB = e.W(), wideG = e.W();
+            (tilesN, total, blocksG, blockB, it, itEnd, tileIndex) = (e.B(), e.W(), e.B(), e.B(), e.W(), e.W(), e.B());
+            e.L($"add.u32 {tilesN}, {n}, {rowsW - 1};");
+            e.L($"div.u32 {tilesN}, {tilesN}, {rowsW};");
+            e.L($"add.u32 {tilesM}, {m}, {rowsX - 1};");
+            e.L($"div.u32 {tilesM}, {tilesM}, {rowsX};");
+            e.L($"mul.wide.u32 {total}, {tilesN}, {tilesM};");
+            e.L($"cvt.u64.u32 {wideAll}, {all};");
+            e.L($"mul.lo.u64 {total}, {total}, {wideAll};");
+            e.L($"mov.u32 {blockB}, %ctaid.x;");
+            e.L($"mov.u32 {blocksG}, %nctaid.x;");
+            e.L($"cvt.u64.u32 {wideB}, {blockB};");
+            e.L($"cvt.u64.u32 {wideG}, {blocksG};");
+            e.L($"mul.lo.u64 {it}, {total}, {wideB};");
+            e.L($"div.u64 {it}, {it}, {wideG};");
+            e.L($"add.u64 {itEnd}, {wideB}, 1;");
+            e.L($"mul.lo.u64 {itEnd}, {itEnd}, {total};");
+            e.L($"div.u64 {itEnd}, {itEnd}, {wideG};");
+            (unitLoop, unitsDone) = (e.Label("UNIT"), e.Label("UNITS_DONE"));
+            e.Mark(unitLoop);
+            string over = e.P(), wideTile = e.W(), first = e.W(), left = e.W(), wideSp1 = e.W(), wideSp0 = e.W(), tm = e.B(), tn = e.B();
+            e.L($"setp.ge.u64 {over}, {it}, {itEnd};");
+            e.L($"@{over} bra {unitsDone};");
+            e.L($"div.u64 {wideTile}, {it}, {wideAll};");
+            e.L($"mul.lo.u64 {first}, {wideTile}, {wideAll};");
+            e.L($"sub.u64 {wideSp0}, {it}, {first};");
+            e.L($"sub.u64 {left}, {itEnd}, {it};");
+            e.L($"add.u64 {wideSp1}, {wideSp0}, {left};");
+            e.L($"min.u64 {wideSp1}, {wideSp1}, {wideAll};");
+            e.L($"cvt.u32.u64 {sp0}, {wideSp0};");
+            e.L($"cvt.u32.u64 {sp1}, {wideSp1};");
+            e.L($"add.u64 {it}, {first}, {wideSp1};");
+            e.L($"cvt.u32.u64 {tileIndex}, {wideTile};");
+            e.L($"rem.u32 {tn}, {tileIndex}, {tilesN};");
+            e.L($"div.u32 {tm}, {tileIndex}, {tilesN};");
+            e.L($"mul.lo.u32 {n0}, {tn}, {rowsW};");
+            e.L($"mul.lo.u32 {m0}, {tm}, {rowsX};");
+            e.L($"mov.u32 {z}, 0;");
+        }
+        else
+        {
+            e.L($"mul.lo.u32 {sp0}, {z}, {per};");
+            e.L($"add.u32 {sp1}, {sp0}, {per};");
+            e.L($"min.u32 {sp1}, {sp1}, {all};");
+        }
+
         e.L($"sub.u32 {lastRow}, {n}, 1;");
         e.L($"sub.u32 {lastX}, {m}, 1;");
         e.L($"add.u32 {msBytes}, {m}, 3;");
@@ -4534,51 +4619,160 @@ internal static partial class PtxKernels
         e.Mark(spansDone);
         e.WaitGroup(0);
 
-        // The outputs: tile (ia, jx)'s value c at x row m0 + xRow0 + 8 jx + 2t + (c & 1), weight row n0 + wRow0 + 16 ia + 8 (c >> 1) + g.
-        string yPlane = e.W(), zWide = e.W();
-        e.L($"mul.wide.u32 {yPlane}, {m}, {n};");
-        e.L($"cvt.u64.u32 {zWide}, {z};");
-        e.L($"mul.lo.u64 {yPlane}, {yPlane}, {zWide};");
-        e.L($"shl.b64 {yPlane}, {yPlane}, 2;");
-        e.L($"add.u64 {y}, {y}, {yPlane};");
-        for (int ia = 0; ia < tile.TilesW; ia++)
+        // The outputs: tile (ia, jx)'s value c at x row m0 + xRow0 + 8 jx + 2t + (c & 1), weight row n0 + wRow0 + 16 ia + 8 (c >> 1) + g;
+        // `each(index, inside, offset)` for each (its acc index, whether it is inside y, its byte offset in a plane of y).
+        void Outputs(Action<int, string, string> each)
         {
-            for (int h = 0; h < 2; h++)
+            for (int ia = 0; ia < tile.TilesW; ia++)
             {
-                string colW = e.B(), inW = e.P();
-                e.L($"add.u32 {colW}, {n0}, {wRow0};");
-                e.L($"add.u32 {colW}, {colW}, {g};");
-                e.L($"add.u32 {colW}, {colW}, {16 * ia + 8 * h};");
-                e.L($"setp.lt.u32 {inW}, {colW}, {n};");
-                for (int jx = 0; jx < tile.TilesX; jx++)
+                for (int h = 0; h < 2; h++)
                 {
-                    for (int cx = 0; cx < 2; cx++)
+                    string colW = e.B(), inW = e.P();
+                    e.L($"add.u32 {colW}, {n0}, {wRow0};");
+                    e.L($"add.u32 {colW}, {colW}, {g};");
+                    e.L($"add.u32 {colW}, {colW}, {16 * ia + 8 * h};");
+                    e.L($"setp.lt.u32 {inW}, {colW}, {n};");
+                    for (int jx = 0; jx < tile.TilesX; jx++)
                     {
-                        string rowX = e.B(), inX = e.P(), at = e.W(), colWide = e.W();
-                        e.L($"add.u32 {rowX}, {m0}, {xRow0};");
-                        e.L($"mad.lo.u32 {rowX}, {t}, 2, {rowX};");
-                        e.L($"add.u32 {rowX}, {rowX}, {8 * jx + cx};");
-                        e.L($"setp.lt.u32 {inX}, {rowX}, {m};");
-                        e.L($"and.pred {inX}, {inX}, {inW};");
-                        e.L($"mul.wide.u32 {at}, {rowX}, {n};");
-                        e.L($"cvt.u64.u32 {colWide}, {colW};");
-                        e.L($"add.u64 {at}, {at}, {colWide};");
-                        e.L($"shl.b64 {at}, {at}, 2;");
-                        e.L($"add.u64 {at}, {at}, {y};");
-                        e.L($"@{inX} st.global.f32 [{at}], {acc[(ia * tile.TilesX + jx) * 4 + 2 * h + cx]};");
+                        for (int cx = 0; cx < 2; cx++)
+                        {
+                            string rowX = e.B(), inX = e.P(), at = e.W(), colWide = e.W();
+                            e.L($"add.u32 {rowX}, {m0}, {xRow0};");
+                            e.L($"mad.lo.u32 {rowX}, {t}, 2, {rowX};");
+                            e.L($"add.u32 {rowX}, {rowX}, {8 * jx + cx};");
+                            e.L($"setp.lt.u32 {inX}, {rowX}, {m};");
+                            e.L($"and.pred {inX}, {inX}, {inW};");
+                            e.L($"mul.wide.u32 {at}, {rowX}, {n};");
+                            e.L($"cvt.u64.u32 {colWide}, {colW};");
+                            e.L($"add.u64 {at}, {at}, {colWide};");
+                            e.L($"shl.b64 {at}, {at}, 2;");
+                            each((ia * tile.TilesX + jx) * 4 + 2 * h + cx, inX, at);
+                        }
                     }
                 }
             }
         }
 
+        string yPlane = e.W(), target = e.W();
+        e.L($"mul.wide.u32 {yPlane}, {m}, {n};");
+        e.L($"shl.b64 {yPlane}, {yPlane}, 2;");
+        if (!streamed)
+        {
+            string zWide = e.W();
+            e.L($"cvt.u64.u32 {zWide}, {z};");
+            e.L($"mul.lo.u64 {target}, {yPlane}, {zWide};");
+            e.L($"add.u64 {target}, {target}, {y};");
+            Outputs((index, inside, at) =>
+            {
+                string to = e.W();
+                e.L($"add.u64 {to}, {at}, {target};");
+                e.L($"@{inside} st.global.f32 [{to}], {acc[index]};");
+            });
+        }
+        else
+        {
+            // A tile's blocks: the first is the block of step tile · all, the last the block of step tile · all + all - 1
+            // (step i's block: ((i + 1) · G - 1) / total); this block's place j among them, their count.
+            string tileWide = e.W(), firstStep = e.W(), wideAll = e.W(), wideG = e.W(), firstBlock = e.W(), lastBlock = e.W();
+            string place = e.B(), blocks = e.B(), whole = e.P(), split = e.Label("SPLIT_TILE"), unitDone = e.Label("UNIT_DONE");
+            e.L($"cvt.u64.u32 {tileWide}, {tileIndex};");
+            e.L($"cvt.u64.u32 {wideAll}, {all};");
+            e.L($"cvt.u64.u32 {wideG}, {blocksG};");
+            e.L($"mul.lo.u64 {firstStep}, {tileWide}, {wideAll};");
+            e.L($"add.u64 {firstBlock}, {firstStep}, 1;");
+            e.L($"mul.lo.u64 {firstBlock}, {firstBlock}, {wideG};");
+            e.L($"sub.u64 {firstBlock}, {firstBlock}, 1;");
+            e.L($"div.u64 {firstBlock}, {firstBlock}, {total};");
+            e.L($"add.u64 {lastBlock}, {firstStep}, {wideAll};");
+            e.L($"mul.lo.u64 {lastBlock}, {lastBlock}, {wideG};");
+            e.L($"sub.u64 {lastBlock}, {lastBlock}, 1;");
+            e.L($"div.u64 {lastBlock}, {lastBlock}, {total};");
+            e.L($"sub.u64 {lastBlock}, {lastBlock}, {firstBlock};");
+            e.L($"cvt.u32.u64 {blocks}, {lastBlock};");
+            e.L($"cvt.u32.u64 {place}, {firstBlock};");
+            e.L($"sub.u32 {place}, {blockB}, {place};");
+            e.L($"setp.ne.u32 {whole}, {blocks}, 0;");
+            e.L($"@{whole} bra {split};");
+            Outputs((index, inside, at) =>
+            {
+                string to = e.W();
+                e.L($"add.u64 {to}, {at}, {y};");
+                e.L($"@{inside} st.global.f32 [{to}], {acc[index]};");
+            });
+            e.L($"bra {unitDone};");
+
+            // A split tile: this block's sums into plane `place`; seen before its count; the last block adds plane 0, 1, ...
+            e.Mark(split);
+            string placeWide = e.W();
+            e.L($"cvt.u64.u32 {placeWide}, {place};");
+            e.L($"mul.lo.u64 {target}, {yPlane}, {placeWide};");
+            e.L($"add.u64 {target}, {target}, {parts0};");
+            Outputs((index, inside, at) =>
+            {
+                string to = e.W();
+                e.L($"add.u64 {to}, {at}, {target};");
+                e.L($"@{inside} st.global.f32 [{to}], {acc[index]};");
+            });
+            string isFirst = e.P(), lastOne = e.P(), lastAll = e.P(), counter = e.W(), old = e.B(), notCounted = e.Label("NOT_COUNTED"), offset = e.W();
+            e.L($"membar.gl;");
+            e.L($"bar.sync 0;");
+            e.L($"setp.ne.u32 {lastOne}, 0, 0;");
+            e.L($"setp.eq.u32 {isFirst}, {tid}, 0;");
+            e.L($"mul.wide.u32 {offset}, {tileIndex}, 4;");
+            e.L($"add.u64 {counter}, {counts}, {offset};");
+            e.L($"@!{isFirst} bra {notCounted};");
+            e.L($"atom.global.add.u32 {old}, [{counter}], 1;");
+            e.L($"setp.eq.u32 {lastOne}, {old}, {blocks};");
+            e.Mark(notCounted);
+            e.L($"bar.red.or.pred {lastAll}, 0, {lastOne};");
+            e.L($"@!{lastAll} bra {unitDone};");
+            e.L($"membar.gl;");
+            string j = e.B(), planeLoop = e.Label("PLANE"), planesDone = e.Label("PLANES_DONE"), more = e.P(), from = e.W();
+            Outputs((index, inside, at) =>
+            {
+                string to = e.W();
+                e.L($"add.u64 {to}, {at}, {parts0};");
+                e.L($"@{inside} ld.global.cg.f32 {acc[index]}, [{to}];");
+            });
+            e.L($"mov.u32 {j}, 1;");
+            e.L($"mov.u64 {from}, {parts0};");
+            e.Mark(planeLoop);
+            e.L($"setp.gt.u32 {more}, {j}, {blocks};");
+            e.L($"@{more} bra {planesDone};");
+            e.L($"add.u64 {from}, {from}, {yPlane};");
+            Outputs((index, inside, at) =>
+            {
+                string to = e.W(), value = e.F();
+                e.L($"add.u64 {to}, {at}, {from};");
+                e.L($"@{inside} ld.global.cg.f32 {value}, [{to}];");
+                e.L($"@{inside} add.rn.f32 {acc[index]}, {acc[index]}, {value};");
+            });
+            e.L($"add.u32 {j}, {j}, 1;");
+            e.L($"bra {planeLoop};");
+            e.Mark(planesDone);
+            Outputs((index, inside, at) =>
+            {
+                string to = e.W();
+                e.L($"add.u64 {to}, {at}, {y};");
+                e.L($"@{inside} st.global.f32 [{to}], {acc[index]};");
+            });
+            e.L($"@{isFirst} st.global.u32 [{counter}], 0;");                 // the count zero again for the next launch
+            e.Mark(unitDone);
+            e.L($"bar.sync 0;");                                                  // every warp past the unit's shared memory
+            e.L($"bra {unitLoop};");
+            e.Mark(unitsDone!);
+        }
+
         e.L($"ret;");
+        string head = (variant & NarrowThroughput) != 0 ? ThroughputPragma : "";
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{DescribedNarrowName(p, align, shape)}}(
-                .param .u64 p_q, .param .u64 p_s, .param .u64 p_w, .param .u64 p_y, .param .u64 p_sums,
+            .visible .entry {{DescribedNarrowName(p, align, shape, variant)}}(
+                .param .u64 p_q, .param .u64 p_s, .param .u64 p_w, .param .u64 p_y, .param .u64 p_sums, .param .u64 p_parts, .param .u64 p_counts,
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_kp, .param .u32 p_rb, .param .u32 p_per
             )
             .maxntid {{threads}}, 1, 1
             {
+            {{head}}
             """);
         sb.Append(e.Declarations());
         sb.Append(e.ToString());
