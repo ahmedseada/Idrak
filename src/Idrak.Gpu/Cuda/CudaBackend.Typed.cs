@@ -488,11 +488,12 @@ internal sealed unsafe partial class CudaBackend
     // whose values are the codes' numbers themselves (no scales or minimums: a scaled value rounded to 16 bits after its
     // factors loses what the int8 lanes keep, measured: Q4_K's perplexity 21.300 -> 21.614 through bfloat16), x in pairs,
     // and the kind's kernels load here. The description decides the kind: float16 (`half`) where every value is exactly a
-    // float16; bfloat16 where every value is exactly a bfloat16, or where neither holds them (a float32 code: rounded as
-    // before); both measured where both hold them.
+    // float16; bfloat16 where every value is exactly a bfloat16; both measured where both hold them. Where neither holds
+    // them (a float32 code) there is none: rounding the weights would narrow them (StoredReference found the float32 type's
+    // bfloat16 way 1.2e-3 off the product of x rounded to bfloat16).
     private bool DescribedMmaTakes(DescribedPlan plan, TypeDescription description, int m, int k, bool half) =>
         m > PtxKernels.TypedGemvRows[^1] && !plan.Wide && plan.Factors.Length == 0 && k % 2 == 0
-        && (half ? plan.ExactHalf : plan.ExactBFloat16 || !plan.ExactHalf) && DescribedRow(plan, description, k, out _, out int align)
+        && (half ? plan.ExactHalf : plan.ExactBFloat16) && DescribedRow(plan, description, k, out _, out int align)
         && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2
         && Described(plan, align, true) is { } functions && (half ? functions.HalfMma != 0 && functions.HalfPack != 0 : functions.Mma != 0 && functions.Pack != 0);
 
@@ -797,4 +798,26 @@ internal sealed unsafe partial class CudaBackend
     private void SayStored(TypeDescription description, int m, int n, int k, string lane, string? part = null) =>
         ProductRoutes.Chose(Kind, string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described ({description.Values} values in {description.Bytes} bytes) {m}x{k}->{n}{(part is null ? "" : ", " + part)}"), lane);
+
+    /// <summary>The described lane's variants that take the shape (its measured choice's candidates), for a proof to run each.</summary>
+    public override int StoredProductWays(TypeDescription description, int m, int k)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        Span<int> candidates = stackalloc int[64];
+        return DescribedOf(description) is { } plan ? AddDescribed(plan, description, m, k, candidates) : 0;
+    }
+
+    /// <summary>Runs the described lane's variant <paramref name="way"/> of the shape's candidates: its name, or null where none.</summary>
+    public override string? StoredProductWay(int way, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        ArgumentNullException.ThrowIfNull(weight);
+        using var operation = EnterOperation();
+        Span<int> candidates = stackalloc int[64];
+        if (weight.Description is not { } description || DescribedOf(description) is not { } plan || way < 0 || way >= AddDescribed(plan, description, m, k, candidates))
+        {
+            return null;
+        }
+
+        return RunRouted(candidates[way], plan, x, weight, y, m, n, k) ? RoutedName(candidates[way]) : null;
+    }
 }

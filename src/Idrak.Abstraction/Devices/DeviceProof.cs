@@ -152,7 +152,7 @@ public static class DeviceProof
     [
         ProofCases.Copy, ProofCases.Move, ProofCases.Fill, ProofCases.Unary, ProofCases.Binary, ProofCases.Affine,
         ProofCases.SumRows, ProofCases.Softmax, ProofCases.RmsNorm, ProofCases.Gather, ProofCases.Permute, ProofCases.StridedCopy,
-        ProofCases.MatMul, ProofCases.StoredMatMul, ProofCases.StoredGather,
+        ProofCases.MatMul, ProofCases.StoredMatMul, ProofCases.StoredReference, ProofCases.StoredGather,
     ]);
 
     /// <summary>
@@ -733,6 +733,9 @@ internal sealed class ProofTrial(Backend device, int seed) : IDisposable
         return Uploaded(MemoryMarshal.Cast<int, float>(words));
     }
 
+    // Given values, the same on both sides.
+    public ProofPair Values(ReadOnlySpan<float> values) => Uploaded(values);
+
     public ProofPair Zeros(int n) => new(Keep(Device.Allocate(n, zeroed: true)), Keep(Cpu.Allocate(n, zeroed: true)));
 
     // n int32 indices in [0, bound).
@@ -1135,6 +1138,158 @@ internal static class ProofCases
     // The device's own stored product of a type: y = x · Wᵀ, W stored as the type (the same words on both sides), within
     // 4 % of the outputs' rms: a lane that rounds x to 8-bit integers for an integer dot product (as integer codes are
     // read) is off by about 1 % of it, a misread block by far more.
+    // The stored product against float64 products of the CPU's decoded weights (the description's reading in float64) and
+    // x, x's row 1 with outliers (every 70th column times 1000) and row 2 tiny (times 1e-6): each output's error over the
+    // sum of its terms' magnitudes, for the measured choice and each way the device has (Backend.StoredProductWays). A way
+    // agrees where every output is within 1e-5 of that from the product of x as one of
+    // the documented paths takes it: as it is (float32), rounded to int8 a block of 32 as the integer lanes round it,
+    // rounded to bfloat16, or to float16 in its row's power-of-two scale (the tensor-core lanes'). A misread block,
+    // minimum or sub-scale lies past all four where it hides inside StoredMatMul's 4 % of the rms; a path rounding x
+    // otherwise is not one of these and differs. Outputs whose terms pass 1e30 (stored bits read as huge values) are not
+    // weighed.
+    public static readonly ProofCase StoredReference = new("StoredReference", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
+    {
+        type ??= F32.Type;
+        int unit = type.Description.UnitValues;
+        int k = (int)(Math.Max(1024, unit) / unit * (long)unit);
+        var (m, n) = shape switch { 0 => (4, 37), 1 => (67, 131), _ => (-1, -1) };
+        if (m < 0)
+        {
+            return null;
+        }
+
+        var xs = new float[m * k];
+        for (int i = 0; i < xs.Length; i++)
+        {
+            xs[i] = (float)(t.Random.NextDouble() * 2 - 1);
+            int row = i / k;
+            xs[i] *= row == 1 && i % k % 70 == 7 ? 1000f : row == 2 ? 1e-6f : 1f;
+        }
+
+        var x = t.Values(xs);
+        var words = t.StoredWords(type, n * k);
+        var weight = t.Stored(type, n * k, words);
+        var y = t.Zeros(m * n);
+        return new ProofSetup($"{m}x{n}x{k}", side => t.On(side).StoredMatMul(x.On(side), weight.On(side), y.On(side), m, n, k), [],
+            () => AgainstFloat64(t.Device, type, xs, words, x, weight, y, m, n, k));
+    });
+
+    // The device's stored products against float64 products (StoredReference): the measured choice's (y as the case's run
+    // left it), then each way the device has (Backend.StoredProductWays); null where every one agrees, else the first that
+    // does not and what it is off by.
+    private static string? AgainstFloat64(Backend device, IElementType type, float[] xs, int[] words, ProofPair x, ProofPair weight, ProofPair y, int m, int n, int k)
+    {
+        var w = new double[(long)n * k];
+        type.Read(MemoryMarshal.AsBytes(words.AsSpan())[..(int)type.ByteCount((long)n * k)], w);
+
+        // x as each documented path takes it: as it is; rounded to int8 a block of 32 as the integer lanes round it (scale
+        // max / 127, round(x · 127 / max) clamped to ±127); rounded to bfloat16; each row scaled by the power of two that
+        // brings its largest magnitude into [2^14, 2^15), rounded to float16 and scaled back (the float16 tensor cores').
+        string[] names = ["x in float32", "x rounded to int8 a block of 32", "x rounded to bfloat16", "x rounded to float16 in its row's scale"];
+        var ways = new double[names.Length][];
+        for (int v = 0; v < ways.Length; v++)
+        {
+            ways[v] = new double[xs.Length];
+        }
+
+        for (int r = 0; r < m; r++)
+        {
+            float rowMost = 0f;
+            for (int b = 0; b < k; b += 32)
+            {
+                int end = Math.Min(k, b + 32);
+                float most = 0f;
+                for (int j = b; j < end; j++)
+                {
+                    most = MathF.Max(most, MathF.Abs(xs[r * k + j]));
+                }
+
+                rowMost = MathF.Max(rowMost, most);
+                float scale = most / 127f, inverse = most == 0f ? 0f : 127f / most;
+                for (int j = b; j < end; j++)
+                {
+                    float value = xs[r * k + j];
+                    ways[0][r * k + j] = value;
+                    ways[1][r * k + j] = Math.Clamp(MathF.Round(value * inverse, MidpointRounding.ToEven), -127f, 127f) * (double)scale;
+                    uint bits = BitConverter.SingleToUInt32Bits(value);
+                    ways[2][r * k + j] = BitConverter.UInt32BitsToSingle((bits + 0x7FFFu + ((bits >> 16) & 1u)) & 0xFFFF0000u);
+                }
+            }
+
+            int exponent = (int)((BitConverter.SingleToUInt32Bits(rowMost) >> 23) & 0xFF);
+            float rowScale = exponent is 0 or 255 ? 1f : BitConverter.UInt32BitsToSingle((uint)Math.Clamp(268 - Math.Max(exponent, 1), 1, 254) << 23);
+            for (int j = 0; j < k; j++)
+            {
+                ways[3][r * k + j] = (double)(float)(Half)(xs[r * k + j] * rowScale) / rowScale;
+            }
+        }
+
+        // Each output's float64 product and its terms' magnitude, for each way x is taken (NaN: not weighed, its terms past 1e30).
+        var sums = new double[ways.Length][];
+        var magnitudes = new double[ways.Length][];
+        for (int v = 0; v < ways.Length; v++)
+        {
+            (sums[v], magnitudes[v]) = (new double[m * n], new double[m * n]);
+            for (int r = 0; r < m; r++)
+            {
+                for (int c = 0; c < n; c++)
+                {
+                    double sum = 0, magnitude = 0;
+                    for (int j = 0; j < k; j++)
+                    {
+                        double term = ways[v][r * k + j] * w[(long)c * k + j];
+                        sum += term;
+                        magnitude += Math.Abs(term);
+                    }
+
+                    bool weighed = double.IsFinite(magnitude) && magnitude <= 1e30;
+                    (sums[v][r * n + c], magnitudes[v][r * n + c]) = (weighed ? sum : double.NaN, Math.Max(magnitude, double.Epsilon));
+                }
+            }
+        }
+
+        var got = new float[m * n];
+        string? Judge(string what)
+        {
+            y.Device.Backend.Download(y.Device, got);
+            var worst = new double[ways.Length];
+            for (int v = 0; v < ways.Length; v++)
+            {
+                for (int i = 0; i < got.Length; i++)
+                {
+                    if (!double.IsNaN(sums[v][i]))
+                    {
+                        worst[v] = Math.Max(worst[v], float.IsFinite(got[i]) ? Math.Abs(got[i] - sums[v][i]) / magnitudes[v][i] : double.PositiveInfinity);
+                    }
+                }
+
+                if (worst[v] <= 1e-5)
+                {
+                    return null;
+                }
+            }
+
+            return what + ", against float64 products of the decoded weights, up to (of the terms' magnitudes): "
+                   + string.Join(", ", worst.Select((e, v) => string.Create(CultureInfo.InvariantCulture, $"{e:E2} with {names[v]}")));
+        }
+
+        if (Judge("the measured choice") is { } chosen)
+        {
+            return chosen;
+        }
+
+        int count = device.StoredProductWays(type.Description, m, k);
+        for (int way = 0; way < count; way++)
+        {
+            if (device.StoredProductWay(way, x.Device, weight.Device, y.Device, m, n, k) is { } name && Judge(name) is { } off)
+            {
+                return off;
+            }
+        }
+
+        return null;
+    }
+
     public static readonly ProofCase StoredMatMul = new("StoredMatMul", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
     {
         type ??= F32.Type;

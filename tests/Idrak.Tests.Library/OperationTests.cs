@@ -28,6 +28,7 @@ internal abstract partial class Tests
     [
         "CreateHostStaging", "PrefersComposedAttention", "Copy", "Copy2D",
         "ResetPeakMemoryUsage", "LiveStorages", "UploadRange", "Dispose", "StoredMatMulManyAvailable", "StoredEpilogueFused", "MergesAttention", "Reads", "RefuseType", "ReadRate",
+        "StoredProductWays", "StoredProductWay",
     ];
 
     internal static void OperationsMatchBackend(Device device)

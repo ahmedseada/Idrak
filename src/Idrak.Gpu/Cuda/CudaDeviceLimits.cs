@@ -267,15 +267,13 @@ internal sealed record CudaDeviceLimits
 
 /// <summary>
 /// What the installed CUDA driver JIT-compiles, found by loading a kernel of nothing (a context current): the highest PTX
-/// ISA it takes, and the highest target a PTX ISA takes for a compute capability. Nothing is read from a list of drivers.
+/// ISA it takes, and the highest target a PTX ISA takes for a compute capability. Nothing is read from a list of drivers,
+/// and nothing is kept here: what a device's backend learned is its limits' (PtxVersion, DriverPtxVersion, Target).
 /// </summary>
 internal static unsafe class PtxProbe
 {
     // The PTX ISA tried first (as one number): 12.9, then down by tenths to 6.0 (the least the kernels are written for).
     private const int Newest = 129, Oldest = 60;
-
-    // What was found, by the question asked (the driver is the process's).
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Ptx, int Target), bool> s_loads = new();
 
     /// <summary>The highest PTX ISA the driver JIT-compiles a kernel at, for sm_50 or the device's own target; 60 where none answers.</summary>
     public static int Highest(int capability)
@@ -315,10 +313,10 @@ internal static unsafe class PtxProbe
     }
 
     // Whether the driver JIT-compiles an empty kernel declaring PTX ISA `ptx` and target sm_`target`.
-    private static bool Loads(int ptx, int target) => s_loads.GetOrAdd((ptx, target), static key =>
+    private static bool Loads(int ptx, int target)
     {
         string text = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $".version {key.Ptx / 10}.{key.Ptx % 10}\n.target sm_{key.Target}\n.address_size 64\n.visible .entry idrak_probe()\n{{\n    ret;\n}}\n");
+            $".version {ptx / 10}.{ptx % 10}\n.target sm_{target}\n.address_size 64\n.visible .entry idrak_probe()\n{{\n    ret;\n}}\n");
         byte[] image = System.Text.Encoding.ASCII.GetBytes(text + "\0");
         fixed (byte* p = image)
         {
@@ -330,7 +328,7 @@ internal static unsafe class PtxProbe
             cuModuleUnload(module);
             return true;
         }
-    });
+    }
 }
 
 /// <summary>

@@ -594,6 +594,19 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual IReadOnlyList<string> KernelPaths => [];
 
+    /// <summary>
+    /// How many ways this device has of a stored product of a weight read by <paramref name="description"/> at
+    /// <paramref name="m"/> rows of <paramref name="k"/> values (its lanes, which its measured choice picks among), so a
+    /// proof can run each (<see cref="StoredProductWay"/>): none by default, the one way StoredMatMul takes.
+    /// </summary>
+    public virtual int StoredProductWays(TypeDescription description, int m, int k) => 0;
+
+    /// <summary>
+    /// Runs way <paramref name="way"/> (below <see cref="StoredProductWays"/>) of the stored product y = x · Wᵀ: its name,
+    /// or null where it does not take the shape.
+    /// </summary>
+    public virtual string? StoredProductWay(int way, Storage x, Storage weight, Storage y, int m, int n, int k) => null;
+
     // Whether this device has a kernel of its own for the operation (a refused one falls back only then).
     private bool OwnsKernel(int operation) => (_ownKernels ??= Operations.Kernels.OwnKernels(this)).Has(operation);
 

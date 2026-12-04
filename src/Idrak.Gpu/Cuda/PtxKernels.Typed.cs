@@ -1087,7 +1087,7 @@ internal static partial class PtxKernels
             }
         }
 
-        if (mma && bf16)
+        if (mma && bf16 && p.ExactBFloat16)
         {
             DescribedMma(sb, p, align, words.Length);
             names.Add(DescribedMmaName(p, align));
