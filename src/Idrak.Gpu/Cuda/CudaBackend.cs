@@ -247,6 +247,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             if (failed is not null)
             {
                 KeepPath($"{what}: launched one after another (its dependent text did not load: {Short(failed)})");
+                KeepFailure($"{what}: its dependent text did not load: {Short(failed)}");
             }
 
             return module;
@@ -263,6 +264,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
             var module = LoadModule(ptx, what);                          // as written: throws where even that does not load
             KeepPath($"{what}: loaded as written ({PtxKernels.DeclaredVersion(ptx)}, {declared}); PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target} did not: {Short(e.Message)}");
+            KeepFailure($"{what}: its text at PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target} did not load: {Short(e.Message)}");
             return module;
         }
 
@@ -297,6 +299,40 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             lock (_paths)
             {
                 return [header, .. _paths];
+            }
+        }
+    }
+
+    // The modules that did not load for a reason the limits do not give (KernelFailures): a text the driver and the target
+    // it runs as should take, refused, with no IDRAK_CUDA_HIDE setting behind it.
+    private readonly List<string> _failures = [];
+
+    public override IReadOnlyList<string> KernelFailures
+    {
+        get
+        {
+            lock (_failures)
+            {
+                return [.. _failures];
+            }
+        }
+    }
+
+    // Keeps a module's failure to load (KernelFailures), except where IDRAK_CUDA_HIDE's "plain" refuses every text but the
+    // plain ones on purpose (its fallbacks are the setting's point). A module generated for a lowered device's features
+    // should load there as on the device itself: its failure is kept.
+    private void KeepFailure(string line)
+    {
+        if (_limits.PlainOnly)
+        {
+            return;
+        }
+
+        lock (_failures)
+        {
+            if (!_failures.Contains(line))
+            {
+                _failures.Add(line);
             }
         }
     }

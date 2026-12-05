@@ -152,7 +152,7 @@ public static class DeviceProof
     [
         ProofCases.Copy, ProofCases.Move, ProofCases.Fill, ProofCases.Unary, ProofCases.Binary, ProofCases.Affine,
         ProofCases.SumRows, ProofCases.Softmax, ProofCases.RmsNorm, ProofCases.Gather, ProofCases.Permute, ProofCases.StridedCopy,
-        ProofCases.MatMul, ProofCases.StoredMatMul, ProofCases.StoredReference, ProofCases.StoredGather,
+        ProofCases.MatMul, ProofCases.StoredMatMul, ProofCases.StoredReference, ProofCases.StoredGather, ProofCases.StoredGroup,
     ]);
 
     /// <summary>
@@ -289,6 +289,7 @@ public static class DeviceProof
     {
         long start = Stopwatch.GetTimestamp();
         var types = handed ?? (depth == ProofDepth.Open ? s_openTypes : s_ownTypes);
+        ProofCases.t_types = types;                                        // a mixed group's partners (StoredGroup)
         var cases = new List<ProvedCase>();
         var typesRefused = new List<string>();
         string? deviceRefused = null;
@@ -323,6 +324,15 @@ public static class DeviceProof
             }
         }
 
+        // A module of the device's own that did not load (Backend.KernelFailures) fails the proof: its operations agreed only
+        // through the host.
+        foreach (string failure in backend.KernelFailures)
+        {
+            var proved = new ProvedCase("KernelLoad", null, ProofOutcome.Differs, failure, null, null);
+            cases.Add(proved);
+            progress?.Report(proved);
+        }
+
         var report = new ProofReport(device.ToString(), depth, cases, [.. Refusals(backend), .. typesRefused], deviceRefused, Recorded: false,
             Stopwatch.GetElapsedTime(start).TotalMilliseconds) { Paths = backend.KernelPaths };
         if (record)
@@ -342,6 +352,11 @@ public static class DeviceProof
         {
             yield return null;
             yield break;
+        }
+
+        if (ReferenceEquals(proof, ProofCases.StoredGroup) && depth != ProofDepth.Full)
+        {
+            yield break;                                                   // groups of two types: the full proof's
         }
 
         bool moves = proof is ProofCase { Basic: true };
@@ -1463,6 +1478,113 @@ internal static class ProofCases
     // The device's own lookup of a table stored as a type (an embedding stored as its checkpoint keeps it): rows of a
     // stored table by int32 indices, each read through the type, against the CPU's described read (within 1e-6 of the
     // rows' rms: the same numbers, an order of a value's factors aside).
+    // The stored types the running proof goes through (DeviceProof.Prove sets them): a case of two types takes each type's
+    // partner among them (Partner).
+    [ThreadStatic]
+    internal static IReadOnlyList<IElementType>? t_types;
+
+    // The type after `type` in the proof's types (round), of another description: a group of mixed types' second, or null.
+    private static IElementType? Partner(IElementType type)
+    {
+        if (t_types is not { Count: > 1 } types)
+        {
+            return null;
+        }
+
+        int at = -1;
+        for (int i = 0; i < types.Count; i++)
+        {
+            at = ReferenceEquals(types[i], type) ? i : at;
+        }
+
+        for (int step = 1; step < types.Count; step++)
+        {
+            var other = types[(Math.Max(at, 0) + step) % types.Count];
+            if (!Equals(other.Description, type.Description))
+            {
+                return other;
+            }
+        }
+
+        return null;
+    }
+
+    // A grouped pass over weights of two types (the device's StoredMatMulMany and StoredMatMulGatedPair, the queries, keys
+    // and values of a model whose values are stored wider, a gate and an up of two types): each product as its own
+    // StoredMatMul computes it, or the pass refused and each run alone, as the CPU does for such a group (a grouped pass is
+    // of one description); within 4 % of the outputs' rms as StoredMatMul. A pass reading every weight with its first
+    // product's type lies far past it. Shapes: a prompt's rows with the second type last and first, a few rows, and the
+    // gate/up pair's act(gate) · up.
+    public static readonly ProofCase StoredGroup = new("StoredGroup", Ops.StoredMatMulMany, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
+    {
+        if (type is null || Partner(type) is not { } partner)
+        {
+            return null;
+        }
+
+        int unit = type.Description.UnitValues / DescribedGcd(type.Description.UnitValues, partner.Description.UnitValues) * partner.Description.UnitValues;
+        int k = (int)(Math.Max(1024, unit) / unit * (long)unit);
+        // (A prompt's products as wide as a small model's, so the integer lanes over narrow codes take them.)
+        (int M, IElementType[] Types, int[] N)? made = shape switch
+        {
+            0 => (67, [type, type, partner], [1024, 512, 512]),
+            1 => (67, [partner, type], [1024, 1024]),
+            2 => (4, [type, partner], [37, 19]),
+            3 => (4, [type, partner], [1024, 1024]),
+            _ => null,
+        };
+        if (made is not { } group || (long)k * group.N.Max() > 1 << 24)
+        {
+            return null;
+        }
+
+        int m = group.M;
+        var x = t.Floats(m * k);
+        var weights = new ProofPair[group.Types.Length];
+        var outputs = new ProofPair[group.Types.Length];
+        for (int j = 0; j < weights.Length; j++)
+        {
+            weights[j] = t.Stored(group.Types[j], group.N[j] * k, t.StoredWords(group.Types[j], group.N[j] * k));
+            outputs[j] = t.Zeros(m * group.N[j]);
+        }
+
+        (Storage, Storage, int)[] Products(bool side) => [.. Enumerable.Range(0, weights.Length).Select(j => (weights[j].On(side), outputs[j].On(side), group.N[j]))];
+        void Alone(bool side)
+        {
+            for (int j = 0; j < weights.Length; j++)
+            {
+                t.On(side).StoredMatMul(x.On(side), weights[j].On(side), outputs[j].On(side), m, group.N[j], k);
+            }
+        }
+
+        if (shape == 3)
+        {
+            // act(gate) · up, SiLU: the pair's pass, or (as a pair of two types takes) the products and the activation. The
+            // products within StoredMatMul's 4 %; act(gate) · up within a quarter of its rms (a gate near 0 times a large up
+            // carries the gate's rounding of x a hundred times over; a gate read with the up's type lies past it).
+            int n = group.N[0];
+            var hidden = t.Zeros(m * n);
+            return new ProofSetup($"{m}x{n}x{k} gate {group.Types[0].Name}, up {group.Types[1].Name}", side =>
+            {
+                if (!t.On(side).StoredMatMulGatedPair(0, x.On(side), m, k, Products(side), hidden.On(side)))
+                {
+                    Alone(side);
+                    t.On(side).GatedActivation(outputs[0].On(side), outputs[1].On(side), hidden.On(side), m * n, 0);
+                }
+            }, [(outputs[0], m * n, -4e-2f, "gate"), (outputs[1], m * n, -4e-2f, "up"), (hidden, m * n, -0.25f, "act(gate) · up")]);
+        }
+
+        return new ProofSetup($"{m}x{string.Join("+", group.N)}x{k} {string.Join(", ", group.Types.Select(g => g.Name))}", side =>
+        {
+            if (!t.On(side).StoredMatMulMany(x.On(side), m, k, Products(side)))
+            {
+                Alone(side);
+            }
+        }, [.. Enumerable.Range(0, outputs.Length).Select(j => (outputs[j], m * group.N[j], (float?)-4e-2f, (string?)group.Types[j].Name))]);
+    });
+
+    private static int DescribedGcd(int a, int b) => b == 0 ? Math.Abs(a) : DescribedGcd(b, a % b);
+
     public static readonly ProofCase StoredGather = new("StoredGather", Ops.Gather, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
     {
         type ??= F32.Type;

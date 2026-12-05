@@ -337,8 +337,15 @@ internal sealed unsafe partial class CudaBackend
             DescribedFunctions? functions = null;
             string moduleName = PtxKernels.DescribedModuleName(plan, align, pairs);
             var (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features);
+            bool tried = BelowTarget(PtxKernels.DeclaredTarget(source)) is null;
             var kernels = BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below ? null
                 : LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out below, Carveout(plan));
+            if (kernels is null && tried)
+            {
+                // The text of the device's own features, refused by its driver: the generator's fault (a proof fails on it).
+                KeepFailure($"{moduleName}: its features' text did not load: {below}");
+            }
+
             if (kernels is null && (_limits.Features & ~CudaFeatures.Graphs) != CudaFeatures.None)
             {
                 (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None);

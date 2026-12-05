@@ -595,6 +595,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual IReadOnlyList<string> KernelPaths => [];
 
     /// <summary>
+    /// The library's modules that did not load on this device for a reason its limits do not give (a text its own driver
+    /// and target should take, refused: a kernel generator's fault, not a lower card's or an IDRAK_..._HIDE setting's), one
+    /// line each. Its proof fails on each (<see cref="DeviceProof"/>): the operations then run on the host and would
+    /// otherwise agree. None by default.
+    /// </summary>
+    public virtual IReadOnlyList<string> KernelFailures => [];
+
+    /// <summary>
     /// How many ways this device has of a stored product of a weight read by <paramref name="description"/> at
     /// <paramref name="m"/> rows of <paramref name="k"/> values (its lanes, which its measured choice picks among), so a
     /// proof can run each (<see cref="StoredProductWay"/>): none by default, the one way StoredMatMul takes.

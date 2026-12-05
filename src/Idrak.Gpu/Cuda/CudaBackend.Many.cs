@@ -29,7 +29,10 @@ internal sealed unsafe partial class CudaBackend
         Span<int> lanes = stackalloc int[3];
         for (int i = 0; i < products.Length; i++)
         {
-            if (RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k) is not { } lane || !IsNarrowLane(lane))
+            // One rounding and one plan for the group: every product of the first's description (a group of mixed types,
+            // as a model's values stored wider than its queries, is refused: the caller runs each on its own).
+            if (!Equals(products[i].Values.Description, description)
+                || RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k) is not { } lane || !IsNarrowLane(lane))
             {
                 return false;
             }
@@ -295,9 +298,9 @@ internal sealed unsafe partial class CudaBackend
         Storage hidden)
     {
         if (products.Length != 2 || products[0].Columns != products[1].Columns || activation is < 0 or > 2 || m <= 0 || m > PtxKernels.TypedGemvRows[^1]
-            || products[0].Values.Description is not { } description)
+            || products[0].Values.Description is not { } description || !Equals(products[1].Values.Description, description))
         {
-            return false;
+            return false;                                                  // (a pair of two types: the caller composes)
         }
 
         var array = products.ToArray();
