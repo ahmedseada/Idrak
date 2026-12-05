@@ -1348,10 +1348,10 @@ internal sealed unsafe partial class CudaBackend
     // A lane is offered only where its rounding passes the type's gate (DescribedPlan.Admits).
     private static XRounding RoutedRounding(int lane, DescribedPlan plan) => lane switch
     {
-        >= DescribedHalfLane and < DescribedHalfLane + 16 => new XRounding(XForm.Float16, 1),
-        >= DescribedMmaLane and < DescribedMmaLane + 16 => new XRounding(XForm.BFloat16, 1),
+        >= DescribedHalfLane and < DescribedHalfLane + 16 => PtxKernels.MmaRounding(true),
+        >= DescribedMmaLane and < DescribedMmaLane + 16 => PtxKernels.MmaRounding(false),
         _ when IsNarrowLane(lane) => new XRounding(XForm.Int8Blocks, Math.Max(1, plan.XDigits)),
-        >= DescribedIntLane and < DescribedIntLane + 4 => new XRounding(XForm.Int8Blocks, 1),
+        >= DescribedIntLane and < DescribedIntLane + 4 => PtxKernels.IntRounding,
         _ => XRounding.Exact,
     };
 

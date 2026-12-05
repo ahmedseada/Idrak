@@ -1288,15 +1288,24 @@ internal static partial class PtxKernels
     [ThreadStatic]
     private static bool t_asyncCopy;
 
+    /// <summary>How the tensor-core product of a kind takes x: one term of float16 (each row in its power of two) or of bfloat16.</summary>
+    internal static XRounding MmaRounding(bool half) => new(half ? XForm.Float16 : XForm.BFloat16, 1);
+
+    /// <summary>How the whole-byte integer product takes x: one int8 digit a block of 32.</summary>
+    internal static XRounding IntRounding => new(XForm.Int8Blocks, 1);
+
     private static (string[] Names, string Source) DescribedModuleText(DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
     {
         bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
-        bool bf16 = matrix && (features & CudaFeatures.MmaBFloat16) != 0, f16 = matrix && (features & CudaFeatures.MmaHalf) != 0;
+        // A kernel no lane can offer is not made: the tensor-core products and the whole-byte integer product only where the
+        // plan's gate admits the rounding of x they take (DescribedPlan.Admits; the lanes offered by the same test).
+        bool bf16 = matrix && (features & CudaFeatures.MmaBFloat16) != 0 && p.Admits(MmaRounding(false));
+        bool f16 = matrix && (features & CudaFeatures.MmaHalf) != 0 && p.Admits(MmaRounding(true));
         bool int8 = matrix && (features & CudaFeatures.MmaInt8) != 0;
         bool rowsRead = p.RowsReason is null;                              // (a plane of digits: the integer lanes alone)
         var floatShapes = Enumerable.Range(0, PromptTiles).Where(s => rowsRead && !p.Wide && pairs && p.Factors.Length == 0 && DescribedMmaShared(p, align, s) <= sharedLimit).ToArray();
         bool mma = floatShapes.Length > 0 && (bf16 && p.ExactBFloat16 || f16 && p.ExactHalf);
-        bool whole = int8 && p.IntegerBytes > 0 && pairs && align == 16 && DescribedIntShared(p) <= sharedLimit;
+        bool whole = int8 && p.IntegerBytes > 0 && pairs && align == 16 && DescribedIntShared(p) <= sharedLimit && p.Admits(IntRounding);
         // The few-rows tile (FewTile) only where the integer lanes are the plan's only ones (no rows product for few rows).
         var shapes = Enumerable.Range(0, NarrowTiles.Length).Where(s => int8 && p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align, s) <= sharedLimit
             && (s < PromptTiles || !rowsRead)).ToArray();
