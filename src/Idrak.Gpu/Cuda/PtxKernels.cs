@@ -645,13 +645,126 @@ internal static partial class PtxKernels
             """;
     }
 
+    /// <summary>The registers <see cref="WarpRounding"/> uses (a kernel declares them once).</summary>
+    internal const string WarpRoundingRegisters = "    .reg .f32 %wqf<8>;\n    .reg .b32 %wqr<12>;\n    .reg .b64 %wqd<6>;\n    .reg .pred %wqp<4>;";
+
+    /// <summary>The parameters <see cref="WarpRounding"/> reads: the codes, the scales, the chunks' sums (0: none).</summary>
+    internal static readonly string[] WarpRoundingPointers = ["wq", "ws", "wsums"];
+
+    /// <summary>
+    /// Its scalars: x's row length (k, a multiple of 32, the codes' rows too), the chunk (16 or 32; 0 no sums), x's rows
+    /// (the scales' and sums' rows rounded up to 4, the planes' size).
+    /// </summary>
+    internal static readonly (string Type, string Name)[] WarpRoundingScalars = [("u32", "wk"), ("u32", "wchunk"), ("u32", "wrows")];
+
+    // x's values rounded to int8 as the described lane's DescribedQuant rounds them, a value a lane: the warp's 32 lanes one
+    // block of 32 (`flat`, the lane's place in x [rows, wk], the warp's lanes 32 consecutive places from a multiple of 32;
+    // every lane of the warp here). The block's largest magnitude by butterflies, scale = most / 127, the first digit
+    // round(v · 127 / most) clamped to ±127, the next (`digits` 2) the rest times 254 so rounded (the same instructions);
+    // the codes at p_wq [rows, wk] (digit 2's plane after digit 1's), the block's scale at p_ws [wk / 32, ms] by its first
+    // lane, and with a chunk the chunks' code sums (each digit's exact, joined d1 + d2 / 254) at p_wsums [wk / chunk, ms]
+    // by each chunk's first lane, ms the rows rounded up to 4. `label` names its labels (unique in the kernel).
+    internal static string WarpRounding(string value, string flat, int digits, string label)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var b = new StringBuilder();
+        b.AppendLine("ld.param.u32 %wqr0, [p_wk];");
+        b.AppendLine(inv, $"div.u32 %wqr1, {flat}, %wqr0;");                   // the row
+        b.AppendLine(inv, $"rem.u32 %wqr2, {flat}, %wqr0;");                   // the column
+        b.AppendLine(inv, $"abs.f32 %wqf0, {value};");
+        foreach (int lanes in new[] { 16, 8, 4, 2, 1 })
+        {
+            b.AppendLine(inv, $"shfl.sync.bfly.b32 %wqf1, %wqf0, {lanes}, 31, -1;");
+            b.AppendLine("max.f32 %wqf0, %wqf0, %wqf1;");
+        }
+
+        b.AppendLine("div.rn.f32 %wqf2, %wqf0, 0f42FE0000;");
+        b.AppendLine("div.rn.f32 %wqf3, 0f42FE0000, %wqf0;");
+        b.AppendLine("setp.eq.f32 %wqp0, %wqf0, 0f00000000;");
+        b.AppendLine("@%wqp0 mov.f32 %wqf3, 0f00000000;");
+        b.AppendLine(inv, $"mul.rn.f32 %wqf4, {value}, %wqf3;");
+        b.AppendLine("cvt.rni.s32.f32 %wqr3, %wqf4;");
+        b.AppendLine("max.s32 %wqr3, %wqr3, -127;");
+        b.AppendLine("min.s32 %wqr3, %wqr3, 127;");
+        b.AppendLine("mov.u32 %wqr4, 0;");
+        b.AppendLine("ld.param.u64 %wqd0, [p_wq];");
+        b.AppendLine("cvta.to.global.u64 %wqd0, %wqd0;");
+        b.AppendLine("mul.wide.u32 %wqd1, %wqr1, %wqr0;");
+        b.AppendLine("cvt.u64.u32 %wqd2, %wqr2;");
+        b.AppendLine("add.u64 %wqd1, %wqd1, %wqd2;");
+        b.AppendLine("add.u64 %wqd1, %wqd1, %wqd0;");
+        b.AppendLine("st.global.u8 [%wqd1], %wqr3;");
+        b.AppendLine("ld.param.u32 %wqr5, [p_wrows];");
+        if (digits == 2)
+        {
+            b.AppendLine("cvt.rn.f32.s32 %wqf5, %wqr3;");
+            b.AppendLine("sub.rn.f32 %wqf5, %wqf4, %wqf5;");
+            b.AppendLine("mul.rn.f32 %wqf5, %wqf5, 0f437E0000;");
+            b.AppendLine("cvt.rni.s32.f32 %wqr4, %wqf5;");
+            b.AppendLine("max.s32 %wqr4, %wqr4, -127;");
+            b.AppendLine("min.s32 %wqr4, %wqr4, 127;");
+            b.AppendLine("mul.wide.u32 %wqd2, %wqr5, %wqr0;");
+            b.AppendLine("add.u64 %wqd2, %wqd2, %wqd1;");
+            b.AppendLine("st.global.u8 [%wqd2], %wqr4;");
+        }
+
+        // The block's scale by its first lane at [column / 32, row].
+        b.AppendLine("add.u32 %wqr6, %wqr5, 3;");
+        b.AppendLine("and.b32 %wqr6, %wqr6, -4;");
+        b.AppendLine("and.b32 %wqr7, %wqr2, 31;");
+        b.AppendLine("setp.eq.u32 %wqp1, %wqr7, 0;");
+        b.AppendLine("shr.u32 %wqr8, %wqr2, 5;");
+        b.AppendLine("mad.lo.u32 %wqr8, %wqr8, %wqr6, %wqr1;");
+        b.AppendLine("ld.param.u64 %wqd3, [p_ws];");
+        b.AppendLine("cvta.to.global.u64 %wqd3, %wqd3;");
+        b.AppendLine("mul.wide.u32 %wqd4, %wqr8, 4;");
+        b.AppendLine("add.u64 %wqd4, %wqd4, %wqd3;");
+        b.AppendLine("@%wqp1 st.global.f32 [%wqd4], %wqf2;");
+        // The chunk's sums (the chunk is the launch's: uniform) by butterflies over its lanes, by its first lane at
+        // [column / chunk, row].
+        b.AppendLine("ld.param.u32 %wqr9, [p_wchunk];");
+        b.AppendLine("setp.eq.u32 %wqp2, %wqr9, 0;");
+        b.AppendLine(inv, $"@%wqp2 bra {label}_DONE;");
+        foreach (int lanes in new[] { 1, 2, 4, 8, 16 })
+        {
+            b.AppendLine(inv, $"setp.le.u32 %wqp2, %wqr9, {lanes};");
+            b.AppendLine(inv, $"@%wqp2 bra {label}_S{lanes};");
+            b.AppendLine(inv, $"shfl.sync.bfly.b32 %wqr10, %wqr3, {lanes}, 31, -1;");
+            b.AppendLine("add.s32 %wqr3, %wqr3, %wqr10;");
+            b.AppendLine(inv, $"shfl.sync.bfly.b32 %wqr10, %wqr4, {lanes}, 31, -1;");
+            b.AppendLine("add.s32 %wqr4, %wqr4, %wqr10;");
+            b.AppendLine(inv, $"{label}_S{lanes}:");
+        }
+
+        b.AppendLine("rem.u32 %wqr7, %wqr2, %wqr9;");
+        b.AppendLine("setp.ne.u32 %wqp2, %wqr7, 0;");
+        b.AppendLine(inv, $"@%wqp2 bra {label}_DONE;");
+        b.AppendLine("div.u32 %wqr8, %wqr2, %wqr9;");
+        b.AppendLine("mad.lo.u32 %wqr8, %wqr8, %wqr6, %wqr1;");
+        b.AppendLine("ld.param.u64 %wqd3, [p_wsums];");
+        b.AppendLine("cvta.to.global.u64 %wqd3, %wqd3;");
+        b.AppendLine("mul.wide.u32 %wqd4, %wqr8, 4;");
+        b.AppendLine("add.u64 %wqd4, %wqd4, %wqd3;");
+        b.AppendLine("cvt.rn.f32.s32 %wqf6, %wqr3;");
+        if (digits == 2)
+        {
+            b.AppendLine("cvt.rn.f32.s32 %wqf7, %wqr4;");
+            b.AppendLine("div.rn.f32 %wqf7, %wqf7, 0f437E0000;");
+            b.AppendLine("add.rn.f32 %wqf6, %wqf6, %wqf7;");
+        }
+
+        b.AppendLine("st.global.f32 [%wqd4], %wqf6;");
+        b.AppendLine(inv, $"{label}_DONE:");
+        return b.ToString();
+    }
+
     private static string F(float value) => "0f" + BitConverter.SingleToUInt32Bits(value).ToString("X8", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Emits a one-thread-per-element kernel over [0, n). For each pointer parameter p the body can use
     /// %b_p (global base address) and %a_p (address of element i); scalars are in %s_name; the index is %i.
     /// </summary>
-    private static void Elementwise(StringBuilder sb, string name, string[] pointers, (string Type, string Name)[] scalars, string body)
+    private static void Elementwise(StringBuilder sb, string name, string[] pointers, (string Type, string Name)[] scalars, string body, string? registers = null)
     {
         sb.AppendLine($".visible .entry {name}(");
         AppendParameters(sb, pointers, scalars);
@@ -663,6 +776,11 @@ internal static partial class PtxKernels
         sb.AppendLine("    .reg .b64 %rd<16>;");
         sb.AppendLine("    .reg .u32 %i, %n;");
         sb.AppendLine("    .reg .u64 %off;");
+        if (registers is not null)
+        {
+            sb.AppendLine(registers);
+        }
+
         foreach (var p in pointers)
         {
             sb.AppendLine($"    .reg .u64 %a_{p}, %b_{p};");

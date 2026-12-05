@@ -12,7 +12,7 @@ internal static partial class PtxKernels
     /// <summary>Threads of a <c>softmax_ce_rows_f32</c> block (a vocabulary-wide row: more loads in flight than <see cref="RowThreads"/>).</summary>
     public const int SoftmaxCrossEntropyThreads = RowThreads * 4;
 
-    public static readonly string[] DecoderNames =["rms_norm_f32", "rms_norm_backward_f32", "rope_f32", "rms_norm_affine_f32", "gated_act_f32", "gated_act_bwd_f32", "add_rms_norm_affine_f32", "rms_norm_affine_f32_v4", "add_rms_norm_affine_f32_v4", "add_rms_norm_affine_quant_f32_v4", "add_rms_norm_affine_quant2_f32_v4", "rms_norm_rope_f32", "rms_norm_rope2_f32", "softmax_ce_rows_f32", "norm_rope_heads_f32"];
+    public static readonly string[] DecoderNames =["rms_norm_f32", "rms_norm_backward_f32", "rope_f32", "rms_norm_affine_f32", "gated_act_f32", "gated_act_quant_f32", "gated_act_quant2_f32", "gated_act_bwd_f32", "add_rms_norm_affine_f32", "rms_norm_affine_f32_v4", "add_rms_norm_affine_f32_v4", "add_rms_norm_affine_quant_f32_v4", "add_rms_norm_affine_quant2_f32_v4", "rms_norm_rope_f32", "rms_norm_rope2_f32", "softmax_ce_rows_f32", "norm_rope_heads_f32"];
 
     private static void BuildDecoder(StringBuilder sb)
     {
@@ -453,6 +453,22 @@ internal static partial class PtxKernels
             mul.f32 %f5, %f5, %f19;
             st.global.f32 [%a_y], %f5;
             """);
+
+        // y = act(gate) · up as gated_act_f32 computes it, each output also rounded to int8 as the described lane's
+        // DescribedQuant rounds x (WarpRounding, a value a lane: p_wk a multiple of 32 and the launch's blocks whole warps),
+        // for the product after it (CudaBackend.GatedRounded). "2": x as two digits.
+        foreach (int digits in (ReadOnlySpan<int>)[1, 2])
+        {
+            Elementwise(sb, digits == 1 ? "gated_act_quant_f32" : "gated_act_quant2_f32", ["gate", "up", "y", .. WarpRoundingPointers],
+                [("u32", "kind"), .. WarpRoundingScalars],
+                """
+                ld.global.f32 %f1, [%a_gate];
+                ld.global.f32 %f2, [%a_up];
+                """ + "\n" + activation + "\n" + """
+                mul.f32 %f5, %f5, %f19;
+                st.global.f32 [%a_y], %f5;
+                """ + "\n" + WarpRounding("%f5", "%i", digits, "GQ"), WarpRoundingRegisters);
+        }
 
         // dgate += dy · up · act'(gate) (flags & 1), dup += dy · act(gate) (flags & 2); flags & 4 / 8: written (= instead of +=).
         Elementwise(sb, "gated_act_bwd_f32", ["gate", "up", "dy", "dgate", "dup"], [("u32", "kind"), ("u32", "flags")],

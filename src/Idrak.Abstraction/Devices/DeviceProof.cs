@@ -153,6 +153,7 @@ public static class DeviceProof
         ProofCases.Copy, ProofCases.Move, ProofCases.Fill, ProofCases.Unary, ProofCases.Binary, ProofCases.Affine,
         ProofCases.SumRows, ProofCases.Softmax, ProofCases.RmsNorm, ProofCases.Gather, ProofCases.Permute, ProofCases.StridedCopy,
         ProofCases.MatMul, ProofCases.StoredMatMul, ProofCases.StoredReference, ProofCases.StoredGather, ProofCases.StoredGroup,
+        ProofCases.XRounding,
     ]);
 
     /// <summary>
@@ -1602,4 +1603,144 @@ internal static class ProofCases
         return new ProofSetup($"{count} of {vocabulary}x{dim}", side => t.On(side).Gather(table.On(side), ids.On(side), y.On(side), count, dim, vocabulary),
             [(y, count * dim, -1e-6f, null)]);
     });
+
+    // The kernels that round x for a stored product as they write it (Backend.XRoundingWriters: a norm's, a gated
+    // activation's, a decoding attention's, at the type's digits): each writer's digits, block scales and chunk sums bit for
+    // bit against the product's own rounding of the same outputs, and both against the host's rounding of them
+    // (RoundedOnHost). A difference refuses the type on the device, as a stored product's does.
+    public static readonly ProofCase XRounding = new("XRounding", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
+    {
+        if (type is null || shape > 0 || t.Device.XRoundingWriters(type.Description) is not (> 0 and var writers))
+        {
+            return null;
+        }
+
+        var device = t.Device;
+        var description = type.Description;
+        var random = t.Random;
+        return new ProofSetup($"{writers} writers", static _ => { }, [], () => XRoundingDifference(device, description, writers, random));
+    });
+
+    // The first writer whose rounding differs from the product's own or from the host's (where and by what), or null.
+    private static string? XRoundingDifference(Backend device, TypeDescription description, int writers, Random random)
+    {
+        int ran = 0;
+        for (int writer = 0; writer < writers; writer++)
+        {
+            if (device.XRoundingWriter(writer, description, random) is not { } run)
+            {
+                continue;
+            }
+
+            ran++;
+            var (codes, scales, sums) = RoundedOnHost(run.X, run.Rows, run.Cols, run.Digits, run.Chunk);
+            if (FirstOff(run, run.Codes, run.Scales, run.Sums, run.OwnCodes, run.OwnScales, run.OwnSums) is { } own)
+            {
+                return $"{run.Name}: against the product's own rounding of its outputs, {own}";
+            }
+
+            if (FirstOff(run, run.OwnCodes, run.OwnScales, run.OwnSums, codes, scales, sums) is { } host)
+            {
+                return $"{run.Name}: the product's own rounding against the host's, {host}";
+            }
+        }
+
+        return ran == 0 ? $"none of the {writers} writers ran" : null;
+    }
+
+    // Where two roundings of a run's x first differ (a digit, a block's scale or a chunk's sum, bit for bit), or null.
+    private static string? FirstOff(XRoundingRun run, sbyte[] codes, float[] scales, float[] sums, sbyte[] otherCodes, float[] otherScales, float[] otherSums)
+    {
+        int values = run.Rows * run.Cols;
+        for (int i = 0; i < codes.Length; i++)
+        {
+            if (codes[i] != otherCodes[i])
+            {
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"digit {i / values + 1} of row {i % values / run.Cols}, value {i % run.Cols} (x {run.X[i % values]:R}): {codes[i]} against {otherCodes[i]}");
+            }
+        }
+
+        static bool Same(float a, float b) => BitConverter.SingleToUInt32Bits(a) == BitConverter.SingleToUInt32Bits(b);
+        int blocks = run.Cols / 32;
+        for (int i = 0; i < scales.Length; i++)
+        {
+            if (!Same(scales[i], otherScales[i]))
+            {
+                return string.Create(CultureInfo.InvariantCulture, $"the scale of row {i / blocks}, block {i % blocks}: {scales[i]:R} against {otherScales[i]:R}");
+            }
+        }
+
+        int chunks = run.Chunk > 0 ? run.Cols / run.Chunk : 0;
+        for (int i = 0; i < sums.Length; i++)
+        {
+            if (!Same(sums[i], otherSums[i]))
+            {
+                return string.Create(CultureInfo.InvariantCulture, $"the code sum of row {i / chunks}, chunk {i % chunks}: {sums[i]:R} against {otherSums[i]:R}");
+            }
+        }
+
+        return codes.Length == otherCodes.Length && scales.Length == otherScales.Length && sums.Length == otherSums.Length ? null
+            : $"their lengths: {codes.Length}/{scales.Length}/{sums.Length} against {otherCodes.Length}/{otherScales.Length}/{otherSums.Length}";
+    }
+
+    // x [rows, cols] rounded as the integer lanes round it, in float32 as their kernels compute it: each block of 32 its scale
+    // largest / 127 and its inverse 127 / largest (0 for a block of zeros), each value's first digit rint(x · inverse) within
+    // ±127, each next the rest times 254 so rounded; the digits [digits, rows, cols], the scales [rows, cols / 32], and
+    // (chunk > 0) each chunk's digits summed apart and joined as d₁ + d₂ / 254 + … from the last digit's sum down,
+    // [rows, cols / chunk].
+    private static (sbyte[] Codes, float[] Scales, float[] Sums) RoundedOnHost(float[] x, int rows, int cols, int digits, int chunk)
+    {
+        int values = rows * cols, blocks = cols / 32, chunks = chunk > 0 ? cols / chunk : 0;
+        var codes = new sbyte[digits * values];
+        var scales = new float[rows * blocks];
+        var sums = new float[rows * chunks];
+        var digitSums = new int[digits];
+        for (int r = 0; r < rows; r++)
+        {
+            for (int b = 0; b < blocks; b++)
+            {
+                float most = 0f;
+                for (int j = 32 * b; j < 32 * b + 32; j++)
+                {
+                    most = MathF.Max(most, MathF.Abs(x[r * cols + j]));
+                }
+
+                float inverse = most == 0f ? 0f : 127f / most;
+                scales[r * blocks + b] = most / 127f;
+                for (int j = 32 * b; j < 32 * b + 32; j++)
+                {
+                    float rest = x[r * cols + j] * inverse;
+                    for (int d = 0; d < digits; d++)
+                    {
+                        float digit = Math.Clamp(MathF.Round(rest, MidpointRounding.ToEven), -127f, 127f);
+                        codes[d * values + r * cols + j] = (sbyte)digit;
+                        rest = (rest - digit) * 254f;
+                    }
+                }
+            }
+
+            for (int c = 0; c < chunks; c++)
+            {
+                Array.Clear(digitSums);
+                for (int j = c * chunk; j < (c + 1) * chunk; j++)
+                {
+                    for (int d = 0; d < digits; d++)
+                    {
+                        digitSums[d] += codes[d * values + r * cols + j];
+                    }
+                }
+
+                float sum = digitSums[digits - 1];
+                for (int d = digits - 2; d >= 0; d--)
+                {
+                    sum = digitSums[d] + sum / 254f;
+                }
+
+                sums[r * chunks + c] = sum;
+            }
+        }
+
+        return (codes, scales, sums);
+    }
 }

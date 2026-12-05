@@ -623,6 +623,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual XRounding? StoredProductRounding(int way, TypeDescription description, int m, int n, int k) => null;
 
+    /// <summary>
+    /// How many kernels of this device round x for the stored products of a weight read by <paramref name="description"/>
+    /// as they write it (a norm, a decoding attention or a gated activation rounding its outputs for the product after it,
+    /// in place of the product's own rounding of x), so a proof can run each (<see cref="XRoundingWriter"/>): none by
+    /// default.
+    /// </summary>
+    public virtual int XRoundingWriters(TypeDescription description) => 0;
+
+    /// <summary>
+    /// Runs writer <paramref name="writer"/> (below <see cref="XRoundingWriters"/>) on inputs drawn from
+    /// <paramref name="random"/>, then the product's own rounding of x on the outputs it wrote: both roundings, or null where
+    /// the writer does not run here.
+    /// </summary>
+    public virtual XRoundingRun? XRoundingWriter(int writer, TypeDescription description, Random random) => null;
+
     // Whether this device has a kernel of its own for the operation (a refused one falls back only then).
     private bool OwnsKernel(int operation) => (_ownKernels ??= Operations.Kernels.OwnKernels(this)).Has(operation);
 

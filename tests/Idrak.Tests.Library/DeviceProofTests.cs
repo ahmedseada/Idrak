@@ -67,6 +67,26 @@ internal abstract partial class Tests
 
     private static IElementType TypeOf(string name) => BuiltInTypes.All.Types.First(t => t.Name == name);
 
+    // The proof's XRounding case alone, for each type the device rounds x for as a kernel writes it (none on the CPU and on
+    // devices without such writers): every writer agrees with the product's own rounding and the host's, bit for bit.
+    internal static void DeviceRoundsXAsItWrites(Device device)
+    {
+        var backend = Proved(device).Backend;
+        int seed = 0x5eed;
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            if (backend.XRoundingWriters(type.Description) == 0)
+            {
+                continue;
+            }
+
+            var first = backend.XRoundingWriter(0, type.Description, new Random(seed));
+            var proved = ProofCases.XRounding.Run(backend, type, seed++, ProofDepth.Full);
+            Console.WriteLine($"  XRounding ({type.Name}, {first?.Digits} digit(s), chunk sums {first?.Chunk}): {proved.Outcome}{(proved.Difference is { } d ? ": " + d : "")}");
+            Check(proved.Outcome == ProofOutcome.Agrees, $"XRounding ({type.Name}): {proved.Outcome}: {proved.Difference}");
+        }
+    }
+
     internal static void DeviceProofRefuses(Device device)
     {
         CpuOnly(device);

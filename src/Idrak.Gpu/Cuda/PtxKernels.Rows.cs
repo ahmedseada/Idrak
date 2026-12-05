@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Cuda;
 // such as a softmax over a 150k-token vocabulary), and matrix products with few rows (token-by-token decoding).
 internal static partial class PtxKernels
 {
-    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_rows_f32", "gemm128_f32", "gemm64_f32", "gemv_multi_f32", "attention_flash_f32", "attention_flash4_f32", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
+    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_rows_f32", "attention_decode_quant_f32", "attention_decode_quant2_f32", "gemm128_f32", "gemm64_f32", "gemv_multi_f32", "attention_flash_f32", "attention_flash4_f32", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
 
     /// <summary>Threads of a <c>gemm128_f32</c> / <c>gemm64_f32</c> block.</summary>
     public const int GemmThreads = 256;
@@ -566,6 +566,8 @@ internal static partial class PtxKernels
         GemvNT(sb);
         AttentionDecode(sb);
         AttentionDecode(sb, rows: true);
+        AttentionDecode(sb, quantDigits: 1);
+        AttentionDecode(sb, quantDigits: 2);
         AttentionFlash(sb);
         AttentionFlash(sb, fours: true);
         AttentionBackward(sb);
@@ -1893,7 +1895,11 @@ internal static partial class PtxKernels
     // rows (attention_rows_f32, a float32 cache): rows of different lengths decoded together (Backend.AttentionRows): row i
     // of head h also starts no earlier than starts[(h / hpr) · steps + i % steps], the start of its sequence; a row left
     // with no position (padding) writes zeros from its first block and returns before any barrier (the whole block alike).
-    private static void AttentionDecode(StringBuilder sb, bool rows = false)
+    // quantDigits (attention_decode_quant_f32, quant2: 1 or 2): each output of a row also rounded to int8 as the described
+    // lane's DescribedQuant rounds x (WarpRounding: the outputs [rows · dim] read as x [p_wrows, p_wk], dim a multiple of
+    // 32, so a warp's dimensions are one block of 32), as it is written (the one split's, or the merge's), for the product
+    // after it (CudaBackend.DecodeRounding).
+    private static void AttentionDecode(StringBuilder sb, bool rows = false, int quantDigits = 0)
     {
         const int Stride = (2 + DecodeMaxDim) * 4;
         const string stride = "%s_dim";
@@ -2190,6 +2196,7 @@ internal static partial class PtxKernels
             @%p14 add.u64 %rd13, %rd13, 8;
             @!%p14 add.u64 %rd13, %rd13, %rd3;
             st.global.f32 [%rd13], %f30;
+            {(quantDigits == 0 ? "" : "@%p14 bra CO_ROUNDED;" + NewLine + "mad.lo.u32 %wqr11, %row, %s_dim, %r20;" + NewLine + WarpRounding("%f30", "%wqr11", quantDigits, "QCO") + "CO_ROUNDED:")}
             add.u32 %r20, %r20, %nt;
             bra CO;
             CO_END:
@@ -2255,6 +2262,7 @@ internal static partial class PtxKernels
             mul.wide.u32 %rd7, %r9, 4;
             add.u64 %rd7, %rd7, %rd6;
             st.global.f32 [%rd7], %f5;
+            {(quantDigits == 0 ? "" : "mad.lo.u32 %wqr11, %row, %s_dim, %r9;" + NewLine + WarpRounding("%f5", "%wqr11", quantDigits, "QFD"))}
             add.u32 %r9, %r9, %nt;
             bra FD;
             FD_END:
@@ -2266,6 +2274,12 @@ internal static partial class PtxKernels
                     ("u32", "hpr")],
                 b.ToString(), sharedFloats: RowThreads / 32 * (2 + DecodeMaxDim), registers: registers);
         }
+        else if (quantDigits > 0)
+        {
+            RowBlock(sb, quantDigits == 1 ? "attention_decode_quant_f32" : "attention_decode_quant2_f32", ["q", "keys", "values", "pos", "y", "part", "counters", .. WarpRoundingPointers],
+                [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("u32", "dim"), ("f32", "scale"), ("u32", "minchunk"), ("u32", "window"), ("f32", "softcap"), .. WarpRoundingScalars],
+                b.ToString(), sharedFloats: RowThreads / 32 * (2 + DecodeMaxDim), registers: registers + NewLine + WarpRoundingRegisters);
+        }
         else
         {
             RowBlock(sb, "attention_decode_f32", ["q", "keys", "values", "pos", "y", "part", "counters"],
@@ -2274,6 +2288,9 @@ internal static partial class PtxKernels
 
         }
     }
+
+    // A line break inside an interpolated kernel text.
+    private const string NewLine = "\n";
 
     // attention_rows_f32: the row's own start (%r22 from starts[(head / hpr) · steps + step])
     // raises its first position (%r28); with none left, block 0 of the row writes its zeros and every block returns.

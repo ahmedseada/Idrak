@@ -219,6 +219,18 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
+        if (DecodeRounding(a.Rows * a.Dim, a.Dim) is { } rounded)
+        {
+            // The outputs also rounded to int8 for the product after it (attention_decode_quant_f32: the codes DescribedQuant
+            // makes of them; GatedRounded's layout choice), kept for that product's DescribedQuantize.
+            var (layout, rows, q, s, sums) = rounded;
+            Launch(K(layout.Digits == 1 ? "attention_decode_quant_f32" : "attention_decode_quant2_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+                P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), q, s, sums, U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale),
+                U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(layout.K), U(layout.Sums ? layout.Chunk : 0), U(rows), U(a.Rows));
+            _rounded = (a.Y, rows, layout, Volatile.Read(ref _launches), q, s, sums);
+            return;
+        }
+
         Launch(K("attention_decode_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
             P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale), U(minChunk),
             U(a.Variant.Window), F(a.Variant.Softcap), U(a.Rows));
@@ -277,6 +289,11 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
+        if (GatedRounded(gate, up, y, n, kind))
+        {
+            return;
+        }
+
         MarkRepeatable([P(y)], [P(gate), P(up)]);
         Launch1D(K("gated_act_f32"), n, P(gate), P(up), P(y), U(kind), U(n));
     }

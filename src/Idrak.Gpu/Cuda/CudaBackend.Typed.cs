@@ -1191,6 +1191,59 @@ internal sealed unsafe partial class CudaBackend
 
     private Rounding? RoundingAheadFew(int cols) => _roundingFew0 is { } a && a.K == cols ? a : _roundingFew1 is { } b && b.K == cols ? b : null;
 
+    // The layout an output of n values written by a kernel before a product is rounded in for it (GatedRounded,
+    // DecodeRounding): of the last roundings (a prompt's two, or few rows' two), the longest row whose length divides n into
+    // whole rows (n / length of a prompt's rows or of few rows as the layout's own), a multiple of `unit` (a block of 32, a
+    // writer's own unit) whose codes are not padded; with its rows and the scratch it is rounded into (as DescribedQuantize
+    // lays it out). Null where none is known.
+    private (Rounding Layout, int Rows, ulong Codes, ulong Scales, ulong Sums)? RoundingFor(int n, int unit)
+    {
+        Rounding? chosen = null;
+        int rows = 0;
+        foreach (var (candidate, few) in (ReadOnlySpan<(Rounding?, bool)>)[(_rounding0, false), (_rounding1, false), (_roundingFew0, true), (_roundingFew1, true)])
+        {
+            if (candidate is { } layout && layout.Kp == layout.K && layout.K % 32 == 0 && layout.K % unit == 0 && layout.Digits is 1 or 2 && n > 0
+                && n % layout.K == 0 && n / layout.K <= PtxKernels.TypedGemvRows[^1] == few && (chosen is null || layout.K > chosen.Value.K))
+            {
+                (chosen, rows) = (layout, n / layout.K);
+            }
+        }
+
+        if (chosen is not { } rounding)
+        {
+            return null;
+        }
+
+        int ms = (rows + 3) & ~3, cols = rounding.K, codes = rounding.Digits * rows * cols / 4;
+        var quant = _describedQuant.Get(this, codes + cols / 32 * ms + (rounding.Sums ? cols / rounding.Chunk * ms : 0));
+        ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = rounding.Sums ? s + (ulong)(cols / 32 * ms) * sizeof(float) : 0UL;
+        return (rounding, rows, q, s, sumsAt);
+    }
+
+    // A decoding attention's outputs (n values, rows of dim) rounded as they are written (attention_decode_quant_f32): the
+    // layout and scratch, or null (none known, or dim not whole blocks of 32).
+    private (Rounding Layout, int Rows, ulong Codes, ulong Scales, ulong Sums)? DecodeRounding(int n, int dim) =>
+        dim % 32 == 0 ? RoundingFor(n, dim) : null;
+
+    // act(gate) · up, its outputs also rounded to int8 (gated_act_quant_f32: the codes DescribedQuant makes of them) in
+    // RoundingFor's layout, kept for the product after it (_rounded: the down projection takes them, no rounding launch of
+    // its own). False where no layout is known or the launch's blocks are not whole warps.
+    private bool GatedRounded(Storage gate, Storage up, Storage y, int n, int kind)
+    {
+        if (_shapes.BlockSize % 32 != 0 || RoundingFor(n, 32) is not { } found)
+        {
+            return false;
+        }
+
+        var (rounding, rows, q, s, sumsAt) = found;
+        int cols = rounding.K;
+        MarkRepeatable([P(y), q, s], [P(gate), P(up)]);
+        Launch1D(K(rounding.Digits == 1 ? "gated_act_quant_f32" : "gated_act_quant2_f32"), n, P(gate), P(up), P(y), q, s, sumsAt, U(kind), U(cols),
+            U(rounding.Sums ? rounding.Chunk : 0), U(rows), U(n));
+        _rounded = (y, rows, rounding, Volatile.Read(ref _launches), q, s, sumsAt);
+        return true;
+    }
+
     // residual + y and its RMS norm, its outputs also rounded to int8 in `layout` (add_rms_norm_affine_quant_f32_v4: the codes
     // DescribedQuant makes of them), kept for the products after it (_rounded). False where the layout's rows are not the
     // norm's columns (padded codes) or the norm does not take the row.
@@ -1213,6 +1266,179 @@ internal sealed unsafe partial class CudaBackend
 
         _rounded = (y, rows, layout, Volatile.Read(ref _launches), q, s, sumsAt);
         return true;
+    }
+
+    // ------------------------------------------------------------------ the proof of the kernels that round x as they write it
+
+    // The kernels that round x for a plan's integer lane over narrow codes as they write it (one or two int8 digits, as
+    // DescribedQuant does), each at a prompt's rows and at a decoding step's few: the norm (AddRmsNormRounded) at 19 rows
+    // and 3, the gated activation (GatedRounded) at 19 and 3, the decoding attention (DecodeRounding: 2 rows of 4 heads of
+    // 128) in one split (the split's rounding) and in four (the merge's).
+    private const int XRoundingWriterCount = 6, XRoundingCols = 512;
+
+    public override int XRoundingWriters(TypeDescription description) =>
+        XRoundingFunctions(description) is not null ? XRoundingWriterCount : 0;
+
+    // The plan and the module whose DescribedQuant the writers are held to, where a writer rounds x for the plan.
+    private (DescribedPlan Plan, DescribedFunctions Functions)? XRoundingFunctions(TypeDescription description) =>
+        DescribedOf(description) is { NarrowChunk: > 0, XDigits: 1 or 2 } plan && DescribedRow(plan, description, XRoundingCols, out _, out int align)
+        && Described(plan, align, true) is { Quant: not 0 } functions ? (plan, functions) : null;
+
+    public override XRoundingRun? XRoundingWriter(int writer, TypeDescription description, Random random)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(random);
+        if (writer is < 0 or >= XRoundingWriterCount || XRoundingFunctions(description) is not { } found)
+        {
+            return null;
+        }
+
+        var (plan, functions) = found;
+        const int cols = XRoundingCols, dim = 128, capacity = 256;
+        bool prompt = writer is 0 or 2, sums = plan.Factors.Any(f => f.Min);
+        int rows = writer >= 4 ? 2 : prompt ? 19 : 3;
+        var layout = new Rounding(cols, cols, plan.NarrowChunk, sums, plan.XDigits);
+        var made = new List<Storage>();
+        Storage Values(int length, float spread)
+        {
+            var values = new float[length];
+            for (int i = 0; i < length; i++)
+            {
+                values[i] = (float)((random.NextDouble() * 2 - 1) * spread);
+            }
+
+            var storage = Allocate(length, zeroed: false);
+            made.Add(storage);
+            Upload(values, storage);
+            return storage;
+        }
+
+        var kept = (_rounding0, _rounding1, _roundingFew0, _roundingFew1);
+        try
+        {
+            // The writer's layout the only one known (RoundingFor, RoundingAhead), at a prompt's rows or few.
+            _rounding0 = prompt ? layout : null;
+            _roundingFew0 = prompt ? null : layout;
+            _rounding1 = null;
+            _roundingFew1 = null;
+            _rounded = null;
+            Storage y;
+            string name;
+            switch (writer)
+            {
+                case 0 or 1:
+                {
+                    var (a, b, gain) = (Values(rows * cols, 4f), Values(rows * cols, 1f), Values(cols, 2f));
+                    var sum = Values(rows * cols, 0f);
+                    y = Values(rows * cols, 0f);
+                    name = $"the norm rounding x (add_rms_norm_affine_quant{(layout.Digits == 2 ? "2" : "")}_f32_v4), {rows}x{cols}";
+                    if (!AddRmsNormRounded(a, b, sum, gain, y, rows, cols, 1e-6f, 0f, layout))
+                    {
+                        return null;
+                    }
+
+                    break;
+                }
+
+                case 2 or 3:
+                {
+                    var (gate, up) = (Values(rows * cols, 6f), Values(rows * cols, 3f));
+                    y = Values(rows * cols, 0f);
+                    name = $"the gated activation rounding x (gated_act_quant{(layout.Digits == 2 ? "2" : "")}_f32), {rows}x{cols}";
+                    if (!GatedRounded(gate, up, y, rows * cols, 0))
+                    {
+                        return null;
+                    }
+
+                    break;
+                }
+
+                default:
+                {
+                    int heads = rows * cols / dim, splits = writer == 4 ? 1 : 4;
+                    var (q, keys, values) = (Values(heads * dim, 1f), Values(heads * capacity * dim, 1f), Values(heads * capacity * dim, 2f));
+                    var position = Allocate(1, zeroed: false);
+                    made.Add(position);
+                    Upload([capacity - 57f], position);
+                    y = Values(heads * dim, 0f);
+                    name = $"the decoding attention rounding x (attention_decode_quant{(layout.Digits == 2 ? "2" : "")}_f32), {heads} heads of {dim}, {splits} split{(splits == 1 ? "" : "s")}";
+                    RunDecode(new DecodeAttention(0, q, keys, values, y, 1, 1, capacity, dim, 1f / MathF.Sqrt(dim), default, heads), SplitCounters(heads), splits, 1, P(position));
+                    break;
+                }
+            }
+
+            if (_rounded is not { } written || !ReferenceEquals(written.X, y) || written.M != rows || written.Layout != layout)
+            {
+                return null;                                               // the writer did not round x here
+            }
+
+            var x = new float[rows * cols];
+            Synchronize();
+            Download(y, x);
+            var (codes, scales, chunkSums) = XRoundingRead(layout, rows, written.Codes, written.Scales, written.Sums);
+            _rounded = null;
+            var own = DescribedQuantize(plan, functions, y, rows, cols, cols, sums);
+            Synchronize();
+            var (ownCodes, ownScales, ownSums) = XRoundingRead(layout, rows, own.Codes, own.Scales, own.Sums);
+            return new XRoundingRun(name, rows, cols, layout.Digits, sums ? layout.Chunk : 0, x, codes, scales, chunkSums, ownCodes, ownScales, ownSums);
+        }
+        finally
+        {
+            Synchronize();
+            (_rounding0, _rounding1, _roundingFew0, _roundingFew1) = kept;
+            _rounded = null;
+            foreach (var storage in made)
+            {
+                storage.Release();
+            }
+        }
+    }
+
+    // A rounding of x as DescribedQuantize lays it out, read back: the digits [digits, rows, cols], the block scales
+    // [rows, cols / 32] and the chunks' sums [rows, cols / chunk] (none where the layout keeps none), from the scales' and
+    // sums' [block, rows rounded up to 4].
+    private (sbyte[] Codes, float[] Scales, float[] Sums) XRoundingRead(Rounding layout, int rows, ulong codesAt, ulong scalesAt, ulong sumsAt)
+    {
+        int cols = layout.K, ms = (rows + 3) & ~3, blocks = cols / 32, chunks = layout.Sums ? cols / layout.Chunk : 0;
+        var words = new float[layout.Digits * rows * cols / 4];
+        var blockScales = new float[blocks * ms];
+        var chunkSums = new float[chunks * ms];
+        DownloadAt(codesAt, words);
+        DownloadAt(scalesAt, blockScales);
+        if (chunks > 0)
+        {
+            DownloadAt(sumsAt, chunkSums);
+        }
+
+        var codes = System.Runtime.InteropServices.MemoryMarshal.Cast<float, sbyte>(words).ToArray();
+        var scales = new float[rows * blocks];
+        var sums = new float[rows * chunks];
+        for (int r = 0; r < rows; r++)
+        {
+            for (int b = 0; b < blocks; b++)
+            {
+                scales[r * blocks + b] = blockScales[b * ms + r];
+            }
+
+            for (int c = 0; c < chunks; c++)
+            {
+                sums[r * chunks + c] = chunkSums[c * ms + r];
+            }
+        }
+
+        return (codes, scales, sums);
+    }
+
+    // Device memory at `address` into `destination` (the queue's work before it done).
+    private void DownloadAt(ulong address, Span<float> destination)
+    {
+        using var operation = EnterOperation();
+        MakeCurrent();
+        using var use = UseStream();
+        fixed (float* p = destination)
+        {
+            CudaDriver.Check(CudaDriver.cuMemcpyDtoH(p, address, (nuint)destination.Length * sizeof(float)), nameof(CudaDriver.cuMemcpyDtoH));
+        }
     }
 
     // The integer product over narrow codes in tile shape `shape`, k split in up to `splits` parts (each whole spans of W;
