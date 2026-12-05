@@ -297,7 +297,7 @@ internal static class EnvironmentVariables
         new("IDRAK_BENCH_DOCUMENTS_FONT", Tests, "none (such text is left out and counted)", "A font file idrak bench documents' write-vector case writes text in whose font a file does not embed; --font wins", DocumentBenchCommands),
         new("IDRAK_DEVICES", Tests, "every listed device", "Devices the test runner uses, comma-separated (cpu, cuda:0, vulkan:0, ...)", ["test", "report"]),
         new("IDRAK_FILTER", Tests, "every test", "Run only tests whose names contain this text", ["test", "report"]),
-        new("IDRAK_TIMEOUT", Tests, "300", "Seconds before a running test is reported as HANG and the run stops", ["test", "report"]),
+        new("IDRAK_TIMEOUT", Tests, "300", "Seconds a running test may go without progress (since its start or its last step done) before it is reported as HANG and the run stops", ["test", "report"]),
         new("IDRAK_SPIRV_VAL", Tests, "spirv-val on PATH", "The SPIR-V validator the kernel tests use", ["test"]),
         new("IDRAK_PROFILE", Tests, "0", "1, true, on or yes: profile every command as --profile does (a report of its time, memory, kernel choices measured, host fallbacks and inference stages when it ends); 0, false, off or no: only with --profile", [Every]),
         new("IDRAK_VERBOSE", Tests, "0", "1, true, on or yes: every command verbose as --verbose makes it (its own extra lines, and the library's work as it happens on the error stream: prompt passes, decoding, kernel choices measured, host fallbacks, device failures, graph recordings that failed); 0, false, off or no: only with --verbose (the test runner takes --verbose and --profile as flags only)", [Every]),

@@ -13,7 +13,7 @@ internal abstract partial class Tests
         ("test runner: the filter keeps the tests whose name holds any of its texts (ignoring case), in their order; the listing names those; no filter keeps every test", TestRunnerFilter),
         ("test runner: a run reports PASS, FAIL, SKIP and NOT RUN lines, the failures writer gets all but the passes, the events come per test, the summary counts not run here apart (per device too)", TestRunnerOutcomes),
         ("test runner: without the repository a test that reads it is not run here, naming what it needs (a repository path, the checkout, the test data); with a root and a data folder of its own the same tests run", TestRunnerRepository),
-        ("test runner: a cancelled run runs nothing more; a test past the timeout is a HANG line, an event and the summary's hung test", TestRunnerStops),
+        ("test runner: a cancelled run runs nothing more; a test past the timeout without a step done is a HANG line, an event and the summary's hung test; steps it reports done (TestRunner.Progressed) each restart the timeout", TestRunnerStops),
     ];
 
     internal static readonly Action<Device> Nothing = _ => { };
@@ -164,5 +164,22 @@ internal abstract partial class Tests
         Check(hung is { Hung: var name, ExitCode: 3, Passed: 1 } && name == $"[{device}] slow" && hungOutput.Contains($"  HANG [{device}] slow: still running after 1 s\n", StringComparison.Ordinal)
               && hungFailures.Contains("  HANG ", StringComparison.Ordinal) && events.Any(e => e.Kind == TestEventKind.Hung && e.Name == "slow")
               && !events.Any(e => e.Name == "after"), $"a test past the timeout: {hung}\n{hungOutput}");
+
+        // The timeout counts from the last step a test reports done (TestRunner.Progressed): steps within it run on past the
+        // timeout; a step that does not end within it is still a hang.
+        static void Steps(int count, int ms)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                Thread.Sleep(ms);
+                TestRunner.Progressed();
+            }
+        }
+
+        var (stepped, steppedOutput, _, _) = NestedRun(device, [("steps", _ => Steps(7, 500)), ("after", Nothing)], null, null, timeout: 1);
+        Check(stepped is { Hung: null, Passed: 2, Failed: 0 }, $"a test whose steps each end within the timeout passes past it: {stepped}\n{steppedOutput}");
+        var (stalled, stalledOutput, _, _) = NestedRun(device, [("stalls", _ => { Steps(2, 300); Thread.Sleep(3500); }), ("after", Nothing)], null, null, timeout: 1);
+        Check(stalled is { Hung: var stalledName, ExitCode: 3 } && stalledName == $"[{device}] stalls"
+              && stalledOutput.Contains($"  HANG [{device}] stalls: no step done in 1 s (running ", StringComparison.Ordinal), $"a step past the timeout: {stalled}\n{stalledOutput}");
     }
 }

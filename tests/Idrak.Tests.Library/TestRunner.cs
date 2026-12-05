@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using System.Globalization;
 using Idrak.Diagnostics;
 using Idrak.Gpu.Cuda;
 
@@ -25,7 +26,7 @@ public enum TestEventKind
     /// <summary>It needs the repository (a source file, an API dump, a plan, the test data) and there is none here, as on a phone.</summary>
     NotRunHere,
 
-    /// <summary>It was still running after the run's timeout.</summary>
+    /// <summary>It was still running after the run's timeout without progress (<see cref="TestRunner.Progressed"/>).</summary>
     Hung,
 }
 
@@ -76,7 +77,10 @@ public sealed class TestRunOptions
     /// <summary>The devices, in order; null for every listed device of the library's kinds (<c>IDRAK_DEVICES</c>).</summary>
     public IReadOnlyList<Device>? Devices { get; init; }
 
-    /// <summary>Seconds a test may run before it is reported as hung (<c>IDRAK_TIMEOUT</c>, default 300).</summary>
+    /// <summary>
+    /// Seconds a test may run without progress before it is reported as hung (<c>IDRAK_TIMEOUT</c>, default 300): from its
+    /// start, or from the last step it reported done (<see cref="TestRunner.Progressed"/>).
+    /// </summary>
     public int TimeoutSeconds { get; init; } = 300;
 
     /// <summary>
@@ -173,10 +177,36 @@ public static class TestRunner
     /// Runs <paramref name="tests"/> (those <see cref="TestRunOptions.Filters"/> keeps) on every device of
     /// <paramref name="options"/>, one after another on the calling thread, each in a tensor scope: a line per test
     /// (PASS with its time, FAIL with the error, SKIP, NOT RUN when it needs the repository and there is none), an event
-    /// per test, the progress line, and the counts at the end. A test still running after the timeout is reported as
-    /// HANG. A CUDA context lost in a test (an illegal address, a launch failure) counts that device's later tests as failed.
+    /// per test, the progress line, and the counts at the end. A test still running after the timeout without progress
+    /// (from its start, or from the last step it reported done: <see cref="Progressed"/>) is reported as HANG. A CUDA
+    /// context lost in a test (an illegal address, a launch failure) counts that device's later tests as failed.
     /// </summary>
     public static TestRunSummary Run(IEnumerable<(string Name, Action<Device> Run)> tests, TestRunOptions options)
+    {
+        var outer = t_progressed;                                          // (a run inside a test: its own watchdog, then the outer one again)
+        try
+        {
+            return RunAll(tests, options);
+        }
+        finally
+        {
+            t_progressed = outer;
+        }
+    }
+
+    /// <summary>
+    /// Tells the runner that the test running on this thread finished a step: its watchdog counts the timeout from now. A
+    /// test whose length grows with work it does not control (a device proof's cases on a cold JIT cache or with nothing
+    /// measured yet) reports each step it finishes, so that it is reported hung only when a step does not end within the
+    /// timeout. Nothing outside a run.
+    /// </summary>
+    public static void Progressed() => t_progressed?.Invoke();
+
+    // The running test's progress, set by the run on its thread (Progressed).
+    [ThreadStatic]
+    private static Action? t_progressed;
+
+    private static TestRunSummary RunAll(IEnumerable<(string Name, Action<Device> Run)> tests, TestRunOptions options)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(options);
@@ -276,6 +306,15 @@ public static class TestRunner
         // The time so far and the time left move during a long test too (Advance(0) shows at the reporter's own interval).
         using var clock = bar is null ? null : new Timer(_ => bar.Advance(0), null, 1000, 1000);
         var runningSince = Stopwatch.StartNew();
+        // The running test's last progress (its start, or the last step it reported: Progressed), a timestamp; whether it
+        // reported any.
+        long progressAt = Stopwatch.GetTimestamp();
+        bool reported = false;
+        t_progressed = () =>
+        {
+            Volatile.Write(ref progressAt, Stopwatch.GetTimestamp());
+            Volatile.Write(ref reported, true);
+        };
         Device? current = null;
         string? currentName = null;
         bool finished = false;
@@ -284,13 +323,17 @@ public static class TestRunner
             while (!Volatile.Read(ref finished))
             {
                 Thread.Sleep(1000);
-                if (Volatile.Read(ref running) is { } now && runningSince.Elapsed.TotalSeconds > options.TimeoutSeconds && Volatile.Read(ref hung) is null)
+                if (Volatile.Read(ref running) is { } now && Stopwatch.GetElapsedTime(Volatile.Read(ref progressAt)).TotalSeconds > options.TimeoutSeconds
+                    && Volatile.Read(ref hung) is null)
                 {
+                    string why = Volatile.Read(ref reported)
+                        ? string.Create(CultureInfo.InvariantCulture, $"no step done in {options.TimeoutSeconds} s (running {runningSince.Elapsed.TotalSeconds:0} s)")
+                        : $"still running after {options.TimeoutSeconds} s";
                     Volatile.Write(ref hung, now);
                     bar?.Clear();
-                    Report($"  HANG {now}: still running after {options.TimeoutSeconds} s");
+                    Report($"  HANG {now}: {why}");
                     Report($"{Counts()}, 1 hung");
-                    Raise(TestEventKind.Hung, current!, currentName!, $"still running after {options.TimeoutSeconds} s", runningSince.Elapsed);
+                    Raise(TestEventKind.Hung, current!, currentName!, why, runningSince.Elapsed);
                     options.Hung?.Invoke(Summary(cancelled: false));
                     return;
                 }
@@ -327,6 +370,8 @@ public static class TestRunner
                     current = device;
                     currentName = name;
                     runningSince.Restart();
+                    Volatile.Write(ref reported, false);
+                    Volatile.Write(ref progressAt, Stopwatch.GetTimestamp());
                     Volatile.Write(ref running, $"[{device}] {name}");
                     if (namesTests)
                     {

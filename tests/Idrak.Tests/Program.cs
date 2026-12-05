@@ -19,7 +19,8 @@
 //   … -- --bench-dispatch                                                        time a million tiny operations through the dispatcher and straight to the CPU's kernel
 //   IDRAK_FILTER=retrieval dotnet run --project tests/Idrak.Tests   only tests whose name contains the text ("a|b": any of several)
 //   … -- --list                                    the names of the tests IDRAK_FILTER keeps, one a line, in the order they run (nothing run)
-//   IDRAK_TIMEOUT=60 …    a test still running after this many seconds (default 300) is reported as HANG and the run stops
+//   IDRAK_TIMEOUT=60 …    a test still running after this many seconds (default 300) without progress (since its start or the last step it
+//                         reported done: TestRunner.Progressed) is reported as HANG and the run stops
 //   … -- --progress (IDRAK_TEST_PROGRESS=1)        the library's progress line on the error output: a bar, the share done, tests a second, the
 //                                                   time left, passed and failed so far and the test running (in place on a terminal, a line a
 //                                                   minute when redirected; IDRAK_PROGRESS picks the reporter)

@@ -33,9 +33,15 @@ internal abstract partial class Tests
         }
 
         // The full proof: every case, every type handed in (a type the device does not read: its stored product on the
-        // host), each timed where it ran; its record read back as the next start reads it.
+        // host), each timed where it ran; its record read back as the next start reads it. Each case proved is a step done
+        // for the runner's watchdog: its length grows with what the JIT cache and the measured choices hold (minutes when
+        // both are cold), a case that never ends is still reported hung.
         var seen = new List<ProvedCase>();
-        var full = DeviceProof.Run(proved, ProofDepth.Full, BuiltInTypes.All, new SyncProgress<ProvedCase>(seen.Add));
+        var full = DeviceProof.Run(proved, ProofDepth.Full, BuiltInTypes.All, new SyncProgress<ProvedCase>(c =>
+        {
+            seen.Add(c);
+            Idrak.Tests.Runner.TestRunner.Progressed();
+        }));
         Check(ReferenceEquals(proved.Proof, full) && full.Depth == ProofDepth.Full && seen.Count == full.Cases.Count && !full.Recorded, $"the full proof: {full.Summary}");
         foreach (var type in BuiltInTypes.All.Types)
         {
