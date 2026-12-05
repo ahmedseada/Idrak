@@ -148,6 +148,12 @@ internal static unsafe partial class CudaDriver
     [LibraryImport(Library)]
     public static partial int cuFuncSetAttribute(IntPtr function, int attribute, int value);
 
+    /// <summary>CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES: the static shared memory a kernel declares.</summary>
+    public const int FunctionAttributeSharedSizeBytes = 1;
+
+    [LibraryImport(Library)]
+    public static partial int cuFuncGetAttribute(out int value, int attribute, IntPtr function);
+
     [LibraryImport(Library, EntryPoint = "cuMemAlloc_v2")]
     public static partial int cuMemAlloc(out ulong pointer, nuint bytes);
 

@@ -270,53 +270,111 @@ internal sealed unsafe partial class CudaBackend
             int dynamicBytes = dynamicBytesOf(kernel);
             if (staticBytes > _limits.SharedPerBlock || staticBytes + dynamicBytes > _limits.SharedPerBlockOptin)
             {
-                reason = $"{kernel} needs {staticBytes + dynamicBytes} bytes of shared memory per block ({staticBytes} static); the GPU allows "
-                         + $"{_limits.SharedPerBlock} static, {_limits.SharedPerBlockOptin} in all";
+                reason = SharedReason(kernel, staticBytes, dynamicBytes);
                 return null;
             }
         }
 
-        MakeCurrent();
+        if (LoadModuleText(moduleName, source, out reason) is not { } loaded)
+        {
+            return null;
+        }
+
         using var quiet = DeviceException.Handled();
         try
         {
-            IntPtr module = LoadLibraryModule(source, moduleName, out bool dependent);
             var counts = PtxKernels.ParameterCountsOf(source);
             var kernels = new Dictionary<string, IntPtr>();
-            var signatures = new List<KeyValuePair<IntPtr, (string Name, int Parameters)>>();
             foreach (var kernel in names)
             {
-                byte[] bytes = Encoding.ASCII.GetBytes(kernel + "\0");
-                fixed (byte* p = bytes)
-                {
-                    Check(cuModuleGetFunction(out IntPtr function, module, p), $"cuModuleGetFunction({kernel})");
-                    if (dynamicBytesOf(kernel) is > 0 and var dynamicBytes)
-                    {
-                        Check(cuFuncSetAttribute(function, FunctionAttributeMaxDynamicSharedSizeBytes, dynamicBytes), $"cuFuncSetAttribute({kernel})");
-                    }
-
-                    if (carveout >= 0)
-                    {
-                        OneCarveout(function, carveout);
-                    }
-
-                    signatures.Add(new(function, (kernel, counts[kernel])));
-                    kernels[kernel] = function;
-                }
+                kernels[kernel] = loaded.Function(kernel, counts[kernel], dynamicBytesOf(kernel), carveout);
             }
 
-            AddSignatures(signatures);                              // published before the caller can launch them
-            if (dependent)
-            {
-                AddDependents(signatures.Select(loaded => loaded.Key));
-            }
-
+            loaded.Publish();                                       // before the caller can launch them
             return kernels;
         }
         catch (CudaException e)
         {
             reason = $"{moduleName}: {e.Message}";
             return null;
+        }
+    }
+
+    // Why a kernel's shared memory does not fit the device's reported limits.
+    private string SharedReason(string kernel, int staticBytes, int dynamicBytes) =>
+        $"{kernel} needs {staticBytes + dynamicBytes} bytes of shared memory per block ({staticBytes} static); the GPU allows "
+        + $"{_limits.SharedPerBlock} static, {_limits.SharedPerBlockOptin} in all";
+
+    // Loads a module's text, or null (`reason` says why). Its caller then resolves each kernel it made (Function), and
+    // publishes them together before the first launch (Publish).
+    private LoadedModule? LoadModuleText(string moduleName, string source, out string? reason)
+    {
+        reason = null;
+        MakeCurrent();
+        using var quiet = DeviceException.Handled();
+        try
+        {
+            IntPtr module = LoadLibraryModule(source, moduleName, out bool dependent);
+            return new LoadedModule(this, module, dependent);
+        }
+        catch (CudaException e)
+        {
+            reason = $"{moduleName}: {e.Message}";
+            return null;
+        }
+    }
+
+    // A loaded module whose kernels its caller resolves one by one straight from the driver (cuModuleGetFunction), each with
+    // what its maker knows of it: its parameters (for the launch's check: AddSignatures) and the dynamic shared memory it
+    // takes at most (given as its limit, and with its static shared memory held to the device's reported limits); the
+    // carveout given; the kernels resolved so far published together (Publish).
+    private sealed class LoadedModule(CudaBackend backend, IntPtr module, bool dependent)
+    {
+        private readonly List<KeyValuePair<IntPtr, (string Name, int Parameters)>> _resolved = [];
+
+        // The kernels resolved so far, in the order they were.
+        public IEnumerable<IntPtr> Resolved => _resolved.Select(r => r.Key);
+
+        // Kernel `name` of the module, its `parameters`, its dynamic shared memory `dynamicBytes` and the carveout
+        // (OneCarveout; −1: the driver's) given; a CudaException where the module does not declare it or the device's
+        // limits do not hold its shared memory.
+        public IntPtr Function(string name, int parameters, int dynamicBytes, int carveout)
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(name + "\0");
+            IntPtr function;
+            fixed (byte* p = bytes)
+            {
+                Check(cuModuleGetFunction(out function, module, p), $"cuModuleGetFunction({name})");
+            }
+
+            Check(cuFuncGetAttribute(out int staticBytes, FunctionAttributeSharedSizeBytes, function), $"cuFuncGetAttribute({name})");
+            if (staticBytes > backend._limits.SharedPerBlock || staticBytes + dynamicBytes > backend._limits.SharedPerBlockOptin)
+            {
+                throw new CudaException(backend.SharedReason(name, staticBytes, dynamicBytes));
+            }
+
+            if (dynamicBytes > 0)
+            {
+                Check(cuFuncSetAttribute(function, FunctionAttributeMaxDynamicSharedSizeBytes, dynamicBytes), $"cuFuncSetAttribute({name})");
+            }
+
+            if (carveout >= 0)
+            {
+                OneCarveout(function, carveout);
+            }
+
+            _resolved.Add(new(function, (name, parameters)));
+            return function;
+        }
+
+        // Publishes the kernels resolved so far (their signatures, and as dependents where the module was loaded as one).
+        public void Publish()
+        {
+            backend.AddSignatures(_resolved);
+            if (dependent)
+            {
+                backend.AddDependents(_resolved.Select(loaded => loaded.Key));
+            }
         }
     }
 

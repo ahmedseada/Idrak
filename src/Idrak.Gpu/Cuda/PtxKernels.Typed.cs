@@ -1269,7 +1269,7 @@ internal static partial class PtxKernels
     /// memory are cp.async where the features have it, else a load and a store; the module declares sm_80 where any of
     /// its instructions needs it (cp.async, the mma shapes, ldmatrix), else sm_50 as the main module does.
     /// </summary>
-    internal static (string[] Names, string Source) DescribedModule(DescribedPlan p, int align, bool pairs, int sharedLimit = int.MaxValue,
+    internal static (DescribedKernel[] Kernels, string Source) DescribedModule(DescribedPlan p, int align, bool pairs, int sharedLimit = int.MaxValue,
         CudaFeatures features = CudaFeatures.Every)
     {
         bool before = t_asyncCopy;
@@ -1294,7 +1294,33 @@ internal static partial class PtxKernels
     /// <summary>How the whole-byte integer product takes x: one int8 digit a block of 32.</summary>
     internal static XRounding IntRounding => new(XForm.Int8Blocks, 1);
 
-    private static (string[] Names, string Source) DescribedModuleText(DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
+    /// <summary>What a kernel of a described module is to the lanes (CudaBackend's DescribedFunctions: one slot each).</summary>
+    internal enum DescribedRole : byte
+    {
+        Rows, RowsDirect, RowsMany, RowsManyDirect, RowsGated, RowsAddNorm, Mma, Pack, HalfMma, HalfPack, Widen, Gather, Quant, Int, Narrow,
+    }
+
+    /// <summary>
+    /// A kernel a described module declares, as its generator made it: its name, its role and place among its role's (the
+    /// index of its rows in DescribedRowCounts, its tile shape, or a narrow kernel's shape · NarrowVariants + variant; 0 for
+    /// the rest), its parameters and the dynamic shared memory it takes at most.
+    /// </summary>
+    internal readonly record struct DescribedKernel(string Name, DescribedRole Role, int Index, int Parameters, int SharedBytes);
+
+    // The kernel the generator appended to `sb` since `start` (one .entry): its parameters counted in its declaration.
+    private static DescribedKernel Declared(StringBuilder sb, int start, string name, DescribedRole role, int index, int sharedBytes)
+    {
+        string text = sb.ToString(start, sb.Length - start);
+        var entries = Entries(text);
+        if (entries is not [var entry] || entry.Name != name || entry.Parameters is not { } parameters)
+        {
+            throw new InvalidOperationException($"The described generator appended {entries.Count} kernels where it made {name} alone.");
+        }
+
+        return new DescribedKernel(name, role, index, CountParams(text.AsSpan(parameters)), sharedBytes);
+    }
+
+    private static (DescribedKernel[] Kernels, string Source) DescribedModuleText(DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
     {
         bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
         // A kernel no lane can offer is not made: the tensor-core products and the whole-byte integer product only where the
@@ -1317,25 +1343,34 @@ internal static partial class PtxKernels
         var sb = new StringBuilder(newer ? $".version {(throughput ? "9.3" : "7.0")}\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
         int tableWords = DescribedModuleTables(sb, p);
         var words = new int[tableWords];
-        var names = new List<string>();
-        foreach (int rows in rowsRead ? DescribedRowCounts : [])
+        var kernels = new List<DescribedKernel>();
+        int start = sb.Length;
+        void Made(string name, DescribedRole role, int index, int sharedBytes)
         {
+            kernels.Add(Declared(sb, start, name, role, index, sharedBytes));
+            start = sb.Length;
+        }
+
+        for (int r = 0; r < (rowsRead ? DescribedRowCounts.Length : 0); r++)
+        {
+            int rows = DescribedRowCounts[r];
             DescribedRows(sb, p, align, pairs, rows, words.Length);
-            names.Add(DescribedRowsName(p, align, pairs, rows));
+            Made(DescribedRowsName(p, align, pairs, rows), DescribedRole.Rows, r, DescribedRowsShared(p, align, rows));
             if (rows <= TypedGemvRows[^1])
             {
                 DescribedRows(sb, p, align, pairs, rows, words.Length, direct: true);
-                names.Add(DescribedRowsName(p, align, pairs, rows) + "_direct");
+                Made(DescribedRowsName(p, align, pairs, rows) + "_direct", DescribedRole.RowsDirect, r, DescribedRowsShared(p, align, rows, direct: true));
                 DescribedRows(sb, p, align, pairs, rows, words.Length, many: true);
-                names.Add(DescribedRowsName(p, align, pairs, rows) + "_many");
+                Made(DescribedRowsName(p, align, pairs, rows) + "_many", DescribedRole.RowsMany, r, DescribedRowsShared(p, align, rows));
                 DescribedRows(sb, p, align, pairs, rows, words.Length, many: true, direct: true);
-                names.Add(DescribedRowsName(p, align, pairs, rows) + "_many_direct");
+                Made(DescribedRowsName(p, align, pairs, rows) + "_many_direct", DescribedRole.RowsManyDirect, r, DescribedRowsShared(p, align, rows, direct: true));
                 foreach (var epilogue in new[] { Epilogue.Gated, Epilogue.AddNorm })
                 {
                     if (DescribedRowsShared(p, align, rows, epilogue) <= sharedLimit)
                     {
                         DescribedRows(sb, p, align, pairs, rows, words.Length, epilogue: epilogue);
-                        names.Add(DescribedFusedName(p, align, pairs, rows, epilogue));
+                        Made(DescribedFusedName(p, align, pairs, rows, epilogue), epilogue == Epilogue.Gated ? DescribedRole.RowsGated : DescribedRole.RowsAddNorm, r,
+                            DescribedRowsShared(p, align, rows, epilogue));
                     }
                 }
             }
@@ -1346,11 +1381,11 @@ internal static partial class PtxKernels
             foreach (int shape in floatShapes)
             {
                 DescribedMma(sb, p, align, words.Length, shape);
-                names.Add(DescribedMmaName(p, align, shape));
+                Made(DescribedMmaName(p, align, shape), DescribedRole.Mma, shape, DescribedMmaShared(p, align, shape));
             }
 
             DescribedPack(sb, p, align);
-            names.Add(DescribedPackName(p, align));
+            Made(DescribedPackName(p, align), DescribedRole.Pack, 0, 0);
         }
 
         if (mma && f16 && p.ExactHalf)
@@ -1358,35 +1393,42 @@ internal static partial class PtxKernels
             foreach (int shape in floatShapes)
             {
                 DescribedMma(sb, p, align, words.Length, shape, half: true);
-                names.Add(DescribedHalfMmaName(p, align, shape));
+                Made(DescribedHalfMmaName(p, align, shape), DescribedRole.HalfMma, shape, DescribedMmaShared(p, align, shape));
             }
 
             DescribedHalfPack(sb, p, align);
-            names.Add(DescribedHalfPackName(p, align));
+            Made(DescribedHalfPackName(p, align), DescribedRole.HalfPack, 0, 0);
         }
 
         if (p.Wide)
         {
             DescribedWiden(sb, p, align, pairs);
-            names.Add(DescribedWidenName(p, align, pairs));
+            Made(DescribedWidenName(p, align, pairs), DescribedRole.Widen, 0, 0);
         }
 
         if ((rowsRead || p.NarrowRadix is not null && p.NarrowChunk > 0) && DescribedGatherShared(p, 32) <= sharedLimit)
         {
+            // The lookup's blocks the most threads whose shared memory fits (its launch measures fewer: CudaBackend's MeasureGather).
+            int threads = DescribedGatherThreads;
+            while (threads > 32 && DescribedGatherShared(p, threads) > sharedLimit)
+            {
+                threads /= 2;
+            }
+
             DescribedGather(sb, p, align, pairs, words.Length);
-            names.Add(DescribedGatherName(p, align, pairs));
+            Made(DescribedGatherName(p, align, pairs), DescribedRole.Gather, 0, DescribedGatherShared(p, threads));
         }
 
         if (whole || narrow)
         {
             DescribedQuant(sb, p);
-            names.Add(DescribedQuantName(p));
+            Made(DescribedQuantName(p), DescribedRole.Quant, 0, 0);
         }
 
         if (whole)
         {
             DescribedInt(sb, p);
-            names.Add(DescribedIntName(p));
+            Made(DescribedIntName(p), DescribedRole.Int, 0, DescribedIntShared(p));
         }
 
         if (narrow)
@@ -1403,13 +1445,13 @@ internal static partial class PtxKernels
                     if (((variant & NarrowThroughput) == 0 || throughput) && ((variant & NarrowStreamed) == 0 || NarrowTiles[shape].SplitWarps == 1 && !NarrowTiles[shape].Direct))
                     {
                         DescribedNarrow(sb, p, align, words.Length, shape, variant);
-                        names.Add(DescribedNarrowName(p, align, shape, variant));
+                        Made(DescribedNarrowName(p, align, shape, variant), DescribedRole.Narrow, shape * NarrowVariants + variant, DescribedNarrowShared(p, align, shape));
                     }
                 }
             }
         }
 
-        return ([.. names], sb.ToString());
+        return ([.. kernels], sb.ToString());
     }
 
     // A module's shared memory and the plan's tables: the factors' tables (and the code's where it lives in shared memory)

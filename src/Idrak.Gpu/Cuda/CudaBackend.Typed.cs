@@ -127,60 +127,97 @@ internal sealed unsafe partial class CudaBackend
 
     // A plan's kernels for rows of one alignment: the rows products (by DescribedRowCounts; zero where the plan has no rows
     // lanes: DescribedPlan.RowsReason), the tensor-core product (zero where the module has none), the widening of x (a wide
-    // plan's).
-    private sealed class DescribedFunctions(Dictionary<string, IntPtr> kernels, DescribedPlan plan, int align, bool pairs)
+    // plan's): zero where the module has none. Each kernel the generator made (PtxKernels.DescribedKernel: its name, role,
+    // place, parameters and dynamic shared memory) resolved from the loaded module in the order made, into its role's slot;
+    // all published together once resolved.
+    private sealed class DescribedFunctions
     {
-        public IntPtr[] Rows { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r)))];
+        public DescribedFunctions(LoadedModule module, PtxKernels.DescribedKernel[] kernels, int carveout)
+        {
+            int few = 0;
+            foreach (int rows in PtxKernels.DescribedRowCounts)
+            {
+                few += rows <= PtxKernels.TypedGemvRows[^1] ? 1 : 0;
+            }
+
+            (Rows, RowsDirect) = (new IntPtr[PtxKernels.DescribedRowCounts.Length], new IntPtr[PtxKernels.DescribedRowCounts.Length]);
+            (RowsMany, RowsManyDirect, RowsGated, RowsAddNorm) = (new IntPtr[few], new IntPtr[few], new IntPtr[few], new IntPtr[few]);
+            (Mma, HalfMma) = (new IntPtr[PtxKernels.NarrowTiles.Length], new IntPtr[PtxKernels.NarrowTiles.Length]);
+            Narrow = new IntPtr[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
+            foreach (var kernel in kernels)
+            {
+                IntPtr function = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
+                switch (kernel.Role)
+                {
+                    case PtxKernels.DescribedRole.Rows: Rows[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.RowsDirect: RowsDirect[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.RowsMany: RowsMany[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.RowsManyDirect: RowsManyDirect[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.RowsGated: RowsGated[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.RowsAddNorm: RowsAddNorm[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.Mma: Mma[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.Pack: Pack = function; break;
+                    case PtxKernels.DescribedRole.HalfMma: HalfMma[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.HalfPack: HalfPack = function; break;
+                    case PtxKernels.DescribedRole.Widen: Widen = function; break;
+                    case PtxKernels.DescribedRole.Gather: Gather = function; break;
+                    case PtxKernels.DescribedRole.Quant: Quant = function; break;
+                    case PtxKernels.DescribedRole.Int: Int = function; break;
+                    case PtxKernels.DescribedRole.Narrow: Narrow[kernel.Index] = function; break;
+                    default: throw new CudaException($"{kernel.Name}: a described kernel of no lane's role ({kernel.Role})");
+                }
+            }
+
+            All = [.. module.Resolved];
+            module.Publish();                                       // before the first launch
+        }
+
+        public IntPtr[] Rows { get; }
 
         // The same reading the weights where they lie (no staging; rows of whole pattern blocks).
-        public IntPtr[] RowsDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_direct"))];
+        public IntPtr[] RowsDirect { get; }
 
         // The same over a group of 2 or 3 weights sharing x in one launch (few rows: DescribedRowCounts up to 8), staged or
         // reading the weights where they lie.
-        public IntPtr[] RowsMany { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
-            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_many"))];
+        public IntPtr[] RowsMany { get; }
 
-        public IntPtr[] RowsManyDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
-            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_many_direct"))];
+        public IntPtr[] RowsManyDirect { get; }
 
         // The fused few-row variants (DescribedRowCounts up to 8; zero where the module has none: its shared memory past the
         // device's): the gate/up pair's act(gate) · up, a product's residual + y and its RMS norm.
-        public IntPtr[] RowsGated { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
-            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedFusedName(plan, align, pairs, r, PtxKernels.Epilogue.Gated)))];
+        public IntPtr[] RowsGated { get; }
 
-        public IntPtr[] RowsAddNorm { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
-            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedFusedName(plan, align, pairs, r, PtxKernels.Epilogue.AddNorm)))];
+        public IntPtr[] RowsAddNorm { get; }
 
-        public IntPtr[] Mma { get; } = [.. Enumerable.Range(0, PtxKernels.NarrowTiles.Length).Select(s => kernels.GetValueOrDefault(PtxKernels.DescribedMmaName(plan, align, s)))];
+        public IntPtr[] Mma { get; }
 
         // x packed to bfloat16 pairs for the tensor-core product (zero where the module has none).
-        public IntPtr Pack { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedPackName(plan, align));
+        public IntPtr Pack { get; }
 
         // The float16 tensor-core product and its packing of x (zero where the module has none: values not all float16).
-        public IntPtr[] HalfMma { get; } = [.. Enumerable.Range(0, PtxKernels.NarrowTiles.Length).Select(s => kernels.GetValueOrDefault(PtxKernels.DescribedHalfMmaName(plan, align, s)))];
+        public IntPtr[] HalfMma { get; }
 
-        public IntPtr HalfPack { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedHalfPackName(plan, align));
+        public IntPtr HalfPack { get; }
 
-        public IntPtr Widen { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedWidenName(plan, align, pairs));
+        public IntPtr Widen { get; }
 
         // A whole-byte integer code's integer product and x's rounding to int8 (zero where the module has none).
-        public IntPtr Quant { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedQuantName(plan));
+        public IntPtr Quant { get; }
 
-        public IntPtr Int { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedIntName(plan));
+        public IntPtr Int { get; }
 
         // The integer product over narrow codes, [shape · NarrowVariants + variant] (zero where the module has none).
-        public IntPtr[] Narrow { get; } = [.. Enumerable.Range(0, PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants)
-            .Select(i => kernels.GetValueOrDefault(PtxKernels.DescribedNarrowName(plan, align, i / PtxKernels.NarrowVariants, i % PtxKernels.NarrowVariants)))];
+        public IntPtr[] Narrow { get; }
 
         // The blocks of a stream-k narrow kernel resident at once ([shape · NarrowVariants + variant]; 0 until read, read
         // again after a carveout is given: ApplyCarveout).
         public int[] NarrowResident { get; } = new int[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
 
         // The stored lookup: a table's rows read through the plan (zero where the module has none: its shared memory past the device's).
-        public IntPtr Gather { get; } = kernels.GetValueOrDefault(PtxKernels.DescribedGatherName(plan, align, pairs));
+        public IntPtr Gather { get; }
 
-        // Every kernel of the module (a measured split given to each: MeasureCarveout).
-        public IEnumerable<IntPtr> All => kernels.Values;
+        // Every kernel of the module, in the order resolved (a measured split given to each: MeasureCarveout).
+        public IntPtr[] All { get; }
     }
 
     // A wide plan's x widened to float64 (a call's, in queue order).
@@ -335,34 +372,28 @@ internal sealed unsafe partial class CudaBackend
             // those need (sm_80, else sm_50 as the main module's): the rows product and the lookup run on every device.
             // A module that does not load so loads plain (no feature: the rows product and the lookup, synchronous copies, PTX
             // 6.0 and sm_50 at least), never failing the type there; KernelPaths says so.
-            DescribedFunctions? functions = null;
             string moduleName = PtxKernels.DescribedModuleName(plan, align, pairs);
-            var (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features);
+            var (kernels, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features);
             bool tried = BelowTarget(PtxKernels.DeclaredTarget(source)) is null;
-            var kernels = BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below ? null
-                : LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out below, Carveout(plan));
-            if (kernels is null && tried)
+            var functions = BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below ? null : LoadDescribedText(plan, moduleName, kernels, source, out below);
+            if (functions is null && tried)
             {
                 // The text of the device's own features, refused by its driver: the generator's fault (a proof fails on it).
                 KeepFailure($"{moduleName}: its features' text did not load: {below}");
             }
 
-            if (kernels is null && (_limits.Features & ~CudaFeatures.Graphs) != CudaFeatures.None)
+            if (functions is null && (_limits.Features & ~CudaFeatures.Graphs) != CudaFeatures.None)
             {
-                (names, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None);
-                kernels = LoadDynamicModule(moduleName, names, source, name => DescribedShared(plan, align, pairs, name), out string? plain, Carveout(plan));
+                (kernels, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None);
+                functions = LoadDescribedText(plan, moduleName, kernels, source, out string? plain);
                 string why = (below ?? "").Replace(moduleName + ": ", "", StringComparison.Ordinal);
-                KeepPath(kernels is null ? $"{moduleName}: did not load ({why}); plain neither ({plain})" : $"{moduleName}: plain, no feature (its features' text did not load: {why})");
+                KeepPath(functions is null ? $"{moduleName}: did not load ({why}); plain neither ({plain})" : $"{moduleName}: plain, no feature (its features' text did not load: {why})");
                 below = plain ?? below;
             }
 
-            if (kernels is null)
+            if (functions is null)
             {
                 TypedUnavailableReason = below;
-            }
-            else
-            {
-                functions = new DescribedFunctions(kernels, plan, align, pairs);
             }
 
             kept.Keep(align, pairs, functions);
@@ -370,67 +401,25 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    // A described kernel's dynamic shared memory, by its name (the stored lookup's: its blocks' largest that fits here).
-    private int DescribedShared(DescribedPlan plan, int align, bool pairs, string name)
+    // A described module's text loaded and each kernel its generator made resolved into its lane's slot (DescribedFunctions),
+    // or null (`reason` says why: the text refused, or a kernel's shared memory past the device's limits).
+    private DescribedFunctions? LoadDescribedText(DescribedPlan plan, string moduleName, PtxKernels.DescribedKernel[] kernels, string source, out string? reason)
     {
-        for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
+        if (LoadModuleText(moduleName, source, out reason) is not { } loaded)
         {
-            if (name == PtxKernels.DescribedMmaName(plan, align, shape) || name == PtxKernels.DescribedHalfMmaName(plan, align, shape))
-            {
-                return PtxKernels.DescribedMmaShared(plan, align, shape);
-            }
+            return null;
         }
 
-        if (name == PtxKernels.DescribedIntName(plan))
+        using var quiet = DeviceException.Handled();
+        try
         {
-            return PtxKernels.DescribedIntShared(plan);
+            return new DescribedFunctions(loaded, kernels, Carveout(plan));
         }
-
-        for (int shape = 0; shape < PtxKernels.NarrowTiles.Length; shape++)
+        catch (CudaException e)
         {
-            for (int variant = 0; variant < PtxKernels.NarrowVariants; variant++)
-            {
-                if (name == PtxKernels.DescribedNarrowName(plan, align, shape, variant))
-                {
-                    return PtxKernels.DescribedNarrowShared(plan, align, shape);
-                }
-            }
+            reason = $"{moduleName}: {e.Message}";
+            return null;
         }
-
-        if (name == PtxKernels.DescribedGatherName(plan, align, pairs))
-        {
-            int threads = PtxKernels.DescribedGatherThreads;
-            while (threads > 32 && PtxKernels.DescribedGatherShared(plan, threads) > _limits.SharedPerBlockOptin)
-            {
-                threads /= 2;
-            }
-
-            return PtxKernels.DescribedGatherShared(plan, threads);
-        }
-
-        foreach (int rows in PtxKernels.DescribedRowCounts)
-        {
-            string own = PtxKernels.DescribedRowsName(plan, align, pairs, rows);
-            if (name == own || name == own + "_many")
-            {
-                return PtxKernels.DescribedRowsShared(plan, align, rows);
-            }
-
-            if (name == own + "_direct" || name == own + "_many_direct")
-            {
-                return PtxKernels.DescribedRowsShared(plan, align, rows, direct: true);
-            }
-
-            foreach (var epilogue in new[] { PtxKernels.Epilogue.Gated, PtxKernels.Epilogue.AddNorm })
-            {
-                if (name == PtxKernels.DescribedFusedName(plan, align, pairs, rows, epilogue))
-                {
-                    return PtxKernels.DescribedRowsShared(plan, align, rows, epilogue);
-                }
-            }
-        }
-
-        return 0;
     }
 
     // DescribedRow for the rows lanes (the rows products, their grouped and fused forms): false where they do not read the
