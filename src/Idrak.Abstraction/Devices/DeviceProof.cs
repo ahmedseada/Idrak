@@ -160,7 +160,8 @@ public static class DeviceProof
     /// Runs the proof on <paramref name="device"/> (never read from its record): every case at <paramref name="depth"/>,
     /// the typed ones for each type of <paramref name="types"/> (none handed in: float32 and int32 at the open depth,
     /// Idrak.Abstraction's own types at the full one) that applies: at the open depth the stored product of each type the
-    /// device reads (<see cref="Backend.Reads"/>), every type at the full one. Refuses each operation (or stored type)
+    /// device reads (<see cref="Backend.Reads"/>), every type at the full one; the rounding of x as a kernel writes it, at
+    /// either depth, only for the types the device has such kernels for (<see cref="Backend.XRoundingWriters"/>). Refuses each operation (or stored type)
     /// that differs, records a full proof's report, and keeps it as <see cref="Device.Proof"/>.
     /// </summary>
     /// <param name="device">The device; the CPU proves nothing (every case agrees with itself).</param>
@@ -346,7 +347,8 @@ public static class DeviceProof
 
     // The types a case runs with: none (null once) for an untyped case; for the stored product the types the device
     // reads (the open proof) or every type (the full proof: an unread one runs on the host); for a move int32 and the
-    // types read (open), every type (full).
+    // types read (open), every type (full); for the rounding of x as a kernel writes it only the types a kernel of the
+    // device rounds x for so (Backend.XRoundingWriters): for the others nothing runs, on either side.
     private static IEnumerable<IElementType?> Types(IProofCase proof, Backend backend, ProofDepth depth, IReadOnlyList<IElementType> types)
     {
         if (!proof.Typed)
@@ -360,7 +362,7 @@ public static class DeviceProof
             yield break;                                                   // groups of two types: the full proof's
         }
 
-        bool moves = proof is ProofCase { Basic: true };
+        bool moves = proof is ProofCase { Basic: true }, writes = ReferenceEquals(proof, ProofCases.XRounding);
         if (moves && !types.Any(t => ReferenceEquals(t, I32.Type)))
         {
             yield return I32.Type;
@@ -368,6 +370,11 @@ public static class DeviceProof
 
         foreach (var type in types)
         {
+            if (writes && backend.XRoundingWriters(type.Description) == 0)
+            {
+                continue;
+            }
+
             if (depth == ProofDepth.Full || backend.Reads(type.Description) || (moves && (ReferenceEquals(type, I32.Type) || ReferenceEquals(type, F32.Type))))
             {
                 yield return type;
@@ -1607,7 +1614,10 @@ internal static class ProofCases
     // The kernels that round x for a stored product as they write it (Backend.XRoundingWriters: a norm's, a gated
     // activation's, a decoding attention's, at the type's digits): each writer's digits, block scales and chunk sums bit for
     // bit against the product's own rounding of the same outputs, and both against the host's rounding of them
-    // (RoundedOnHost). A difference refuses the type on the device, as a stored product's does.
+    // (RoundedOnHost). A difference refuses the type on the device, as a stored product's does. The device's side is every
+    // writer's run (its inputs drawn and uploaded, the writer, the product's own rounding of what it wrote, both read back),
+    // the CPU's the host's rounding of the same outputs; the first pair is the one judged, and both sides are timed so, as
+    // every case is. Only the types a kernel of the device rounds x for as it writes it (Types) take the case.
     public static readonly ProofCase XRounding = new("XRounding", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
     {
         if (type is null || shape > 0 || t.Device.XRoundingWriters(type.Description) is not (> 0 and var writers))
@@ -1618,34 +1628,49 @@ internal static class ProofCases
         var device = t.Device;
         var description = type.Description;
         var random = t.Random;
-        return new ProofSetup($"{writers} writers", static _ => { }, [], () => XRoundingDifference(device, description, writers, random));
+        var runs = new XRoundingRun?[writers];
+        var hosts = new (sbyte[] Codes, float[] Scales, float[] Sums)?[writers];
+        return new ProofSetup($"{writers} writers", side =>
+        {
+            for (int writer = 0; writer < writers; writer++)
+            {
+                if (side)
+                {
+                    runs[writer] = device.XRoundingWriter(writer, description, random);
+                }
+                else
+                {
+                    hosts[writer] = runs[writer] is { } run ? RoundedOnHost(run.X, run.Rows, run.Cols, run.Digits, run.Chunk) : null;
+                }
+            }
+        }, [], () => XRoundingDifference(runs, hosts));
     });
 
     // The first writer whose rounding differs from the product's own or from the host's (where and by what), or null.
-    private static string? XRoundingDifference(Backend device, TypeDescription description, int writers, Random random)
+    private static string? XRoundingDifference(XRoundingRun?[] runs, (sbyte[] Codes, float[] Scales, float[] Sums)?[] hosts)
     {
         int ran = 0;
-        for (int writer = 0; writer < writers; writer++)
+        for (int writer = 0; writer < runs.Length; writer++)
         {
-            if (device.XRoundingWriter(writer, description, random) is not { } run)
+            if (runs[writer] is not { } run || hosts[writer] is not { } host)
             {
                 continue;
             }
 
             ran++;
-            var (codes, scales, sums) = RoundedOnHost(run.X, run.Rows, run.Cols, run.Digits, run.Chunk);
+            var (codes, scales, sums) = host;
             if (FirstOff(run, run.Codes, run.Scales, run.Sums, run.OwnCodes, run.OwnScales, run.OwnSums) is { } own)
             {
                 return $"{run.Name}: against the product's own rounding of its outputs, {own}";
             }
 
-            if (FirstOff(run, run.OwnCodes, run.OwnScales, run.OwnSums, codes, scales, sums) is { } host)
+            if (FirstOff(run, run.OwnCodes, run.OwnScales, run.OwnSums, codes, scales, sums) is { } off)
             {
-                return $"{run.Name}: the product's own rounding against the host's, {host}";
+                return $"{run.Name}: the product's own rounding against the host's, {off}";
             }
         }
 
-        return ran == 0 ? $"none of the {writers} writers ran" : null;
+        return ran == 0 ? $"none of the {runs.Length} writers ran" : null;
     }
 
     // Where two roundings of a run's x first differ (a digit, a block's scale or a chunk's sum, bit for bit), or null.
