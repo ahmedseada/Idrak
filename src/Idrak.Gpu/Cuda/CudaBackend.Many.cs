@@ -120,7 +120,7 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        if (DescribedOf(description) is { } plan && DescribedRow(plan, description, k, out _, out int align) && (long)m * k <= int.MaxValue / 2
+        if (DescribedOf(description) is { } plan && RowsRow(plan, description, k, out _, out int align) && (long)m * k <= int.MaxValue / 2
             && Described(plan, align, k % 2 == 0) is not null)
         {
             for (int split = 3; split >= 0; split--)
@@ -173,7 +173,7 @@ internal sealed unsafe partial class CudaBackend
     private PtxKernels.RowsSizes? GroupSizes(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
         var description = products[0].Values.Description!;
-        if (DescribedOf(description) is not { } plan || !DescribedRow(plan, description, k, out _, out int align))
+        if (DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out _, out int align))
         {
             return null;
         }
@@ -225,6 +225,14 @@ internal sealed unsafe partial class CudaBackend
     // Each product of a group by its own measured lane (StoredRouted); false where one is not taken so (the caller runs them all).
     private bool EachRouted(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
+        // Few rows whose products all take the integer lane over narrow codes (a plane of digits): x rounded once, as a
+        // prompt's group (PromptMany).
+        if (m <= PtxKernels.TypedGemvRows[^1] && products.Length > 1 && products[0].Values.Description is { } description
+            && DescribedOf(description) is { RowsReason: not null } && PromptMany(x, m, k, products))
+        {
+            return true;
+        }
+
         foreach (var (values, output, columns) in products)
         {
             if (!StoredRouted(x, values, output, m, columns, k))
@@ -239,9 +247,11 @@ internal sealed unsafe partial class CudaBackend
     // Few rows (the grouped launches) and prompts (PromptMany: one rounding of x for the group's integer lanes).
     public override bool StoredMatMulManyAvailable(int m) => m > 0;
 
-    // CUDA reads a stored type where its described lane has a plan of it (the type's CUDA plan slot); any other type's
-    // product goes through the host.
-    public override bool Reads(TypeDescription description) => CudaTypePlan.Of(description) is { Plan: not null } plan && !Kept(plan).Refused;
+    // CUDA reads a stored type where its described lane has a plan of it (the type's CUDA plan slot): a plan the integer lanes
+    // alone read (a plane of digits: DescribedPlan.RowsReason) where the device has their int8 tensor cores and ldmatrix;
+    // any other type's product goes through the host.
+    public override bool Reads(TypeDescription description) => CudaTypePlan.Of(description) is { Plan: { } described } plan && !Kept(plan).Refused
+        && (described.RowsReason is null || (_limits.Features & (CudaFeatures.MmaInt8 | CudaFeatures.LoadMatrix)) == (CudaFeatures.MmaInt8 | CudaFeatures.LoadMatrix));
 
     // The fused epilogues are candidates, not defaults: each shape measures, once and on the real operands, the products
     // followed by the pass of its own (GatedActivation, AddRmsNormAffine: 0) against the described lane's fused pass by each
@@ -274,7 +284,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Whether the described lane's module has the description's fused variant for m rows (its shared memory within the device's).
     private bool DescribedFuses(int kind, TypeDescription description, int m, int k) => m is > 0 and <= 8 && DescribedOf(description) is { } plan
-        && DescribedRow(plan, description, k, out _, out int align) && (long)m * k <= int.MaxValue / 2 && Described(plan, align, k % 2 == 0) is { } functions
+        && RowsRow(plan, description, k, out _, out int align) && (long)m * k <= int.MaxValue / 2 && Described(plan, align, k % 2 == 0) is { } functions
         && (kind == 0 ? functions.RowsGated : functions.RowsAddNorm)[DescribedFewVariant(m)] != 0;
 
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
@@ -389,7 +399,7 @@ internal sealed unsafe partial class CudaBackend
         {
             PtxKernels.RowsSizes? sizes = null;
             var description = products[0].Values.Description!;
-            if (sized && DescribedOf(description) is { } plan && DescribedRow(plan, description, k, out _, out int align))
+            if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out _, out int align))
             {
                 RowsSizesFor(EpilogueKey(0, activation, description, m, products[0].Columns, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
                     PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), PtxKernels.Epilogue.Gated, false, (x, m, k), (Backend: this, activation, x, m, k, products, hidden, split: lane - DescribedFusedLane),
@@ -453,7 +463,7 @@ internal sealed unsafe partial class CudaBackend
         {
             PtxKernels.RowsSizes? sizes = null;
             var description = weight.Description!;
-            if (sized && DescribedOf(description) is { } plan && DescribedRow(plan, description, k, out _, out int align))
+            if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out _, out int align))
             {
                 RowsSizesFor(EpilogueKey(1, 0, description, m, n, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
                     PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), PtxKernels.Epilogue.AddNorm, false, (x, m, k),

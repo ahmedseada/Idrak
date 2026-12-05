@@ -237,9 +237,13 @@ internal sealed class DescribedPlan
             return null;
         }
 
-        if (d.Planes.Any(p => p.Radix != 0))
+        // A plane of a radix's digits (CodePlane.Radix: each code a digit of its byte read as a fraction) is read only by the
+        // integer lanes over narrow codes, a byte's digits at once through its table (Narrow: NarrowRadix); its fields'
+        // places need follow no offset a thread (the rows lanes' reading), so the plan has no rows lanes (RowsReason).
+        bool digits = d.Planes.Any(p => p.Radix != 0);
+        if (digits && (d.Planes.Count != 1 || d.Code.Width != 1 || d.Planes[0].Digits is < 1 or > 8))
         {
-            reason = "a plane of a radix's digits (CodePlane.Radix: each code a digit of its byte read as a fraction) has no reading here";
+            reason = "a plane of a radix's digits beside other planes, in a codebook, or of more than 8 digits a byte has no reading here";
             return null;
         }
 
@@ -355,7 +359,7 @@ internal sealed class DescribedPlan
                         return null;
                     }
 
-                    for (int p = 0; p < planes; p++)
+                    for (int p = 0; p < planes && !digits; p++)
                     {
                         int db = own[p].Byte - fields[p].Byte, ds = own[p].Shift - fields[p].Shift;
                         if (s == 0 && i == 0)
@@ -386,8 +390,24 @@ internal sealed class DescribedPlan
         plan.MakeBook();
         plan.MakeExact();
         plan.NarrowReason = plan.Narrow(groupOf);
+        if (digits)
+        {
+            plan.RowsReason = "a plane of a radix's digits is read only by the integer lanes over narrow codes (a byte's digits at once through its table)";
+            if (plan.NarrowReason is { } narrow)
+            {
+                reason = $"a plane of a radix's digits, and the integer lane does not read it: {narrow}";
+                return null;
+            }
+        }
+
         return plan;
     }
+
+    /// <summary>
+    /// Why the rows lanes (the rows products, their fused and grouped forms, the lookup, the float tensor cores) do not read
+    /// the plan, or null where they do: a plane of digits is read only by the integer lanes over narrow codes.
+    /// </summary>
+    public string? RowsReason { get; private set; }
 
     // A value's factor pieces as a key (the groups' identity).
     private static string GroupKey(Piece[][] pieces) => string.Join(";", pieces.Select(f => string.Join(",", f.Select(x => x.ToString()))));
@@ -538,6 +558,121 @@ internal sealed class DescribedPlan
             return own;
         }
 
+        if (d.Planes[0].Radix != 0)
+        {
+            // A plane of digits: a byte's digits as int8s in one entry of NarrowRadix (digit i in byte i), and each word of a
+            // thread's fragment four consecutive bytes' one digit (NarrowRadixWords), its first byte and digit any per thread.
+            var plane = d.Planes[0];
+            NarrowRadix = new ulong[256];
+            for (int b = 0; b < 256; b++)
+            {
+                ulong entry = 0;
+                for (int i = 0; i < plane.Digits; i++)
+                {
+                    entry |= (ulong)(byte)bytes[plane.Digit((byte)b, i)] << (8 * i);
+                }
+
+                NarrowRadix[b] = entry;
+            }
+
+            NarrowRadixWords = new (int[] Bytes, int[] Digits)[steps][];
+            for (int s = 0; s < steps; s++)
+            {
+                fields[s] = new Field[8][];
+                NarrowRadixWords[s] = new (int[], int[])[2];
+                for (int h = 0; h < 2; h++)
+                {
+                    var (first, digit) = (new int[4], new int[4]);
+                    for (int t = 0; t < 4; t++)
+                    {
+                        for (int i = 0; i < 4; i++)
+                        {
+                            var f = FieldsOf(32 * s + 16 * h + 4 * t + i)[0];
+                            if (t == 0)
+                            {
+                                fields[s][4 * h + i] = [f];
+                            }
+
+                            if (i == 0)
+                            {
+                                (first[t], digit[t]) = (f.Byte, f.Shift);
+                            }
+                            else if (f.Byte != first[t] + i || f.Shift != digit[t])
+                            {
+                                return $"a word of the int8 fragments is not one digit of four consecutive bytes (step {s}, half {h}, thread {t})";
+                            }
+                        }
+                    }
+
+                    NarrowRadixWords[s][h] = (first, digit);
+                }
+            }
+
+            // Each word's set of bytes at the byte of the pattern block its thread 0 starts at (its own first byte: the place is
+            // the word's arithmetic, nothing searched): the words that read one set (TQ1_0: steps 0 - 4 bytes 0 - 31, a digit
+            // each) start at one byte. Two words starting at one byte whose other threads read other bytes: not read here.
+            NarrowRadixSets = new int[]?[PatternBytes];
+            for (int s = 0; s < steps; s++)
+            {
+                for (int h = 0; h < 2; h++)
+                {
+                    var first = NarrowRadixWords[s][h].Bytes;
+                    if (NarrowRadixSets[first[0]] is { } before && (before[1] != first[1] || before[2] != first[2] || before[3] != first[3]))
+                    {
+                        return $"two words of the int8 fragments start at byte {first[0]} and read other bytes in another thread (step {s}, half {h})";
+                    }
+
+                    NarrowRadixSets[first[0]] = first;
+                }
+            }
+
+            (NarrowFlip, NarrowOffset, NarrowTable) = (0, 0, null);
+        }
+        else
+        {
+            string? fragments = NarrowFragments(fields, deltaBytes, deltaShifts, steps, planes, FieldsOf);
+            if (fragments is not null)
+            {
+                return fragments;
+            }
+        }
+
+        // Each chunk's values share one factor group: of 32 where every step's do, else of 16.
+        int GroupOf(int u) => groupOf.TryGetValue(GroupKey(FactorPieces(d, u)), out int g) ? g : -1;
+        bool Shares(int from, int length) => Enumerable.Range(from, length).All(u => GroupOf(u) == GroupOf(from) && GroupOf(u) >= 0);
+        int chunk = Enumerable.Range(0, steps).All(s => Shares(32 * s, 32)) ? 32 : Enumerable.Range(0, 2 * steps).All(h => Shares(16 * h, 16)) ? 16 : 0;
+        if (chunk == 0)
+        {
+            return "a scale or minimum covers fewer than 16 values";
+        }
+
+        NarrowGroups = [.. Enumerable.Range(0, steps).Select(s => new[] { GroupOf(32 * s), GroupOf(32 * s + 16) })];
+        (NarrowFields, NarrowDeltaBytes, NarrowDeltaShifts, NarrowChunk) = (fields, deltaBytes, deltaShifts, chunk);
+        return null;
+    }
+
+    /// <summary>
+    /// A plane of digits' table (the integer lane over narrow codes): byte b's digits as the int8s they map to, digit i in
+    /// byte i of entry b; null for planes of bits.
+    /// </summary>
+    public ulong[]? NarrowRadix { get; private set; }
+
+    /// <summary>
+    /// With <see cref="NarrowRadix"/>: [step of 32][half (values 4t .. 4t + 3, 16 + 4t ..)]: thread t's word's first byte in
+    /// the pattern block (its four values the four bytes from it) and its digit.
+    /// </summary>
+    public (int[] Bytes, int[] Digits)[][] NarrowRadixWords { get; private set; } = [];
+
+    /// <summary>
+    /// With <see cref="NarrowRadix"/>: [byte of the pattern block]: the four threads' first bytes of the words whose thread
+    /// 0 starts at that byte (the set of four bytes each thread reads for them), null where no word starts; a word's set is
+    /// at its own <see cref="NarrowRadixWords"/> first byte of thread 0.
+    /// </summary>
+    public int[]?[] NarrowRadixSets { get; private set; } = [];
+
+    // The planes of bits' fields in the int8 fragments (Narrow): each step's values' fields and each plane's offset a thread.
+    private static string? NarrowFragments(Field[][][] fields, int[][] deltaBytes, int[][] deltaShifts, int steps, int planes, Func<int, Field[]> FieldsOf)
+    {
         // Each thread's offset of a plane's fields from thread 0's: one (byte, bit) pair for every field; else (a plane of
         // fields packed across bytes, as IQ1_S's 3-bit high bits in 16-bit words: +3 bits a thread for one value, +1 byte
         // -5 bits for another) one offset in bits, kept as whole bytes and the bits past them.
@@ -589,17 +724,6 @@ internal sealed class DescribedPlan
             }
         }
 
-        // Each chunk's values share one factor group: of 32 where every step's do, else of 16.
-        int GroupOf(int u) => groupOf.TryGetValue(GroupKey(FactorPieces(d, u)), out int g) ? g : -1;
-        bool Shares(int from, int length) => Enumerable.Range(from, length).All(u => GroupOf(u) == GroupOf(from) && GroupOf(u) >= 0);
-        int chunk = Enumerable.Range(0, steps).All(s => Shares(32 * s, 32)) ? 32 : Enumerable.Range(0, 2 * steps).All(h => Shares(16 * h, 16)) ? 16 : 0;
-        if (chunk == 0)
-        {
-            return "a scale or minimum covers fewer than 16 values";
-        }
-
-        NarrowGroups = [.. Enumerable.Range(0, steps).Select(s => new[] { GroupOf(32 * s), GroupOf(32 * s + 16) })];
-        (NarrowFields, NarrowDeltaBytes, NarrowDeltaShifts, NarrowChunk) = (fields, deltaBytes, deltaShifts, chunk);
         return null;
     }
 
@@ -1169,10 +1293,13 @@ internal static partial class PtxKernels
         bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
         bool bf16 = matrix && (features & CudaFeatures.MmaBFloat16) != 0, f16 = matrix && (features & CudaFeatures.MmaHalf) != 0;
         bool int8 = matrix && (features & CudaFeatures.MmaInt8) != 0;
-        var floatShapes = Enumerable.Range(0, NarrowTiles.Length).Where(s => !p.Wide && pairs && p.Factors.Length == 0 && DescribedMmaShared(p, align, s) <= sharedLimit).ToArray();
+        bool rowsRead = p.RowsReason is null;                              // (a plane of digits: the integer lanes alone)
+        var floatShapes = Enumerable.Range(0, PromptTiles).Where(s => rowsRead && !p.Wide && pairs && p.Factors.Length == 0 && DescribedMmaShared(p, align, s) <= sharedLimit).ToArray();
         bool mma = floatShapes.Length > 0 && (bf16 && p.ExactBFloat16 || f16 && p.ExactHalf);
         bool whole = int8 && p.IntegerBytes > 0 && pairs && align == 16 && DescribedIntShared(p) <= sharedLimit;
-        var shapes = Enumerable.Range(0, NarrowTiles.Length).Where(s => int8 && p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align, s) <= sharedLimit).ToArray();
+        // The few-rows tile (FewTile) only where the integer lanes are the plan's only ones (no rows product for few rows).
+        var shapes = Enumerable.Range(0, NarrowTiles.Length).Where(s => int8 && p.NarrowChunk > 0 && pairs && DescribedNarrowShared(p, align, s) <= sharedLimit
+            && (s < PromptTiles || !rowsRead)).ToArray();
         bool narrow = shapes.Length > 0;
         bool throughput = narrow && (features & CudaFeatures.MmaThroughput) != 0;
         // The least ISA and target the module's instructions need (the loader raises both to the driver's and the device's):
@@ -1182,7 +1309,7 @@ internal static partial class PtxKernels
         int tableWords = DescribedModuleTables(sb, p);
         var words = new int[tableWords];
         var names = new List<string>();
-        foreach (int rows in DescribedRowCounts)
+        foreach (int rows in rowsRead ? DescribedRowCounts : [])
         {
             DescribedRows(sb, p, align, pairs, rows, words.Length);
             names.Add(DescribedRowsName(p, align, pairs, rows));
@@ -1235,7 +1362,7 @@ internal static partial class PtxKernels
             names.Add(DescribedWidenName(p, align, pairs));
         }
 
-        if (DescribedGatherShared(p, 32) <= sharedLimit)
+        if ((rowsRead || p.NarrowRadix is not null && p.NarrowChunk > 0) && DescribedGatherShared(p, 32) <= sharedLimit)
         {
             DescribedGather(sb, p, align, pairs, words.Length);
             names.Add(DescribedGatherName(p, align, pairs));
@@ -1296,6 +1423,12 @@ internal static partial class PtxKernels
         else if (p.BookWords is { } bookWords)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b32 described_book[{bookWords.Length}] = {{{string.Join(", ", bookWords.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
+        }
+
+        // A plane of digits' table (NarrowRadix), declared before every kernel that reads it (the lookup's and the narrow product's).
+        if (p.NarrowRadix is { } radix)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b64 described_radix[{radix.Length}] = {{{string.Join(", ", radix.Select(v => v.ToString(CultureInfo.InvariantCulture)))}}};");
         }
 
         sb.AppendLine();
@@ -4028,7 +4161,14 @@ internal static partial class PtxKernels
     /// 64 or 128 weight rows by 128 rows of x a block of 8 warps, and 64 by 64 a block of 4. A shape whose shared memory
     /// passes what the device lets a block take is not compiled.
     /// </summary>
-    internal static readonly NarrowTile[] NarrowTiles = [new(4, 2, 1, 8), new(4, 2, 2, 8), new(2, 2, 2, 4)];
+    internal static readonly NarrowTile[] NarrowTiles = [new(4, 2, 1, 8), new(4, 2, 2, 8), new(2, 2, 2, 4), new(2, 1, 1, 2)];
+
+    /// <summary>
+    /// The tile shapes for prompts (NarrowTiles' first): the last, FewTile (32 weight rows by 16 rows of x, a block of 2
+    /// warps), is for few rows of x, compiled only where the integer lanes are a plan's only ones (a plane of digits: no
+    /// rows product reads it), and offered for prompts there too.
+    /// </summary>
+    internal const int PromptTiles = 3, FewTile = 3;
 
     /// <summary>
     /// The integer lane over narrow codes (DescribedPlan.NarrowChunk): its kernel's name in tile shape <paramref name="shape"/>
@@ -4053,7 +4193,7 @@ internal static partial class PtxKernels
     private const int DescribedNarrowXRow = 80;
 
     // The narrow codes' int8 table in shared memory (NarrowTable's), 16-byte aligned; 0 where the codes map by arithmetic.
-    private static int DescribedNarrowTableBytes(DescribedPlan p) => p.NarrowTable is { } t ? (t.Length + 15) / 16 * 16 : 0;
+    private static int DescribedNarrowTableBytes(DescribedPlan p) => p.NarrowRadix is { } r ? 8 * r.Length : p.NarrowTable is { } t ? (t.Length + 15) / 16 * 16 : 0;
 
     // One x stage of the narrow integer product (64 values of k): the tile's rows of int8 codes, their two blocks' scales,
     // and (minimums) their chunks' code sums, each [block][row] as floats.
@@ -4140,6 +4280,31 @@ internal static partial class PtxKernels
             e.L($"ld.const.u8 {value}, [{from}];");
             e.L($"add.u32 {to}, {byteTable}, {i0};");
             e.L($"st.shared.u8 [{to}], {value};");
+            e.L($"add.u32 {i0}, {i0}, {threads};");
+            e.L($"bra {loop};");
+            e.Mark(done);
+            e.L($"bar.sync 0;");
+        }
+
+        string? radixTable = null;
+        if (p.NarrowRadix is { } radix)
+        {
+            // A plane of digits' table from global memory into shared memory, 16 bytes a thread at a time (coalesced).
+            radixTable = e.B();
+            e.L($"add.u32 {radixTable}, {smem}, {narrowAt};");
+            string i0 = e.B(), past = e.P(), from = e.W(), to = e.B(), wide = e.W(), loop = e.Label("RADIX_TABLE"), done = e.Label("RADIX_TABLE_DONE");
+            string[] v = [e.B(), e.B(), e.B(), e.B()];
+            e.L($"mov.u32 {i0}, {tid};");
+            e.Mark(loop);
+            e.L($"setp.ge.u32 {past}, {i0}, {radix.Length / 2};");
+            e.L($"@{past} bra {done};");
+            e.L($"mov.u64 {from}, described_radix;");
+            e.L($"mul.wide.u32 {wide}, {i0}, 16;");
+            e.L($"add.u64 {from}, {from}, {wide};");
+            e.L($"ld.global.nc.v4.u32 {{{v[0]}, {v[1]}, {v[2]}, {v[3]}}}, [{from}];");
+            e.L($"shl.b32 {to}, {i0}, 4;");
+            e.L($"add.u32 {to}, {to}, {radixTable};");
+            e.L($"st.shared.v4.u32 [{to}], {{{v[0]}, {v[1]}, {v[2]}, {v[3]}}};");
             e.L($"add.u32 {i0}, {i0}, {threads};");
             e.L($"bra {loop};");
             e.Mark(done);
@@ -4434,6 +4599,98 @@ internal static partial class PtxKernels
         string next = e.B(), xsoNext = e.B(), wsoNext = e.B(), last = e.P();
         e.L($"add.u32 {next}, {i}, 1;");
         e.L($"sub.u32 {wsoNext}, {wStage}, {wso};");
+
+        // A plane of digits' words of a pattern block (NarrowRadix), made as the loop enters the block, for one A row: each
+        // set of four bytes a thread reads (NarrowRadixSets, in the block's byte order) loaded and looked up in the table
+        // once, a byte's entry all its digits, at the byte its words' thread 0 starts at; then every word of the block from
+        // the entries at its own first byte, in the order the steps take them (two a step: values 4t .. and 16 + 4t ..); the
+        // span's W stage stays until the next span's.
+        Queue<string> RadixBlockWords(int ar, int pb)
+        {
+            var entries = new (string[] Lo, string[] Hi)[p.NarrowRadixSets.Length];
+            for (int start = 0; start < entries.Length; start++)
+            {
+                if (p.NarrowRadixSets[start] is not { } first)
+                {
+                    continue;
+                }
+
+                string offset = e.OfThread(t, first) ?? "0", at = e.B();
+                e.L($"add.u32 {at}, {rowBase[ar]}, {offset};");
+                // The four bytes: as few loads as the bytes' alignment allows (the row's, the pattern block's and each thread's).
+                int piece = Math.Min(4, Math.Min(align, 16));
+                while (piece > 1 && first.Any(f => (pb * p.PatternBytes + f) % piece != 0))
+                {
+                    piece /= 2;
+                }
+
+                var bytes = new string[4];
+                for (int j = 0; j < 4; j += piece)
+                {
+                    string loaded = e.B();
+                    e.L($"ld.shared.{(piece switch { 1 => "u8", 2 => "u16", _ => "u32" })} {loaded}, [{at}+{pb * p.PatternBytes + j}];");
+                    for (int b = 0; b < piece; b++)
+                    {
+                        bytes[j + b] = e.B();
+                        e.L($"bfe.u32 {bytes[j + b]}, {loaded}, {8 * b}, 8;");
+                    }
+                }
+
+                var (lo, hi) = (new string[4], new string[4]);
+                for (int b = 0; b < 4; b++)
+                {
+                    string entry = e.B();
+                    (lo[b], hi[b]) = (e.B(), e.B());
+                    e.L($"mad.lo.u32 {entry}, {bytes[b]}, 8, {radixTable};");
+                    e.L($"ld.shared.v2.u32 {{{lo[b]}, {hi[b]}}}, [{entry}];");
+                }
+
+                entries[start] = (lo, hi);
+            }
+
+            // Each word: digit d of its set's four entries gathered by prmt (byte d of each, the low word's for d < 4, else the
+            // high word's), each thread its own digit where they differ.
+            string Gather(string[] from, int[] digit)
+            {
+                string sel = e.OfThread(t, [.. digit.Select(dg => dg % 4 | (dg % 4 + 4) << 4)]) ?? "64";   // digit 0: 0 | 4 << 4
+                string a = e.B(), b = e.B(), word = e.B();
+                e.L($"prmt.b32 {a}, {from[0]}, {from[1]}, {sel};");
+                e.L($"prmt.b32 {b}, {from[2]}, {from[3]}, {sel};");
+                e.L($"prmt.b32 {word}, {a}, {b}, 0x5410;");
+                return word;
+            }
+
+            var words = new Queue<string>(2 * p.NarrowRadixWords.Length);
+            for (int s = 0; s < p.NarrowRadixWords.Length; s++)
+            {
+                for (int h = 0; h < 2; h++)
+                {
+                    var (firstBytes, digits2) = p.NarrowRadixWords[s][h];
+                    var (lo, hi) = entries[firstBytes[0]];
+                    if (digits2.All(dg => dg < 4))
+                    {
+                        words.Enqueue(Gather(lo, digits2));
+                    }
+                    else if (digits2.All(dg => dg >= 4))
+                    {
+                        words.Enqueue(Gather(hi, digits2));
+                    }
+                    else
+                    {
+                        string low4 = Gather(lo, digits2), high4 = Gather(hi, digits2), upper = e.P(), result = e.B();
+                        string place = e.OfThread(t, [.. digits2.Select(dg => dg >= 4 ? 1 : 0)]) ?? "0";
+                        e.L($"setp.ne.u32 {upper}, {place}, 0;");
+                        e.L($"selp.b32 {result}, {high4}, {low4}, {upper};");
+                        words.Enqueue(result);
+                    }
+                }
+            }
+
+            return words;
+        }
+
+        // Each A row's words of the pattern block the loop is in (RadixBlockWords), taken in order.
+        var radixWords = new Queue<string>[aRows];
         for (int sub = 0; sub < subs; sub++)
         {
             e.L($"sub.u32 {xsoNext}, {xStage}, {xso};");
@@ -4480,7 +4737,17 @@ internal static partial class PtxKernels
                         reads[(ar, pb)] = read;
                     }
 
-                    if (p.NarrowBook)
+                    if (radixTable is not null)
+                    {
+                        if (step == 0)
+                        {
+                            radixWords[ar] = RadixBlockWords(ar, pb);         // the loop enters the row's pattern block
+                        }
+
+                        low[ar] = radixWords[ar].Dequeue();
+                        high[ar] = radixWords[ar].Dequeue();
+                    }
+                    else if (p.NarrowBook)
                     {
                         // A codebook's: each four values one word of their entry (its index from the planes' fields), at the
                         // place value 4t (16 + 4t) takes in it.
@@ -4941,7 +5208,8 @@ internal static partial class PtxKernels
     internal static string DescribedGatherName(DescribedPlan p, int align, bool pairs) => DescribedModuleName(p, align, pairs) + "_gather";
 
     /// <summary>Dynamic shared memory of the stored lookup in blocks of <paramref name="threads"/> threads: the tables and each group's stage.</summary>
-    internal static int DescribedGatherShared(DescribedPlan p, int threads = DescribedGatherThreads) => DescribedTablesBytes(p) + threads / 4 * DescribedGatherStage(p);
+    internal static int DescribedGatherShared(DescribedPlan p, int threads = DescribedGatherThreads) =>
+        DescribedTablesBytes(p) + (p.NarrowRadix is { } radix ? 8 * radix.Length : 0) + threads / 4 * DescribedGatherStage(p);
 
     // The stored lookup (Gather of a table stored as the plan's type): y [count, dim] = the rows p_ids names of the table
     // (p_vocab rows of p_rb bytes as stored), each row's values read through the plan from its stored bytes, as the CPU's
@@ -4953,7 +5221,7 @@ internal static partial class PtxKernels
     private static void DescribedGather(StringBuilder sb, DescribedPlan p, int align, bool pairs, int tableWords)
     {
         var e = new DescribedEmit();
-        int stage = DescribedGatherStage(p), tables = DescribedTablesBytes(p);
+        int stage = DescribedGatherStage(p), radixBytes = p.NarrowRadix is { } radix ? 8 * radix.Length : 0, tables = DescribedTablesBytes(p) + radixBytes;
         var (pointers, values) = DescribedParameters(e, ["p_table", "p_ids", "p_y"], ["p_count", "p_dim", "p_vocab", "p_rb", "p_chunks"]);
         var (table, ids, y) = (pointers[0], pointers[1], pointers[2]);
         var (dim, vocab, rb, chunksPerRow) = (values[1], values[2], values[3], values[4]);
@@ -4966,6 +5234,30 @@ internal static partial class PtxKernels
         e.L($"mov.u32 {smem}, described_smem;");
         DescribedTables(e, tid, smem, tableWords, threads);
         var (codeTable, factorTables) = DescribedTableBases(e, p, smem);
+        string? radixTable = null;
+        if (radixBytes > 0)
+        {
+            // A plane of digits' table (NarrowRadix) after the factors' tables, 16 bytes a thread at a time (coalesced).
+            radixTable = e.B();
+            e.L($"add.u32 {radixTable}, {smem}, {DescribedTablesBytes(p)};");
+            string i0 = e.B(), past = e.P(), from0 = e.W(), to = e.B(), wide = e.W(), loop = e.Label("RADIX_TABLE"), loaded = e.Label("RADIX_TABLE_DONE");
+            string[] v = [e.B(), e.B(), e.B(), e.B()];
+            e.L($"mov.u32 {i0}, {tid};");
+            e.Mark(loop);
+            e.L($"setp.ge.u32 {past}, {i0}, {radixBytes / 16};");
+            e.L($"@{past} bra {loaded};");
+            e.L($"mov.u64 {from0}, described_radix;");
+            e.L($"mul.wide.u32 {wide}, {i0}, 16;");
+            e.L($"add.u64 {from0}, {from0}, {wide};");
+            e.L($"ld.global.nc.v4.u32 {{{v[0]}, {v[1]}, {v[2]}, {v[3]}}}, [{from0}];");
+            e.L($"shl.b32 {to}, {i0}, 4;");
+            e.L($"add.u32 {to}, {to}, {radixTable};");
+            e.L($"st.shared.v4.u32 [{to}], {{{v[0]}, {v[1]}, {v[2]}, {v[3]}}};");
+            e.L($"add.u32 {i0}, {i0}, {threads};");
+            e.L($"bra {loop};");
+            e.Mark(loaded);
+        }
+
         e.L($"mov.u32 {block}, %ctaid.x;");
         e.L($"div.u32 {row}, {block}, {chunksPerRow};");
         e.L($"rem.u32 {chunk}, {block}, {chunksPerRow};");
@@ -5024,7 +5316,92 @@ internal static partial class PtxKernels
         e.L($"mul.wide.u32 {yRow}, {row}, {dim};");
         e.L($"shl.b64 {yRow}, {yRow}, 2;");
         e.L($"add.u64 {yRow}, {yRow}, {y};");
-        for (int s = 0; s < p.Steps; s++)
+        if (radixTable is not null)
+        {
+            // A plane of digits: lane t's values 32 s + 16 h + 4t + i of each step s (the integer lane's words: four
+            // consecutive bytes' one digit through the table, NarrowRadixWords), each int8 · 2^-shift · the chunk's scale
+            // (+ its minimum), as the CPU's described read gives them.
+            string kWord = e.B();
+            e.L($"mul.lo.u32 {kWord}, {j}, {p.PatternValues};");
+            float unit = MathF.ScaleB(1f, -p.NarrowShift);
+            for (int s = 0; s < p.NarrowRadixWords.Length; s++)
+            {
+                for (int h = 0; h < 2; h++)
+                {
+                    var (firstBytes, digitsOf) = p.NarrowRadixWords[s][h];
+                    string offset = e.OfThread(t, firstBytes) ?? "0", wordAt = e.B();
+                    e.L($"add.u32 {wordAt}, {stageAt}, {offset};");
+                    int piece = 4;
+                    while (piece > 1 && firstBytes.Any(f => f % piece != 0))
+                    {
+                        piece /= 2;
+                    }
+
+                    var bytes = new string[4];
+                    for (int q = 0; q < 4; q += piece)
+                    {
+                        string loaded = e.B();
+                        e.L($"ld.shared.{(piece switch { 1 => "u8", 2 => "u16", _ => "u32" })} {loaded}, [{wordAt}+{q}];");
+                        for (int r = 0; r < piece; r++)
+                        {
+                            bytes[q + r] = e.B();
+                            e.L($"bfe.u32 {bytes[q + r]}, {loaded}, {8 * r}, 8;");
+                        }
+                    }
+
+                    string digitAt = e.OfThread(t, [.. digitsOf.Select(dg => 8 * dg)]) ?? "0";
+                    var (sc, mn) = read.ScaleAndMin(p.NarrowGroups[s][h]);
+                    string scale = e.F();
+                    if (sc is null)
+                    {
+                        e.L($"mov.f32 {scale}, {DescribedEmit.Immediate(unit, false)};");
+                    }
+                    else
+                    {
+                        e.L($"mul.rn.f32 {scale}, {sc}, {DescribedEmit.Immediate(unit, false)};");
+                    }
+                    for (int i = 0; i < 4; i++)
+                    {
+                        // The entry's digit: its 64 bits shifted by 8 · digit, the low byte sign-extended.
+                        string entry = e.B(), lo = e.B(), hi = e.B(), both = e.W(), shifted = e.W(), low = e.B(), code = e.B(), f = e.F(), kv = e.B(), store = e.P(), yAt = e.W();
+                        e.L($"mad.lo.u32 {entry}, {bytes[i]}, 8, {radixTable};");
+                        e.L($"ld.shared.v2.u32 {{{lo}, {hi}}}, [{entry}];");
+                        e.L($"mov.b64 {both}, {{{lo}, {hi}}};");
+                        e.L($"shr.b64 {shifted}, {both}, {digitAt};");
+                        e.L($"cvt.u32.u64 {low}, {shifted};");
+                        e.L($"bfe.s32 {code}, {low}, 0, 8;");
+                        e.L($"cvt.rn.f32.s32 {f}, {code};");
+                        if (mn is null)
+                        {
+                            e.L($"mul.rn.f32 {f}, {f}, {scale};");
+                        }
+                        else
+                        {
+                            string minimum = mn;
+                            if (!p.Description.MinsAdded)
+                            {
+                                minimum = e.F();
+                                e.L($"neg.f32 {minimum}, {mn};");
+                            }
+
+                            e.L($"fma.rn.f32 {f}, {f}, {scale}, {minimum};");
+                        }
+
+                        e.L($"selp.f32 {f}, {f}, 0f00000000, {inTable};");
+                        e.L($"shl.b32 {kv}, {t}, 2;");
+                        e.L($"add.u32 {kv}, {kv}, {kWord};");
+                        e.L($"add.u32 {kv}, {kv}, {32 * s + 16 * h + i};");
+                        e.L($"setp.lt.u32 {store}, {kv}, {dim};");
+                        e.L($"and.pred {store}, {store}, {valid};");
+                        e.L($"mul.wide.u32 {yAt}, {kv}, 4;");
+                        e.L($"add.u64 {yAt}, {yAt}, {yRow};");
+                        e.L($"@{store} st.global.f32 [{yAt}], {f};");
+                    }
+                }
+            }
+        }
+
+        for (int s = 0; s < (radixTable is null ? p.Steps : 0); s++)
         {
             for (int i = 0; i < 4; i++)
             {

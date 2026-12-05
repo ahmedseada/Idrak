@@ -125,11 +125,12 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    // A plan's kernels for rows of one alignment: the rows products (by DescribedRowCounts), the tensor-core product (zero
-    // where the module has none), the widening of x (a wide plan's).
+    // A plan's kernels for rows of one alignment: the rows products (by DescribedRowCounts; zero where the plan has no rows
+    // lanes: DescribedPlan.RowsReason), the tensor-core product (zero where the module has none), the widening of x (a wide
+    // plan's).
     private sealed class DescribedFunctions(Dictionary<string, IntPtr> kernels, DescribedPlan plan, int align, bool pairs)
     {
-        public IntPtr[] Rows { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Select(r => kernels[PtxKernels.DescribedRowsName(plan, align, pairs, r)])];
+        public IntPtr[] Rows { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r)))];
 
         // The same reading the weights where they lie (no staging; rows of whole pattern blocks).
         public IntPtr[] RowsDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_direct"))];
@@ -137,7 +138,7 @@ internal sealed unsafe partial class CudaBackend
         // The same over a group of 2 or 3 weights sharing x in one launch (few rows: DescribedRowCounts up to 8), staged or
         // reading the weights where they lie.
         public IntPtr[] RowsMany { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
-            .Select(r => kernels[PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_many"])];
+            .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_many"))];
 
         public IntPtr[] RowsManyDirect { get; } = [.. PtxKernels.DescribedRowCounts.ToArray().Where(r => r <= PtxKernels.TypedGemvRows[^1])
             .Select(r => kernels.GetValueOrDefault(PtxKernels.DescribedRowsName(plan, align, pairs, r) + "_many_direct"))];
@@ -432,6 +433,14 @@ internal sealed unsafe partial class CudaBackend
         return 0;
     }
 
+    // DescribedRow for the rows lanes (the rows products, their grouped and fused forms): false where they do not read the
+    // plan (DescribedPlan.RowsReason: a plane of digits).
+    private static bool RowsRow(DescribedPlan plan, TypeDescription description, int k, out int rowBytes, out int align)
+    {
+        bool row = DescribedRow(plan, description, k, out rowBytes, out align);
+        return row && plan.RowsReason is null;
+    }
+
     // The bytes of a row of k values and the alignment its pattern blocks start at (16 at most): what a plan's kernels are
     // compiled for. False where a row passes 2 GB.
     private static bool DescribedRow(DescribedPlan plan, TypeDescription description, int k, out int rowBytes, out int align)
@@ -449,7 +458,7 @@ internal sealed unsafe partial class CudaBackend
     private bool RunDescribedRows(DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, int split = 3, bool direct = false,
         PtxKernels.RowsSizes? sizes = null)
     {
-        if (!DescribedRow(plan, w.Description!, k, out int rowBytes, out int align) || (long)m * k > int.MaxValue / 2
+        if (!RowsRow(plan, w.Description!, k, out int rowBytes, out int align) || (long)m * k > int.MaxValue / 2
             || Described(plan, align, k % 2 == 0) is not { } functions || direct && k % plan.PatternValues != 0)
         {
             return false;
@@ -759,7 +768,7 @@ internal sealed unsafe partial class CudaBackend
     private PtxKernels.RowsSizes? RoutedSizes(int lane, DescribedPlan plan, Storage x, Storage weight, Storage y, int m, int n, int k)
     {
         bool direct = lane >= DescribedDirectLane;
-        if (!DescribedRow(plan, weight.Description!, k, out _, out int align))
+        if (!RowsRow(plan, weight.Description!, k, out _, out int align))
         {
             return null;
         }
@@ -779,7 +788,7 @@ internal sealed unsafe partial class CudaBackend
         PtxKernels.RowsSizes? sizes = null)
     {
         var description = products[0].Values.Description!;
-        if (products.Length is < 2 or > 3 || m is <= 0 or > 8 || k <= 0 || DescribedOf(description) is not { } plan || !DescribedRow(plan, description, k, out int rowBytes, out int align)
+        if (products.Length is < 2 or > 3 || m is <= 0 or > 8 || k <= 0 || DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out int rowBytes, out int align)
             || (long)m * k > int.MaxValue / 2 || Described(plan, align, k % 2 == 0) is not { } functions
             || direct && (k % plan.PatternValues != 0 || functions.RowsManyDirect[0] == 0))
         {
@@ -850,7 +859,7 @@ internal sealed unsafe partial class CudaBackend
         var (gate, up) = (products[0], products[1]);
         var description = gate.Values.Description;
         if (!Equals(up.Values.Description, description) || gate.Columns != up.Columns || gate.Columns <= 0
-            || DescribedOf(description) is not { } plan || !DescribedRow(plan, description!, k, out int rowBytes, out int align) || (long)m * k > int.MaxValue / 2
+            || DescribedOf(description) is not { } plan || !RowsRow(plan, description!, k, out int rowBytes, out int align) || (long)m * k > int.MaxValue / 2
             || Described(plan, align, k % 2 == 0) is not { } functions || functions.RowsGated[DescribedFewVariant(m)] == 0)
         {
             return false;
@@ -895,7 +904,7 @@ internal sealed unsafe partial class CudaBackend
         float eps, float offset, int split, PtxKernels.RowsSizes? sizes = null)
     {
         var description = weight.Description!;
-        if (m is <= 0 or > 8 || n <= 0 || k <= 0 || DescribedOf(description) is not { } plan || !DescribedRow(plan, description, k, out int rowBytes, out int align)
+        if (m is <= 0 or > 8 || n <= 0 || k <= 0 || DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out int rowBytes, out int align)
             || (long)m * k > int.MaxValue / 2 || Described(plan, align, k % 2 == 0) is not { } functions || functions.RowsAddNorm[DescribedFewVariant(m)] == 0)
         {
             return false;
@@ -1111,8 +1120,10 @@ internal sealed unsafe partial class CudaBackend
     // codes of 8 bits or fewer whose numbers are whole within int8 at a power of two): prompts (x rounded to int8 a block
     // of 32), x in pairs, and the shape's kernel loads here (the device has int8 tensor cores and ldmatrix, and the shape's
     // shared memory fits what a block may take).
+    // Few rows (a decoding step's) only in the few-rows tile, where no rows product reads the plan (DescribedPlan.RowsReason).
     private bool DescribedNarrowTakes(DescribedPlan plan, TypeDescription description, int m, int k, int shape, int variant = 0) =>
-        plan.NarrowChunk > 0 && m > PtxKernels.TypedGemvRows[^1] && k % 2 == 0 && DescribedRow(plan, description, k, out _, out int align)
+        plan.NarrowChunk > 0 && (m > PtxKernels.TypedGemvRows[^1] || shape == PtxKernels.FewTile && plan.RowsReason is not null && m > 0)
+        && k % 2 == 0 && DescribedRow(plan, description, k, out _, out int align)
         && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2 && Described(plan, align, true) is { Quant: not 0 } functions
         && functions.Narrow[shape * PtxKernels.NarrowVariants + variant] != 0;
 
@@ -1457,7 +1468,8 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        if (DescribedRow(plan, description, k, out _, out _))
+
+        if (RowsRow(plan, description, k, out _, out _))
         {
             for (int split = 3; split >= 0; split--)
             {
@@ -1601,7 +1613,7 @@ internal sealed unsafe partial class CudaBackend
     // block on the 4-warp lanes), staged and (few rows of whole pattern blocks) direct.
     private (int Lane, PtxKernels.RowsSizes Sizes)[] SizeWays(DescribedPlan plan, TypeDescription description, int m, int k)
     {
-        if (!DescribedRow(plan, description, k, out _, out int align))
+        if (!RowsRow(plan, description, k, out _, out int align))
         {
             return [];
         }
