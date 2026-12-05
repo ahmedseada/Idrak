@@ -376,8 +376,8 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (rows > PtxKernels.TypedGemvRows[^1] && Whole(cols, a, b, sum, gain, y) && RoundingAhead(cols) is { } layout && AddRmsNormRounded(a, b, sum, gain, y, rows, cols,
-            eps, offset, layout))
+        if (Whole(cols, a, b, sum, gain, y) && (rows > PtxKernels.TypedGemvRows[^1] ? RoundingAhead(cols) : RoundingAheadFew(cols)) is { } layout
+            && AddRmsNormRounded(a, b, sum, gain, y, rows, cols, eps, offset, layout))
         {
             return;
         }

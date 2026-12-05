@@ -1120,9 +1120,11 @@ internal sealed unsafe partial class CudaBackend
     // codes of 8 bits or fewer whose numbers are whole within int8 at a power of two): prompts (x rounded to int8 a block
     // of 32), x in pairs, and the shape's kernel loads here (the device has int8 tensor cores and ldmatrix, and the shape's
     // shared memory fits what a block may take).
-    // Few rows (a decoding step's) only in the few-rows tile, where no rows product reads the plan (DescribedPlan.RowsReason).
+    // Few rows (a decoding step's) only in the few-rows tiles, where no rows product reads the plan (DescribedPlan.RowsReason);
+    // the few-rows tiles for few rows alone.
     private bool DescribedNarrowTakes(DescribedPlan plan, TypeDescription description, int m, int k, int shape, int variant = 0) =>
-        plan.NarrowChunk > 0 && (m > PtxKernels.TypedGemvRows[^1] || shape == PtxKernels.FewTile && plan.RowsReason is not null && m > 0)
+        plan.NarrowChunk > 0 && (m > PtxKernels.TypedGemvRows[^1] ? PtxKernels.NarrowTiles[shape].SplitWarps == 1 && !PtxKernels.NarrowTiles[shape].Direct
+            : shape >= PtxKernels.FewTile && plan.RowsReason is not null && m > 0)
         && k % 2 == 0 && DescribedRow(plan, description, k, out _, out int align)
         && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2 && Described(plan, align, true) is { Quant: not 0 } functions
         && functions.Narrow[shape * PtxKernels.NarrowVariants + variant] != 0;
@@ -1150,6 +1152,15 @@ internal sealed unsafe partial class CudaBackend
 
             _rounding0 = layout;
         }
+        else
+        {
+            if (_roundingFew0 is { } latest && latest.K != k)
+            {
+                _roundingFew1 = latest;
+            }
+
+            _roundingFew0 = layout;
+        }
 
         var quant = _describedQuant.Get(this, codes + kp / 32 * ms + (sums ? kp / chunk * ms : 0));
         ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = sums ? s + (ulong)(kp / 32 * ms) * sizeof(float) : 0UL;
@@ -1162,7 +1173,9 @@ internal sealed unsafe partial class CudaBackend
     private readonly record struct Rounding(int K, int Kp, int Chunk, bool Sums, int Digits = 1);
 
     // The layouts of the last two prompt roundings of different row lengths (the latest first): a norm writing rows of one
-    // of those lengths rounds them so as it writes them (RoundingAhead), for the products after it.
+    // of those lengths rounds them so as it writes them (RoundingAhead), for the products after it. Few rows (a decoding
+    // step's) keep their own two (_roundingFew0, RoundingAheadFew): its q/k/v and gate/up take x from the norm's rounding,
+    // as a prompt's do, no rounding launch of their own.
     private Rounding? _rounding0, _rounding1;
 
     // The rounding a norm made of its output (AddRmsNormRounded): taken by the next DescribedQuantize of that output in that
@@ -1173,6 +1186,10 @@ internal sealed unsafe partial class CudaBackend
     private long _launches;
 
     private Rounding? RoundingAhead(int cols) => _rounding0 is { } a && a.K == cols ? a : _rounding1 is { } b && b.K == cols ? b : null;
+
+    private Rounding? _roundingFew0, _roundingFew1;
+
+    private Rounding? RoundingAheadFew(int cols) => _roundingFew0 is { } a && a.K == cols ? a : _roundingFew1 is { } b && b.K == cols ? b : null;
 
     // residual + y and its RMS norm, its outputs also rounded to int8 in `layout` (add_rms_norm_affine_quant_f32_v4: the codes
     // DescribedQuant makes of them), kept for the products after it (_rounded). False where the layout's rows are not the
@@ -1312,8 +1329,11 @@ internal sealed unsafe partial class CudaBackend
         string way = (variant & PtxKernels.NarrowStreamed) != 0 ? ", stream-k" : splits > 1 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", k split in {splits}") : "";
         string pragma = (variant & PtxKernels.NarrowThroughput) != 0 ? ", the mma_throughput pragma" : "";
         string launch = (lane & IndependentLane) != 0 ? ", launched after the kernel before it" : "";
+        string warps = tile.SplitWarps > 1 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", {tile.SplitWarps} warps taking the spans in turn") : "";
+        string direct = !tile.Direct ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $", x read where it lies, {tile.Stages} stages of W");
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x as int8 digits a block of 32; {tile.RowsW} x {tile.RowsX} tiles){way}{pragma}{launch}");
+            $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x as int8 digits a block of 32; {tile.RowsW} x {tile.RowsX} tiles{warps}{direct}){way}{pragma}{launch}");
     }
 
     // Runs a narrow lane (`rounded`: x as DescribedQuantize rounded it already).
