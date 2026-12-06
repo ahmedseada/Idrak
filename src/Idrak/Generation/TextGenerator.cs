@@ -92,8 +92,25 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     /// </summary>
     public IKeyValueLayout? CacheLayout { get; init; }
 
-    // The layout caches are created with (auto: the precision gate's choice over the model's attention layers).
-    private IKeyValueLayout Layout => KeyValueLayouts.Chosen(CacheLayout ?? KeyValueLayouts.For(CacheFormat), Attention.Layers);
+    // The layout caches are created with (auto: the precision gate's choice over the model's attention layers), chosen once
+    // for the device the layers are on and kept: the gate reads each key and value weight's type description (every code's
+    // numbers), and asked again at every generation it held each prompt on the host while it ran (the combined check run on
+    // 77293186: IQ1_S pp128 2,660 tokens/s, Q8_0 8,360, against 12,742 and 11,998 before the float16 cache).
+    private IKeyValueLayout Layout
+    {
+        get
+        {
+            var device = Device;
+            if (_layout is not { } kept || kept.Device != device)
+            {
+                _layout = kept = (KeyValueLayouts.Chosen(CacheLayout ?? KeyValueLayouts.For(CacheFormat), Attention.Layers), device);
+            }
+
+            return kept.Layout;
+        }
+    }
+
+    private (IKeyValueLayout Layout, Device Device)? _layout;
 
     /// <summary>
     /// Creates the sampler each generation chooses tokens with (default <see cref="TokenSampler.Create"/>: the built-in
