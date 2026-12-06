@@ -45,11 +45,22 @@ internal sealed partial class VulkanBackend
             return false;
         }
 
+        // A cache row of `stride` words for `cols` values: two float16 values a word where stride · 2 = cols (the float16
+        // cache, VulkanBackend.Half.cs: norm_rope_heads_h rounds each key and value once as it writes it).
+        bool halfCache = position is not null && cols % 2 == 0 && stride * 2 == cols;
         int flags = (gainQ is null ? 0 : 1) | (position is null ? 0 : 4);
         Span<byte> b = stackalloc byte[60];
-        Run("norm_rope_heads", RowGroups(rows1 + 2L * rows2), 1, 1, operands,
-            new Push(b).I(rows1).I(rows2).I(heads).I(kvHeads).I(steps).I(cols).I(rot).B(interleaved).I(flags).I(capacity).I(stride)
-                .F(epsQ).F(offsetQ).F(epsK).F(offsetK).Bytes);
+        var push = new Push(b).I(rows1).I(rows2).I(heads).I(kvHeads).I(steps).I(cols).I(rot).B(interleaved).I(flags).I(capacity).I(stride)
+            .F(epsQ).F(offsetQ).F(epsK).F(offsetK).Bytes;
+        if (halfCache)
+        {
+            DispatchKernel(HalfKernel(VulkanKernels.HalfForm.NormRopeHeads, Width, Limits.SubgroupReductions), RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
+        }
+        else
+        {
+            Run("norm_rope_heads", RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
+        }
+
         return true;
     }
 }

@@ -14,6 +14,7 @@ internal abstract partial class Tests
     [
         ("kv plugins: a decoder and a multi-head attention model decode token by token through a format of one's own like the float32 cache; a prompt at once too", KeyValuePluginDecoding),
         ("kv float16: every decoding and prompt lane over a float32 and a float16 cache, forced in turn, against the float64 reference (float32 arithmetic over the float32 cache; the float16 cache within its rounding's bound)", KeyValueHalfLanes),
+        ("kv float16: the cache's writes round each key and value to nearest even as the CPU's conversion does, bit for bit (the write and the fused norm/rope pass): ties, subnormals, the largest float16 and the overflow past it, infinities, signed zeros, NaNs kept NaNs", KeyValueHalfWrites),
         ("kv float16: every path besides the lanes reads the cache as stored (the span kernels, tiled and generic): causal ranges with a window, a cap and a position bias, image spans (two tables, grouped heads, a cap, an empty range), decoding at head sizes the lanes do not take (80 to 600), against the float64 reference", KeyValueHalfSpans),
         ("kv float16: the layers attend over a float16 cache as stored, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and, with them off, the composed path; an image block in the prompt), and a position bias in both", KeyValueHalfLayers),
     ];

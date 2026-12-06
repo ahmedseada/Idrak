@@ -125,7 +125,8 @@ internal sealed class KernelsDumpCommand : Command
         return paths;
     }
 
-    // The test runner's --dump-spirv: every kernel at its default width, and the cooperative-matrix product in one shape.
+    // The test runner's --dump-spirv: every kernel at its default width, the cooperative-matrix product in one shape and the
+    // float16 key/value cache's kernels.
     private static IEnumerable<string> DumpSpirv(string folder)
     {
         Directory.CreateDirectory(folder);
@@ -141,6 +142,14 @@ internal sealed class KernelsDumpCommand : Command
         var coop = VulkanKernels.Coop(new VulkanKernels.CoopSpec(new VulkanKernels.CoopShape(16, 16, 16), 128));
         paths.Add(WriteWords(Path.Combine(folder, coop.Name + ".spv"), coop.Words));
         lines.Add(coop.ToString());
+
+        // The float16 key/value cache's kernels, each form at the widest width.
+        for (int form = 0; form < VulkanKernels.HalfForms; form++)
+        {
+            var half = VulkanKernels.Half((VulkanKernels.HalfForm)form, VulkanKernels.MaxWidth);
+            paths.Add(WriteWords(Path.Combine(folder, half.Name + ".spv"), half.Words));
+            lines.Add(half.ToString());
+        }
 
         string contracts = Path.Combine(folder, "kernels.txt");
         File.WriteAllLines(contracts, lines);

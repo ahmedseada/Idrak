@@ -5,18 +5,51 @@ using Idrak;
 using Idrak.Abstraction.Devices;
 using Idrak.Generation;
 using Idrak.Gpu.Cuda;
+using Idrak.Gpu.Vulkan;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 
 // The float16 key/value cache and the attention lanes, each lane forced in turn against a float64 reference: over a
 // float32 cache within float32 arithmetic, over a float16 cache within the kernel's own arithmetic of the cache as stored
-// and within the float16 rounding's bound of the keys and values as given.
+// and within the float16 rounding's bound of the keys and values as given. CUDA forces its lanes by number; Vulkan its
+// decoding kernel's split counts and, for prompts, the tiled kernel or the decoding kernel.
 internal abstract partial class Tests
 {
-    // Decoding lanes (lane · 128 + splits): 0 attention_decode_f32; 1 the tensor cores in one kernel (one block or a
+    // CUDA's decoding lanes (lane · 128 + splits): 0 attention_decode_f32; 1 the tensor cores in one kernel (one block or a
     // cluster); 2 the tensor cores' parts and the combine; 3 SIMT.
     private static readonly int[] FloatDecodeLanes = [0, 384 + 1, 384 + 3, 384 + 8];
     private static readonly int[] HalfDecodeLanes = [128 + 1, 128 + 2, 128 + 4, 128 + 8, 256 + 2, 256 + 3, 256 + 16, 384 + 1, 384 + 4];
+
+    // Vulkan's: the decoding kernel's split counts (merged by attention_combine past one).
+    private static readonly int[] VulkanDecodeSplits = [1, 4, 16];
+
+    private static bool OnVulkan(Device device) => device.Backend is VulkanBackend;
+
+    // Forces the device's decoding lane (null: the measured one again).
+    private static void ForceDecodeLane(Device device, int? lane)
+    {
+        if (OnVulkan(device))
+        {
+            VulkanBackend.AttentionSplits = lane;
+        }
+        else
+        {
+            CudaBackend.ForcedDecodeLane = lane;
+        }
+    }
+
+    // Forces the device's prompt lane (Vulkan: 1 the tiled kernel, 0 the decoding kernel; null: the measured one again).
+    private static void ForcePromptLane(Device device, int? lane)
+    {
+        if (OnVulkan(device))
+        {
+            VulkanBackend.TiledAttentionKernel = lane is int forced ? forced == 1 : null;
+        }
+        else
+        {
+            CudaBackend.ForcedPromptLane = lane;
+        }
+    }
 
     internal static void KeyValueHalfLanes(Device device)
     {
@@ -49,9 +82,9 @@ internal abstract partial class Tests
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, filled - steps, dim, scale);
                     double[] given = Reference(q, k, v, heads, rowsPerHead, steps, filled - steps, dim, scale);
-                    foreach (int lane in half ? HalfDecodeLanes : FloatDecodeLanes)
+                    foreach (int lane in OnVulkan(device) ? VulkanDecodeSplits : half ? HalfDecodeLanes : FloatDecodeLanes)
                     {
-                        CudaBackend.ForcedDecodeLane = lane;
+                        ForceDecodeLane(device, lane);
                         try
                         {
                             if (!Offers(qt, cache, position, steps, scale, half))
@@ -69,7 +102,7 @@ internal abstract partial class Tests
                         }
                         finally
                         {
-                            CudaBackend.ForcedDecodeLane = null;
+                            ForceDecodeLane(device, null);
                         }
                     }
                 }
@@ -93,9 +126,9 @@ internal abstract partial class Tests
                     using var cache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(format));
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, filled - steps, dim, scale, window, cap);
-                    foreach (int lane in half ? new[] { 384 + 1, 384 + 4 } : new[] { 0, 384 + 1, 384 + 4 })
+                    foreach (int lane in OnVulkan(device) ? new[] { 1, 4 } : half ? new[] { 384 + 1, 384 + 4 } : new[] { 0, 384 + 1, 384 + 4 })
                     {
-                        CudaBackend.ForcedDecodeLane = lane;
+                        ForceDecodeLane(device, lane);
                         try
                         {
                             using var y = half ? Tensor.AttentionDecodeHalf(qt, cache, position, steps, scale, variant) : Tensor.AttentionDecode(qt, cache, position, steps, scale, variant);
@@ -105,7 +138,7 @@ internal abstract partial class Tests
                         }
                         finally
                         {
-                            CudaBackend.ForcedDecodeLane = null;
+                            ForceDecodeLane(device, null);
                         }
                     }
                 }
@@ -129,9 +162,9 @@ internal abstract partial class Tests
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, before, dim, scale);
                     double[] given = Reference(q, k, v, heads, rowsPerHead, steps, before, dim, scale);
-                    foreach (int lane in half ? new[] { 1 } : new[] { 0, 1 })
+                    foreach (int lane in half && !OnVulkan(device) ? new[] { 1 } : new[] { 0, 1 })
                     {
-                        CudaBackend.ForcedPromptLane = lane;
+                        ForcePromptLane(device, lane);
                         try
                         {
                             using var y = half ? Tensor.AttentionTiledHalf(qt, cache, position, steps, scale) : Tensor.AttentionTiled(qt, cache.Keys, cache.Values, position, steps, scale);
@@ -149,7 +182,7 @@ internal abstract partial class Tests
                         }
                         finally
                         {
-                            CudaBackend.ForcedPromptLane = null;
+                            ForcePromptLane(device, null);
                         }
                     }
                 }
@@ -211,7 +244,8 @@ internal abstract partial class Tests
                 continue;
             }
 
-            foreach (bool generic in PtxKernels.SpanFloatDim(dim) > 0 ? new[] { false, true } : [true])
+            // CUDA: the tiled span kernel where it takes the head size, and the generic one forced; Vulkan has the tiled one.
+            foreach (bool generic in OnVulkan(device) ? new[] { false } : PtxKernels.SpanFloatDim(dim) > 0 ? new[] { false, true } : [true])
             {
                 CudaBackend.ForcedGenericHalfSpans = generic;
                 try
@@ -274,13 +308,13 @@ internal abstract partial class Tests
             Check(total <= 6e-4, $"the {kernel} span kernel over a float16 cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given");
         }
 
-        if (!PtxKernels.AttentionTakes(dim))
+        if (OnVulkan(device) || !PtxKernels.AttentionTakes(dim))
         {
             double[] stored = SpanReference(q, hk, hv, heads, heads, rows, filled, dim, scale, (h, i) => (0, filled - steps + i % steps + 1));
             using var y = Tensor.AttentionDecodeHalf(qt, cache, position, steps, scale);
             double own = RelativeRms(y.ToArray(), stored);
             lines.Add($"decode {kernel} dim {dim}: {own:E2} (stored)");
-            Check(own <= 1e-5, $"decoding over a float16 cache of head size {dim} (no lane takes it: the {kernel} span kernel): {own:E2} from the float64 reference");
+            Check(own <= 1e-5, $"decoding over a float16 cache of head size {dim} (the device's own pass): {own:E2} from the float64 reference");
         }
     }
 
@@ -474,6 +508,127 @@ internal abstract partial class Tests
                    new FeedForward(d, 2 * d, false, FeedForwardActivation.Gelu, device: device, random: random))))
         {
             Compare("a decoder block with a position bias", block.ForwardCached, states, [1, 1, d]);
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, lines);
+        }
+    }
+
+    // The cache's writes, bit for bit: each key and value rounded to nearest even as .NET's (Half) conversion rounds it
+    // (ties both ways, float16 subnormals and their ties, the largest float16 and the overflow past it, infinities, signed
+    // zeros; a NaN stays a NaN, its payload the device's), by the device's write and by its fused norm/rope pass where it
+    // has one.
+    internal static void KeyValueHalfWrites(Device device)
+    {
+        const int heads = 2, steps = 3, dim = 64;
+        if (!device.Backend.SupportsHalfKeyValues(dim))
+        {
+            Skip($"{device} holds no float16 key/value cache");
+        }
+
+        float[] edges =
+        [
+            0f, -0f, 1f, -1f, 65504f, 65519.99f, 65520f, -65520f, 1e10f, float.PositiveInfinity, float.NegativeInfinity, float.Epsilon,
+            MathF.Pow(2, -14), MathF.Pow(2, -24), MathF.Pow(2, -25), -MathF.Pow(2, -25), MathF.Pow(2, -25) * 1.0001f, 3 * MathF.Pow(2, -25),
+            5 * MathF.Pow(2, -25), 1 + MathF.Pow(2, -11), 1 + 3 * MathF.Pow(2, -11), -(1 + 3 * MathF.Pow(2, -11)), 1023.5f, 1024.5f, 2049f,
+            2051f, 0.1f, -0.3f, 3.14159265f, 6.0975552e-5f, 6.1035156e-5f - 2.9802322e-8f, 1e-8f, -1e-8f, 4.0e-5f, -6.0e-6f,
+            BitConverter.UInt32BitsToSingle(0x477FEFFF), BitConverter.UInt32BitsToSingle(0x387FC000), BitConverter.UInt32BitsToSingle(0x387FE000),
+            float.NaN, BitConverter.UInt32BitsToSingle(0x7FC12345), BitConverter.UInt32BitsToSingle(0xFF800001),
+        ];
+        var random = new Random(5);
+        float[] keys = new float[heads * steps * dim], values = new float[keys.Length];
+        for (int i = 0; i < keys.Length; i++)
+        {
+            // The edge values, then numbers spread over every float16 binade and past it, either sign.
+            keys[i] = i < edges.Length ? edges[i] : (float)((random.NextDouble() * 2 - 1) * Math.Pow(2, random.Next(-28, 18)));
+            values[i] = i < edges.Length ? -edges[edges.Length - 1 - i] : BitConverter.UInt32BitsToSingle((uint)random.Next() << 1 | (uint)random.Next(2));
+        }
+
+        var lines = new List<string>();
+        using var kt = Tensor.From(keys, [heads, steps, dim], device);
+        using var vt = Tensor.From(values, [heads, steps, dim], device);
+        using var position = Tensor.From([4f], [1], device);
+        int Compare(string name, KeyValueCache cache, float[] k, float[] v)
+        {
+            int capacity = cache.Capacity;
+            int wrong = 0, compared = 0;
+            foreach (var (cached, given) in new[] { (cache.Keys, k), (cache.Values, v) })
+            {
+                float[] words = cached.ToArray();
+                for (int h = 0; h < heads; h++)
+                {
+                    for (int t = 0; t < steps; t++)
+                    {
+                        for (int d = 0; d < dim; d++)
+                        {
+                            int slot = 4 + t;
+                            float x = given[(h * steps + t) * dim + d];
+                            uint word = slot < capacity ? BitConverter.SingleToUInt32Bits(words[(h * capacity + slot) * (dim / 2) + d / 2]) : 0;
+                            ushort got = (ushort)(word >> (16 * (d % 2))), expected = BitConverter.HalfToUInt16Bits((Half)x);
+                            bool same = float.IsNaN(x) ? (got & 0x7C00) == 0x7C00 && (got & 0x3FF) != 0 : got == expected;
+                            if (slot < capacity && !same && wrong++ < 8)
+                            {
+                                lines.Add($"{name}: {x:R} (0x{BitConverter.SingleToUInt32Bits(x):X8}) cached as 0x{got:X4}, not 0x{expected:X4}");
+                            }
+
+                            compared += slot < capacity ? 1 : 0;
+                        }
+                    }
+                }
+
+                // Slots before the position, and past the capacity, are not written (the cache starts at zeros).
+                for (int h = 0; h < heads; h++)
+                {
+                    for (int slot = 0; slot < 4; slot++)
+                    {
+                        Check(words.AsSpan((h * capacity + slot) * (dim / 2), dim / 2).IndexOfAnyExcept(0f) < 0, $"{name}: slot {slot} before the position was written");
+                    }
+                }
+            }
+
+            lines.Add($"{name}: {compared - wrong} of {compared} values bit for bit");
+            return wrong;
+        }
+
+        using (var cache = new KeyValueCache(heads, 6, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16)))
+        {
+            cache.Layout.Write(kt, vt, cache, position);                      // slots 4, 5 and (past the capacity, not written) 6
+            Check(Compare("the write", cache, keys, values) == 0, "the float16 cache's write rounds every key and value as the CPU's conversion does");
+        }
+
+        // The fused pass: no norms and no rotation, so it writes the keys and values as given ([batch, steps, kvHeads · dim]);
+        // the keys' numbers for both (each value passes through a product by 1 there, which may quiet a NaN's payload).
+        float[] Rows(float[] x)
+        {
+            var rows = new float[x.Length];
+            for (int h = 0; h < heads; h++)
+            {
+                for (int t = 0; t < steps; t++)
+                {
+                    Array.Copy(x, (h * steps + t) * dim, rows, (t * heads + h) * dim, dim);
+                }
+            }
+
+            return rows;
+        }
+
+        using (var cache = new KeyValueCache(heads, 8, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16)))
+        using (var q = Tensor.From(Rows(keys), [1, steps, heads * dim], device))
+        using (var k = Tensor.From(Rows(keys), [1, steps, heads * dim], device))
+        using (var v = Tensor.From(Rows(keys), [1, steps, heads * dim], device))
+        using (var positions = Tensor.From([4f, 5f, 6f], [steps], device))
+        using (var scope = new TensorScope())
+        {
+            if (RMSNorm.NormRopeHeads(q, k, v, heads, heads, dim, null, null, null, null, positions, false, cache, position) is null)
+            {
+                lines.Add("the fused pass: none here");
+            }
+            else
+            {
+                Check(Compare("the fused pass", cache, keys, keys) == 0, "the fused norm/rope pass rounds every key and value into the float16 cache as the CPU's conversion does");
+            }
         }
 
         if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)

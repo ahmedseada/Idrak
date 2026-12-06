@@ -27,15 +27,23 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        int rows = heads * rowsPerHead;
-        if (rows <= 0)
+        if (heads * rowsPerHead <= 0)
         {
             return;
         }
 
-        bool lse = logSumExp is not null;
         Span<Storage> all = [q, keys, values, position, y, logSumExp ?? y];
-        var storages = lse ? all : all[..5];
+        AttendTiled(half: false, logSumExp is not null ? all : all[..5], heads, rowsPerHead, steps, capacity, dim, scale, variant);
+    }
+
+    // Attention for many rows (storages: q, keys, values, position, y, and the log-sum-exp when asked) with the forced,
+    // stored, measured or formula's choice; `half`: over a float16 cache (VulkanBackend.Half.cs: its own kernels and keys,
+    // variants 4 and 5).
+    private void AttendTiled(bool half, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
+        AttentionVariant variant)
+    {
+        int rows = heads * rowsPerHead;
+        bool lse = storages.Length == 6;
         int fallback = WithWidth(Width, TiledKernel);
         int choice;
         if (TiledAttentionKernel is bool forced)
@@ -44,22 +52,23 @@ internal sealed partial class VulkanBackend
         }
         else
         {
-            // A window shorter than the capacity under a key of its own (variants 2 and 3, the window last).
+            // A window shorter than the capacity under a key of its own (variants 2 and 3, the window last; a float16
+            // cache's 4 and 5).
             bool windowed = variant.Window > 0 && variant.Window < capacity;
             var key = windowed
-                ? new VulkanTuneKey(VulkanTuneOp.TiledAttention, lse ? 3 : 2, rows, rowsPerHead, steps, capacity, dim, variant.Window)
-                : new VulkanTuneKey(VulkanTuneOp.TiledAttention, lse ? 1 : 0, rows, rowsPerHead, steps, capacity, dim);
+                ? new VulkanTuneKey(VulkanTuneOp.TiledAttention, half ? HalfTiledVariant + 1 : lse ? 3 : 2, rows, rowsPerHead, steps, capacity, dim, variant.Window)
+                : new VulkanTuneKey(VulkanTuneOp.TiledAttention, half ? HalfTiledVariant : lse ? 1 : 0, rows, rowsPerHead, steps, capacity, dim);
             if (!TryTuned(key, out choice) || !TiledAttentionValid(choice, lse))
             {
                 choice = fallback;
                 if (Autotune && !t_timing)
                 {
-                    choice = TuneTiledAttention(key, storages.ToArray(), fallback, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                    choice = TuneTiledAttention(key, half, storages.ToArray(), fallback, heads, rowsPerHead, steps, capacity, dim, scale, variant);
                 }
             }
         }
 
-        RunTiledAttention(choice, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        RunTiledAttention(half, choice, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
     // Whether a choice (a stored one too) can run here: the tiled kernel at a candidate width, or the decoding kernel
@@ -75,7 +84,7 @@ internal sealed partial class VulkanBackend
     // full cache: the position read from a scratch storage holding capacity - steps, so the last row sees every position
     // (where attention costs most), the outputs written to scratch storages. The decoding kernel's own choice (its
     // splits) is settled first, outside the timing.
-    private int TuneTiledAttention(VulkanTuneKey key, Storage[] storages, int fallback, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
+    private int TuneTiledAttention(VulkanTuneKey key, bool half, Storage[] storages, int fallback, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
         AttentionVariant variant)
     {
         bool lse = storages.Length == 6;
@@ -98,22 +107,30 @@ internal sealed partial class VulkanBackend
 
             if (!lse)
             {
-                RunTiledAttention(WithWidth(Width, TiledDecode), bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                RunTiledAttention(half, WithWidth(Width, TiledDecode), bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
             }
 
-            chosen = Tune(key, [.. candidates], fallback, c => RunTiledAttention(c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
+            chosen = Tune(key, [.. candidates], fallback, c => RunTiledAttention(half, c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
         });
         return chosen;
     }
 
     // Runs attention for many rows with `choice`: the decoding kernel, or the tiled kernel at its width (a workgroup per
     // block of TiledAttentionRows rows of a head, at most what the device takes; the kernel loops over the rest).
-    private void RunTiledAttention(int choice, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
+    private void RunTiledAttention(bool half, int choice, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
         AttentionVariant variant)
     {
         if ((choice & Rest) == TiledDecode)
         {
-            Attend("attention_decode", 0, storages[..5], heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            if (half)
+            {
+                Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages[..5], heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            }
+            else
+            {
+                Attend("attention_decode", 0, storages[..5], heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            }
+
             return;
         }
 
@@ -122,6 +139,13 @@ internal sealed partial class VulkanBackend
         Span<byte> b = stackalloc byte[32];
         var push = new Push(b).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).F(scale).I(variant.Window).F(variant.Softcap).Bytes;
 
-        RunAt(storages.Length == 6 ? "attention_tiled_lse" : "attention_tiled", width, RowGroups(blocks), 1, 1, storages, push);
+        if (half)
+        {
+            RunAt(AttentionKernel.Half(VulkanKernels.HalfForm.Tiled), width, RowGroups(blocks), 1, 1, storages, push);
+        }
+        else
+        {
+            RunAt(storages.Length == 6 ? "attention_tiled_lse" : "attention_tiled", width, RowGroups(blocks), 1, 1, storages, push);
+        }
     }
 }

@@ -79,6 +79,21 @@ internal static partial class VulkanKernels
     /// workgroup memory alone, the same bits either way), built on first use.</summary>
     public static SpirvKernel Get(string name, int width, int butterfly = 0)
     {
+        CheckWidth(width, butterfly);
+        return Built.GetOrAdd((name, width, butterfly), static key =>
+        {
+            if (!LazyFactories.Value.TryGetValue(key.Name, out var build))
+            {
+                throw new KeyNotFoundException($"No Vulkan kernel named '{key.Name}'.");
+            }
+
+            return Building(key.Width, key.Butterfly, build);
+        });
+    }
+
+    // A width and butterfly a kernel is built for: a power of two in [MinWidth, MaxWidth], and 0 or a power of two.
+    private static void CheckWidth(int width, int butterfly)
+    {
         if (width is < MinWidth or > MaxWidth || (width & (width - 1)) != 0)
         {
             throw new ArgumentOutOfRangeException(nameof(width), width, $"A power of two from {MinWidth} to {MaxWidth}.");
@@ -88,25 +103,22 @@ internal static partial class VulkanKernels
         {
             throw new ArgumentOutOfRangeException(nameof(butterfly), butterfly, "0, or a power of two.");
         }
+    }
 
-        return Built.GetOrAdd((name, width, butterfly), static key =>
+    // `build` run for workgroups of `width` with reductions finished by a butterfly of `butterfly` (Block and the
+    // builder's butterfly read them while it runs).
+    private static SpirvKernel Building(int width, int butterfly, Func<SpirvKernel> build)
+    {
+        var (savedWidth, savedButterfly) = (t_width, KernelBuilder.t_butterfly);
+        (t_width, KernelBuilder.t_butterfly) = (width, butterfly);
+        try
         {
-            if (!LazyFactories.Value.TryGetValue(key.Name, out var build))
-            {
-                throw new KeyNotFoundException($"No Vulkan kernel named '{key.Name}'.");
-            }
-
-            var (savedWidth, savedButterfly) = (t_width, KernelBuilder.t_butterfly);
-            (t_width, KernelBuilder.t_butterfly) = (key.Width, key.Butterfly);
-            try
-            {
-                return build();
-            }
-            finally
-            {
-                (t_width, KernelBuilder.t_butterfly) = (savedWidth, savedButterfly);
-            }
-        });
+            return build();
+        }
+        finally
+        {
+            (t_width, KernelBuilder.t_butterfly) = (savedWidth, savedButterfly);
+        }
     }
 
     /// <summary>

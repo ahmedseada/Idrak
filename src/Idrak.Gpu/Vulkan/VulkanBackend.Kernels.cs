@@ -1027,7 +1027,8 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // own (formats 3 to 5), over the window's positions: each split then takes a share of the window. The kernels for rows
     // of different lengths (attention_rows_*, VulkanBackend.AttentionRows.cs) take formats 6 and 7 (9 and 10 windowed),
     // their starts before the position and `headsPerRow` (> 0) as their last push constant.
-    private void Attend(string kernel, int format, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
+    // The float16 cache's decoding kernel (attention_decode_h, VulkanBackend.Half.cs) takes format 20 (23 windowed).
+    private void Attend(AttentionKernel kernel, int format, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
         AttentionVariant variant = default, int headsPerRow = 0)
     {
         int rows = heads * rowsPerHead;
@@ -1076,7 +1077,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // Measures decoding attention's candidates: at each candidate width, 1, 2, 4, … splits; timed over a full cache (the
     // position read from a scratch storage holding capacity - 1). Kept apart from Attend so its usual calls make no
     // closure.
-    private int MeasureAttention(VulkanTuneKey key, string kernel, int fallback, Span<Storage> storages, int rows, int span, int heads, int rowsPerHead,
+    private int MeasureAttention(VulkanTuneKey key, AttentionKernel kernel, int fallback, Span<Storage> storages, int rows, int span, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant, int headsPerRow)
     {
         var candidates = CandidateWidths.SelectMany(w => PowersOfTwo(AttentionMaxSplits(w, rows, span, dim))
@@ -1110,7 +1111,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     }
 
     // Runs attention with `choice` = its width (WithWidth) and split count; `headsPerRow` > 0 for attention_rows_*.
-    private void RunAttention(string kernel, Span<Storage> storages, int rows, int choice, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
+    private void RunAttention(AttentionKernel kernel, Span<Storage> storages, int rows, int choice, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
         AttentionVariant variant, int headsPerRow = 0)
     {
         // Dimensions per part of the workgroup: the head size rounded up to a power of two, at most the width.

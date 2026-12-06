@@ -174,7 +174,10 @@ internal static partial class VulkanKernels
     //   with scores and weights (each level writes, then after a barrier reads, then a barrier);
     //   totals[W]: a block's total by its part's first invocation, read by the part after the tile's last barrier and
     //   written again only after the next tile's barriers.
-    private static SpirvKernel Attention(string name, bool rows = false)
+    //
+    // With `half` (attention_decode_h): the keys and values are a float16 cache's words (two values a word,
+    // VulkanKernels.Half.cs), each widened in a register where a product takes it, in the same order as above.
+    private static SpirvKernel Attention(string name, bool rows = false, bool half = false)
     {
         int lanes = Block, dimsPerLane = Math.Max(1, AttentionMaxDim / lanes), widthBits = System.Numerics.BitOperations.Log2((uint)lanes);
         int staged = dimsPerLane * lanes;
@@ -196,7 +199,7 @@ internal static partial class VulkanKernels
         var start = position[k.Int(0)].ToInt();
         var splits = k.GroupsY;
         var splitBits = k.FindMsb(k.Max(splits, k.Int(1)));
-        var words = dim;
+        var words = half ? dim / 2 : dim;
 
         // Blocks of B = 2^blockBits positions; parts of 2^laneBits invocations.
         var blockBits = k.Select(dim > 1, k.FindMsb(dim - 1) + 1, k.Int(0));
@@ -209,18 +212,26 @@ internal static partial class VulkanKernels
         var d = lane & (partLanes - 1);
         var perLane = block.ShiftRight(laneBits);                            // positions an invocation scores per block
 
-        // Dimension dd of cached row `slot` (= head · capacity + position) of a cache.
-        Val At(Buf cache, Val slot, Val dd) => cache[slot * dim + dd];
+        // Dimension dd of cached row `slot` (= head · capacity + position) of a cache (a float16 cache: its half of the word).
+        Val At(Buf cache, Val slot, Val dd) => half ? k.HalfOf(cache.UInt(slot * words + dd.ShiftRight(k.Int(1))), dd & 1) : cache[slot * dim + dd];
 
         // q · k_slot · scale, a word of the key row at a time (four words per step, loaded before they are used), each
-        // term a fused multiply-add in turn.
+        // term a fused multiply-add in turn (a float16 cache's word: its two dimensions in turn).
         Val Score(Val slot)
         {
             var dot = k.Local(0f);
             var rowStart = slot * words;
             void Word(Val w, Val bits) => dot.V = k.Fma(query[w], bits.AsFloat(), dot.V);
 
-            Unrolled(k, words, 4, w => keys.Int(rowStart + w), Word);
+            void Pair(Val w, Val bits)
+            {
+                var (low, high) = k.UnpackHalf2x16(bits);
+                var d0 = w * 2;
+                dot.V = k.Fma(query[d0], low, dot.V);
+                dot.V = k.Fma(query[d0 + 1], high, dot.V);
+            }
+
+            Unrolled(k, words, 4, w => keys.Int(rowStart + w), half ? Pair : Word);
             return Capped(k, dot.V * scale, softcap);
         }
 

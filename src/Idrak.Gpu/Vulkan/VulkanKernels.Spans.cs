@@ -50,21 +50,63 @@ internal static partial class VulkanKernels
     // TiledAttention does (see there for the phases and the workgroup memory); a key outside a row's range scores -∞ for
     // that row. Aligned (packed sequences: each row's sequence start in origins), the rows of each start go through their
     // own keys on that start's grid of tiles, so a row's result does not depend on its neighbours or its place. A row whose range is empty keeps a max of -∞ and a total of 0: it gets zeros (and a log-sum-exp of -∞).
-    private static SpirvKernel SpanAttention(string name, bool logSumExp)
+    //
+    // With `half` (attention_spans_h, IHalfKeyValueBackend.AttentionSpansHalf): the keys and values are a float16 cache's
+    // words (VulkanKernels.Half.cs; keyRows is the cache's capacity), staged and widened as attention_tiled_h's; no
+    // log-sum-exp and no origins. The ranges come from the tables where flags bit 0 (bindings starts and ends), else causal
+    // from position[0]: row i's last slot min(position + i % steps, keyRows - 1), its first that one's window back (0: from
+    // slot 0). With flags bit 1, bias[((h · rows + i) mod biasRows) · biasColumns + slot] is added to the soft-capped
+    // scaled score of each slot the row sees (slots past biasColumns: none).
+    private static SpirvKernel SpanAttention(string name, bool logSumExp, bool half = false)
     {
         int width = Block, rows = TiledAttentionRows(width), tile = TiledAttentionPositions(width);
-        const int Depth = TiledAttentionDepth, Stride = Depth + 1;
+        const int Depth = TiledAttentionDepth, Stride = Depth + 1, Words = Depth / 2, WordStride = Words + 1;
         int outputs = AttentionMaxDim / tile, perStage = Depth / tile, stages = AttentionMaxDim / Depth;
         var k = new KernelBuilder(name, width);
-        var (q, keys, values, starts, ends, y) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"), k.Buffer("starts"), k.Buffer("ends"), k.Buffer("y"));
+        var (q, keys, values, starts, ends) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"), k.Buffer("starts"), k.Buffer("ends"));
+        var position = half ? k.Buffer("position") : null;
+        var bias = half ? k.Buffer("bias") : null;
+        var y = k.Buffer("y");
         var lse = logSumExp ? k.Buffer("logSumExp") : null;
-        var origins = k.Buffer("origins");
+        var origins = half ? null : k.Buffer("origins");
         var (heads, rowCount, keyRows, dim) = (k.PushInt("heads"), k.PushInt("rows"), k.PushInt("keyRows"), k.PushInt("dim"));
         var (group, headsPerTable) = (k.PushInt("group"), k.PushInt("headsPerTable"));
         var (scale, softcap) = (k.PushFloat("scale"), k.PushFloat("softcap"));
-        var aligned = k.PushInt("aligned");
+        var aligned = half ? k.Int(0) : k.PushInt("aligned");
+        Val flags = default, steps = default, window = default, biasRows = default, biasColumns = default, start = default;
+        if (half)
+        {
+            (flags, steps, window, biasRows, biasColumns) = (k.PushInt("flags"), k.PushInt("steps"), k.PushInt("window"), k.PushInt("biasRows"),
+                k.PushInt("biasColumns"));
+            start = position![k.Int(0)].ToInt();                             // read, not used, with tables (another storage bound)
+        }
+
+        // Row `row` of the head's table's range of keys [lo, hi): from the tables, or (float16 cache, no tables) causal.
+        (Val Lo, Val Hi) Range(Val table, Val row)
+        {
+            if (!half)
+            {
+                return (k.Clamp(starts[table + row].ToInt(), k.Int(0), keyRows), k.Clamp(ends[table + row].ToInt(), k.Int(0), keyRows));
+            }
+
+            var (lo, hi) = (k.Local(0), k.Local(0));
+            k.If((flags & 1).Ne(0), () =>
+            {
+                lo.V = k.Clamp(starts[table + row].ToInt(), k.Int(0), keyRows);
+                hi.V = k.Clamp(ends[table + row].ToInt(), k.Int(0), keyRows);
+            }, () =>
+            {
+                var limit = k.Min(start + row % steps, keyRows - 1) + 1;
+                hi.V = limit;
+                lo.V = WindowStart(k, limit, window);
+            });
+            return (lo.V, hi.V);
+        }
+
         var queries = k.Shared("queries", rows * Stride);
-        var staged = k.Shared("staged", tile * Stride);
+        var staged = half ? null : k.Shared("staged", tile * Stride);
+        var stagedWords = half ? k.SharedWords("stagedWords", tile * WordStride) : null;
+        var words = half ? dim / 2 : dim;                                    // a cached row's words
         var scores = k.Shared("scores", width);
         var maxes = k.Shared("max", rows);
         var alphas = k.Shared("alpha", rows);
@@ -85,11 +127,10 @@ internal static partial class VulkanKernels
             var first = h / group * keyRows;                                  // the key/value head's first row
             var table = h / headsPerTable * rowCount;                         // the head's table of ranges
             var mine = k.Min(r0 + r, rowCount - 1);                            // this invocation's row within the head
-            var lo = k.Clamp(starts[table + mine].ToInt(), k.Int(0), keyRows);
-            var hi = k.Clamp(ends[table + mine].ToInt(), k.Int(0), keyRows);
+            var (lo, hi) = Range(table, mine);
 
             // The row's sequence start (origins, aligned: packed sequences; 0 otherwise, one pass over every row).
-            var origin = k.Select(aligned.Ne(0), k.Clamp(origins[table + mine].ToInt(), k.Int(0), keyRows), k.Int(0));
+            var origin = half ? k.Int(0) : k.Select(aligned.Ne(0), k.Clamp(origins![table + mine].ToInt(), k.Int(0), keyRows), k.Int(0));
 
             var queryBase = h * rowCount;
             foreach (var v in acc)
@@ -116,16 +157,14 @@ internal static partial class VulkanKernels
                 var count = k.Local(0);
                 k.For(r0, k.Min(r0 + rows, rowCount), 1, row =>
                 {
-                    var s = k.Clamp(starts[table + row].ToInt(), k.Int(0), keyRows);
-                    var e = k.Clamp(ends[table + row].ToInt(), k.Int(0), keyRows);
-                    var o = k.Select(aligned.Ne(0), k.Clamp(origins[table + row].ToInt(), k.Int(0), keyRows), k.Int(0));
+                    var (s, e) = Range(table, row);
+                    var o = half ? k.Int(0) : k.Select(aligned.Ne(0), k.Clamp(origins![table + row].ToInt(), k.Int(0), keyRows), k.Int(0));
                     k.If((e > s) & (o > done.V), () => next.V = k.Min(next.V, o));
                 });
                 k.For(r0, k.Min(r0 + rows, rowCount), 1, row =>
                 {
-                    var s = k.Clamp(starts[table + row].ToInt(), k.Int(0), keyRows);
-                    var e = k.Clamp(ends[table + row].ToInt(), k.Int(0), keyRows);
-                    var o = k.Select(aligned.Ne(0), k.Clamp(origins[table + row].ToInt(), k.Int(0), keyRows), k.Int(0));
+                    var (s, e) = Range(table, row);
+                    var o = half ? k.Int(0) : k.Select(aligned.Ne(0), k.Clamp(origins![table + row].ToInt(), k.Int(0), keyRows), k.Int(0));
                     k.If((e > s) & o.Eq(next.V), () =>
                     {
                         from.V = k.Min(from.V, s);
@@ -149,18 +188,27 @@ internal static partial class VulkanKernels
                             k.If(d0 + e < dim, () => value.V = q[(queryBase + k.Min(r0 + qr, rowCount - 1)) * dim + d0 + e]);
                             queries[qr * Stride + e] = value.V;
                         });
-                        k.For(tid, k.Int(tile * Depth), width, i =>
+                        if (half)
                         {
-                            var (kc, e) = (i / Depth, i % Depth);
-                            var value = k.Local(0f);
-                            k.If((c0 + kc < end) & (d0 + e < dim), () => value.V = keys[(first + c0 + kc) * dim + d0 + e]);
-                            staged[kc * Stride + e] = value.V;
-                        });
+                            StageWords(k, tid, width, stagedWords!, tile, WordStride, (kc, e) => (c0 + kc < end) & (d0 + 2 * e < dim),
+                                (kc, e) => keys.UInt((first + c0 + kc) * words + d0 / 2 + e));
+                        }
+                        else
+                        {
+                            k.For(tid, k.Int(tile * Depth), width, i =>
+                            {
+                                var (kc, e) = (i / Depth, i % Depth);
+                                var value = k.Local(0f);
+                                k.If((c0 + kc < end) & (d0 + e < dim), () => value.V = keys[(first + c0 + kc) * dim + d0 + e]);
+                                staged![kc * Stride + e] = value.V;
+                            });
+                        }
+
                         k.Barrier();
-                        var sum = score.V;
-                        for (int e = 0; e < Depth; e++)
+                        var sum = half ? HalfDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V) : score.V;
+                        for (int e = 0; e < (half ? 0 : Depth); e++)
                         {
-                            sum = k.Fma(queries[r * Stride + e], staged[c * Stride + e], sum);
+                            sum = k.Fma(queries[r * Stride + e], staged![c * Stride + e], sum);
                         }
 
                         score.V = sum;
@@ -169,6 +217,16 @@ internal static partial class VulkanKernels
 
                     var seen = (c0 + c < hi) & (c0 + c >= lo) & member;
                     var scaled = Capped(k, score.V * scale, softcap);
+                    if (half)
+                    {
+                        // The bias of the row's slot, added where the row sees it.
+                        var biased = k.Local(scaled);
+                        var slot = c0 + c;
+                        k.If(seen & (flags & 2).Ne(0) & (slot < biasColumns),
+                            () => biased.V = scaled + bias![(h * rowCount + mine) % biasRows * biasColumns + slot]);
+                        scaled = biased.V;
+                    }
+
                     scores[tid] = k.Select(seen, scaled, k.Float(float.NegativeInfinity));
                     k.Barrier();
 
@@ -217,13 +275,22 @@ internal static partial class VulkanKernels
                         int stage = s;
                         k.If(k.Int(stage * Depth) < dim, () =>
                         {
-                            k.For(tid, k.Int(tile * Depth), width, i =>
+                            if (half)
                             {
-                                var (vc, e) = (i / Depth, i % Depth);
-                                var value = k.Local(0f);
-                                k.If((vc < positions) & (stage * Depth + e < dim), () => value.V = values[(first + c0 + vc) * dim + stage * Depth + e]);
-                                staged[vc * Depth + e] = value.V;
-                            });
+                                StageWords(k, tid, width, stagedWords!, tile, Words, (vc, e) => (vc < positions) & (stage * Depth + 2 * e < dim),
+                                    (vc, e) => values.UInt((first + c0 + vc) * words + stage * Words + e));
+                            }
+                            else
+                            {
+                                k.For(tid, k.Int(tile * Depth), width, i =>
+                                {
+                                    var (vc, e) = (i / Depth, i % Depth);
+                                    var value = k.Local(0f);
+                                    k.If((vc < positions) & (stage * Depth + e < dim), () => value.V = values[(first + c0 + vc) * dim + stage * Depth + e]);
+                                    staged![vc * Depth + e] = value.V;
+                                });
+                            }
+
                             k.Barrier();
                             var sums = new Var[perStage];
                             for (int i = 0; i < perStage; i++)
@@ -236,7 +303,9 @@ internal static partial class VulkanKernels
                                 var p = scores[r * tile + vc];
                                 for (int i = 0; i < perStage; i++)
                                 {
-                                    sums[i].V = k.Fma(p, staged[vc * Depth + c + i * tile], sums[i].V);
+                                    var v = half ? k.HalfOf(stagedWords![vc * Words + c.ShiftRight(k.Int(1)) + i * (tile / 2)], c & 1)
+                                        : staged![vc * Depth + c + i * tile];
+                                    sums[i].V = k.Fma(p, v, sums[i].V);
                                 }
                             });
                             k.Barrier();                                          // the stage (and the weights) read before reuse

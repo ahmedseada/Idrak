@@ -83,6 +83,9 @@ internal abstract partial class Tests
         // subgroup's and a common one's).
         var kernels = VulkanKernels.Names.SelectMany(n => widths.SelectMany(w => new[] { 0, 8, 32 }
             .Select(butterfly => (Width: w, Kernel: VulkanKernels.Get(n, w, butterfly), Butterfly: butterfly)))).ToList();
+        // … and the float16 key/value cache's kernels, each form likewise.
+        kernels.AddRange(Enumerable.Range(0, VulkanKernels.HalfForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
+            .Select(butterfly => (Width: w, Kernel: VulkanKernels.Half((VulkanKernels.HalfForm)form, w, butterfly), Butterfly: butterfly)))));
         Check(kernels.Count > 40 * widths.Length, $"only {kernels.Count} kernels");
         foreach (var (width, kernel, _) in kernels)
         {
@@ -220,7 +223,7 @@ internal abstract partial class Tests
         return [.. result];
     }
 
-    /// <summary>Writes every Vulkan kernel (and the cooperative-matrix product in one shape) to folder/name.spv, and their contracts (bindings, push constants) to kernels.txt.</summary>
+    /// <summary>Writes every Vulkan kernel (the cooperative-matrix product in one shape, the float16 cache's at the widest width) to folder/name.spv, and their contracts (bindings, push constants) to kernels.txt.</summary>
     public static int DumpSpirv(string folder)
     {
         Directory.CreateDirectory(folder);
@@ -236,6 +239,14 @@ internal abstract partial class Tests
         var coop = VulkanKernels.Coop(new VulkanKernels.CoopSpec(new VulkanKernels.CoopShape(16, 16, 16), 128));
         WriteSpirv(Path.Combine(folder, coop.Name + ".spv"), coop.Words);
         lines.Add(coop.ToString());
+
+        // The float16 key/value cache's kernels, each form at the widest width.
+        for (int form = 0; form < VulkanKernels.HalfForms; form++)
+        {
+            var half = VulkanKernels.Half((VulkanKernels.HalfForm)form, VulkanKernels.MaxWidth);
+            WriteSpirv(Path.Combine(folder, half.Name + ".spv"), half.Words);
+            lines.Add(half.ToString());
+        }
 
         File.WriteAllLines(Path.Combine(folder, "kernels.txt"), lines);
         Console.WriteLine($"Wrote {lines.Count} SPIR-V kernels to {folder}");
