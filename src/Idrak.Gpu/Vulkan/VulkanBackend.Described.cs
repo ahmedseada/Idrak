@@ -153,4 +153,288 @@ internal sealed unsafe partial class VulkanBackend
         var built = k.Build();
         return new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
     }
+
+    // ------------------------------------------------------------------ the stored product (m ≤ 8 a pass)
+
+    /// <summary>Whether this device's own stored product reads <paramref name="description"/> where it lives (its type plan's reader, here).</summary>
+    public override bool Reads(TypeDescription description)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        return ReaderOf(description) is not null;
+    }
+
+    /// <summary>The rate this device reads the type at, kept in the type's Vulkan plan for this device.</summary>
+    public override double ReadRate(TypeDescription description, Func<double> measure)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(measure);
+        var kept = Kept(VulkanTypePlan.Of(description));
+        return kept.Rate ??= measure();
+    }
+
+    /// <summary>This device no longer reads <paramref name="description"/> (its proof refused it): its products go through the host.</summary>
+    public override bool RefuseType(TypeDescription description)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        var plan = VulkanTypePlan.Of(description);
+        if (plan.Reader is null)
+        {
+            return false;
+        }
+
+        Kept(plan).Refused = true;
+        return true;
+    }
+
+    // The lanes of the stored product: the rows lane (x exact), the integer lanes with x as 1 or 2 int8 digits (their
+    // number). A choice is the lane's number times 16 plus its group's place.
+    private const int LaneRows = 0, LaneDot1 = 1, LaneDot2 = 2, Lanes = 3;
+
+    /// <summary>The decode lanes' kernels of one type on a device: [lane, group, rows class, aligned, subgroups], each made the first time it runs.</summary>
+    private sealed class ProductKernels
+    {
+        public readonly VulkanKernel?[] Kernels = new VulkanKernel?[Lanes * 4 * 4 * 2 * 2];
+        public readonly Lock Gate = new();
+    }
+
+    // The rows product's workgroup: 256 invocations, or the device's most.
+    private int DescribedWidth => Math.Min(256, Math.Min(Limits.MaxInvocations, Limits.MaxSizeX));
+
+    // A lane's kernel for (group place, rows class place, aligned), with subgroup sums where the group fits a subgroup's
+    // butterfly; null where its workgroup memory passes the device's.
+    private VulkanKernel? RowsKernel(VulkanReader reader, ProductKernels kernels, int lane, int groupAt, int classAt, bool aligned)
+    {
+        int group = VulkanKernels.DescribedGroups[groupAt];
+        bool subgroups = Limits.SubgroupReductions && group <= Limits.Butterfly;
+        int at = (((lane * 4 + groupAt) * 4 + classAt) * 2 + (aligned ? 1 : 0)) * 2 + (subgroups ? 1 : 0);
+        if (Volatile.Read(ref kernels.Kernels[at]) is { } made)
+        {
+            return made;
+        }
+
+        lock (kernels.Gate)
+        {
+            if (kernels.Kernels[at] is null)
+            {
+                var built = VulkanKernels.DescribedRows(reader, group, VulkanKernels.DescribedRowClasses[classAt], aligned, subgroups, DescribedWidth, digits: lane);
+                if (built.SharedBytes > Limits.SharedBytes)
+                {
+                    return null;
+                }
+
+                Volatile.Write(ref kernels.Kernels[at], new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true });
+            }
+
+            return kernels.Kernels[at];
+        }
+    }
+
+    // The rows class place of m rows (1, 2, 4, 8; more: passes of 8).
+    private static int RowClassAt(int m) => m <= 1 ? 0 : m <= 2 ? 1 : m <= 4 ? 2 : 3;
+
+    // The formula's group: about a pattern block a lane (the fewest lanes that cover the row's blocks, 4 to 32).
+    private static int FormulaGroupAt(int blocks) => blocks <= 4 ? 0 : blocks <= 8 ? 1 : blocks <= 16 ? 2 : 3;
+
+    // The integer lanes this device runs for a reader: 1 digit where the type's gate passes it, 2 where it passes 2 (never
+    // fewer digits than the gate asks); none without integer dot products (IDRAK_VULKAN_HIDE=dot) or an int8 reading.
+    private bool DotLane(VulkanReader reader, int lane) =>
+        lane is LaneDot1 or LaneDot2 && Has(VulkanFeatures.Dot) && reader.Narrow is { Lanes: true } narrow && narrow.Digits <= lane;
+
+    // The shape's candidates as choices: the rows lane, x exact, at the formula's group first (the default), its other
+    // groups, then the integer lanes (1 digit, 2 digits) at each group.
+    private int[] ProductCandidates(VulkanReader reader, int blocks)
+    {
+        int formula = FormulaGroupAt(blocks);
+        var candidates = new List<int>(Lanes * VulkanKernels.DescribedGroups.Length) { LaneRows * 16 + formula };
+        for (int lane = LaneRows; lane < Lanes; lane++)
+        {
+            if (lane != LaneRows && !DotLane(reader, lane))
+            {
+                continue;
+            }
+
+            for (int g = 0; g < VulkanKernels.DescribedGroups.Length; g++)
+            {
+                if (lane != LaneRows || g != formula)
+                {
+                    candidates.Add(lane * 16 + g);
+                }
+            }
+        }
+
+        return [.. candidates];
+    }
+
+    public override void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        if (!StoredProduct(x, weight, y, m, n, k))
+        {
+            base.StoredMatMulKernel(x, weight, y, m, n, k);
+        }
+    }
+
+    // What a stored product of this shape reads: the reader, the row's bytes and pattern blocks; false where this device
+    // does not take it (the host's then).
+    private bool ProductShape(Storage x, Storage weight, Storage y, int m, int n, int k, out VulkanReader reader, out long rowBytes, out int blocks)
+    {
+        (reader, rowBytes, blocks) = (null!, 0, 0);
+        var description = weight.Description;
+        if (m <= 0 || n <= 0 || k <= 0 || ReaderOf(description) is not { } read || k % read.PatternValues != 0 || !Fit(x, weight, y)
+            || x.Length < (long)m * k || y.Length < (long)m * n)
+        {
+            return false;
+        }
+
+        rowBytes = (long)k / description!.UnitValues * description.UnitBytes;
+        if (rowBytes * n > weight.Length * 4L || rowBytes * n > uint.MaxValue)
+        {
+            return false;
+        }
+
+        (reader, blocks) = (read, k / read.PatternValues);
+        return true;
+    }
+
+    // The stored product: the measured lane of the shape (the formula's while it cannot be measured), in passes of 8 rows.
+    private bool StoredProduct(Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        if (!ProductShape(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks))
+        {
+            return false;
+        }
+
+        var plan = VulkanTypePlan.Of(weight.Description!);
+        var candidates = ProductCandidates(reader, blocks);
+        var key = new VulkanTuneKey(VulkanTuneOp.ProductRoute, 6000, m <= 8 ? m : 8 + RowClassAt(m), n, k, 0, 0, plan.KeyNumber);
+        if (!TryTuned(key, out int choice) || !ValidChoice(reader, choice))
+        {
+            choice = candidates[0];
+            if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
+            {
+                var saved = new[] { x, weight, y };
+                choice = TuneWithScratch(key, candidates, candidates[0], saved, 1UL << 2,
+                    (candidate, bound) => RunProduct(candidate, reader, bound[0], bound[1], bound[2], m, n, k, rowBytes, blocks));
+            }
+        }
+
+        return RunProduct(choice, reader, x, weight, y, m, n, k, rowBytes, blocks)
+               || RunProduct(candidates[0], reader, x, weight, y, m, n, k, rowBytes, blocks);
+    }
+
+    // Whether a stored choice is one of this lane set's (an older one is measured again).
+    private bool ValidChoice(VulkanReader reader, int choice) => choice >= 0 && choice % 16 < VulkanKernels.DescribedGroups.Length
+        && (choice / 16 == LaneRows || DotLane(reader, choice / 16));
+
+    // Runs the product with `choice`; false where its kernel is not made here.
+    private bool RunProduct(int choice, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k, long rowBytes, int blocks)
+    {
+        int lane = choice / 16, groupAt = choice % 16, classAt = RowClassAt(m);
+        var kernels = Kept(VulkanTypePlan.Of(weight.Description!)).Form(VulkanForm.Decode, static () => new ProductKernels());
+        bool aligned = rowBytes % 4 == 0 && reader.PatternBytes % 4 == 0;
+        if (lane != LaneRows && !DotLane(reader, lane) || RowsKernel(reader, kernels, lane, groupAt, classAt, aligned) is not { } kernel)
+        {
+            return false;
+        }
+
+        int rowClass = VulkanKernels.DescribedRowClasses[classAt];
+        int rowsPer = DescribedWidth / VulkanKernels.DescribedGroups[groupAt];
+        uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
+        if (lane == LaneRows)
+        {
+            Span<byte> b = stackalloc byte[24];
+            for (int first = 0; first < m; first += rowClass)
+            {
+                Dispatch(kernel, groups, 1, 1, [x, weight, y], new Push(b).I(m).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).Bytes);
+            }
+
+            return true;
+        }
+
+        // x as int8 digits (XDigitFormat), written once for every row, then the passes over them.
+        var narrow = reader.Narrow!;
+        bool mins = reader.MinStep > 0;
+        var format = new XDigitFormat(lane, mins ? narrow.Chunk : 0);
+        var digits = Allocate((int)format.DigitWords(m, k), zeroed: false);
+        var scales = Allocate((int)format.ScaleCount(m, k), zeroed: false);
+        var sums = mins ? Allocate((int)format.SumCount(m, k), zeroed: false) : null;
+        try
+        {
+            if (!XDigits(x, digits, scales, sums, m, k, format))
+            {
+                return false;
+            }
+
+            Span<byte> b = stackalloc byte[24];
+            for (int first = 0; first < m; first += rowClass)
+            {
+                var push = new Push(b).I(m).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).Bytes;
+                if (sums is null)
+                {
+                    Dispatch(kernel, groups, 1, 1, [digits, scales, weight, y], push);
+                }
+                else
+                {
+                    Dispatch(kernel, groups, 1, 1, [digits, scales, sums, weight, y], push);
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            digits.Release();
+            scales.Release();
+            sums?.Release();
+        }
+    }
+
+    /// <summary>The stored product's ways at the shape (its lanes and groups: the measured choice's candidates), for a proof to run each.</summary>
+    public override int StoredProductWays(TypeDescription description, int m, int k)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        return ReaderOf(description) is { } reader && k > 0 && k % reader.PatternValues == 0 ? ProductCandidates(reader, k / reader.PatternValues).Length : 0;
+    }
+
+    /// <summary>Runs way <paramref name="way"/> of the stored product: its name, or null where it does not take the shape.</summary>
+    public override string? StoredProductWay(int way, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        ArgumentNullException.ThrowIfNull(weight);
+        using var operation = EnterOperation();
+        if (way < 0 || !ProductShape(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks))
+        {
+            return null;
+        }
+
+        var candidates = ProductCandidates(reader, blocks);
+        return way < candidates.Length && RunProduct(candidates[way], reader, x, weight, y, m, n, k, rowBytes, blocks) ? WayName(candidates[way]) : null;
+    }
+
+    // A choice's name, for the proof's lines.
+    private static string WayName(int choice) => string.Create(CultureInfo.InvariantCulture,
+        $"{(choice / 16 == LaneRows ? "rows lane, x exact" : $"integer lane, x as {choice / 16} int8 digit{(choice / 16 == 1 ? "" : "s")}")}, {VulkanKernels.DescribedGroups[choice % 16]} lanes a row");
+
+    // How a choice takes x.
+    private static XRounding RoundingOf(int choice) => choice / 16 == LaneRows ? XRounding.Exact : new XRounding(XForm.Int8Blocks, choice / 16);
+
+    /// <summary>
+    /// How way <paramref name="way"/> takes x (the rows lane exactly, an integer lane as its int8 digits), or the measured
+    /// choice's at the shape (way −1; the formula's before it is measured): a proof holds it to the type's gate.
+    /// </summary>
+    public override XRounding? StoredProductRounding(int way, TypeDescription description, int m, int n, int k)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        if (ReaderOf(description) is not { } reader || k <= 0 || k % reader.PatternValues != 0)
+        {
+            return null;
+        }
+
+        var candidates = ProductCandidates(reader, k / reader.PatternValues);
+        if (way >= 0)
+        {
+            return way < candidates.Length ? RoundingOf(candidates[way]) : null;
+        }
+
+        var key = new VulkanTuneKey(VulkanTuneOp.ProductRoute, 6000, m <= 8 ? m : 8 + RowClassAt(m), n, k, 0, 0, VulkanTypePlan.Of(description).KeyNumber);
+        return RoundingOf(TryTuned(key, out int choice) && ValidChoice(reader, choice) ? choice : candidates[0]);
+    }
 }

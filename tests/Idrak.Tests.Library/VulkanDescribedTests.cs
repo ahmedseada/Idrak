@@ -100,7 +100,7 @@ internal abstract partial class Tests
                 }
             }
 
-            read.Add(type.Name);
+            read.Add(reader.Narrow is { Lanes: true } narrow && backend.Has(VulkanFeatures.Dot) ? $"{type.Name} (integer lanes from {narrow.Digits} digit{(narrow.Digits == 1 ? "" : "s")})" : type.Name);
         }
 
         Console.WriteLine($"    {device}: {read.Count} types read: {string.Join(", ", read)}");

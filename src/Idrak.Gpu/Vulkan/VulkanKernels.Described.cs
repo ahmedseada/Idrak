@@ -74,6 +74,35 @@ internal sealed record NumberReading(NumberRead Read, NumberType Type, uint[]? W
     public bool Wide => Read is NumberRead.WideInteger or NumberRead.Long or NumberRead.Double;
 }
 
+/// <summary>How the integer lanes map a code to its int8.</summary>
+internal enum NarrowMap : byte
+{
+    /// <summary>An 8-bit two's complement code is its int8.</summary>
+    Identity,
+
+    /// <summary>(code XOR Flip) + Offset.</summary>
+    FlipOffset,
+
+    /// <summary>A table of at most 16 codes' int8s in four register words.</summary>
+    Table,
+
+    /// <summary>A codebook's entries: the reader's own table (int8s at the same power of two).</summary>
+    Book,
+}
+
+/// <summary>
+/// The int8 reading of a description (<see cref="VulkanReader.Narrow"/>): each code's number plus the code offset is its
+/// int8 · 2^-<paramref name="Shift"/> (mapped by <paramref name="Map"/>: DescribedBlock.Int8); the factors are constant over
+/// chunks of <paramref name="Chunk"/> values (16 or 32; 0 where they change more often); <paramref name="Digits"/> the
+/// fewest int8 digits of x that pass the type's gate (ProductPrecision.Terms: 0 where none up to its most);
+/// <paramref name="VectorFactors"/> whether a factor is a vector (a value's own, applied apart from the chunk's).
+/// </summary>
+internal sealed record NarrowReading(int Shift, int Chunk, int Digits, NarrowMap Map, uint[]? Words, int Flip, int Offset, bool VectorFactors = false)
+{
+    /// <summary>Whether the integer lanes read it: chunks of 16 or 32, no vector of factors, 1 or 2 digits of x.</summary>
+    public bool Lanes => Chunk >= 16 && !VectorFactors && Digits is 1 or 2;
+}
+
 /// <summary>
 /// A description compiled for the Vulkan kernels (<see cref="Of"/>): the pattern block (whole units and a whole number of 16
 /// values), how its code and factors read (<see cref="NumberReading"/>), the tables the kernels hold in workgroup memory
@@ -106,6 +135,84 @@ internal sealed class VulkanReader
         }
 
         MinStep = step;
+        (Narrow, NarrowReason) = NarrowOf(this);
+    }
+
+    /// <summary>The integer lanes' reading (each value's code as an int8, dot products with x's int8 digits), or null (<see cref="NarrowReason"/>).</summary>
+    public NarrowReading? Narrow { get; }
+
+    /// <summary>Why the integer lanes do not read the description, or null where they do.</summary>
+    public string? NarrowReason { get; }
+
+    // The int8 reading: every code's number plus the code offset an int8 at one power of two (a code of at most 8 bits read
+    // as an integer, a table or a small float; a radix's digit; a codebook entry's value), values not float64. With it what
+    // the integer lanes also need: the factors constant over chunks of 16 or 32 values (Chunk, 0 where not), no vector of
+    // factors, x's int8 digits that pass the type's gate (Digits: ProductPrecision.Terms).
+    private static (NarrowReading?, string?) NarrowOf(VulkanReader r)
+    {
+        var d = r.Description;
+        if (r.Wide)
+        {
+            return (null, "float64 values");
+        }
+
+        int chunk = (int)BigInteger.GreatestCommonDivisor(32, BigInteger.GreatestCommonDivisor(r.ScaleStep == 0 ? 32 : r.ScaleStep, r.MinStep == 0 ? 32 : r.MinStep));
+        chunk = chunk >= 16 && r.PatternValues % 32 == 0 ? chunk : 0;
+        int digits = ProductPrecision.Terms(d, XForm.Int8Blocks);
+        bool vectors = r.Factors.Any(f => f.Type.Width > 1);
+
+        bool book = d.Code.Width > 1, radix = d.Planes.Any(p => p.Radix != 0);
+        if (book)
+        {
+            return r.Code.Read is NumberRead.Bytes or NumberRead.Palette && d.CodeOffset == 0
+                ? (new NarrowReading(r.Code.Shift, chunk, digits, NarrowMap.Book, null, 0, 0, vectors), null)
+                : (null, "a codebook whose entries are not int8s at a power of two");
+        }
+
+        int count = radix ? d.Planes[0].Radix : d.Code.Bits <= 8 ? 1 << d.Code.Bits : 0;
+        if (count == 0 || r.Code.Read is not (NumberRead.Integer or NumberRead.Bytes or NumberRead.Palette or NumberRead.MiniFloat))
+        {
+            return (null, "the codes are not of 8 bits or fewer read as integers, a table or small floats");
+        }
+
+        var numbers = Enumerable.Range(0, count).Select(c => d.Code.Value((ulong)c) + d.CodeOffset).ToArray();
+        for (int shift = 0; shift <= 7; shift++)
+        {
+            if (!numbers.All(v => double.IsFinite(v) && Math.ScaleB(v, shift) == Math.Round(Math.ScaleB(v, shift)) && Math.ScaleB(v, shift) is >= -128 and <= 127))
+            {
+                continue;
+            }
+
+            var bytes = numbers.Select(v => (sbyte)Math.ScaleB(v, shift)).ToArray();
+            if (!radix && count == 256 && Enumerable.Range(0, count).All(c => bytes[c] == (sbyte)c))
+            {
+                return (new NarrowReading(shift, chunk, digits, NarrowMap.Identity, null, 0, 0, vectors), null);
+            }
+
+            foreach (int flip in (int[])[0, count / 2])
+            {
+                int offset = bytes[flip];
+                if (Enumerable.Range(0, count).All(c => bytes[c] == (c ^ flip) + offset))
+                {
+                    return (new NarrowReading(shift, chunk, digits, NarrowMap.FlipOffset, null, flip, offset, vectors), null);
+                }
+            }
+
+            if (count <= 16)
+            {
+                var words = new uint[(count + 3) / 4];
+                for (int c = 0; c < count; c++)
+                {
+                    words[c / 4] |= (uint)(byte)bytes[c] << (8 * (c % 4));
+                }
+
+                return (new NarrowReading(shift, chunk, digits, NarrowMap.Table, words, 0, 0, vectors), null);
+            }
+
+            return (null, "a table of more than 16 codes' int8s");
+        }
+
+        return (null, "the codes' numbers are not whole multiples of a power of two within int8");
     }
 
     /// <summary>The description read.</summary>
@@ -604,6 +711,73 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
         return value;
     }
 
+    /// <summary>The product of value <paramref name="u"/>'s scales (each of one number), or null where the description has none; made once a step.</summary>
+    public Val? ScaleProduct(int u) => reader.ScaleStep > 0 ? _scales[u / reader.ScaleStep] ??= Widen(Product(u, 0, reader.ScaleCount)) : null;
+
+    /// <summary>The product of value <paramref name="u"/>'s minimums, or null where the description has none; made once a step.</summary>
+    public Val? MinProduct(int u) => reader.MinStep > 0 ? _mins[u / reader.MinStep] ??= Widen(Product(u, reader.ScaleCount, reader.Factors.Length)) : null;
+
+    /// <summary>
+    /// Value <paramref name="u"/>'s code as an exact int8 (<see cref="VulkanReader.Narrow"/>): its number plus the code
+    /// offset is Code · 2^-Shift (a signed 32-bit integer within ±127, the table's, palette's or small float's power of two:
+    /// e2m1 doubled, Shift 1); its factors apart (<see cref="ScaleProduct"/>, <see cref="MinProduct"/>, a vector factor's
+    /// own). Null where the description's codes are not exact int8s.
+    /// </summary>
+    public (Val Code, int Shift)? Int8(int u) => reader.Narrow is { } narrow ? (Int8Code(u, narrow), narrow.Shift) : null;
+
+    private Val Int8Code(int u, NarrowReading narrow)
+    {
+        var k = _k;
+        var code = CodeBits(u).Low;
+        switch (narrow.Map)
+        {
+            case NarrowMap.Identity:
+                return k.BitFieldSExtract(code.AsInt(), 0, 8);
+            case NarrowMap.FlipOffset:
+                return (narrow.Flip == 0 ? code : code ^ narrow.Flip).AsInt() + narrow.Offset;
+            case NarrowMap.Table:
+                return TableInt8(narrow.Words!, null, -1, code);
+            default:
+            {
+                var n = reader.Description.Code;
+                var index = code * n.Width + u % reader.Description.Values % n.Width;
+                return reader.Code.Read == NumberRead.Palette
+                    ? PaletteInt8(reader.Code, index)
+                    : TableInt8(reader.Code.Words!, reader.Code.InRegisters ? null : tables, reader.Code.TableAt, index);
+            }
+        }
+    }
+
+    // Entry `index` of an int8 table (four to a word): in registers (`shared` null) or the kernel's workgroup words at `at`.
+    private Val TableInt8(uint[] words, SharedWords? shared, int at, Val index)
+    {
+        var k = _k;
+        Val word;
+        if (shared is null)
+        {
+            word = k.UInt(words[0]);
+            var quarter = index >> 2;
+            for (int i = 1; i < words.Length; i++)
+            {
+                word = k.Select(quarter.Eq(i), k.UInt(words[i]), word);
+            }
+        }
+        else
+        {
+            word = shared[(index >> 2) + at];
+        }
+
+        return k.BitFieldSExtract(word.AsInt(), ((index & 3) << 3).AsInt(), k.Int(8));
+    }
+
+    // Entry `index` of a palette table: its 4-bit place in the workgroup words, its int8 in the palette's register words.
+    private Val PaletteInt8(NumberReading reading, Val index)
+    {
+        var k = _k;
+        var place = k.BitFieldUExtract(tables![(index >> 3) + reading.TableAt], ((index & 7) << 2).AsInt(), k.Int(4));
+        return TableInt8(reading.Palette!, null, -1, place);
+    }
+
     /// <summary>Value <paramref name="u"/>'s code bits (its planes' fields joined, the first the lowest; a codebook's: its entry's index); a 64-bit code's low word and high word.</summary>
     public (Val Low, Val? High) CodeBits(int u)
     {
@@ -712,41 +886,12 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
             case NumberRead.MiniFloat:
                 return MiniFloat(n, code);
             case NumberRead.Bytes:
-            {
-                var index = n.Width > 1 ? code * n.Width + within : code;
-                Val word;
-                if (reading.InRegisters)
-                {
-                    var w = reading.Words!;
-                    word = k.UInt(w[0]);
-                    var quarter = index >> 2;
-                    for (int i = 1; i < w.Length; i++)
-                    {
-                        word = k.Select(quarter.Eq(i), k.UInt(w[i]), word);
-                    }
-                }
-                else
-                {
-                    word = tables![(index >> 2) + reading.TableAt];
-                }
-
-                var number = (k.BitFieldSExtract(word.AsInt(), ((index & 3) << 3).AsInt(), k.Int(8)) + MagicBits).AsFloat() - MagicValue;
-                return reading.Shift == 0 ? number : number * MathF.ScaleB(1f, -reading.Shift);
-            }
-
             case NumberRead.Palette:
             {
                 var index = n.Width > 1 ? code * n.Width + within : code;
-                var place = k.BitFieldUExtract(tables![(index >> 3) + reading.TableAt], ((index & 7) << 2).AsInt(), k.Int(4));
-                var p = reading.Palette!;
-                Val word = k.UInt(p[0]);
-                var quarter = place >> 2;
-                for (int i = 1; i < p.Length; i++)
-                {
-                    word = k.Select(quarter.Eq(i), k.UInt(p[i]), word);
-                }
-
-                var number = (k.BitFieldSExtract(word.AsInt(), ((place & 3) << 3).AsInt(), k.Int(8)) + MagicBits).AsFloat() - MagicValue;
+                var int8 = reading.Read == NumberRead.Palette ? PaletteInt8(reading, index)
+                    : TableInt8(reading.Words!, reading.InRegisters ? null : tables, reading.TableAt, index);
+                var number = (int8 + MagicBits).AsFloat() - MagicValue;
                 return reading.Shift == 0 ? number : number * MathF.ScaleB(1f, -reading.Shift);
             }
 
@@ -801,5 +946,252 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
         }
 
         return result.AsFloat();
+    }
+}
+
+internal static partial class VulkanKernels
+{
+    /// <summary>The weight rows' lanes a row takes in the rows product (its candidates: each a kernel of its own).</summary>
+    internal static ReadOnlySpan<int> DescribedGroups => [4, 8, 16, 32];
+
+    /// <summary>The rows of x the rows product is generated for (m up to the class; more in passes of the last).</summary>
+    internal static ReadOnlySpan<int> DescribedRowClasses => [1, 2, 4, 8];
+
+    /// <summary>
+    /// The rows product y [m, n] = x [m, k] � W? of a stored weight (n rows of k values, read through
+    /// <paramref name="reader"/>), x exact (float32, float64 for a wide reading): a group of <paramref name="group"/>
+    /// invocations a weight row, each over the row's pattern blocks in turn (lane, lane + group, �), each block's values
+    /// decoded in registers from its words (16-byte x loads, every x row of the class at once), the lanes' sums added in a
+    /// fixed order (a xor butterfly in subgroups where <paramref name="subgroups"/>, else through workgroup memory, lane 0
+    /// adding them in lane order); the workgroup's <paramref name="width"/> / group rows, the grid over the rows in strides.
+    /// <paramref name="aligned"/>: every pattern block starts on a whole word (its fields at fixed bits). Rows of x past m
+    /// read its last row and write nothing; push constants m, n, k, the row's bytes, its pattern blocks and the first row of
+    /// x and y (passes of <paramref name="rowClass"/> rows).
+    /// </summary>
+    /// <remarks>
+    /// With <paramref name="digits"/> (1 or 2) the integer lane instead (<see cref="VulkanReader.Narrow"/>): x as int8 digits in
+    /// <see cref="XDigitFormat"/> (bindings digits, scales and, where the description has minimums, sums, before w and y), each
+    /// chunk of 16 or 32 values' codes as int8s four to a word, 4×8-bit packed dot products with x's digit words (the second
+    /// digit's sum joined as 254 · s₁ + s₂ in int32), the chunk's factors applied after: the scales' product times x's block
+    /// scale, less the minimums' product times x's chunk sum.
+    /// </remarks>
+    internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0)
+    {
+        var narrow = digits > 0 ? reader.Narrow is { Lanes: true } lanes ? lanes : throw new ArgumentException("No integer lane: " + (reader.NarrowReason ?? "its chunks, vectors or digits"), nameof(reader)) : null;
+        bool mins = narrow is not null && reader.MinStep > 0;
+        var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture,
+            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}"), width);
+        var x = narrow is null ? k.Buffer("x") : k.Buffer("digits");
+        var xScales = narrow is null ? null : k.Buffer("scales");
+        var xSums = mins ? k.Buffer("sums") : null;
+        var w = k.Buffer("w");
+        var y = k.Buffer("y");
+        var m = k.PushInt("m");
+        var n = k.PushInt("n");
+        var depth = k.PushInt("k");
+        var rowBytes = k.PushUInt("row_bytes");
+        var blocks = k.PushInt("blocks");
+        var first = k.PushInt("first");
+        var kind = reader.Wide ? ScalarKind.Double : ScalarKind.Float;
+        var tables = reader.Tables(k, k.LocalX, width);
+        int rowsPer = width / group;
+        int wordsPer = reader.Wide ? 2 : 1;
+        var scratch = subgroups ? null : k.SharedWords("partials", width * rowClass * wordsPer);
+        var lane = k.LocalX % group;
+        var slot = k.LocalX / group;
+        var rows = k.Min(m - first, k.Int(rowClass));
+        var groups = (n + (rowsPer - 1)) / rowsPer;
+        k.For(k.GroupX, groups, g =>
+        {
+            var row = g * rowsPer + slot;
+            var acc = new Var[rowClass];
+            for (int r = 0; r < rowClass; r++)
+            {
+                acc[r] = k.Local(kind);
+                acc[r].V = k.Constant(kind, 0L);
+            }
+
+            k.If(row < n, () => k.For(lane, blocks, group, j =>
+            {
+                var start = row.AsUInt() * rowBytes + j.AsUInt() * k.UInt((uint)reader.PatternBytes);
+                var words = aligned
+                    ? new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt())
+                    : new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt(), (start & 3).AsInt(), ((start + k.UInt((uint)(reader.PatternBytes - 1))) >> 2).AsInt());
+                var block = new DescribedBlock(reader, words, tables);
+                if (narrow is not null)
+                {
+                    DotBlock(k, reader, narrow, digits, block, x, xScales!, xSums, acc, rowClass, first, rows, m, depth, j);
+                    return;
+                }
+
+                var xFirst = new Val[rowClass];
+                for (int r = 0; r < rowClass; r++)
+                {
+                    xFirst[r] = ((first + k.Min(k.Int(r), rows - 1)) * depth + j * reader.PatternValues) >> 2;
+                }
+
+                for (int u = 0; u < reader.PatternValues; u += 4)
+                {
+                    var values = new Val[4];
+                    for (int q = 0; q < 4; q++)
+                    {
+                        values[q] = block.Value(u + q);
+                    }
+
+                    for (int r = 0; r < rowClass; r++)
+                    {
+                        var (a, b, c, d) = x.UInt4(xFirst[r] + u / 4);
+                        Val[] xs = [a.AsFloat(), b.AsFloat(), c.AsFloat(), d.AsFloat()];
+                        var sum = acc[r].V;
+                        for (int q = 0; q < 4; q++)
+                        {
+                            var xq = kind == ScalarKind.Float ? xs[q] : k.Convert(xs[q], kind);
+                            sum = sum + values[q] * xq;
+                        }
+
+                        acc[r].V = sum;
+                    }
+                }
+            }));
+
+            // The lanes' sums, in a fixed order whatever the device.
+            var totals = new Val[rowClass];
+            if (subgroups)
+            {
+                for (int r = 0; r < rowClass; r++)
+                {
+                    var total = acc[r].V;
+                    for (int mask = group / 2; mask >= 1; mask /= 2)
+                    {
+                        total = total + ShuffleAny(k, total, (uint)mask);
+                    }
+
+                    totals[r] = total;
+                }
+            }
+            else
+            {
+                for (int r = 0; r < rowClass; r++)
+                {
+                    var (low, high) = Words(k, acc[r].V);
+                    scratch![(k.LocalX * rowClass + r) * wordsPer] = low;
+                    if (high is { } h)
+                    {
+                        scratch[(k.LocalX * rowClass + r) * wordsPer + 1] = h;
+                    }
+                }
+
+                k.Barrier();
+                Val Partial(Val at) => wordsPer == 1 ? scratch![at * wordsPer].AsFloat() : k.FromWords(scratch![at * wordsPer], scratch[at * wordsPer + 1], ScalarKind.Double);
+                for (int r = 0; r < rowClass; r++)
+                {
+                    var total = Partial((slot * group) * rowClass + r);
+                    for (int l = 1; l < group; l++)
+                    {
+                        total = total + Partial((slot * group + l) * rowClass + r);
+                    }
+
+                    totals[r] = total;
+                }
+
+                k.Barrier();
+            }
+
+            k.If(lane.Eq(0) & (row < n), () =>
+            {
+                for (int r = 0; r < rowClass; r++)
+                {
+                    int rr = r;
+                    k.If(k.Int(rr) < rows, () => y[(first + rr) * n + row] = totals[rr].Kind == ScalarKind.Float ? totals[rr] : k.Convert(totals[rr], ScalarKind.Float));
+                }
+            });
+        }, k.GroupsX);
+        return k.Build();
+    }
+
+    // The integer lane's pattern block j of a weight row: each chunk of x's block of 32 values (or each half of it, where the
+    // factors change every 16) as dot products of the codes' int8s with x's digits, its factors after.
+    private static void DotBlock(KernelBuilder k, VulkanReader reader, NarrowReading narrow, int digits, DescribedBlock block, Buf x, Buf xScales, Buf? xSums,
+        Var[] acc, int rowClass, Val first, Val rows, Val m, Val depth, Val j)
+    {
+        int parts = XDigitFormat.Block / narrow.Chunk;
+        float unshift = MathF.ScaleB(1f, -narrow.Shift);
+        for (int c = 0; c < reader.PatternValues / XDigitFormat.Block; c++)
+        {
+            int u0 = c * XDigitFormat.Block;
+            var xBlock = (j * reader.PatternValues + u0) / XDigitFormat.Block;
+            for (int part = 0; part < parts; part++)
+            {
+                int from = u0 + part * narrow.Chunk;
+                var codes = new Val[narrow.Chunk / 4];
+                for (int q = 0; q < codes.Length; q++)
+                {
+                    Val word = (block.Int8(from + 4 * q)!.Value.Code & 0xFF).AsUInt();
+                    for (int b = 1; b < 4; b++)
+                    {
+                        word = word | ((block.Int8(from + 4 * q + b)!.Value.Code & 0xFF).AsUInt() << (8 * b));
+                    }
+
+                    codes[q] = word;
+                }
+
+                var scale = block.ScaleProduct(from);
+                var min = block.MinProduct(from);
+                for (int r = 0; r < rowClass; r++)
+                {
+                    var xRow = first + k.Min(k.Int(r), rows - 1);
+                    var digitWord = (xRow * depth + j * reader.PatternValues + from) >> 2;
+                    Val? sum = null;
+                    for (int d = 0; d < digits; d++)
+                    {
+                        var plane = digitWord + d * ((m * depth) >> 2);
+                        Val? s = null;
+                        for (int q = 0; q < codes.Length; q++)
+                        {
+                            var dot = k.Dot4x8(codes[q], x.UInt(plane + q), signedA: true, signedB: true);
+                            s = s is { } before ? before + dot : dot;
+                        }
+
+                        sum = sum is { } joined ? joined * 254 + s!.Value : s;
+                    }
+
+                    var xScale = xScales[xRow * (depth / XDigitFormat.Block) + xBlock];
+                    var term = sum!.Value.ToFloat() * (digits == 2 ? xScale * (1f / 254f) : xScale);
+                    var weighted = term * (scale is { } sc ? sc * unshift : k.Float(unshift));
+                    if (min is { } mn)
+                    {
+                        var chunkSum = xSums![xRow * (depth / narrow.Chunk) + (j * reader.PatternValues + from) / narrow.Chunk];
+                        weighted = reader.Description.MinsAdded ? weighted + mn * (xScale * chunkSum) : weighted - mn * (xScale * chunkSum);
+                    }
+
+                    acc[r].V = acc[r].V + weighted;
+                }
+            }
+        }
+    }
+
+    // A value of the invocation whose subgroup index differs by `mask` (a float64 as its two words).
+    private static Val ShuffleAny(KernelBuilder k, Val value, uint mask)
+    {
+        if (value.Kind != ScalarKind.Double)
+        {
+            return k.ShuffleXor(value, mask);
+        }
+
+        var (low, high) = Words(k, value);
+        return k.FromWords(k.ShuffleXor(low, mask), k.ShuffleXor(high!.Value, mask), ScalarKind.Double);
+    }
+
+    // A float32's word, or a float64's low and high words.
+    private static (Val Low, Val? High) Words(KernelBuilder k, Val value)
+    {
+        if (value.Kind != ScalarKind.Double)
+        {
+            return (value.AsUInt(), null);
+        }
+
+        uint pair = k.Module.Value(SpirvOp.Bitcast, k.Module.TypeVector(k.TypeOf(ScalarKind.UInt), 2), value.Id);
+        return (new Val(k, k.Module.Value(SpirvOp.CompositeExtract, k.TypeOf(ScalarKind.UInt), pair, 0), ScalarKind.UInt),
+            new Val(k, k.Module.Value(SpirvOp.CompositeExtract, k.TypeOf(ScalarKind.UInt), pair, 1), ScalarKind.UInt));
     }
 }
