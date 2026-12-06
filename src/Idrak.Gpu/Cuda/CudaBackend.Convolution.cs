@@ -276,9 +276,9 @@ internal sealed unsafe partial class CudaBackend
     // Launches an implicit product: blocks of its tile along x (columns) and y (rows), the batch entries along z (the
     // kernels loop over those past the grid's z limit).
     // While profiling, the launch is named with its shape (channels, image, window, stride, dilation, images, groups).
-    // `stored`: the filters kept as stored, the stored operands' kernel of their type.
+    // `stored`: the filters kept as stored, the stored operands' kernel of their type for the pass `pass`.
     private void LaunchConvProduct(string kernel, int choice, int rows, int columns, int batch, ReadOnlySpan<ulong> args, in ConvGeometry g, int filters, int groups,
-        StoredOperandFunctions? stored = null)
+        StoredOperandFunctions? stored = null, int pass = ConvolutionShapes.Forward)
     {
         bool blocked = (choice & 15) == ConvBlocked;
         int edge = blocked ? PtxKernels.ConvBlockedEdge : PtxKernels.ConvTileEdge;
@@ -289,7 +289,7 @@ internal sealed unsafe partial class CudaBackend
                 $"{name} {g.C}->{filters} {g.H}x{g.W} k{g.KH}x{g.KW} s{g.SH}x{g.SW} d{g.DH}x{g.DW} n{g.N}{(groups > 1 ? $" g{groups}" : "")}");
         }
 
-        var function = stored is null ? K(name) : stored.Product(kernel == "conv_fwd" ? ConvolutionShapes.Forward : ConvolutionShapes.Input, blocked);
+        var function = stored is null ? K(name) : stored.Product(pass, blocked);
         LaunchGrid(function, (uint)((columns + edge - 1) / edge), (uint)((rows + edge - 1) / edge),
             (uint)Math.Clamp(batch, 1, _limits.MaxGridZ), PtxKernels.ConvThreads, 1, 1, args);
     }
@@ -357,7 +357,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         var (rows, columns, batch) = ConvProduct(ConvolutionShapes.Input, in g, filters, groups);
-        LaunchConvProduct("conv_bwd_input", choice, rows, columns, batch, args[..21], in g, filters, groups, stored);
+        LaunchConvProduct("conv_bwd_input", choice, rows, columns, batch, args[..21], in g, filters, groups, stored, ConvolutionShapes.Input);
     }
 
     // Several splits write their partial sums to a temporary [splits, filters, patch] that conv_split_reduce_f32 adds to
