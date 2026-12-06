@@ -386,21 +386,111 @@ public static class GgufModel
 
         public int[] ShapeOf(string name) => _names[name].Shape;
 
-        // A tensor read as the file stores it (a whole tensor, nothing added, its rows in order): its own type; any other
-        // is float32 values made from it.
-        public IElementType TypeOf(string name) => _names[name] is { Expert: < 0, Offset: 0 } source && Permuted(source.Gguf) is null
-            ? _file.TypeOf(source.Gguf) : Abstraction.Types.F32.Type;
+        // Whether a tensor is read as the file stores it (TypeOf: its own type): a whole tensor, nothing added (its rows in
+        // the order the Hugging Face layout has them: Llama's interleaved q / k rows moved back on their stored bytes).
+        private static bool AsStored(Source source) => source is { Expert: < 0, Offset: 0 };
 
-        public byte[] ReadStored(string name) => TypeOf(name).Native == NativeKind.Float32
-            ? System.Runtime.InteropServices.MemoryMarshal.AsBytes(Read(name).AsSpan()).ToArray()
-            : _file.ReadStored(_names[name].Gguf);
+        // A tensor read as the file stores it (AsStored): its own type; any other is float32 values made from it.
+        public IElementType TypeOf(string name) => _names[name] is var source && AsStored(source) ? _file.TypeOf(source.Gguf) : Abstraction.Types.F32.Type;
+
+        // Its bytes as its type stores them: the file's (float32's words as this machine holds them, which the file holds
+        // little-endian), Llama's q / k rows put back in order as whole rows of bytes; any other the float32 values' bytes.
+        public byte[] ReadStored(string name)
+        {
+            var source = _names[name];
+            if (!AsStored(source) || !BitConverter.IsLittleEndian && TypeOf(name).Native == NativeKind.Float32)
+            {
+                return System.Runtime.InteropServices.MemoryMarshal.AsBytes(Read(name).AsSpan()).ToArray();
+            }
+
+            var bytes = _file.ReadStored(source.Gguf);
+            if (Permuted(source.Gguf) is { } heads)
+            {
+                MoveRows(bytes, _file.TypeOf(source.Gguf), source.Shape, heads, name);
+            }
+
+            return bytes;
+        }
 
         // A tensor read as the file stores it (TypeOf: its own type) a piece of rows at a time, its bytes as they lie (float32's
-        // ReadStored's bytes where the machine is little-endian, as the file is); any other read whole (false).
-        public bool ReadStoredRows(string name, int first, int count, Span<byte> destination) =>
-            _names[name] is { Expert: < 0, Offset: 0 } source && Permuted(source.Gguf) is null
-            && (BitConverter.IsLittleEndian || TypeOf(name).Native != NativeKind.Float32)
-            && _file.ReadStoredRows(source.Gguf, first, count, destination);
+        // where the machine is little-endian, as the file is; Llama's q / k rows put back in order); any other read whole (false).
+        public bool ReadStoredRows(string name, int first, int count, Span<byte> destination)
+        {
+            var source = _names[name];
+            if (!AsStored(source) || !BitConverter.IsLittleEndian && TypeOf(name).Native == NativeKind.Float32)
+            {
+                return false;
+            }
+
+            return Permuted(source.Gguf) is { } heads
+                ? source.Shape.Length == 2 && ReadMovedRows(source, heads, first, count, destination)
+                : _file.ReadStoredRows(source.Gguf, first, count, destination);
+        }
+
+        // The stored row Hugging Face's row r of a q / k tensor of heads lies at: llama.cpp interleaved each head's two rotary
+        // halves, so row h·headDim + a·half + i is stored at h·headDim + 2i + a.
+        private static int StoredRow(int r, int headDim)
+        {
+            int within = r % headDim, half = headDim / 2;
+            return r - within + within % half * 2 + within / half;
+        }
+
+        // A q / k tensor's whole stored bytes with its rows put back in order, in place (one head's rows buffered at a time):
+        // whole rows move, so each row's bytes stay as stored.
+        private static void MoveRows(byte[] bytes, IElementType type, int[] shape, int heads, string name)
+        {
+            int rows = shape[0], headDim = rows / heads;
+            long columns = shape.Length > 1 ? shape.Skip(1).Aggregate(1L, (a, b) => a * b) : 1, rowBytes = type.ByteCount(columns);
+            if (type.ByteCount(2 * columns) != 2 * rowBytes)
+            {
+                throw new InvalidDataException($"'{name}' ({type.Name}): its rows are not whole groups of its type's blocks, so its interleaved rows cannot move as stored.");
+            }
+
+            var head = new byte[checked((int)(headDim * rowBytes))];
+            for (int h = 0; h < heads; h++)
+            {
+                var block = bytes.AsSpan(checked((int)(h * headDim * rowBytes)), head.Length);
+                block.CopyTo(head);
+                for (int r = 0; r < headDim; r++)
+                {
+                    head.AsSpan((int)(StoredRow(r, headDim) * rowBytes), (int)rowBytes).CopyTo(block[(int)(r * rowBytes)..]);
+                }
+            }
+        }
+
+        // Rows [first, + count) of a q / k matrix in Hugging Face's order, their bytes as stored: the whole heads they lie in
+        // read at once (one positional read into a pooled buffer), each row's bytes copied from where it is stored.
+        private bool ReadMovedRows(Source source, int heads, int first, int count, Span<byte> destination)
+        {
+            var type = _file.TypeOf(source.Gguf);
+            int rows = source.Shape[0], columns = source.Shape[1], headDim = rows / heads;
+            long rowBytes = type.ByteCount(columns);
+            if (count == 0 || type.ByteCount(2L * columns) != 2 * rowBytes)
+            {
+                return count == 0;
+            }
+
+            int h0 = first / headDim, span = ((first + count - 1) / headDim - h0 + 1) * headDim;
+            byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(checked((int)(span * rowBytes)));
+            try
+            {
+                if (!_file.ReadStoredInnerRows(source.Gguf, (long)h0 * headDim, span, buffer))
+                {
+                    return false;
+                }
+
+                for (int r = first; r < first + count; r++)
+                {
+                    buffer.AsSpan((int)((StoredRow(r, headDim) - h0 * headDim) * rowBytes), (int)rowBytes).CopyTo(destination[(int)((r - first) * rowBytes)..]);
+                }
+
+                return true;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
 
         public float[] Read(string name)
         {

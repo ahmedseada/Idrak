@@ -186,6 +186,37 @@ public sealed class GgufFile : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Rows [<paramref name="first"/>, + <paramref name="count"/>) of the tensor <paramref name="name"/> counted in its
+    /// innermost dimension's rows (ggml's first dimension's values a row, every outer dimension flattened: an expert's rows
+    /// of a tensor of all the experts begin at the expert times its rows) as its type stores them into
+    /// <paramref name="destination"/>: their bytes as they lie, one positional read. False where such a row is not whole
+    /// groups of its type's blocks.
+    /// </summary>
+    internal bool ReadStoredInnerRows(string name, long first, int count, Span<byte> destination)
+    {
+        var (info, type) = Typed(name);
+        long columns = info.Dimensions.Length > 0 ? info.Dimensions[0] : 1;
+        if (columns == 0)
+        {
+            return false;
+        }
+
+        long rows = info.Count / columns, rowBytes = type.ByteCount(columns);
+        if (type.ByteCount(2 * columns) != 2 * rowBytes)
+        {
+            return false;
+        }
+
+        if (first < 0 || count < 0 || first + count > rows || destination.Length < rowBytes * count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' ({rows} rows of {columns}) into {destination.Length} bytes.");
+        }
+
+        ReadAt(destination[..checked((int)(rowBytes * count))], info.Offset + first * rowBytes);
+        return true;
+    }
+
     /// <summary>The tensor <paramref name="name"/> as float32 values (row-major, as stored; another type read through its type).</summary>
     /// <exception cref="NotSupportedException">The tensor's ggml type id is not one GGUF's table here holds.</exception>
     public float[] Read(string name)

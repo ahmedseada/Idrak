@@ -18,7 +18,174 @@ internal abstract partial class Tests
     [
         ("evaluation: final numbers (#### n), exact, contains and F1 scores of answers", EvaluationMetrics),
         ("gguf: a Qwen3 file loads by its own names (its architecture, tokenizer model and pre-tokenizer), its weights as stored, as its Hugging Face twin reads; its own chat template read by the reader handed over", GgufQwen3Loads),
+        ("gguf: a Llama file's interleaved query and key rows put back on their stored bytes: every projection kept as stored, the bytes and logits of the float32 file written as that type", GgufLlamaRowsAsStored),
     ];
+
+    // tiny-llama.gguf (float32) rewritten with every matrix as q8_0 (each row's blocks from its own values): its query and key
+    // rows, which llama.cpp interleaved per head, are put back in order as whole rows of stored bytes (never read as float32);
+    // the model is the float32 file's written as q8_0 at load, byte for byte and logit for logit.
+    internal static void GgufLlamaRowsAsStored(Device device)
+    {
+        string cache = TempFolder();
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string source = Path.Combine(DataFolder(), "gguf", "tiny-llama.gguf");
+            string typed = Path.Combine(cache, "tiny-llama-q8.gguf");
+            RewriteGguf(source, typed, Idrak.Types.Q8_0.Type, 8);
+            string folder = GgufModel.Prepare(typed, cache, families);
+            using (var store = GgufModel.OpenTensors(folder, families))
+            {
+                foreach (string tensor in new[] { "model.layers.0.self_attn.q_proj.weight", "model.layers.1.self_attn.k_proj.weight" })
+                {
+                    var type = store.TypeOf(tensor);
+                    var stored = store.ReadStored(tensor);
+                    var values = new float[store.ShapeOf(tensor).Aggregate(1, (a, b) => a * b)];
+                    type.Read(stored, values);
+                    Check(type == Idrak.Types.Q8_0.Type && values.AsSpan().SequenceEqual(store.Read(tensor)),
+                        $"{tensor}: kept as {type.Name}, its stored bytes the values the float32 read puts back in order");
+                    int rows = store.ShapeOf(tensor)[0], rowBytes = stored.Length / rows;
+                    var piece = new byte[5 * rowBytes];
+                    for (int first = 0; first + 5 <= rows; first += 7)
+                    {
+                        Check(store.ReadStoredRows(tensor, first, 5, piece) && piece.AsSpan().SequenceEqual(stored.AsSpan(first * rowBytes, 5 * rowBytes)),
+                            $"{tensor}: rows [{first}, {first + 5}) read alone are the whole tensor's");
+                    }
+                }
+            }
+
+            using var model = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, Families = families });
+            using var written = PretrainedModel.Load(GgufModel.Prepare(source, cache, families),
+                new PretrainedOptions { Device = device, Families = families, Weights = Idrak.Types.Q8_0.Type });
+            var projections = Linears(model.Network).Where(l => l.TiedTo is null).ToList();
+            var twins = Linears(written.Network).Where(l => l.TiedTo is null).ToList();
+            Check(projections.Count == twins.Count && projections.All(l => l.Stored?.Type == Idrak.Types.Q8_0.Type),
+                $"every projection kept as stored, q8_0: {string.Join(", ", projections.Select(l => l.Stored?.Type.Name ?? "float32"))}");
+            for (int i = 0; i < projections.Count; i++)
+            {
+                Check(projections[i].Stored!.ToBytes().AsSpan().SequenceEqual(twins[i].Stored!.ToBytes()), $"projection {i}: the bytes of the float32 file's written as q8_0");
+            }
+
+            float[] Logits(PretrainedModel m)
+            {
+                using var noGrad = Autograd.NoGrad();
+                m.Network.Eval();
+                using var input = Tensor.From([1f, 17f, 42f, 5f, 200f], [1, 5], device);
+                using var logits = m.Network.Forward(input);
+                return logits.ToArray();
+            }
+
+            var got = Logits(model);
+            Check(got.AsSpan().SequenceEqual(Logits(written)), "the logits are the float32 file's written as q8_0, bit for bit");
+            Console.WriteLine($"  tiny-llama as q8_0: {projections.Count} projections as stored (q and k rows moved as bytes), logits equal");
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    // The GGUF file `from` copied to `to` with every matrix whose rows are whole blocks of `type` written as it (ggml's id
+    // `id`): each row's blocks from its own float32 values, its rows in the file's order; the header, metadata and every
+    // other tensor as they are.
+    internal static void RewriteGguf(string from, string to, IElementType type, uint id)
+    {
+        var bytes = File.ReadAllBytes(from);
+        int at = 8;
+        ulong U64() { ulong v = BitConverter.ToUInt64(bytes, at); at += 8; return v; }
+        uint U32() { uint v = BitConverter.ToUInt32(bytes, at); at += 4; return v; }
+        string Str() { int n = checked((int)U64()); string s = System.Text.Encoding.UTF8.GetString(bytes, at, n); at += n; return s; }
+        void Skip(uint kind)
+        {
+            switch (kind)
+            {
+                case 0 or 1 or 7: at += 1; break;
+                case 2 or 3: at += 2; break;
+                case 4 or 5 or 6: at += 4; break;
+                case 8: Str(); break;
+                case 9:
+                    uint item = U32();
+                    ulong count = U64();
+                    for (ulong i = 0; i < count; i++)
+                    {
+                        Skip(item);
+                    }
+
+                    break;
+                default: at += 8; break;
+            }
+        }
+
+        ulong tensors = U64(), keys = U64();
+        int metadata = at;
+        for (ulong i = 0; i < keys; i++)
+        {
+            Str();
+            Skip(U32());
+        }
+
+        int metadataEnd = at;
+        var infos = new List<(string Name, ulong[] Dims, uint Type)>();
+        for (ulong i = 0; i < tensors; i++)
+        {
+            string name = Str();
+            var dims = new ulong[U32()];
+            for (int d = 0; d < dims.Length; d++)
+            {
+                dims[d] = U64();
+            }
+
+            uint kind = U32();
+            U64();
+            infos.Add((name, dims, kind));
+        }
+
+        using var file = GgufFile.Open(from);
+        var data = new List<(byte[] Bytes, uint Kind)>();
+        foreach (var (name, dims, kind) in infos)
+        {
+            bool written = dims.Length == 2 && kind == 0 && type.ByteCount(2 * (long)dims[0]) == 2 * type.ByteCount((long)dims[0]);
+            byte[] stored = written ? new byte[type.ByteCount((long)(dims[0] * dims[1]))] : file.ReadStored(name);
+            if (written)
+            {
+                type.Write(file.Read(name), stored);
+            }
+
+            data.Add((stored, written ? id : kind));
+        }
+
+        using var output = File.Create(to);
+        using var w = new BinaryWriter(output);
+        w.Write(bytes, 0, 8);
+        w.Write(tensors);
+        w.Write(keys);
+        w.Write(bytes, metadata, metadataEnd - metadata);
+        ulong offset = 0;
+        for (int i = 0; i < infos.Count; i++)
+        {
+            var (name, dims, _) = infos[i];
+            var utf8 = System.Text.Encoding.UTF8.GetBytes(name);
+            w.Write((ulong)utf8.Length);
+            w.Write(utf8);
+            w.Write((uint)dims.Length);
+            foreach (ulong d in dims)
+            {
+                w.Write(d);
+            }
+
+            w.Write(data[i].Kind);
+            w.Write(offset);
+            offset = (offset + (ulong)data[i].Bytes.Length + 31) / 32 * 32;
+        }
+
+        w.Flush();
+        output.Write(new byte[(32 - output.Position % 32) % 32]);
+        foreach (var (stored, _) in data)
+        {
+            output.Write(stored);
+            output.Write(new byte[(32 - stored.Length % 32) % 32]);
+        }
+    }
 
     // The tiny Qwen3 GGUF fixture (q8_0 weights) prepared and loaded through the built-in families, each part found by the
     // file's own names: its projections kept as q8_0, their values the Hugging Face twin's, its tokenizer the twin's ids,
