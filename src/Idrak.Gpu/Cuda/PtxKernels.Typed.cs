@@ -1297,7 +1297,7 @@ internal static partial class PtxKernels
     /// <summary>What a kernel of a described module is to the lanes (CudaBackend's DescribedFunctions: one slot each).</summary>
     internal enum DescribedRole : byte
     {
-        Rows, RowsDirect, RowsMany, RowsManyDirect, RowsGated, RowsAddNorm, Mma, Pack, HalfMma, HalfPack, Widen, Gather, Quant, Int, Narrow,
+        Rows, RowsDirect, RowsMany, RowsManyDirect, RowsGated, RowsAddNorm, Mma, Pack, HalfMma, HalfPack, Widen, Gather, Quant, Int, Narrow, Tile,
     }
 
     /// <summary>
@@ -1404,6 +1404,15 @@ internal static partial class PtxKernels
         {
             DescribedWiden(sb, p, align, pairs);
             Made(DescribedWidenName(p, align, pairs), DescribedRole.Widen, 0, 0);
+        }
+
+        if (pairs && align == 16 && DescribedTileReads(p))
+        {
+            for (int shape = 0; shape < DescribedTiles.Length; shape++)
+            {
+                DescribedTile(sb, p, align, shape);
+                Made(DescribedTileName(p, align, shape), DescribedRole.Tile, shape, 0);
+            }
         }
 
         if ((rowsRead || p.NarrowRadix is not null && p.NarrowChunk > 0) && DescribedGatherShared(p, 32) <= sharedLimit)

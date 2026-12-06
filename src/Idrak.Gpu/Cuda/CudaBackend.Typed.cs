@@ -144,6 +144,7 @@ internal sealed unsafe partial class CudaBackend
             (RowsMany, RowsManyDirect, RowsGated, RowsAddNorm) = (new IntPtr[few], new IntPtr[few], new IntPtr[few], new IntPtr[few]);
             (Mma, HalfMma) = (new IntPtr[PtxKernels.NarrowTiles.Length], new IntPtr[PtxKernels.NarrowTiles.Length]);
             Narrow = new IntPtr[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
+            Tile = new IntPtr[PtxKernels.DescribedTiles.Length];
             foreach (var kernel in kernels)
             {
                 IntPtr function = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
@@ -164,6 +165,7 @@ internal sealed unsafe partial class CudaBackend
                     case PtxKernels.DescribedRole.Quant: Quant = function; break;
                     case PtxKernels.DescribedRole.Int: Int = function; break;
                     case PtxKernels.DescribedRole.Narrow: Narrow[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.Tile: Tile[kernel.Index] = function; break;
                     default: throw new CudaException($"{kernel.Name}: a described kernel of no lane's role ({kernel.Role})");
                 }
             }
@@ -208,6 +210,9 @@ internal sealed unsafe partial class CudaBackend
 
         // The integer product over narrow codes, [shape · NarrowVariants + variant] (zero where the module has none).
         public IntPtr[] Narrow { get; }
+
+        // The float tile (a plain float weight's prompts: PtxKernels.DescribedTile), a tile shape each (zero where the module has none).
+        public IntPtr[] Tile { get; }
 
         // The blocks of a stream-k narrow kernel resident at once ([shape · NarrowVariants + variant]; 0 until read, at the
         // split the kernel is loaded with: a lane's own split may hold fewer, and its grid's extra blocks then wait their
@@ -1489,9 +1494,52 @@ internal sealed unsafe partial class CudaBackend
     // tensor cores' 120 + the same, the integer product's 40 + it, the integer product over narrow codes' 200 + 16 · its
     // tile shape (PtxKernels.NarrowTiles) + 8 where the kernel carries the mma_throughput pragma + its way (its k split's
     // place, or NarrowStreamWay: stream-k), the rows product reading the weights where they lie (few rows, rows of whole
-    // pattern blocks) 60 + split.
+    // pattern blocks) 60 + split, the float tile 300 + 4 · its tile shape (PtxKernels.DescribedTiles: its rows, columns and
+    // block of sums) + its k split's place.
     private const int DescribedRowsLane = 30, DescribedMmaLane = 100, DescribedIntLane = 40, DescribedNarrowLane = 200, DescribedHalfLane = 120,
-        DescribedDirectLane = 60, NarrowStreamWay = 4;
+        DescribedDirectLane = 60, NarrowStreamWay = 4, DescribedTileLane = 300;
+
+    // The float tile's lanes' range (every tile shape's).
+    private static readonly int TileLaneEnd = DescribedTileLane + 4 * PtxKernels.DescribedTiles.Length;
+
+    // Whether the float tile in tile shape `shape` takes the product (PtxKernels.DescribedTileReads: a plain float weight):
+    // prompts, k a multiple of 8 (a step's 8 values of a row one aligned load), the module has the kernel.
+    private bool DescribedTileTakes(DescribedPlan plan, TypeDescription description, int m, int k, int shape) =>
+        m > PtxKernels.TypedGemvRows[^1] && k % 8 == 0 && PtxKernels.DescribedTileReads(plan) && DescribedRow(plan, description, k, out _, out int align)
+        && align == 16 && (long)m * k <= int.MaxValue && Described(plan, align, true) is { } functions && functions.Tile[shape] != 0;
+
+    // The float tile in tile shape `shape`, k split in up to `splits` parts (each whole steps of 8; their sums added in order
+    // by SplitSum): x float32 as it is, W's stored values widened in registers (PtxKernels.DescribedTile). R5: K2 measured
+    // the float32 SIMT tile with 16-bit weights widened in registers faster than the 16-bit tensor-core routes that pass the
+    // 1e-6 floor (f16 x 2 terms, bf16 x 3 terms); one float32 sum over k = 6144 fails the floor on a real down projection
+    // (1.40e-6), block sums of 8, 32 and 64 values pass (5.1e-7, 2.7e-7, 2.3e-7): the three are the tuner's candidates.
+    private bool RunDescribedTile(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
+    {
+        if (!DescribedTileTakes(plan, w.Description!, m, k, shape) || Described(plan, 16, true) is not { } functions)
+        {
+            return false;
+        }
+
+        if (n == 0)
+        {
+            return true;
+        }
+
+        // The splits' partials one scratch block at most (an int's count of floats).
+        var (rows, columns, _) = PtxKernels.DescribedTiles[shape];
+        splits = (int)Math.Clamp(int.MaxValue / Math.Max(1L, (long)m * n), 1, splits);
+        int steps = k / 8, per = (steps + splits - 1) / splits * 8, used = (k + per - 1) / per;
+        var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
+        Launch(functions.Tile[shape], (uint)((n + columns - 1) / columns), (uint)((m + rows - 1) / rows), (uint)used, 256, 1,
+            P(x), P(w), P(target), U(m), U(n), U(k), U(per), used == 1 ? 0UL : (ulong)m * (ulong)n);
+        if (used > 1)
+        {
+            var sum = SplitSum();
+            Launch(sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
+        }
+
+        return true;
+    }
 
     // The narrow lanes' range (every tile shape's).
     private static readonly int NarrowLaneEnd = DescribedNarrowLane + 16 * PtxKernels.NarrowTiles.Length;
@@ -1692,6 +1740,19 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
+        for (int shape = 0; shape < PtxKernels.DescribedTiles.Length; shape++)
+        {
+            if (DescribedTileTakes(plan, description, m, k, shape))
+            {
+                for (int s = 0; s < DescribedSplits.Length; s++)
+                {
+                    if (DescribedSplits[s] == 1 || k / 8 >= 2 * DescribedSplits[s])
+                    {
+                        into[count++] = DescribedTileLane + 4 * shape + s;
+                    }
+                }
+            }
+        }
 
         if (RowsRow(plan, description, k, out _, out _))
         {
@@ -1737,6 +1798,7 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedHalfLane and < DescribedHalfLane + 16 => RunDescribedMma(plan!, (lane - DescribedHalfLane) / 4, DescribedSplits[(lane - DescribedHalfLane) % 4], true, x, weight, y, m, n, k),
         >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
         _ when IsNarrowLane(lane) => RunNarrowLane(lane, plan!, x, weight, y, m, n, k),
+        _ when lane >= DescribedTileLane && lane < TileLaneEnd => RunDescribedTile(plan!, (lane - DescribedTileLane) / 4, DescribedSplits[(lane - DescribedTileLane) % 4], x, weight, y, m, n, k),
         _ => false,
     };
 
@@ -1753,6 +1815,8 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedIntLane and < DescribedIntLane + 4 => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, int8 tensor cores (the codes' byte planes exact, x rounded to int8 a block of 32){(lane == DescribedIntLane ? "" : $", k split in {DescribedSplits[lane - DescribedIntLane]}")}"),
         _ when IsNarrowLane(lane) => NarrowName(lane),
+        _ when lane >= DescribedTileLane && lane < TileLaneEnd => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, float32 tile (x as it is, the stored values widened in registers; {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Rows} x {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Columns} tiles, sums a block of {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Block}){((lane - DescribedTileLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedTileLane) % 4]}")}"),
         _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"lane {lane}"),
     };
 
