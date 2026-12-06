@@ -386,21 +386,26 @@ public static class GgufModel
 
         public int[] ShapeOf(string name) => _names[name].Shape;
 
-        // Whether a tensor is read as the file stores it (TypeOf: its own type): a whole tensor, nothing added (its rows in
-        // the order the Hugging Face layout has them: Llama's interleaved q / k rows moved back on their stored bytes).
-        private static bool AsStored(Source source) => source is { Expert: < 0, Offset: 0 };
+        // Whether a tensor is read as the file stores it (TypeOf: its own type): a whole tensor (its rows in the order the
+        // Hugging Face layout has them: Llama's interleaved q / k rows moved back on their stored bytes), what the converter
+        // added still in its values (AddedOffset: the layer applies it at use).
+        private static bool AsStored(Source source) => source is { Expert: < 0 };
 
         // A tensor read as the file stores it (AsStored): its own type; any other is float32 values made from it.
         public IElementType TypeOf(string name) => _names[name] is var source && AsStored(source) ? _file.TypeOf(source.Gguf) : Abstraction.Types.F32.Type;
 
+        // What llama.cpp's converter added to a tensor read as stored (its stored values hold it); 0 for one read as values.
+        public float AddedOffset(string name) => _names[name] is var source && AsStored(source) ? source.Offset : 0f;
+
         // Its bytes as its type stores them: the file's (float32's words as this machine holds them, which the file holds
-        // little-endian), Llama's q / k rows put back in order as whole rows of bytes; any other the float32 values' bytes.
+        // little-endian), Llama's q / k rows put back in order as whole rows of bytes, nothing taken off; any other the
+        // float32 values' bytes.
         public byte[] ReadStored(string name)
         {
             var source = _names[name];
             if (!AsStored(source) || !BitConverter.IsLittleEndian && TypeOf(name).Native == NativeKind.Float32)
             {
-                return System.Runtime.InteropServices.MemoryMarshal.AsBytes(Read(name).AsSpan()).ToArray();
+                return System.Runtime.InteropServices.MemoryMarshal.AsBytes(Values(name, taken: !AsStored(source)).AsSpan()).ToArray();
             }
 
             var bytes = _file.ReadStored(source.Gguf);
@@ -492,17 +497,22 @@ public static class GgufModel
             }
         }
 
-        public float[] Read(string name)
+        public float[] Read(string name) => Values(name, taken: true);
+
+        // The Hugging Face tensor's values, what the converter added taken off (taken) or left in them (float32's stored
+        // values, for a machine whose words are not the file's little-endian ones).
+        private float[] Values(string name, bool taken)
         {
             var source = _names[name];
             string gguf = source.Gguf;
+            float offset = taken ? source.Offset : 0f;
             if (source.Expert >= 0)
             {
                 // One expert's rows of the tensor of all the experts.
                 int rows = source.Shape[0], columns = source.Shape[1];
                 var slice = GC.AllocateUninitializedArray<float>(checked(rows * columns));
                 _file.ReadRows(gguf, (long)source.Expert * rows, slice);
-                Subtract(slice, source.Offset);
+                Subtract(slice, offset);
                 return slice;
             }
 
@@ -514,7 +524,7 @@ public static class GgufModel
                 Unpermute(values, heads, shape[0], shape.Length > 1 ? shape[1] : 1);
             }
 
-            Subtract(values, source.Offset);
+            Subtract(values, offset);
             return values;
         }
 

@@ -283,7 +283,11 @@ public sealed record PretrainedOptions
 /// <param name="Shape">Its shape in the checkpoint (the tensor's transpose when <paramref name="Transposed"/>).</param>
 /// <param name="Tensor">The model's tensor.</param>
 /// <param name="Transposed">Whether the checkpoint stores the tensor's transpose (a projection [in, out] stored [out, in]).</param>
-public sealed record StoredTensor(string Name, int[] Shape, Tensor Tensor, bool Transposed);
+/// <param name="Added">
+/// What the tensor's values hold added beyond the checkpoint's (a norm's gain kept as a GGUF converter stored it, 1 + gain,
+/// its layer applying the rest of its offset at use): taken off when the checkpoint is written. 0 for none.
+/// </param>
+public sealed record StoredTensor(string Name, int[] Shape, Tensor Tensor, bool Transposed, float Added = 0f);
 
 /// <summary>
 /// Where the time of <see cref="PretrainedModel.Load"/> went, by stage: wall time on the loading thread (work spread over
@@ -1094,20 +1098,22 @@ public sealed class PretrainedModel : IDisposable
     public IReadOnlyList<StoredTensor> StoredTensors()
     {
         var tensors = new List<StoredTensor>();
-        void Add(string name, Tensor tensor)
+        void Add(string name, Tensor tensor, float added)
         {
             string stored = CheckpointName(name);
             bool transposed = Architecture.Transposed(name) && tensor.Rank == 2;
-            tensors.Add(new StoredTensor(stored, transposed ? [tensor.Shape[1], tensor.Shape[0]] : [.. tensor.Shape], tensor, transposed));
+            tensors.Add(new StoredTensor(stored, transposed ? [tensor.Shape[1], tensor.Shape[0]] : [.. tensor.Shape], tensor, transposed, added));
         }
 
         foreach (var (path, module) in NamedModules())
         {
             if (module is INamedWeights named)
             {
+                // A norm's gain kept as stored with its converter's offset in it (RMSNorm.Added): written as the family's gain.
+                float added = module is RMSNorm norm ? norm.Added : 0f;
                 foreach (var (name, tensor) in named.NamedWeights())
                 {
-                    Add($"{path}.{name}", tensor);
+                    Add($"{path}.{name}", tensor, added);
                 }
             }
         }
@@ -1395,6 +1401,14 @@ public sealed class PretrainedModel : IDisposable
             tensors.Add((stored.Name, stored.Shape, () =>
             {
                 var read = values?.Invoke(stored) ?? tensor.ToArray();
+                if (stored.Added != 0)
+                {
+                    for (int i = 0; i < read.Length; i++)
+                    {
+                        read[i] -= stored.Added;                            // the family's gain, as its checkpoint holds it
+                    }
+                }
+
                 return stored.Transposed ? HostParallel.Transpose(read, tensor.Shape[0], tensor.Shape[1]) : read;
             }));
         }

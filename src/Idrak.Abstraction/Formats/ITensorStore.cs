@@ -51,6 +51,15 @@ public interface ITensorStore : IDisposable
     bool ReadStoredRows(string name, int first, int count, Span<byte> destination) => false;
 
     /// <summary>
+    /// What the store's format added to every value of the tensor <paramref name="name"/> as it stores it (a converter that
+    /// writes a norm's gain as 1 + gain): <see cref="ReadStored"/>'s and <see cref="ReadStoredRows"/>' bytes hold the values
+    /// with it added, never changed on reading, so the layer applies it where it reads them; <see cref="Read"/> gives the
+    /// values with it taken off. 0 by default: nothing added.
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    float AddedOffset(string name) => 0f;
+
+    /// <summary>
     /// Whether the tensors <paramref name="first"/> and <paramref name="second"/> have the same shape and the same float32
     /// values as <see cref="Read"/> gives them (each pair compared as <c>float.Equals</c> does: a NaN equals a NaN, 0 equals
     /// -0), for example a tied head checked against the embedding a checkpoint may repeat it as. The default reads both

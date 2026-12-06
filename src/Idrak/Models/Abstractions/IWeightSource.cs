@@ -36,6 +36,14 @@ public interface IWeightSource
     Tensor? ReadAsStored(string name, IReadOnlyList<int> shape, Device device) => null;
 
     /// <summary>
+    /// What the source added to every value of the tensor <paramref name="name"/> as it stores it (a converter that writes a
+    /// norm's gain as 1 + gain): a tensor <see cref="ReadAsStored"/> gives holds the values with it added, which the layer
+    /// applies where it reads them (an RMS norm's offset); <see cref="Read"/> gives them with it taken off. 0 by default.
+    /// </summary>
+    /// <param name="name">The tensor's name.</param>
+    float AddedOffset(string name) => 0f;
+
+    /// <summary>
     /// Reads rows [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of the matrix
     /// <paramref name="name"/> [rows, columns] (<paramref name="shape"/>, as <see cref="Read"/> takes it) into
     /// <paramref name="destination"/>: the values <see cref="Read"/> gives for those rows. So a large matrix (an embedding

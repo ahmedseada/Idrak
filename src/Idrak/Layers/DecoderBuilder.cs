@@ -59,9 +59,30 @@ public static class DecoderBuilder
             }
 
             // A vector the layers read as it is (a norm's gain or shift, a bias): kept as its checkpoint stores it (its stored
-            // type, never widened, never written as the weights' type), else its float32 values.
-            Tensor KeptVector(string name, int features, Func<float[]> fallback) =>
-                weights?.ReadAsStored(name, [features], device) ?? Tensor(name, [features], fallback);
+            // type, never widened, never written as the weights' type), else its float32 values; and what its checkpoint
+            // added to every value (0 for values read: taken off then), which the layer applies at use.
+            (Tensor Values, float Added) Kept(string name, int features, Func<float[]> fallback) =>
+                weights?.ReadAsStored(name, [features], device) is { } kept ? (kept, weights.AddedOffset(name)) : (Tensor(name, [features], fallback), 0f);
+
+            // A vector of a layer that applies no added offset (a bias, a layer norm's gain or shift).
+            Tensor KeptVector(string name, int features, Func<float[]> fallback)
+            {
+                var (kept, added) = Kept(name, features, fallback);
+                if (added != 0)
+                {
+                    kept.Dispose();
+                    throw new NotSupportedException($"'{name}' is stored with {added} added to every value, which only an RMS norm's gain applies at use; this layer applies none.");
+                }
+
+                return kept;
+            }
+
+            // An RMS norm over its gain as stored, what the checkpoint added to it applied at use with the family's offset.
+            RMSNorm Rms(string name, int features)
+            {
+                var (gain, added) = Kept(name, features, () => Enumerable.Repeat(1f - spec.NormOffset, features).ToArray());
+                return RMSNorm.FromStored(gain, spec.NormEpsilon, spec.NormOffset, added);
+            }
 
             float[] Uniform(int count, float bound) => [.. Enumerable.Range(0, count).Select(_ => (random.NextSingle() * 2f - 1f) * bound)];
 
@@ -100,10 +121,10 @@ public static class DecoderBuilder
 
             Module Normalization(string name, int features)
             {
-                var gain = KeptVector($"{name}.weight", features, () => Enumerable.Repeat(spec.Norm == DecoderNorm.Rms ? 1f - spec.NormOffset : 1f, features).ToArray());
                 return spec.Norm == DecoderNorm.Rms
-                    ? RMSNorm.FromWeights(gain, spec.NormEpsilon, spec.NormOffset)
-                    : LayerNorm.FromWeights(gain, KeptVector($"{name}.bias", features, () => new float[features]), spec.NormEpsilon);
+                    ? Rms($"{name}.weight", features)
+                    : LayerNorm.FromWeights(KeptVector($"{name}.weight", features, () => Enumerable.Repeat(1f, features).ToArray()),
+                        KeptVector($"{name}.bias", features, () => new float[features]), spec.NormEpsilon);
             }
 
             // The table's float values: drawn now for a random build (so the draws keep their order), read when first needed
@@ -169,8 +190,8 @@ public static class DecoderBuilder
                     Projection($"{p}.attn.k", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.v", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.o", spec.Heads * spec.HeadDim, spec.Dim, spec.OutputBias),
-                    spec.QkNorm ? RMSNorm.FromWeights(KeptVector($"{p}.attn.q_norm.weight", spec.HeadDim, () => Enumerable.Repeat(1f - spec.NormOffset, spec.HeadDim).ToArray()), spec.NormEpsilon, spec.NormOffset) : null,
-                    spec.QkNorm ? RMSNorm.FromWeights(KeptVector($"{p}.attn.k_norm.weight", spec.HeadDim, () => Enumerable.Repeat(1f - spec.NormOffset, spec.HeadDim).ToArray()), spec.NormEpsilon, spec.NormOffset) : null,
+                    spec.QkNorm ? Rms($"{p}.attn.q_norm.weight", spec.HeadDim) : null,
+                    spec.QkNorm ? Rms($"{p}.attn.k_norm.weight", spec.HeadDim) : null,
                     spec.Heads, spec.KvHeads, spec.HeadDim, spec.IsWindowed(i) ? spec.SlidingWindowRope ?? spec.Rope : spec.Rope, maxPositions)
                 {
                     SlidingWindow = spec.IsWindowed(i) ? spec.SlidingWindow : null,

@@ -27,6 +27,14 @@ public sealed partial class RMSNorm : Module, INamedWeights
     /// <summary>A layer around an existing gain [features]; the layer takes ownership.</summary>
     public static RMSNorm FromWeights(Tensor gain, float epsilon, float offset = 0f) => new(gain, epsilon, offset);
 
+    // A layer around a gain kept as its checkpoint stores it with `added` in every value (a GGUF converter's 1): the
+    // family's offset less what is added applied at use (Offset), so the stored gain is read as it is; Added says what a
+    // save takes off to write the family's gain.
+    internal static RMSNorm FromStored(Tensor gain, float epsilon, float offset, float added) => new(gain, epsilon, offset - added) { Added = added };
+
+    /// <summary>What the gain's values hold added beyond the family's gain (kept as its checkpoint stores it, applied in <see cref="Offset"/>): 0 unless read so.</summary>
+    internal float Added { get; private init; }
+
     /// <summary>Size of the normalized dimension.</summary>
     public int Features => Gain.Size;
 

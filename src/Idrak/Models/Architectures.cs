@@ -428,6 +428,10 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     // A vector the layers read as it is (a norm's gain or shift, a bias): its stored type, whatever the weights are written as.
     public Tensor? ReadAsStored(string name, IReadOnlyList<int> shape, Device device) => Kept(name, shape, device, writes: null, weight: false);
 
+    // What the checkpoint's format added to the stored values (a GGUF converter's 1 on a norm's gain): a vector read as stored
+    // holds it, the layer applies it at use.
+    public float AddedOffset(string name) => architecture.TensorName(name) is { } stored && reader.Contains(stored) ? reader.AddedOffset(stored) : 0f;
+
     // The tensor as kept: of writes (as it gives itself for this tensor's rows) where given and its rows are whole groups
     // of that type's blocks, else of its stored type; null where that is the device's own float32 (read as values then),
     // but a weight matrix where the device's stored product reads float32 rows itself (Backend.StoredFloat32).
@@ -445,8 +449,16 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         var type = reader.TypeOf(storedName);
         int columns = stored[^1];
         long values = stored.Aggregate(1L, (a, b) => a * b);
+        // Values stored with an offset added (a GGUF converter's 1 on a norm's gain) are kept as stored, the offset applied
+        // where they are read (the norm's); a product's weights take none.
+        float added = reader.AddedOffset(storedName);
+        if (added != 0 && weight)
+        {
+            throw new NotSupportedException($"'{storedName}' is stored with {added} added to every value: a product reads its weights as stored and applies no offset.");
+        }
+
         var target = writes?.ForRow(columns) is { } asked && asked.ByteCount(2L * columns) == 2 * asked.ByteCount(columns) ? asked : type;
-        if (target.Native == NativeKind.Float32 && !(weight && stored.Count == 2 && device.Backend.StoredFloat32))
+        if (target.Native == NativeKind.Float32 && !(weight && stored.Count == 2 && device.Backend.StoredFloat32) && added == 0)
         {
             return null;                                                    // the device's own float32: read as values
         }
@@ -454,6 +466,16 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         if (Used.Add(storedName))
         {
             Progress?.Read(storedName);
+        }
+
+        if (target.Native == NativeKind.Float32 && type.Native == NativeKind.Float32 && !weight)
+        {
+            // Float32 as stored, its offset still in it: the device's own float32 tensor of the stored words, as a value read
+            // is (a parameter that takes gradients).
+            long began = Stopwatch.GetTimestamp();
+            var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(reader.ReadStored(storedName)).ToArray();
+            _readTicks += Stopwatch.GetTimestamp() - began;
+            return Tensor.Persistent(words, [.. stored], device, requiresGrad: true);
         }
 
         // Made in place a piece of rows at a time (Tensor.Stored's writer): a tensor's bytes may pass what one array holds

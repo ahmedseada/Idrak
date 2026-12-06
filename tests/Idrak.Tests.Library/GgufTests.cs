@@ -19,7 +19,62 @@ internal abstract partial class Tests
         ("evaluation: final numbers (#### n), exact, contains and F1 scores of answers", EvaluationMetrics),
         ("gguf: a Qwen3 file loads by its own names (its architecture, tokenizer model and pre-tokenizer), its weights as stored, as its Hugging Face twin reads; its own chat template read by the reader handed over", GgufQwen3Loads),
         ("gguf: a Llama file's interleaved query and key rows put back on their stored bytes: every projection kept as stored, the bytes and logits of the float32 file written as that type", GgufLlamaRowsAsStored),
+        ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
     ];
+
+    // tiny-gemma, gemma2 and gemma3 (llama.cpp's converter wrote every norm gain as 1 + gain): each RMS norm's gain holds the
+    // stored values bit for bit, its offset the family's 1 less the 1 added (0), so (stored + 0) is the scale; its outputs
+    // are the norm's over the gain read with the 1 taken off (offset 1) wherever that read is exact, bit for bit; a saved
+    // checkpoint holds the family's gains (the stored values less 1).
+    internal static void GgufGemmaGainsAsStored(Device device)
+    {
+        string cache = TempFolder();
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            foreach (string name in new[] { "tiny-gemma", "tiny-gemma2", "tiny-gemma3" })
+            {
+                string folder = GgufModel.Prepare(Path.Combine(DataFolder(), "gguf", name + ".gguf"), cache, families);
+                using var store = GgufModel.OpenTensors(folder, families);
+                using var model = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, Families = families });
+                var norms = model.Network.Descendants().OfType<RMSNorm>().ToList();
+                int kept = 0;
+                foreach (var stored in model.StoredTensors().Where(t => store.Contains(t.Name) && store.AddedOffset(t.Name) != 0))
+                {
+                    var norm = norms.Single(n => ReferenceEquals(n.Gain, stored.Tensor));
+                    var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(store.ReadStored(stored.Name)).ToArray();
+                    Check(stored.Added == 1f && norm.Offset == 0f && norm.Gain.ToArray().AsSpan().SequenceEqual(words),
+                        $"{name}: {stored.Name} kept as stored (added {stored.Added}, offset {norm.Offset}), its values the file's");
+                    var taken = store.Read(stored.Name);
+                    bool exact = Enumerable.Range(0, taken.Length).All(i => taken[i] + 1f == words[i]);
+                    var random = new Random(kept + 5);
+                    var xs = Enumerable.Range(0, 3 * norm.Features).Select(_ => (float)(random.NextDouble() * 4 - 2)).ToArray();
+                    using var noGrad = Autograd.NoGrad();
+                    using var x = Tensor.From(xs, [3, norm.Features], device);
+                    using var before = RMSNorm.FromWeights(Tensor.Persistent(taken, [norm.Features], device), norm.Epsilon, 1f);
+                    using var y = norm.Forward(x);
+                    using var expected = before.Forward(x);
+                    Check(!exact || y.ToArray().AsSpan().SequenceEqual(expected.ToArray()), $"{name}: {stored.Name}'s outputs are the norm's over the gain with the 1 taken off");
+                    kept++;
+                }
+
+                Check(kept > 0, $"{name}: no norm gain kept with the converter's 1");
+                string saved = Path.Combine(cache, name + "-saved");
+                model.SaveHuggingFace(saved);
+                using var written = SafeTensorsReader.Open(Path.Combine(saved, "model.safetensors"));
+                foreach (var stored in model.StoredTensors().Where(t => t.Added != 0))
+                {
+                    Check(written.Read(stored.Name).AsSpan().SequenceEqual(store.Read(stored.Name)), $"{name}: {stored.Name} saved as the family's gain (the stored values less 1)");
+                }
+
+                Console.WriteLine($"  {name}.gguf: {kept} norm gains kept as stored, the 1 applied in the norm; saved as the family's");
+            }
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
 
     // tiny-llama.gguf (float32) rewritten with every matrix as q8_0 (each row's blocks from its own values): its query and key
     // rows, which llama.cpp interleaved per head, are put back in order as whole rows of stored bytes (never read as float32);
