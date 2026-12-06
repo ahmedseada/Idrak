@@ -2,8 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 
 namespace Idrak.Abstraction.Devices.Cpu;
 
@@ -284,45 +282,31 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
-    // The RMS norms over a gain kept as stored in a type of one value a block of 1, 2 or 4 bytes that the described lane's
-    // float read reads (DescribedMode.Single: a 16-bit float by its bits, a 16-bit integer, a byte's code through its
-    // numbers, float32; with its code offset): each gain value made float32 in registers where the norm uses it
-    // (StoredGainMap), never read into a buffer, by the same operations as on its float32 values (the same bits). False
-    // for a float32 gain or any other type (read through TypedInput then).
+    // The RMS norms over a gain kept as stored in a type the CPU reads a value at a time in registers (WithVector: a type
+    // of one value a block of 1, 2 or 4 bytes that the described lane's float read reads, its code offset added): each gain
+    // value made float32 in registers where the norm uses it (VectorGainMap), never read into a buffer, by the same
+    // operations as on its float32 values (the same bits). False for a float32 gain or any other type (read through
+    // TypedInput then).
     private static bool StoredGainNorm(string operation, Storage a, Storage? b, Storage? sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (NativeFloats(gain) || WideValues(gain.Type) || gain.Type.Description is not { Values: 1, Group: 1 } d || d.Scales is { Count: > 0 }
-            || d.Mins is { Count: > 0 } || d.CpuPlan is not { Mode: DescribedMode.Single } plan)
+        if (NativeFloats(gain))
         {
             return false;
         }
 
-        float code = (float)d.CodeOffset;
-        var norm = new GainNorm(operation, a, b, sum, gain, y, rows, cols, eps, offset);
-        return plan.Wide switch
+        fixed (float* wg = D(gain))
         {
-            WideRead.Half when plan.Half16 is { Shift: 16, Times: 1f, Special: 0, SignShift: 16 } => norm.Run(new HighHalfRead(), code),
-            WideRead.Half when HalfVectors.Scales(plan.Half16) => norm.Run(new ScaledHalfRead<No>(plan.Half16Vectors, plan.Half16), code),
-            WideRead.Half => norm.Run(new HalfRead(plan.Half16), code),
-            WideRead.Short => norm.Run(new ShortRead(d.Code.Signed), code),
-            WideRead.Table when d.Bytes == 1 => norm.Run(new TableRead(plan.CodeValues), 0f),
-            WideRead.Single => norm.Run(new SingleRead(), code),
-            _ => false,
-        };
+            var norm = new GainNorm(operation, a, b, sum, y, rows, cols, eps, offset);
+            return WithVector(gain, (byte*)wg, ref norm);
+        }
     }
 
-    // A stored gain's norm's operands, run by a gain read (TR) and the machine's instructions (TI).
-    private readonly struct GainNorm(string operation, Storage a, Storage? b, Storage? sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
+    // A stored gain's norm's operands, run by the gain's read (TG).
+    private readonly struct GainNorm(string operation, Storage a, Storage? b, Storage? sum, Storage y, int rows, int cols, float eps, float offset) : IVectorUser
     {
-        public bool Run<TR>(TR read, float code) where TR : struct, ISingleRead =>
-            code == 0f ? Machine(read) : Machine(new SingleOffset<TR>(read, code));
-
-        private bool Machine<TR>(TR read) where TR : struct, ISingleRead =>
-            Avx2.IsSupported ? Rows<TR, Avx2Instructions>(read) : Rows<TR, PortableInstructions>(read);
-
-        private bool Rows<TR, TI>(TR read) where TR : struct, ISingleRead where TI : struct, IInstructions
+        public bool Run<TG>(TG gain) where TG : struct, IVectorRead
         {
-            fixed (float* wa = D(a), wb = b is null ? null : D(b), ps = sum is null ? null : V(sum), wg = D(gain), py = V(y))
+            fixed (float* wa = D(a), wb = b is null ? null : D(b), ps = sum is null ? null : V(sum), py = V(y))
             {
                 int step = RowStep(rows, cols, !NativeFloats(a) || b is not null && !NativeFloats(b));
                 TypedInput ta = new(a, wa, 0, (long)step * cols, operation), tb = b is null ? default : new(b, wb, 1, (long)step * cols, operation);
@@ -330,7 +314,7 @@ internal sealed unsafe partial class CpuBackend
                 {
                     int e = Math.Min(rows, r + step);
                     long at = (long)r * cols, count = (long)(e - r) * cols;
-                    CpuBackend.Rows(operation, new StoredGainRows<TR, TI>(ta.Range(at, count), b is null ? null : tb.Range(at, count), ps, (byte*)wg, py, cols, eps, offset, rows, read),
+                    CpuBackend.Rows(operation, new StoredGainRows<TG>(ta.Range(at, count), b is null ? null : tb.Range(at, count), ps, gain, py, cols, eps, offset, rows),
                         e, cols, 4, r);
                 }
             }
@@ -339,9 +323,9 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
-    // RmsRows over a gain kept as stored (StoredGainNorm): the row's values and squares as there, the gain through TR.
-    private struct StoredGainRows<TR, TI>(float* x, float* b, float* sum, byte* gain, float* y, int cols, float eps, float offset, int rows, TR read) : IRowKernel
-        where TR : struct, ISingleRead where TI : struct, IInstructions
+    // RmsRows over a gain kept as stored (StoredGainNorm): the row's values and squares as there, the gain through TG.
+    private struct StoredGainRows<TG>(float* x, float* b, float* sum, TG gain, float* y, int cols, float eps, float offset, int rows) : IRowKernel
+        where TG : struct, IVectorRead
     {
         private float* _y = y, _sum = sum;
 
@@ -362,8 +346,8 @@ internal sealed unsafe partial class CpuBackend
                 factor = RmsInverse<TV, TF>(source, cols, eps);
             }
 
-            var map = new StoredGainMap<TR, TI>(source, gain, _y + at, factor, offset, read);
-            RowMap<TV, TF, StoredGainMap<TR, TI>>(ref map, cols);
+            var map = new VectorGainMap<TG>(source, gain, _y + at, factor, offset);
+            RowMap<TV, TF, VectorGainMap<TG>>(ref map, cols);
         }
 
         public void Redirect(ref Scratch scratch)
@@ -373,21 +357,15 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
-    // y = x · inv · (gain + offset), the gain's values made float32 in registers by TR as each step takes them: sixteen,
-    // eight or four a step (the row kernel's width), one in the tail.
-    private readonly struct StoredGainMap<TR, TI>(float* x, byte* gain, float* y, float inv, float offset, TR read) : IRowMap
-        where TR : struct, ISingleRead where TI : struct, IInstructions
+    // y = x · inv · (gain + offset), the gain's values made float32 in registers by TG as each step takes them: sixteen,
+    // eight or four a step (the row kernel's width), one in the tail (GainMap's operations).
+    private readonly struct VectorGainMap<TG>(float* x, TG gain, float* y, float inv, float offset) : IRowMap where TG : struct, IVectorRead
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Step<TV, TF>(nint i) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             var v = TF.Mul(TF.Load(x + i), TF.All(inv));
-            byte* at = gain + i * TR.Bytes;
-            TV g = typeof(TV) == typeof(Vector512<float>) ? Unsafe.BitCast<Vector512<float>, TV>(Vector512.Create(read.Eight<TI>(at), read.Eight<TI>(at + 8 * TR.Bytes)))
-                : typeof(TV) == typeof(Vector256<float>) ? Unsafe.BitCast<Vector256<float>, TV>(read.Eight<TI>(at))
-                : typeof(TV) == typeof(Vector128<float>) ? Unsafe.BitCast<Vector128<float>, TV>(read.Four<TI>(at))
-                : Unsafe.BitCast<float, TV>(read.One(at));
-            TF.Store(y + i, TF.Mul(v, TF.Add(g, TF.All(offset))));
+            TF.Store(y + i, TF.Mul(v, TF.Add(gain.At<TV, TF>(i), TF.All(offset))));
         }
     }
 
@@ -714,8 +692,8 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows("Rope", new RopeRows(tx.Range((long)r * dim, (long)(e - r) * dim), py, pc, ps, ids, null, heads, steps, dim, dim, half, interleaved, sign, 0f, 0f, rows,
-                    tc, ts), e, 2 * half, 4, r);
+                Rows("Rope", new RopeRows<FloatVector>(tx.Range((long)r * dim, (long)(e - r) * dim), py, pc, ps, ids, default, false, heads, steps, dim, dim, half,
+                    interleaved, sign, 0f, 0f, rows, tc, ts), e, 2 * half, 4, r);
             }
         }
     }
@@ -723,27 +701,57 @@ internal sealed unsafe partial class CpuBackend
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
-        fixed (float* wx = D(x), wg = D(gain), pc = D(cos), ps = D(sin), pp = D(positions), py = V(y))
+        fixed (float* wg = D(gain))
         {
-            int step = RowStep(rows, cols, !NativeFloats(x));
-            TypedInput tx = new(x, wx, 0, (long)step * cols, "RmsNormRope"), tg = new(gain, wg, 1, cols, "RmsNormRope");
-            float* pg = tg.Range(0, cols);
-            var ids = IndicesOf(positions, pp);
-            TypedRanges tc = new(cos, 0, "RmsNormRope"), ts = new(sin, 1, "RmsNormRope");
-            for (int r = 0; r < rows; r += step)
+            // The gain read where it lies: float32's own words, or a gain kept as stored made float32 in registers where the
+            // norm's step uses it (WithVector), never read into a buffer; a type not read so through TypedInput.
+            var norm = new NormRope(x, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
+            if (!NativeFloats(gain) && WithVector(gain, (byte*)wg, ref norm))
             {
-                int e = Math.Min(rows, r + step);
-                Rows("RmsNormRope", new RopeRows(tx.Range((long)r * cols, (long)(e - r) * cols), py, pc, ps, ids, pg, heads, steps, cols, cols, half, interleaved, 1f, eps,
-                    offset, rows, tc, ts), e, cols, 4, r);
+                return;
             }
+
+            if (NativeFloats(gain))
+            {
+                norm.Run(new FloatVector(wg));
+                return;
+            }
+
+            float* pg = new TypedInput(gain, wg, 1, cols, "RmsNormRope").Range(0, cols);
+            norm.Run(new FloatVector(pg));
+        }
+    }
+
+    // RmsNormRope's rows, given its gain's read.
+    private readonly struct NormRope(Storage x, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols, float eps, float offset, int heads, int steps,
+        int half, bool interleaved) : IVectorUser
+    {
+        public bool Run<TG>(TG gain) where TG : struct, IVectorRead
+        {
+            fixed (float* wx = D(x), pc = D(cos), ps = D(sin), pp = D(positions), py = V(y))
+            {
+                int step = RowStep(rows, cols, !NativeFloats(x));
+                var tx = new TypedInput(x, wx, 0, (long)step * cols, "RmsNormRope");
+                var ids = IndicesOf(positions, pp);
+                TypedRanges tc = new(cos, 0, "RmsNormRope"), ts = new(sin, 1, "RmsNormRope");
+                for (int r = 0; r < rows; r += step)
+                {
+                    int e = Math.Min(rows, r + step);
+                    Rows("RmsNormRope", new RopeRows<TG>(tx.Range((long)r * cols, (long)(e - r) * cols), py, pc, ps, ids, gain, true, heads, steps, cols, cols, half,
+                        interleaved, 1f, eps, offset, rows, tc, ts), e, cols, 4, r);
+                }
+            }
+
+            return true;
         }
     }
 
     // Row r (of batch · steps · heads, step (r / heads) mod steps): RMS-normalized with gain first where given (the whole
     // row), then each pair p < half rotated by cos/sin[positions[step], p], sin times sign: (a, b) → (a·c − b·s, a·s + b·c).
     // The positions are indices, read as their storage's type holds them; typed tables a row (a position's) at a time.
-    private struct RopeRows(float* x, float* y, float* cos, float* sin, Indices positions, float* gain, int heads, int steps, int dim, int stride,
-        int half, bool interleaved, float sign, float eps, float offset, int rows, TypedRanges tc, TypedRanges ts) : IRowKernel
+    // The gain (with `norm`) read through TG: float32's words where they lie, or a gain kept as stored in registers.
+    private struct RopeRows<TG>(float* x, float* y, float* cos, float* sin, Indices positions, TG gain, bool norm, int heads, int steps, int dim, int stride,
+        int half, bool interleaved, float sign, float eps, float offset, int rows, TypedRanges tc, TypedRanges ts) : IRowKernel where TG : struct, IVectorRead
     {
         private float* _y = y;
 
@@ -752,11 +760,11 @@ internal sealed unsafe partial class CpuBackend
         {
             long at = (long)r * stride;
             float* source = x + at, target = _y + at;
-            if (gain != null)
+            if (norm)
             {
                 float inv = RmsInverse<TV, TF>(source, dim, eps);
-                var map = new GainMap(source, gain, target, inv, offset);
-                RowMap<TV, TF, GainMap>(ref map, dim);
+                var map = new VectorGainMap<TG>(source, gain, target, inv, offset);
+                RowMap<TV, TF, VectorGainMap<TG>>(ref map, dim);
                 source = target;
             }
 
@@ -801,10 +809,6 @@ internal sealed unsafe partial class CpuBackend
             pc = half > 0 ? D(cos!) : null, ps = half > 0 ? D(sin!) : null, ppos = half > 0 ? D(positions!) : null, pyq = V(yq), pyk = V(yk), pyv = V(yv),
             pat = position is null ? null : D(position))
         {
-            // The gains (a vector every head reads) read once for the call through their types: float32's own words, or a
-            // gain kept as its checkpoint stores it read into the thread's buffer.
-            float* pgq = gainQ is null ? null : new TypedInput(gainQ, wgq, 0, cols, "NormRopeHeads").Range(0, cols);
-            float* pgk = gainK is null ? null : new TypedInput(gainK, wgk, 1, cols, "NormRopeHeads").Range(0, cols);
             long start = position is null ? 0 : IndicesOf(position, pat)[0];
             if (start < 0 || start + steps > capacity)
             {
@@ -814,13 +818,60 @@ internal sealed unsafe partial class CpuBackend
             // Typed projections and tables read through their types a row at a time where a row reads them.
             var reads = new HeadReads(new(q, 0, "NormRopeHeads"), new(k, 1, "NormRopeHeads"), new(v, 2, "NormRopeHeads"),
                 half > 0 ? new(cos!, 3, "NormRopeHeads") : default, half > 0 ? new(sin!, 4, "NormRopeHeads") : default);
-            var kernel = new HeadRows(pq, pk, pv, pgq, pgk, epsQ, offsetQ, epsK, offsetK, pc, ps, half > 0 ? IndicesOf(positions!, ppos) : default, half, interleaved,
+            var run = new Heads(pq, pk, pv, epsQ, offsetQ, epsK, offsetK, pc, ps, half > 0 ? IndicesOf(positions!, ppos) : default, half, interleaved,
                 pyq, pyk, pyv, start, batch, steps, heads, kvHeads, cols, capacity, stride, reads);
-            int rows = batch * steps * (heads + 2 * kvHeads);
-            Rows("NormRopeHeads", kernel, rows, cols);
+
+            // The gains (a vector every head reads) where they lie: float32's own words, or gains kept as their checkpoint
+            // stores them made float32 in registers where each norm's step uses them (WithVector), never read into a buffer;
+            // a type not read so through TypedInput, once for the call.
+            if (gainQ is null || gainK is null)
+            {
+                run.Rows(new FloatVector(null), new FloatVector(null), false);
+                return true;
+            }
+
+            var user = new HeadGainQ(run, gainK, (byte*)wgk);
+            if (NativeFloats(gainQ) && NativeFloats(gainK) || !WithVector(gainQ, (byte*)wgq, ref user))
+            {
+                float* pgq = new TypedInput(gainQ, wgq, 0, cols, "NormRopeHeads").Range(0, cols);
+                float* pgk = new TypedInput(gainK, wgk, 1, cols, "NormRopeHeads").Range(0, cols);
+                run.Rows(new FloatVector(pgq), new FloatVector(pgk), true);
+            }
         }
 
         return true;
+    }
+
+    // NormRopeHeads' operands but its gains, run over the gains' reads (TGQ, TGK).
+    private readonly struct Heads(float* q, float* k, float* v, float epsQ, float offsetQ, float epsK, float offsetK, float* cos, float* sin, Indices positions,
+        int half, bool interleaved, float* yq, float* yk, float* yv, long start, int batch, int steps, int heads, int kvHeads, int cols, int capacity, int stride,
+        HeadReads reads)
+    {
+        public void Rows<TGQ, TGK>(TGQ gainQ, TGK gainK, bool norm) where TGQ : struct, IVectorRead where TGK : struct, IVectorRead
+        {
+            var kernel = new HeadRows<TGQ, TGK>(q, k, v, gainQ, gainK, norm, epsQ, offsetQ, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, start,
+                batch, steps, heads, kvHeads, cols, capacity, stride, reads);
+            CpuBackend.Rows("NormRopeHeads", kernel, batch * steps * (heads + 2 * kvHeads), cols);
+        }
+    }
+
+    // The queries' gain's read given: the keys' next (both kept as stored, or one float32's words read where they lie).
+    private readonly struct HeadGainQ(Heads heads, Storage gainK, byte* wgk) : IVectorUser
+    {
+        public bool Run<TGQ>(TGQ gainQ) where TGQ : struct, IVectorRead
+        {
+            var keys = new HeadGainK<TGQ>(heads, gainQ);
+            return WithVector(gainK, wgk, ref keys);
+        }
+    }
+
+    private readonly struct HeadGainK<TGQ>(Heads heads, TGQ gainQ) : IVectorUser where TGQ : struct, IVectorRead
+    {
+        public bool Run<TGK>(TGK gainK) where TGK : struct, IVectorRead
+        {
+            heads.Rows(gainQ, gainK, true);
+            return true;
+        }
     }
 
     // Row r: a query head (r < batch·steps·heads), then a key head, then a value head, of step s of sequence b as the
@@ -833,9 +884,10 @@ internal sealed unsafe partial class CpuBackend
         public readonly TypedRanges Q = q, K = k, V = v, Cos = cos, Sin = sin;
     }
 
-    private struct HeadRows(float* q, float* k, float* v, float* gainQ, float* gainK, float epsQ, float offsetQ, float epsK, float offsetK, float* cos, float* sin,
-        Indices positions, int half, bool interleaved, float* yq, float* yk, float* yv, long start, int batch, int steps, int heads, int kvHeads, int cols,
-        int capacity, int stride, HeadReads reads) : IRowKernel
+    // The gains (with `norm`) read through TGQ and TGK: float32's words where they lie, or gains kept as stored in registers.
+    private struct HeadRows<TGQ, TGK>(float* q, float* k, float* v, TGQ gainQ, TGK gainK, bool norm, float epsQ, float offsetQ, float epsK, float offsetK, float* cos,
+        float* sin, Indices positions, int half, bool interleaved, float* yq, float* yk, float* yv, long start, int batch, int steps, int heads, int kvHeads, int cols,
+        int capacity, int stride, HeadReads reads) : IRowKernel where TGQ : struct, IVectorRead where TGK : struct, IVectorRead
     {
         private float* _yq = yq, _yk = yk, _yv = yv;
 
@@ -851,10 +903,13 @@ internal sealed unsafe partial class CpuBackend
             float* source = reader.At(part == 0 ? q : part == 1 ? k : v, first, cols) + first;
             float* target = part == 0 ? _yq + (((long)b * heads + head) * steps + s) * cols
                 : (part == 1 ? _yk : _yv) + (((long)b * kvHeads + head) * capacity + start + s) * stride;
-            float* gain = part == 0 ? gainQ : part == 1 ? gainK : null;
-            if (gain != null)
+            if (norm && part == 0)
             {
-                NormRow<TV, TF>(source, gain, target, cols, part == 0 ? epsQ : epsK, part == 0 ? offsetQ : offsetK);
+                NormRow<TV, TF, TGQ>(source, gainQ, target, cols, epsQ, offsetQ);
+            }
+            else if (norm && part == 1)
+            {
+                NormRow<TV, TF, TGK>(source, gainK, target, cols, epsK, offsetK);
             }
             else
             {
@@ -886,12 +941,12 @@ internal sealed unsafe partial class CpuBackend
         // The row's RMS norm with its gain (its parts in methods of their own, compiled optimized from their first calls:
         // inside this Row the JIT's inlining budget was spent before them, and they were calls of unoptimized code).
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        private static void NormRow<TV, TF>(float* source, float* gain, float* target, int cols, float eps, float offset)
-            where TV : unmanaged where TF : struct, IFloats<TV>
+        private static void NormRow<TV, TF, TG>(float* source, TG gain, float* target, int cols, float eps, float offset)
+            where TV : unmanaged where TF : struct, IFloats<TV> where TG : struct, IVectorRead
         {
             float inv = RmsInverse<TV, TF>(source, cols, eps);
-            var map = new GainMap(source, gain, target, inv, offset);
-            RowMap<TV, TF, GainMap>(ref map, cols);
+            var map = new VectorGainMap<TG>(source, gain, target, inv, offset);
+            RowMap<TV, TF, VectorGainMap<TG>>(ref map, cols);
         }
 
         // The row's rotation of its two halves.

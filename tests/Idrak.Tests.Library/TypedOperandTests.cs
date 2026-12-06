@@ -13,6 +13,7 @@ internal abstract partial class Tests
     [
         ("typed operands: an RMS norm's gain kept as stored in every built-in type is read through its type where the norm reads it (alone, after a residual addition, with an offset): its float32 values' bits, on every device", StoredGainsInNorms),
         ("typed operands: the queries' and keys' norms with the rotation over gains kept as stored (one tensor, the pair, the heads' pass) read each gain through its type: the float32 gain's bits where the pass reads the type in registers", StoredGainsInNormRope),
+        ("typed operands: the queries' and keys' norm and rotation (RmsNormRope, and NormRopeHeads into a cache) over gains kept as stored in every built-in type of one value a block read each gain value through its type where the norm uses it: the float32 gains' bits, on the CPU", StoredGainsInHeadNorms),
         ("typed operands: the element-wise and row operations, the sums, Copy2D, ArgMax and the float32 product read an input of every built-in type through its type a chunk at a time (rows across its units, past two chunks): the same bits as on its values as float32", TypedInputsReadThroughTheirTypes),
         ("typed operands: values float32 cannot hold (float64, int64, int32, uint32, uint64) are computed in float64 by unary, binary, affine, the sums and the product, never narrowed (the float64 result rounded once); an operation without a float64 lane refuses them, naming itself", WideInputsInFloat64),
         ("typed operands: the 16-bit floats' native lane (bfloat16, float16 by their bits) reads every one of the 65,536 codes as the type's own read does, bit for bit, and Gather gives the same rows by either read", NativeKindLaneReads),
@@ -179,6 +180,61 @@ internal abstract partial class Tests
 
         Check(fused > 3 || device.Type != DeviceType.Cpu && device.Kind is not "cuda", $"only {fused} types read in registers");
         Console.WriteLine($"  {fused} stored gains' types in the fused passes (the float32 gain's bits), {composed} composed");
+    }
+
+    // The queries' and keys' RMS norm and rotation over a gain kept as stored (each type of one value a block): the CPU reads
+    // each gain value through its type where the norm's step uses it, never into a buffer; the bits of the float32 gains.
+    internal static void StoredGainsInHeadNorms(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // the CPU's kernels; the devices' in StoredGainsInNorms
+        }
+
+        var random = new Random(37);
+        const int Heads = 3, Kv = 1, Cols = 24, Half = 8, Steps = 2, Capacity = 4;
+        float[] Draw(int n, double low, double high) => [.. Enumerable.Range(0, n).Select(_ => (float)(low + random.NextDouble() * (high - low)))];
+        using var cos = Tensor.From(Draw(8 * Half, -1, 1), [8, Half], device);
+        using var sin = Tensor.From(Draw(8 * Half, -1, 1), [8, Half], device);
+        using var positions = Tensor.Indices([3, 6], device);
+        int checkedTypes = 0;
+        foreach (var type in BuiltInTypes.All.Types.Where(t => t.Unwritable is null && !CpuBackend.WideValues(t) && t.Native != NativeKind.Float32 && t.Description.UnitValues == 1))
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var storedQ = Tensor.Stored(type, Draw(Cols, -0.5, 1.5), [Cols], device);
+            using var storedK = Tensor.Stored(type, Draw(Cols, -0.5, 1.5), [Cols], device);
+            using var gainQ = Tensor.From(storedQ.ToArray(), [Cols], device);
+            using var gainK = Tensor.From(storedK.ToArray(), [Cols], device);
+            using var rows = Tensor.From(Draw(Steps * Heads * Cols, -2, 2), [1, Steps, Heads, Cols], device);
+            foreach (bool interleaved in new[] { false, true })
+            {
+                using var got = rows.RmsNormRope(storedQ, 1e-6f, 0.5f, cos, sin, positions, Half, interleaved);
+                using var expected = rows.RmsNormRope(gainQ, 1e-6f, 0.5f, cos, sin, positions, Half, interleaved);
+                Check(SameBits(got.ToArray(), expected.ToArray()), $"{type.Name}: RmsNormRope over a stored gain, interleaved {interleaved}: not the float32 gain's bits");
+            }
+
+            // NormRopeHeads: [1, steps, heads·cols] queries and [1, steps, kv·cols] keys and values into [1, heads, steps, cols]
+            // and a cache [1, kv, capacity, cols].
+            using var q = Tensor.From(Draw(Steps * Heads * Cols, -2, 2), [Steps * Heads * Cols], device);
+            using var k = Tensor.From(Draw(Steps * Kv * Cols, -2, 2), [Steps * Kv * Cols], device);
+            using var v = Tensor.From(Draw(Steps * Kv * Cols, -2, 2), [Steps * Kv * Cols], device);
+            float[] Heads2(Tensor gq, Tensor gk)
+            {
+                using var yq = Tensor.Zeros([Heads * Steps * Cols], device);
+                using var yk = Tensor.Zeros([Kv * Capacity * Cols], device);
+                using var yv = Tensor.Zeros([Kv * Capacity * Cols], device);
+                Check(device.Backend.NormRopeHeads(q.Storage, k.Storage, v.Storage, 1, Steps, Heads, Kv, Cols, gq.Storage, 1e-6f, 0f, gk.Storage, 1e-5f, 1f, cos.Storage,
+                    sin.Storage, positions.Storage, Half, false, yq.Storage, yk.Storage, yv.Storage, null, Capacity, Cols), "NormRopeHeads runs on the CPU");
+                return [.. yq.ToArray(), .. yk.ToArray(), .. yv.ToArray()];
+            }
+
+            Check(SameBits(Heads2(storedQ, storedK), Heads2(gainQ, gainK)), $"{type.Name}: NormRopeHeads over stored gains: not the float32 gains' bits");
+            Check(SameBits(Heads2(storedQ, gainK), Heads2(gainQ, gainK)), $"{type.Name}: NormRopeHeads over a stored queries' gain and a float32 keys' one: not the float32 gains' bits");
+            checkedTypes++;
+        }
+
+        Check(checkedTypes >= 8, $"only {checkedTypes} types checked");
+        Console.WriteLine($"  {checkedTypes} types: the heads' norms over stored gains give the float32 gains' bits");
     }
 
     // int8 codes in groups of `group` one-value blocks, a float32 scale over the group after its codes (a shared level).
