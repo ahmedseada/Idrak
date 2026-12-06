@@ -158,6 +158,7 @@ internal sealed partial class KernelBuilder
 
     private Val Push(string name, ScalarKind kind)
     {
+        InEntry();
         if (_push.Count == 32)
         {
             throw new InvalidOperationException($"{_name}: more than 128 bytes of push constants.");
@@ -253,6 +254,7 @@ internal sealed partial class KernelBuilder
     // A scalar uint built-in (the subgroup ones), loaded once at the start, as a signed int.
     private Val ScalarBuiltIn(BuiltIn builtIn)
     {
+        InEntry();
         if (_builtInValues.TryGetValue((builtIn, 0), out var cached))
         {
             return cached;
@@ -281,6 +283,7 @@ internal sealed partial class KernelBuilder
 
     private Val BuiltInValue(BuiltIn builtIn, int component)
     {
+        InEntry();
         if (_builtInValues.TryGetValue((builtIn, component), out var cached))
         {
             return cached;
@@ -299,6 +302,15 @@ internal sealed partial class KernelBuilder
         var value = new Val(this, _m.PrologueValue(SpirvOp.Bitcast, TypeOf(ScalarKind.Int), part), ScalarKind.Int);
         _builtInValues[(builtIn, component)] = value;
         return value;
+    }
+
+    // The entry point's own values (built-ins, push constants) are made in its first block: none in a helper function.
+    private void InEntry()
+    {
+        if (_m.InHelper)
+        {
+            throw new InvalidOperationException($"{_name}: a built-in or push constant inside a helper function (pass it as a parameter).");
+        }
     }
 
     // ------------------------------------------------------------------ constants

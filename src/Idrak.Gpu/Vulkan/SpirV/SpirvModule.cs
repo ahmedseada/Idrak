@@ -21,9 +21,11 @@ internal sealed class SpirvModule
     private readonly List<uint> _annotations = [];
     private readonly List<uint> _debug = [];
     private readonly List<uint> _globals = [];                           // types, constants and global variables
-    private readonly List<uint> _variables = [];                         // the function's variables (first block)
+    private List<uint> _variables = [];                                  // the function's variables (first block)
     private readonly List<uint> _prologue = [];                          // loads at the start of the first block
-    private readonly List<uint> _body = [];                              // the function's code after its first label
+    private List<uint> _body = [];                                       // the function's code after its first label
+    private readonly List<uint> _functions = [];                         // the helper functions, each whole (after the entry point's)
+    private (List<uint> Variables, List<uint> Body, bool Terminated, List<uint> Header)? _helper;   // the entry point's code while a helper is written
     private readonly Dictionary<string, uint> _types = [];
     private readonly Dictionary<(uint Type, uint Bits), uint> _constants = [];
     private readonly List<uint> _interface = [];
@@ -131,14 +133,15 @@ internal sealed class SpirvModule
     }
 
     /// <summary>
-    /// A cooperative matrix type (SPV_KHR_cooperative_matrix) of <paramref name="component"/>, subgroup scope,
-    /// <paramref name="rows"/> × <paramref name="columns"/>, for use <paramref name="use"/> (0 the left operand A, 1 the
-    /// right operand B, 2 the accumulator).
+    /// A cooperative matrix type (SPV_KHR_cooperative_matrix) of <paramref name="component"/>, <paramref name="scope"/> (3
+    /// Subgroup; 2 Workgroup, SPV_NV_cooperative_matrix2's), <paramref name="rows"/> × <paramref name="columns"/>, for use
+    /// <paramref name="use"/> (0 the left operand A, 1 the right operand B, 2 the accumulator).
     /// </summary>
-    public uint TypeCooperativeMatrix(uint component, uint rows, uint columns, uint use)
+    public uint TypeCooperativeMatrix(uint component, uint rows, uint columns, uint use, uint scope = 3)
     {
-        uint scope = ConstantUInt(3), r = ConstantUInt(rows), c = ConstantUInt(columns), u = ConstantUInt(use);   // scope 3: Subgroup
-        return Type($"coop:{component}:{rows}:{columns}:{use}", () => Emit(_globals, SpirvOp.TypeCooperativeMatrixKHR, Id(), component, scope, r, c, u));
+        uint s = ConstantUInt(scope), r = ConstantUInt(rows), c = ConstantUInt(columns), u = ConstantUInt(use);
+        return Type(scope == 3 ? $"coop:{component}:{rows}:{columns}:{use}" : $"coop:{component}:{rows}:{columns}:{use}:{scope}",
+            () => Emit(_globals, SpirvOp.TypeCooperativeMatrixKHR, Id(), component, s, r, c, u));
     }
 
     public uint TypeVector(uint component, uint count) =>
@@ -177,6 +180,58 @@ internal sealed class SpirvModule
         Type($"ptr:{(uint)storage}:{type}", () => Emit(_globals, SpirvOp.TypePointer, Id(), (uint)storage, type));
 
     public uint TypeFunction(uint result) => Type($"fn:{result}", () => Emit(_globals, SpirvOp.TypeFunction, Id(), result));
+
+    /// <summary>The type of a function of <paramref name="parameters"/> returning <paramref name="result"/>.</summary>
+    public uint TypeFunction(uint result, uint[] parameters) => parameters.Length == 0 ? TypeFunction(result)
+        : Type($"fn:{result}:{string.Join(",", parameters)}", () => Emit(_globals, SpirvOp.TypeFunction, [Id(), result, .. parameters]));
+
+    /// <summary>Whether a helper function is being written (<see cref="BeginFunction"/>): the entry point's prologue values are not in it.</summary>
+    public bool InHelper => _helper is not null;
+
+    /// <summary>
+    /// Starts a helper function (a cooperative matrix's per-element operation or reduction's combine) returning
+    /// <paramref name="result"/> with <paramref name="parameterTypes"/>: the code written until <see cref="EndFunction"/> is
+    /// its own (its variables in its first block), the entry point's resumed after it. Not nested.
+    /// </summary>
+    public uint BeginFunction(uint result, uint[] parameterTypes, out uint[] parameters)
+    {
+        if (_helper is not null)
+        {
+            throw new InvalidOperationException("SPIR-V: a helper function inside another.");
+        }
+
+        uint function = Id();
+        var header = new List<uint>();
+        Emit(header, SpirvOp.Function, result, function, 0, TypeFunction(result, parameterTypes));
+        parameters = new uint[parameterTypes.Length];
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            parameters[i] = Id();
+            Emit(header, SpirvOp.FunctionParameter, parameterTypes[i], parameters[i]);
+        }
+
+        Emit(header, SpirvOp.Label, Id());
+        _helper = (_variables, _body, _terminated, header);
+        (_variables, _body, _terminated) = ([], [], false);
+        return function;
+    }
+
+    /// <summary>Ends the helper function begun last, returning <paramref name="value"/>, and resumes the entry point's code.</summary>
+    public void EndFunction(uint value)
+    {
+        if (_helper is not { } outer)
+        {
+            throw new InvalidOperationException("SPIR-V: no helper function to end.");
+        }
+
+        Terminate(SpirvOp.ReturnValue, value);
+        _functions.AddRange(outer.Header);
+        _functions.AddRange(_variables);
+        _functions.AddRange(_body);
+        Emit(_functions, SpirvOp.FunctionEnd);
+        (_variables, _body, _terminated) = (outer.Variables, outer.Body, outer.Terminated);
+        _helper = null;
+    }
 
     private uint Type(string key, Func<uint> create)
     {
@@ -381,6 +436,7 @@ internal sealed class SpirvModule
         words.AddRange(_prologue);
         words.AddRange(_body);
         Emit(words, SpirvOp.FunctionEnd);
+        words.AddRange(_functions);
         words[3] = _next;                                                // the id bound
         return [.. words];
     }

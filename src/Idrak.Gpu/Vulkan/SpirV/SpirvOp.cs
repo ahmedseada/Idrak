@@ -30,6 +30,7 @@ internal enum SpirvOp : ushort
     Constant = 43,
     ConstantComposite = 44,
     Function = 54,
+    FunctionParameter = 55,
     FunctionEnd = 56,
     Variable = 59,
     Load = 61,
@@ -106,6 +107,7 @@ internal enum SpirvOp : ushort
     Branch = 249,
     BranchConditional = 250,
     Return = 253,
+    ReturnValue = 254,
     GroupNonUniformBroadcast = 337,
     GroupNonUniformBroadcastFirst = 338,
     GroupNonUniformShuffle = 345,
@@ -122,6 +124,10 @@ internal enum SpirvOp : ushort
     CooperativeMatrixLoadKHR = 4457,
     CooperativeMatrixStoreKHR = 4458,
     CooperativeMatrixMulAddKHR = 4459,
+    CooperativeMatrixConvertNV = 5293,
+    CooperativeMatrixReduceNV = 5366,
+    CooperativeMatrixPerElementOpNV = 5369,
+    CooperativeMatrixTransposeNV = 5390,
 }
 
 /// <summary>Storage classes (where a variable lives).</summary>

@@ -48,11 +48,16 @@ internal sealed partial class KernelBuilder
     public uint MatrixLoad(uint type, OperandArray source, Val offset, int stride) =>
         _m.Value(SpirvOp.CooperativeMatrixLoadKHR, type, source.Pointer(offset), _m.ConstantUInt(0), _m.ConstantUInt((uint)stride));   // layout 0: RowMajorKHR
 
-    /// <summary>local = a · b + local, the accumulator's sums in 32-bit floats. Every invocation of the subgroup must take part.</summary>
-    public void MatrixMulAdd(uint local, uint accumulatorType, uint a, uint b)
+    /// <summary>
+    /// local = a · b + local: float sums, or (<paramref name="signedComponents"/>) integer ones of signed components (A, B, C
+    /// and the result all signed: int8 operands, int32 sums). Every invocation of the matrices' scope must take part.
+    /// </summary>
+    public void MatrixMulAdd(uint local, uint accumulatorType, uint a, uint b, bool signedComponents = false)
     {
         uint c = _m.Value(SpirvOp.Load, accumulatorType, local);
-        _m.Code(SpirvOp.Store, local, _m.Value(SpirvOp.CooperativeMatrixMulAddKHR, accumulatorType, a, b, c));
+        _m.Code(SpirvOp.Store, local, signedComponents
+            ? _m.Value(SpirvOp.CooperativeMatrixMulAddKHR, accumulatorType, a, b, c, 0xF)                 // A, B, C and the result signed
+            : _m.Value(SpirvOp.CooperativeMatrixMulAddKHR, accumulatorType, a, b, c));
     }
 
     /// <summary>Stores the accumulator <paramref name="local"/> into <paramref name="target"/>, row-major (as <see cref="MatrixLoad(uint, OperandArray, Val, int)"/>).</summary>
@@ -71,16 +76,18 @@ internal sealed partial class KernelBuilder
     {
         _m.Capability(6022);                                             // CooperativeMatrixKHR
         _m.Extension("SPV_KHR_cooperative_matrix");
-        uint type = component switch
-        {
-            MatrixComponent.Half => OperandElement(),
-            MatrixComponent.BFloat16 => BFloat16Element(matrix: true),
-            MatrixComponent.SByte => TypeOf(ScalarKind.SByte),
-            MatrixComponent.Int => TypeOf(ScalarKind.Int),
-            _ => TypeOf(ScalarKind.Float),
-        };
-        return _m.TypeCooperativeMatrix(type, (uint)rows, (uint)columns, (uint)use);
+        return _m.TypeCooperativeMatrix(ComponentOf(component), (uint)rows, (uint)columns, (uint)use);
     }
+
+    // The type of a matrix component kind, its capabilities declared.
+    private uint ComponentOf(MatrixComponent component) => component switch
+    {
+        MatrixComponent.Half => OperandElement(),
+        MatrixComponent.BFloat16 => BFloat16Element(matrix: true),
+        MatrixComponent.SByte => TypeOf(ScalarKind.SByte),
+        MatrixComponent.Int => TypeOf(ScalarKind.Int),
+        _ => TypeOf(ScalarKind.Float),
+    };
 
     // The bfloat16 type with its capability and extension (and, in a matrix, the matrix capability).
     internal uint BFloat16Element(bool matrix)

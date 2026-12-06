@@ -20,6 +20,7 @@ internal abstract partial class Tests
         ("vulkan matrix units: the cooperative-matrix shape comes from what the device reports (bfloat16 operands, float32 sums, subgroup scope, a shape the kernels tile; the most multiply-adds per operation)", VulkanMatrixShapeChoice),
         ("vulkan matrix units: without cooperative matrices nothing changes (no matrix kernel is a candidate or runs; asking for one runs the float32 kernels, matching the CPU)", VulkanMatrixAbsent),
         ("vulkan matrix units: the cooperative-matrix products match the CPU within float32 error (float32 every transpose, batches, beta; partial blocks; rows and columns from 1e-12 to 1e12 and past 65504; the device's matrices, or emulated in several shapes and subgroup counts)", VulkanMatrixProducts),
+        ("vulkan matrix units: NV cooperative_matrix2 through the builder (workgroup-scope float16 matrices of a reported flexible shape: a per-element function of row and column, row and column reductions, an accumulator made an A operand and transposed into a B one) gives the CPU's numbers exactly", VulkanCoop2Operations),
     ];
 
     internal static VkCooperativeMatrixProperties MatrixProperties(uint m, uint n, uint k, uint a = VulkanDriver.ComponentBFloat16, uint b = VulkanDriver.ComponentBFloat16,
@@ -280,6 +281,124 @@ internal abstract partial class Tests
                 {
                     s.Release();
                 }
+            }
+        }
+    }
+
+    // NV cooperative_matrix2's operations through the builder (SpirV\KernelBuilder.Coop2.cs), on a device that enables them
+    // with its per-element operations, reductions and conversions: workgroup-scope float16 matrices of a flexible shape the
+    // device reports (twice its row and column granularity, its k granularity), A · B into float32 sums, each element made
+    // e · (row + 1) + column by a per-element function, the rows' largest and the columns' sums by reductions, the result
+    // rounded to float16 and made an A operand (times an identity: the same numbers) and transposed into a B operand (an
+    // identity times it: the transpose). Small integers throughout, so every number is exact and the CPU's are the same bits.
+    internal static void VulkanCoop2Operations(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        var own = (VulkanBackend)device.Backend;
+        var features = own.Features;
+        const uint Parts = 0b11100;                                        // reductions, conversions, per-element operations
+        var flexible = features.FlexibleShapes.Where(f => f.AType == VulkanDriver.ComponentFloat16 && f.BType == VulkanDriver.ComponentFloat16
+            && f.CType == VulkanDriver.ComponentFloat32 && f.ResultType == VulkanDriver.ComponentFloat32 && f.Scope == VulkanDriver.ScopeWorkgroup
+            && f.WorkgroupInvocations is > 0 and <= 1024).ToArray();
+        if (!features.Has(VulkanFeatures.Coop2) || (features.Coop2Parts & Parts) != Parts || flexible.Length == 0 || !features.Has(VulkanFeatures.Float16))
+        {
+            Console.WriteLine($"    ({device}: no NV cooperative_matrix2 with per-element operations, reductions and conversions at workgroup scope: nothing to check)");
+            return;
+        }
+
+        var shape = flexible[0];
+        int m = 2 * (int)shape.MGranularity, n = 2 * (int)shape.NGranularity, depth = (int)shape.KGranularity, threads = (int)shape.WorkgroupInvocations;
+        var k = new KernelBuilder("coop2_operations", threads);
+        var (a, b, y, rows, columns, back, turned) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("y"), k.Buffer("rows"), k.Buffer("columns"), k.Buffer("back"), k.Buffer("turned"));
+        var aS = k.SharedHalf("aS", m * depth);
+        var bS = k.SharedHalf("bS", depth * n);
+        var identityN = k.SharedHalf("identityN", n * n);
+        var stage = k.Shared("stage", m * n);
+        var tid = k.LocalX;
+        k.For(tid, k.Int(m * depth), threads, i => aS[i] = a[i]);
+        k.For(tid, k.Int(depth * n), threads, i => bS[i] = b[i]);
+        k.For(tid, k.Int(n * n), threads, i => identityN[i] = k.Select((i / n).Eq(i % n), k.Float(1f), k.Float(0f)));
+        k.Barrier();
+        var scope = MatrixScope.Workgroup;
+        uint aType = k.MatrixType(m, depth, MatrixUse.A, MatrixComponent.Half, scope), bType = k.MatrixType(depth, n, MatrixUse.B, MatrixComponent.Half, scope);
+        uint sums = k.MatrixType(m, n, MatrixUse.Accumulator, MatrixComponent.Float, scope), halves = k.MatrixType(m, n, MatrixUse.Accumulator, MatrixComponent.Half, scope);
+        uint asA = k.MatrixType(m, n, MatrixUse.A, MatrixComponent.Half, scope), identityB = k.MatrixType(n, n, MatrixUse.B, MatrixComponent.Half, scope);
+        uint identityA = k.MatrixType(n, n, MatrixUse.A, MatrixComponent.Half, scope), turnedB = k.MatrixType(n, m, MatrixUse.B, MatrixComponent.Half, scope);
+        uint turnedSums = k.MatrixType(n, m, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        uint product = k.MatrixProduct(sums, k.MatrixLoad(aType, aS, k.Int(0), depth), k.MatrixLoad(bType, bS, k.Int(0), n), k.MatrixFilled(sums, k.Float(0f)));
+        uint made = k.MatrixPerElement(sums, ScalarKind.Float, product, (row, column, e, _) => e * (row.ToFloat() + 1f) + column.ToFloat());
+
+        void Out(uint value, Buf target, int stride, int count)
+        {
+            k.MatrixStoreValue(value, stage, k.Int(0), stride);
+            k.Barrier();
+            k.For(tid, k.Int(count), threads, i => target[i] = stage[i]);
+            k.Barrier();
+        }
+
+        Out(made, y, n, m * n);
+        Out(k.MatrixReduce(sums, ScalarKind.Float, made, MatrixReduction.Row, (p, q) => k.Max(p, q)), rows, n, m * n);
+        Out(k.MatrixReduce(sums, ScalarKind.Float, made, MatrixReduction.Column, (p, q) => p + q), columns, n, m * n);
+        uint half = k.MatrixConvert(halves, made, ScalarKind.Float, ScalarKind.Half);
+        Out(k.MatrixProduct(sums, k.MatrixUseOf(asA, half), k.MatrixLoad(identityB, identityN, k.Int(0), n), k.MatrixFilled(sums, k.Float(0f))), back, n, m * n);
+        Out(k.MatrixProduct(turnedSums, k.MatrixLoad(identityA, identityN, k.Int(0), n), k.MatrixTranspose(turnedB, half), k.MatrixFilled(turnedSums, k.Float(0f))), turned, m, n * m);
+        var built = k.Build();
+        var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+
+        var random = new Random(5);
+        float[] av = [.. Enumerable.Range(0, m * depth).Select(_ => (float)random.Next(-1, 2))], bv = [.. Enumerable.Range(0, depth * n).Select(_ => (float)random.Next(-1, 2))];
+        var expected = new float[m * n];
+        for (int i = 0; i < m; i++)
+        {
+            for (int j = 0; j < n; j++)
+            {
+                float e = 0;
+                for (int q = 0; q < depth; q++)
+                {
+                    e += av[i * depth + q] * bv[q * n + j];
+                }
+
+                expected[i * n + j] = e * (i + 1) + j;
+            }
+        }
+
+        var storages = new[] { av, bv, new float[m * n], new float[m * n], new float[m * n], new float[m * n], new float[n * m] }
+            .Select(d => { var s = own.Allocate(d.Length, false); own.Upload(d, s); return s; }).ToArray();
+        try
+        {
+            kernel.Dispatch(own, 1, 1, 1, storages, []);
+            float[] Read(int at, int length)
+            {
+                var values = new float[length];
+                own.Download(storages[at], values);
+                return values;
+            }
+
+            var (made2, rowMost, columnSum, again, transposed) = (Read(2, m * n), Read(3, m * n), Read(4, m * n), Read(5, m * n), Read(6, n * m));
+            Check(made2.SequenceEqual(expected), $"per-element e · (row + 1) + column: {string.Join(", ", made2.Take(8))} against {string.Join(", ", expected.Take(8))}");
+            for (int i = 0; i < m; i++)
+            {
+                for (int j = 0; j < n; j++)
+                {
+                    float most = Enumerable.Range(0, n).Max(c => expected[i * n + c]), sum = Enumerable.Range(0, m).Sum(r => expected[r * n + j]);
+                    Check(rowMost[i * n + j] == most, $"row {i}'s largest at column {j}: {rowMost[i * n + j]}, expected {most}");
+                    Check(columnSum[i * n + j] == sum, $"column {j}'s sum at row {i}: {columnSum[i * n + j]}, expected {sum}");
+                    Check(again[i * n + j] == expected[i * n + j], $"the result as an A operand times an identity at ({i}, {j}): {again[i * n + j]}, expected {expected[i * n + j]}");
+                    Check(transposed[j * m + i] == expected[i * n + j], $"the transposed result at ({j}, {i}): {transposed[j * m + i]}, expected {expected[i * n + j]}");
+                }
+            }
+
+            Console.WriteLine($"    ({device}: workgroup-scope float16 {m} x {n} x {depth}, {threads} invocations: per-element, row and column reductions, use conversion and transpose exact)");
+        }
+        finally
+        {
+            foreach (var s in storages)
+            {
+                s.Release();
             }
         }
     }
