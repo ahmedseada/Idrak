@@ -12,9 +12,12 @@ namespace Idrak.Gpu.Cuda;
 // cudaGraphSetConditional, a function the driver's own JIT provides (Idrak's PTX through the driver; no device runtime
 // library is linked). Against a launch a step, a measured choice per step graph (its nodes' count), timed on the decoding
 // chunks themselves as they run (a chunk of at least TimedSteps steps each way, in the order A B B A, a step's time on
-// the device between events), the same work either way: the loop is kept unless a launch a step is faster by the tie
-// margin (the tie goes to the fewer launches). Where the driver has no conditional nodes (CudaFeatures.GraphLoop: a CUDA
-// 12.3 driver; IDRAK_CUDA_HIDE=loop, graphs or plain hide it) or refuses the loop's graph, each step is launched on its own.
+// the device between events), the same work either way: the loop is taken only where it is faster by the tie margin; a
+// tie goes to a launch a step, the established path, as does every chunk while nothing is measured (IDRAK_AUTOTUNE=0, a
+// chunk shorter than TimedSteps before the choice is settled). The loop's graph is made (instantiated and uploaded) only
+// when a chunk is to run it or time it, so a step that keeps a launch a step pays nothing for it. Where the driver has no
+// conditional nodes (CudaFeatures.GraphLoop: a CUDA 12.3 driver; IDRAK_CUDA_HIDE=loop, graphs or plain hide it) or
+// refuses the loop's graph, each step is launched on its own.
 internal sealed unsafe partial class CudaBackend
 {
     /// <summary>Tests and benchmarks: the token loop's lane (0 a launch a step, 1 one launch of the loop) instead of the measured one.</summary>
@@ -34,8 +37,8 @@ internal sealed unsafe partial class CudaBackend
     // The lanes' order over the four timed chunks (A B B A: a drift as the cache fills cancels).
     private static readonly int[] TimedOrder = [0, 1, 1, 0];
 
-    // A step graph's loop: its graph and executable, the word counting its steps, the step graph's nodes (the choice's
-    // key); or why there is none.
+    // A step graph's loop: the step graph's nodes (the choice's key), then, once the loop first runs or is timed, its
+    // graph and executable and the word counting its steps; or why there is none.
     private sealed class TokenLoop
     {
         public IntPtr Graph;
@@ -59,23 +62,28 @@ internal sealed unsafe partial class CudaBackend
     void IGraphCaptureBackend.ReplayGraph(IntPtr executable, IntPtr graph, int times, ref object? loop)
     {
         MakeCurrent();
-        if (times >= 2 && (_limits.Features & LoopFeatures) == LoopFeatures && (loop ??= MakeLoop(graph)) is TokenLoop { Refused: null } made)
+        if (times >= 2 && (_limits.Features & LoopFeatures) == LoopFeatures && (loop ??= NewLoop(graph)) is TokenLoop { Refused: null } kept)
         {
-            var key = new TuneKey(TuneOp.TokenLoop, 0, made.Nodes, 0, 0);
+            var key = new TuneKey(TuneOp.TokenLoop, 0, kept.Nodes, 0, 0);
             ReadOnlySpan<int> lanes = [0, 1];
+            int lane;
             if (ForcedTokenLoop is int forced)
             {
-                RunTokenLane(forced == 0 ? 0 : 1, executable, made, times);
+                lane = forced == 0 ? 0 : 1;
             }
-            else if (TryTuned(key, lanes, 1, out int known) || times < TimedSteps)
+            else if (TryTuned(key, lanes, 0, out int known) || times < TimedSteps)
             {
-                RunTokenLane(known, executable, made, times);           // unsettled: the formula's (the loop), untimed
+                lane = known;                                              // unsettled: the formula's (a launch a step), untimed
             }
             else
             {
-                MeasureTokenLane(key, executable, made, times);
+                MeasureTokenLane(key, executable, graph, kept, times);
+                return;
             }
 
+            // The loop's graph is made only for a chunk the loop runs: a step whose choice is a launch a step never pays
+            // its instantiation (host time each recording).
+            RunTokenLane(lane == 1 && Made(kept, graph) ? 1 : 0, executable, kept, times);
             return;
         }
 
@@ -104,11 +112,11 @@ internal sealed unsafe partial class CudaBackend
         made.Count?.Release();
     }
 
-    // Runs `times` replays of `executable` by `lane`: 0 a launch each, 1 one launch of `loop` (its count set first).
+    // Runs `times` replays of `executable` by `lane`: 0 a launch each, 1 one launch of `loop` (made; its count set first).
     private void RunTokenLane(int lane, IntPtr executable, TokenLoop? loop, int times)
     {
         using var use = UseStream();
-        if (lane == 1 && loop is not null)
+        if (lane == 1 && loop is { Executable: not 0 })
         {
             Check(cuMemsetD32Async(P(loop.Count!), (uint)times, 1, _stream), nameof(cuMemsetD32Async));
             Check(cuGraphLaunch(loop.Executable, _stream), nameof(cuGraphLaunch));
@@ -123,16 +131,17 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Runs and times this chunk by the lane its turn names (TimedOrder), waiting for it to end; after the fourth, keeps the
-    // choice (a CudaBackend.Tuning measured choice, saved with the others).
+    // choice (a CudaBackend.Tuning measured choice, saved with the others). The loop's graph is made before the first
+    // timed chunk (its instantiation outside every timing); where the driver refuses it, the chunk runs a launch a step.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void MeasureTokenLane(TuneKey key, IntPtr executable, TokenLoop loop, int times)
+    private void MeasureTokenLane(TuneKey key, IntPtr executable, IntPtr graph, TokenLoop loop, int times)
     {
         using var operation = EnterOperation();
         lock (_measuring)
         {
-            if (TryTuned(key, [0, 1], 1, out int settled))
+            if (TryTuned(key, [0, 1], 0, out int settled) || !Made(loop, graph))
             {
-                RunTokenLane(settled, executable, loop, times);           // another thread settled it meanwhile
+                RunTokenLane(settled == 1 && Made(loop, graph) ? 1 : 0, executable, loop, times);   // settled meanwhile, or no loop
                 return;
             }
 
@@ -168,34 +177,48 @@ internal sealed unsafe partial class CudaBackend
                 return;
             }
 
-            // A step's time by the loop over a step's time by a launch each (each lane's two chunks added).
+            // A step's time by the loop over a step's time by a launch each (each lane's two chunks added). The loop only
+            // where it is faster past the tie margin (TuneTiming.Tied's tie with a launch a step as the formula's choice):
+            // a tie stays with a launch a step, never with the fewer launches.
             float ratio = (_loopTimes[1] + _loopTimes[2]) / (_loopTimes[0] + _loopTimes[3]);
-            int chosen = ratio * TuneTiming.Margin > 1f ? 0 : 1;
+            int chosen = ratio < TuneTiming.Margin ? 1 : 0;
             _loopTaken = 0;
-            KeepMeasured(key, [0, 1], 1, chosen, LogTuning ? [1f / ratio, 1f] : null, LogTuning ? [float.NaN] : null, LogTuning
+            KeepMeasured(key, [0, 1], 0, chosen, LogTuning ? [1f, ratio] : null, LogTuning ? [float.NaN] : null, LogTuning
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"decoding chunks as they ran, {TimedOrder.Length} in the order A B B A, a step's device time: a launch a step {1000 * _loopTimes[0]:F1} and {1000 * _loopTimes[3]:F1} us, the loop {1000 * _loopTimes[1]:F1} and {1000 * _loopTimes[2]:F1} us")
                 : "");
         }
     }
 
-    // The loop of step graph `graph`, or one that says why there is none (the steps then launched one by one).
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private TokenLoop MakeLoop(IntPtr graph)
+    // Step graph `graph`'s loop before it is made: its nodes' count.
+    private static TokenLoop NewLoop(IntPtr graph)
     {
-        var loop = new TokenLoop();
         nuint nodes = 0;
-        if (cuGraphGetNodes(graph, null, &nodes) == 0)
+        return new TokenLoop { Nodes = cuGraphGetNodes(graph, null, &nodes) == 0 ? (int)nodes : 0 };
+    }
+
+    // Whether `loop` (of step graph `graph`) is made: made here the first time it is asked for; false where it cannot be
+    // (its Refused says why, and the steps are then launched one by one).
+    private bool Made(TokenLoop loop, IntPtr graph)
+    {
+        if (loop.Executable == IntPtr.Zero && loop.Refused is null)
         {
-            loop.Nodes = (int)nodes;
+            MakeLoop(loop, graph);
         }
 
+        return loop.Executable != IntPtr.Zero;
+    }
+
+    // Makes the loop of step graph `graph` into `loop`, or says in its Refused why there is none.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void MakeLoop(TokenLoop loop, IntPtr graph)
+    {
         IntPtr tick = TickKernel();
         if (tick == IntPtr.Zero)
         {
             loop.Refused = _tickRefused;
             KeepPath($"the token loop: its kernel did not load ({_tickRefused}); each decoding step launched on its own");
-            return loop;
+            return;
         }
 
         IntPtr outer = IntPtr.Zero, executable = IntPtr.Zero;
@@ -260,7 +283,7 @@ internal sealed unsafe partial class CudaBackend
             count?.Release();
             loop.Refused = e.Message;
             KeepPath($"the token loop: the driver refused its graph ({e.Message}); each decoding step launched on its own");
-            return loop;
+            return;
         }
 
         lock (_graphHandles)
@@ -270,7 +293,6 @@ internal sealed unsafe partial class CudaBackend
 
         GraphCreated();
         (loop.Graph, loop.Executable, loop.Count) = (outer, executable, count);
-        return loop;
     }
 
     // The tick kernel, loaded the first time (zero where it does not load: _tickRefused says why). A text the device
