@@ -26,13 +26,13 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        Span<int> lanes = stackalloc int[3];
+        Span<int> lanes = stackalloc int[3], carveouts = stackalloc int[3];
         for (int i = 0; i < products.Length; i++)
         {
             // One rounding and one plan for the group: every product of the first's description (a group of mixed types,
             // as a model's values stored wider than its queries, is refused: the caller runs each on its own).
             if (!Equals(products[i].Values.Description, description)
-                || RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k) is not { } lane || !IsNarrowLane(lane))
+                || RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k, out carveouts[i]) is not { } lane || !IsNarrowLane(lane))
             {
                 return false;
             }
@@ -41,12 +41,21 @@ internal sealed unsafe partial class CudaBackend
         }
 
         var rounded = DescribedQuantize(plan, functions, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
-        for (int i = 0; i < products.Length; i++)
+        int was = t_laneCarveout;
+        try
         {
-            if (!RunNarrowLane(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, rounded))
+            for (int i = 0; i < products.Length; i++)
             {
-                throw new InvalidOperationException($"The narrow lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
+                t_laneCarveout = carveouts[i];                             // each lane's own split at its shape
+                if (!RunNarrowLane(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, rounded))
+                {
+                    throw new InvalidOperationException($"The narrow lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
+                }
             }
+        }
+        finally
+        {
+            t_laneCarveout = was;
         }
 
         return true;
@@ -89,7 +98,27 @@ internal sealed unsafe partial class CudaBackend
                 $"a group of {products.Length} sharing x ({string.Join(", ", products.ToArray().Select(p => p.Columns))} outputs)"));
         }
 
-        return GroupLane(lane, x, m, k, products, sized: true);
+        int carveout = NoCarveout;
+        if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
+        {
+            // The group's lane's own split at this shape.
+            var array = products.ToArray();
+            int chosen = lane;
+            using var carveFrom = MeasuredFrom();
+            carveout = LaneCarveout(key, carvePlan, chosen, m, () => GroupLane(chosen, x, m, k, array, sized: true),
+                w => GroupLane(chosen, x, m, k, WithWeights(array, w), sized: true), Weights(array), Spacer(x, m, k));
+        }
+
+        int was = t_laneCarveout;
+        t_laneCarveout = carveout;
+        try
+        {
+            return GroupLane(lane, x, m, k, products, sized: true);
+        }
+        finally
+        {
+            t_laneCarveout = was;
+        }
     }
 
     // A group's lanes at most: the split launches, then the described lane's one launch by each split, staged and direct.
@@ -333,7 +362,17 @@ internal sealed unsafe partial class CudaBackend
         }
 
         SayEpilogue(key, 0, description, m, n, k, lane, count);
-        return GatedLane(lane, activation, x, m, k, array, hidden, sized: true);
+        int carveout = NoCarveout;
+        if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
+        {
+            // The gated pass's lane's own split at this shape.
+            int chosen = lane;
+            using var carveFrom = MeasuredFrom();
+            carveout = LaneCarveout(key, carvePlan, chosen, m, () => GatedLane(chosen, activation, x, m, k, array, hidden, sized: true),
+                w => GatedLane(chosen, activation, x, m, k, WithWeights(array, w), hidden, sized: true), Weights(array), Spacer(x, m, k));
+        }
+
+        return WithLaneCarveout(carveout, () => GatedLane(lane, activation, x, m, k, array, hidden, sized: true));
     }
 
     // Each epilogue shape is recorded once (ProductRoutes.Chose), measured here or read from the tuning cache: what the
@@ -451,7 +490,17 @@ internal sealed unsafe partial class CudaBackend
         }
 
         SayEpilogue(key, 1, description, m, n, k, lane, count);
-        return AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true);
+        int carveout = NoCarveout;
+        if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
+        {
+            // The fused pass's lane's own split at this shape.
+            int chosen = lane;
+            using var carveFrom = MeasuredFrom();
+            carveout = LaneCarveout(key, carvePlan, chosen, m, () => AddNormLane(chosen, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true),
+                w => AddNormLane(chosen, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), [weight], Spacer(x, m, k));
+        }
+
+        return WithLaneCarveout(carveout, () => AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true));
     }
 
     // 0 the product (the routed few-row lane), then residual + y and its norm as a pass of its own; DescribedFusedLane +

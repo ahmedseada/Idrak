@@ -209,14 +209,15 @@ internal sealed unsafe partial class CudaBackend
         // The integer product over narrow codes, [shape · NarrowVariants + variant] (zero where the module has none).
         public IntPtr[] Narrow { get; }
 
-        // The blocks of a stream-k narrow kernel resident at once ([shape · NarrowVariants + variant]; 0 until read, read
-        // again after a carveout is given: ApplyCarveout).
+        // The blocks of a stream-k narrow kernel resident at once ([shape · NarrowVariants + variant]; 0 until read, at the
+        // split the kernel is loaded with: a lane's own split may hold fewer, and its grid's extra blocks then wait their
+        // turn, as a tile's last block adds the partials and none waits for another).
         public int[] NarrowResident { get; } = new int[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
 
         // The stored lookup: a table's rows read through the plan (zero where the module has none: its shared memory past the device's).
         public IntPtr Gather { get; }
 
-        // Every kernel of the module, in the order resolved (a measured split given to each: MeasureCarveout).
+        // Every kernel of the module, in the order resolved.
         public IntPtr[] All { get; }
     }
 
@@ -227,135 +228,109 @@ internal sealed unsafe partial class CudaBackend
         Kept(plan.Owner!).TryFunctions(align, pairs, out var functions) ? (DescribedFunctions?)functions : LoadDescribed(plan, align, pairs);
 
     // The split of each SM's L1 and shared memory (OneCarveout: the percent of it shared memory, -1 the driver's own) a
-    // type's kernels prefer: measured once a type (MeasureCarveout), else its candidates' first. The candidates are both
-    // ends and the driver's own, the description ordering them only: the most L1 first where its codes are read through a
-    // table in global memory (DescribedPlan.BookGlobal, a word a code through L1: IQ1_S's grid, whose step's products took
-    // 2 to 4 times as long in the most shared memory, tg32 440 -> 234 here), else the most shared memory first (the staged
-    // products and the tensor cores' tiles hold their blocks in it; in the most L1 Q4_K's tg32 508 -> 493 here).
+    // lane prefers, measured per lane at the lane's own shape (LaneCarveout), else its candidates' first, which the type's
+    // kernels are loaded with. The candidates are both ends and the driver's own, the description ordering them only: the
+    // most L1 first where its codes are read through a table in global memory (DescribedPlan.BookGlobal, a word a code
+    // through L1: IQ1_S's grid, whose step's products took 2 to 4 times as long in the most shared memory, tg32 440 -> 234
+    // here), else the most shared memory first (the staged products and the tensor cores' tiles hold their blocks in it;
+    // in the most L1 Q4_K's tg32 508 -> 493 here). One split a type, timed on its first decoding product, applied to all its
+    // kernels before: K12's segment C replays showed IQ1_S's tg at 0.395x with the most shared memory on all its plans and
+    // 4.9 % faster with the most L1 on its helper plans alone, and the 16-bit types' prompts 21 % slower in a third of the
+    // fills where the type's split, timed once on one row at the low clocks after a model's load, came out the most L1.
     private static int[] CarveoutCandidates(DescribedPlan plan) => plan.BookGlobal ? [0, 100, -1] : [100, 0, -1];
 
-    private static TuneKey CarveoutKey(DescribedPlan plan) => new(TuneOp.ProductRoute, 9000, 0, 0, 0, 3, 0, plan.Owner!.KeyNumber);
+    // The split the type's kernels are loaded with: the candidates' first (a lane's own split is given to it as launched).
+    private static int Carveout(DescribedPlan plan) => CarveoutCandidates(plan)[0];
 
-    private int Carveout(DescribedPlan plan)
+    // The key of the split of the lane chosen at `key` (a key of its own: the lane key's variant · 100000 + 90000 + the lane).
+    private static TuneKey LaneCarveoutKey(TuneKey key, int lane) => key with { Variant = key.Variant * 100000 + 90000 + lane };
+
+    // The split of the lane chosen at `key`, measured at the key's own shape as the lane was (cold for a prompt, replayed as
+    // a step runs it): `run` runs the chosen lane with every launch of it given the split being timed, `runOn` the same on
+    // rotated weights. K12's stage 2 measured it against the type's one split (pp regret 1.9 % against 2.6 %, the 16-bit
+    // types' slow prompts 0 of 10 fills against a third). The split is a function's attribute: each launch of a lane sets it
+    // (LaunchGrid), so a kernel shared by shapes takes each shape's own as it is launched; a replay's graphs get it before
+    // each replay (Replayed.Prepare).
+    private int LaneCarveout(TuneKey key, DescribedPlan plan, int lane, int m, Action run, Action<Storage[]>? runOn, Storage[] rotated, Action? spacer)
     {
         var candidates = CarveoutCandidates(plan);
-        TryTuned(CarveoutKey(plan), candidates, candidates[0], out int chosen);
-        return chosen;
-    }
-
-    // The type's split measured once (before its first product's lanes are), where it is not known: each candidate given to
-    // every kernel of the type loaded so far, then the product's lanes at one row (a decoding step's: x's first row, the
-    // weight `weight`) each timed as a step runs it (ReplayTime: replayed, the weight rotated past the L2, the norm before
-    // each run), the candidate's time its fastest lane's; the candidates' first kept unless another is 3 % faster. Without
-    // graphs or room for the copies, the first.
-    private void EnsureCarveout(DescribedPlan plan, TypeDescription description, Storage x, Storage weight, int n, int k)
-    {
-        var candidates = CarveoutCandidates(plan);
-        if (!TryTuned(CarveoutKey(plan), candidates, candidates[0], out _))
+        var carveKey = LaneCarveoutKey(key, lane);
+        if (TryTuned(carveKey, candidates, candidates[0], out int known))
         {
-            MeasureCarveout(plan, description, x, weight, n, k, candidates);
+            return known;
         }
-    }
 
-    // One row's output for MeasureCarveout's runs (y of n floats).
-    private readonly KeptScratch _carveoutY = new();
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void MeasureCarveout(DescribedPlan plan, TypeDescription description, Storage x, Storage weight, int n, int k, int[] candidates)
-    {
-        using var operation = EnterOperation();
-        lock (_measuring)
+        var functions = new List<IntPtr>();
+        void Under(int carveout, Action body)
         {
-            var key = CarveoutKey(plan);
-            if (TryTuned(key, candidates, candidates[0], out _) || !GraphsRecorded || _streamGate.IsReadLockHeld && !_streamGate.IsWriteLockHeld)
-            {
-                return;
-            }
-
-            Span<int> found = stackalloc int[64];
-            int count = AddDescribed(plan, description, 1, k, found);
-            int[] lanes = found[..count].ToArray();
-            if (lanes.Length == 0)
-            {
-                return;
-            }
-
-            MakeCurrent();
-            _streamGate.EnterWriteLock();
-            var scores = new float[candidates.Length];
-            int chosen = candidates[0];
+            var (was, list) = (t_laneCarveout, t_carveFunctions);
+            (t_laneCarveout, t_carveFunctions) = (carveout, functions.Count == 0 ? functions : null);   // the lane's kernels, from its first run
             try
             {
-                MakeTuneEvents();
-                var y = _carveoutY.Get(this, n);
-                var spacer = Spacer(x, 1, k);
-                t_timing = true;
-                for (int c = 0; c < candidates.Length; c++)
-                {
-                    ApplyCarveout(plan, candidates[c]);
-                    float best = float.PositiveInfinity;
-                    foreach (int lane in lanes)
-                    {
-                        if (RunRouted(lane, plan, x, weight, y, 1, n, k))      // its kernels loaded, outside the timing
-                        {
-                            best = MathF.Min(best, ReplayTime([weight], w => RunRouted(lane, plan, x, w[0], y, 1, n, k), spacer));
-                        }
-                    }
-
-                    scores[c] = best;
-                }
-
-                int fastest = 0;
-                for (int c = 1; c < candidates.Length; c++)
-                {
-                    fastest = scores[c] < scores[fastest] ? c : fastest;
-                }
-
-                chosen = float.IsFinite(scores[fastest]) && scores[fastest] < TuneTiming.Margin * scores[0] ? candidates[fastest] : candidates[0];
+                body();
             }
             finally
             {
-                t_timing = false;
-                ApplyCarveout(plan, chosen);
-                _streamGate.ExitWriteLock();
+                (t_laneCarveout, t_carveFunctions) = (was, list);
             }
-
-            var medians = LogTuning ? scores.Select(s => s / scores[0]).ToArray() : null;
-            if (LogTuning)
-            {
-                Console.Error.WriteLine("idrak tune carveout times (us a run, the fastest lane's): " + string.Join(", ",
-                    candidates.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={1000 * scores[i]:F2}"))));
-            }
-
-            KeepMeasured(key, candidates, candidates[0], chosen, medians, [float.NaN], "replayed, the fastest lane at one row");
         }
+
+        var replay = runOn is null ? null : ProductReplay(rotated, (c, w) => Under(c, () => runOn(w)), spacer, m);
+        if (replay is not null)
+        {
+            replay = replay with { Prepare = c => functions.ForEach(f => OneCarveout(f, c)) };
+        }
+
+        return Tune(carveKey, candidates, candidates[0], c => Under(c, run), cold: true, before: spacer, replay: replay);
     }
 
-    // Gives `percent` (OneCarveout; -1 the driver's own) to every kernel of the type loaded on this device.
-    private void ApplyCarveout(DescribedPlan plan, int percent)
+    // Whether the split of the lane chosen at `key` is known (measured or read), and it.
+    private bool LaneCarveoutKnown(TuneKey key, DescribedPlan plan, int lane, out int carveout)
     {
-        var (modules, variants) = Kept(plan.Owner!).Loaded();
-        foreach (var module in modules)
+        var candidates = CarveoutCandidates(plan);
+        return TryTuned(LaneCarveoutKey(key, lane), candidates, candidates[0], out carveout);
+    }
+
+    // Runs `body` with every launch given `carveout` (NoCarveout: as it is). One overload only: a second one taking an
+    // Action, called with `() => done = body()`, bound back to this one (the lambda is a Func<bool>) and recursed until the
+    // stack overflowed (K11's dc0bae97).
+    internal static bool WithLaneCarveout(int carveout, Func<bool> body)
+    {
+        if (carveout == NoCarveout)
         {
-            if (module is DescribedFunctions functions)
-            {
-                Array.Clear(functions.NarrowResident);
-                foreach (var function in functions.All)
-                {
-                    if (function != IntPtr.Zero)
-                    {
-                        OneCarveout(function, percent);
-                    }
-                }
-            }
+            return body();
         }
 
-        foreach (var function in variants)
+        int was = t_laneCarveout;
+        t_laneCarveout = carveout;
+        try
         {
-            OneCarveout(function, percent);
+            return body();
+        }
+        finally
+        {
+            t_laneCarveout = was;
         }
     }
 
+    // The split given to the launches being made now (NoCarveout: none; tests).
+    internal static int LaneCarveoutNow => t_laneCarveout;
+
+    // The split for the launches being made (NoCarveout: none), and the kernels launched under it (a replay's Prepare).
+    internal const int NoCarveout = int.MinValue;
+
+    [ThreadStatic]
+    private static int t_laneCarveoutStore;
+
+    // Stored offset so that a thread's default (0) reads as NoCarveout.
+    private static int t_laneCarveout
+    {
+        get => t_laneCarveoutStore == 0 ? NoCarveout : t_laneCarveoutStore - 2;
+        set => t_laneCarveoutStore = value == NoCarveout ? 0 : value + 2;
+    }
+
+    [ThreadStatic]
+    private static List<IntPtr>? t_carveFunctions;
     [MethodImpl(MethodImplOptions.NoInlining)]
     private DescribedFunctions? LoadDescribed(DescribedPlan plan, int align, bool pairs)
     {
@@ -1577,19 +1552,22 @@ internal sealed unsafe partial class CudaBackend
     /// </summary>
     private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
-        if (RoutedLane(x, weight, y, m, n, k) is not { } lane)
+        if (RoutedLane(x, weight, y, m, n, k, out int carveout) is not { } lane)
         {
             return false;
         }
 
-        return m == 0 || n == 0 || RunRouted(lane, DescribedOf(weight.Description), x, weight, y, m, n, k, sized: true);
+        return m == 0 || n == 0 || WithLaneCarveout(carveout, () => RunRouted(lane, DescribedOf(weight.Description), x, weight, y, m, n, k, sized: true));
     }
+
+    private int? RoutedLane(Storage x, Storage weight, Storage y, int m, int n, int k) => RoutedLane(x, weight, y, m, n, k, out _);
 
     // The described lane's variant of a stored weight's product at the shape (StoredRouted), measured once on the real
     // operands (writing y, which the caller writes again), or null where none takes it. Recorded (ProductRoutes.Chose) once
-    // a shape.
-    private int? RoutedLane(Storage x, Storage weight, Storage y, int m, int n, int k)
+    // a shape. `carveout`: the lane's own split at the shape (LaneCarveout), measured after the lane.
+    private int? RoutedLane(Storage x, Storage weight, Storage y, int m, int n, int k, out int carveout)
     {
+        carveout = NoCarveout;
         if (weight.Description is not { } description || DescribedOf(description) is not { } plan)
         {
             return null;
@@ -1612,7 +1590,6 @@ internal sealed unsafe partial class CudaBackend
             if (!TryTuned(key, candidates[..count], candidates[0], out lane))
             {
                 using var from = MeasuredFrom();                           // the product's neighbour, before anything is measured
-                EnsureCarveout(plan, description, x, weight, n, k);       // the type's split first: its lanes are measured in it
                 lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k);
             }
         }
@@ -1630,6 +1607,18 @@ internal sealed unsafe partial class CudaBackend
             }
 
             lane = way;
+        }
+
+        if (m > 0 && n > 0)
+        {
+            var laneKey = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
+            int chosenLane = lane;
+            if (!LaneCarveoutKnown(laneKey, plan, chosenLane, out carveout))
+            {
+                using var from = MeasuredFrom();
+                carveout = LaneCarveout(laneKey, plan, chosenLane, m, () => RunRouted(chosenLane, plan, x, weight, y, m, n, k, sized: true),
+                    w => RunRouted(chosenLane, plan, x, w[0], y, m, n, k, sized: true), [weight], Spacer(x, m, k));
+            }
         }
 
         if (Kept(plan.Owner!).FirstSaid(few ? m : TuneSizes.Class(m), n, k))

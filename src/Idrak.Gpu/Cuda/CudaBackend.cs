@@ -1848,6 +1848,13 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         bool cooperative = t_cooperative, repeatable = t_repeatable, independent = t_independent;
         (t_sharedBytes, t_cooperative, t_repeatable, t_independent) = (0, false, false, false);
         KeepLast(repeatable && !cooperative, index, function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args);
+        if (t_laneCarveout != NoCarveout)
+        {
+            // A lane's own split (LaneCarveout) given to its kernel as it is launched.
+            OneCarveout(function, t_laneCarveout);
+            t_carveFunctions?.Add(function);
+        }
+
         if (_signatures.TryGetValue(function, out var signature) && signature.Parameters != args.Length)
         {
             throw new InvalidOperationException(

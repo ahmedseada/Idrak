@@ -12,6 +12,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] TuningGroup =
     [
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one keeps the formula's choice; a winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
+        ("tuning: every candidate within 3% of the fastest is a tie, settled by the fewest launches, then the formula's choice, then the earliest; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
@@ -256,7 +257,9 @@ internal abstract partial class Tests
         int clear = TuneTiming.Choose([8, 16], 8, c => c == 0 ? 7.7f : 6.6f);
         Check(clear == 1, "a clearly faster candidate replaces it");
         int noFormula = TuneTiming.Choose([2, 4], 3, c => c == 0 ? 5f : 4.9f);
-        Check(noFormula == 1, "the fastest median wins when the formula's choice is not a candidate");
+        Check(noFormula == 0, "a tie without the formula's choice among the candidates: the earliest");
+        int noFormulaClear = TuneTiming.Choose([2, 4], 3, c => c == 0 ? 5f : 4.5f);
+        Check(noFormulaClear == 1, "the fastest median wins when nothing is within 3% of it and the formula's choice is not a candidate");
 
         Check(TuneTiming.Median([3f, 1f, 2f]) == 2f && TuneTiming.Median([4f, 1f, 3f, 2f]) == 2.5f, "median of odd and even counts");
         var medians = new float[candidates.Length];
@@ -291,6 +294,53 @@ internal abstract partial class Tests
         Check(slowerConfirmed * 4 <= slowerOnce && slowerConfirmed <= trials / 20,
             $"timed again, a candidate slower than the formula's choice is rarely kept ({slowerConfirmed} of {trials}, {slowerOnce} without)");
         Check(gainConfirmed * 2 >= gainOnce, $"and most real gains still are ({gainConfirmed}, {gainOnce} without)");
+    }
+
+    // Pure (no GPU): the tie set, the busy device's retries and a lane's split around its launches.
+    internal static void TuneTies(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        // The tie set: every candidate within 3% of the fastest (median · 0.97 at most the fastest's).
+        float[] set = [1f, 0.90f, 0.885f, 0.88f];
+        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false) == 1, "0.90, 0.885 and 0.88 tie; the formula's choice is not among them: the earliest");
+        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false, launches: c => c == 3 ? 1 : 2) == 3, "the fewest launches first among the tie");
+        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false, launches: c => c == 0 ? 1 : 2) == 1,
+            "fewer launches outside the tie set do not count");
+        float[] near = [1f, 0.98f, 0.975f];
+        Check(TuneTiming.Choose([1, 2, 3], 1, c => near[c]) == 0, "the formula's choice is in the tie set and stays");
+        Check(TuneTiming.Choose([1, 2, 3], 1, c => near[c], launches: c => c == 2 ? 1 : 3) == 0,
+            "a tie won by fewer launches is timed against the formula's choice again and kept only 3% faster: it stays");
+        Check(TuneTiming.Choose([1, 2, 3], 1, c => near[c], confirm: false, launches: c => c == 2 ? 1 : 3) == 2, "unconfirmed, the fewest launches");
+        Check(TuneTiming.Tied([1f, 0.9f, 0.89f], 2, 0.97f, 0, null) == 1, "the tie set's earliest when the formula is outside it");
+        Check(TuneTiming.Tied([1f, 0.99f, 0.98f], 2, 0.97f, 0, c => c == 0 ? 2 : 1) == 1, "the formula's choice in the set loses to fewer launches");
+        float[] lead = [1f, 0.85f, 0.70f];
+        Check(TuneTiming.Choose([10, 20, 30], 10, c => lead[c]) == 2, "a clear lead keeps the fastest");
+        int calls = 0;
+        TuneTiming.Choose([1, 2, 3], 1, _ => { calls++; return 1f; });
+        Check(calls == 2 * 2 * TuneTiming.Rounds && TuneTiming.Rounds == 24, $"24 rounds of pairs ({calls} timings)");
+
+        // A busy device: past the limit at the start or the end; an idle fill's refusal is measured again until kept.
+        Check(TuneTiming.Busy(265.5f, 268.1f, 152.4f, 0.039f) && TuneTiming.Busy(159.4f, 155.7f, 152.4f, 0.039f), "busy past the limit at the start or the end");
+        Check(!TuneTiming.Busy(154.0f, 155.0f, 152.4f, 0.039f) && !TuneTiming.Busy(float.NaN, 155.0f, 152.4f, 0.039f), "not busy within it (no start: the end alone)");
+        int refusals = 2;
+        Check(TuneTiming.Retried(_ => refusals-- <= 0) == 3 && refusals < 0, "two refusals, then kept: three attempts");
+        Check(TuneTiming.Retried(_ => true) == 1, "kept at once: one attempt");
+        var seen = new List<int>();
+        Check(TuneTiming.Retried(n => { seen.Add(n); return false; }) == TuneTiming.BusyAttempts && seen.SequenceEqual([0, 1, 2]), "busy throughout: three attempts, then left");
+        Check(TuneTiming.Retried(_ => false, 1) == 1, "one attempt without IDRAK_TUNE_BUSY");
+
+        // A lane's split around its launches: the body runs once with it, nested splits restore the outer one, none after.
+        int bodies = 0;
+        Check(CudaBackend.WithLaneCarveout(CudaBackend.NoCarveout, () => ++bodies == 1 && CudaBackend.LaneCarveoutNow == CudaBackend.NoCarveout),
+            "no split: the body runs once, as it is");
+        Check(CudaBackend.WithLaneCarveout(0, () => ++bodies == 2 && CudaBackend.LaneCarveoutNow == 0) && bodies == 2, "split 0: the body runs once, under it");
+        Check(CudaBackend.WithLaneCarveout(100, () => CudaBackend.WithLaneCarveout(-1, () => CudaBackend.LaneCarveoutNow == -1) && CudaBackend.LaneCarveoutNow == 100),
+            "a nested split restores the outer one");
+        Check(CudaBackend.LaneCarveoutNow == CudaBackend.NoCarveout, "no split left after");
     }
 
     // Pure (no GPU): a clock that drifts through the whole measurement (a laptop GPU still raising its clocks, or one

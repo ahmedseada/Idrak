@@ -14,12 +14,16 @@ namespace Idrak.Gpu.Cuda;
 internal static class TuneTiming
 {
     /// <summary>
-    /// Rounds of paired timings per candidate; the median of the pair ratios is kept, so up to three outliers (either
-    /// way) cannot move the choice. Even, so each candidate runs as often before its reference as after it.
+    /// Rounds of paired timings per candidate; the median of the pair ratios is kept, so up to eleven outliers (either
+    /// way) cannot move the choice. Even, so each candidate runs as often before its reference as after it. 24 (cold;
+    /// a replayed measurement half of it): the tuner's measured rule, K12's stage 2 (8 rounds before).
     /// </summary>
-    internal const int Rounds = 8;
+    internal const int Rounds = 24;
 
-    /// <summary>A candidate replaces the formula's choice only when its median is at least this much faster (3%).</summary>
+    /// <summary>
+    /// The tie margin (3%): every candidate whose median is within it of the fastest's is a tie (<see cref="Tied"/>), and
+    /// a candidate replaces the formula's choice only when its confirmation is at least this much faster.
+    /// </summary>
     internal const float Margin = 0.97f;
 
     /// <summary>GPU time (ms) every candidate runs, in turns, before timing, at the least (Warm)…</summary>
@@ -33,23 +37,21 @@ internal static class TuneTiming
     /// <paramref name="fallback"/>, when it is a candidate, else the first), the two timings back to back, over
     /// <paramref name="rounds"/> rounds; the reference runs first in even rounds and second in odd ones, and the
     /// candidates take their turns forwards, then backwards. Each pair gives the ratio of the candidate's timing to the
-    /// reference's, and the medians of these ratios are compared. The formula's choice stays unless the fastest beats it
-    /// by the margin. Pairs cancel a clock that changes during the measurement: a GPU still raising its clocks (laptops:
-    /// several times faster within a few milliseconds) or lowering them under a power limit. Before, every candidate ran
-    /// once per round against the reference's single timing of that round, four rounds of seven with the reference
-    /// first: a steady drift then moved each candidate's median by its distance from the reference in the round (with
-    /// the reference first, the most splits), up to the whole drift of a round, and a candidate a few percent slower than
-    /// the formula's choice could be kept. <paramref name="time"/>(index) returns one timing of that candidate (ms per run);
-    /// <paramref name="medians"/>, when given, receives each candidate's median ratio (diagnostics).
-    /// A candidate that beats the formula's choice is timed against it again, in <paramref name="rounds"/> new pairs, and
-    /// kept only when it wins by the margin a second time (<paramref name="confirm"/>; its median there goes to
-    /// <paramref name="confirmation"/>[0], NaN when nothing needed confirming). Short products timed warm (prompt splits
-    /// of about 13 µs) gave medians 10% apart from one process to the next, so the fastest of eight
-    /// candidates was often a lucky one: one run kept 1 split, 22 µs against 12.7 for 6, in the tuning cache for good.
-    /// The confirmation draws new timings, so a lucky first median rarely repeats, while a real gain does.
+    /// reference's, and the medians of these ratios are compared. Every candidate whose median is within the margin of
+    /// the fastest's is a tie, and the tie goes to the fewest launches (<paramref name="launches"/>, where given), then to
+    /// the formula's choice, then to the earliest candidate (<see cref="Tied"/>): K12's stage 2 measured this rule against
+    /// the fastest kept unless the formula's choice was within the margin (pp regret 1.9 % against 2.6 %, worst 5.6 %
+    /// against 20.7 %; 60-66 % of measurements had a candidate within 3 % of the fastest, which a lucky timing picked).
+    /// Pairs cancel a clock that changes during the measurement: a GPU still raising its clocks (laptops: several times
+    /// faster within a few milliseconds) or lowering them under a power limit. <paramref name="time"/>(index) returns one
+    /// timing of that candidate (ms per run); <paramref name="medians"/>, when given, receives each candidate's median
+    /// ratio (diagnostics). A pick other than the formula's choice is timed against it again, in <paramref name="rounds"/>
+    /// new pairs, and kept only when it wins by the margin a second time (<paramref name="confirm"/>; its median there
+    /// goes to <paramref name="confirmation"/>[0], NaN when nothing needed confirming): a lucky first median rarely
+    /// repeats, while a real gain does.
     /// </summary>
     internal static int Choose(ReadOnlySpan<int> candidates, int fallback, Func<int, float> time, int rounds = Rounds, float margin = Margin,
-        float[]? medians = null, bool confirm = true, float[]? confirmation = null)
+        float[]? medians = null, bool confirm = true, float[]? confirmation = null, Func<int, int>? launches = null)
     {
         int count = candidates.Length;
         int formula = candidates.IndexOf(fallback);
@@ -101,19 +103,10 @@ internal static class TuneTiming
             confirmation[0] = float.NaN;
         }
 
-        if (formula < 0)
+        int pick = Tied(medians, fastest, margin, formula, launches);
+        if (formula < 0 || pick == formula || !confirm)
         {
-            return fastest;
-        }
-
-        if (medians[fastest] >= medians[formula] * margin)
-        {
-            return formula;
-        }
-
-        if (!confirm)
-        {
-            return fastest;
+            return pick;
         }
 
         var again = new float[rounds];
@@ -123,11 +116,11 @@ internal static class TuneTiming
             if (round % 2 == 0)
             {
                 r = time(reference);
-                t = time(fastest);
+                t = time(pick);
             }
             else
             {
-                t = time(fastest);
+                t = time(pick);
                 r = time(reference);
             }
 
@@ -140,7 +133,72 @@ internal static class TuneTiming
             confirmation[0] = second;
         }
 
-        return second < margin ? fastest : formula;
+        return second < margin ? pick : formula;
+    }
+
+    /// <summary>
+    /// The tie set's pick: of every candidate whose median is within <paramref name="margin"/> of the fastest's
+    /// (median · margin at most the fastest's), the fewest launches first (where <paramref name="launches"/> is given),
+    /// then the formula's choice where it is among them, else the earliest of them.
+    /// </summary>
+    internal static int Tied(ReadOnlySpan<float> medians, int fastest, float margin, int formula, Func<int, int>? launches)
+    {
+        int fewest = int.MaxValue;
+        if (launches is not null)
+        {
+            for (int c = 0; c < medians.Length; c++)
+            {
+                if (medians[c] * margin <= medians[fastest])
+                {
+                    fewest = Math.Min(fewest, launches(c));
+                }
+            }
+        }
+
+        if (formula >= 0 && medians[formula] * margin <= medians[fastest] && (launches is null || launches(formula) == fewest))
+        {
+            return formula;
+        }
+
+        for (int c = 0; c < medians.Length; c++)
+        {
+            if (medians[c] * margin <= medians[fastest] && (launches is null || launches(c) == fewest))
+            {
+                return c;
+            }
+        }
+
+        return fastest;
+    }
+
+    /// <summary>
+    /// Whether a calibration timed as a measurement starts and as it ends says the device was busy (IDRAK_TUNE_BUSY):
+    /// either past <paramref name="limit"/> (a fraction) over its idle time; NaN at the start: the end alone.
+    /// </summary>
+    internal static bool Busy(float start, float end, float idle, float limit) =>
+        float.IsFinite(idle) && idle > 0 && (MathF.Max(float.IsFinite(start) ? start : end, end) / idle - 1f) > limit;
+
+    /// <summary>The attempts a measurement refused as made on a busy device gets in all (IDRAK_TUNE_BUSY).</summary>
+    internal const int BusyAttempts = 3;
+
+    /// <summary>
+    /// Runs <paramref name="measure"/>(attempt) until it reports its choice kept (not refused as made on a busy device)
+    /// or <paramref name="attempts"/> are made; returns the attempts made. A fill on an idle device thus saves every choice
+    /// (a refusal there is a passing state, and the next attempt keeps it); only a device busy through every attempt
+    /// leaves a choice unsaved.
+    /// </summary>
+    internal static int Retried(Func<int, bool> measure, int attempts = BusyAttempts)
+    {
+        int made = 0;
+        while (made < attempts)
+        {
+            if (measure(made++))
+            {
+                break;
+            }
+        }
+
+        return made;
     }
 
     /// <summary>

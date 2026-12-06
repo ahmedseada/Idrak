@@ -266,6 +266,20 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Print every measurement (candidates, median time ratios to the formula's choice, the choice) to stderr (IDRAK_TUNE_LOG=1).</summary>
     internal static bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
 
+    /// <summary>
+    /// Refuse a measurement made while the device was busy and measure it again (IDRAK_TUNE_BUSY=1; off by default): a
+    /// calibration read of twice the L2 is timed as each measurement starts and ends against its idle time, and past three
+    /// times its idle spread (at least 3 %) the choice is used in this process only and measured again, at most
+    /// <see cref="TuneTiming.BusyAttempts"/> times (a device busy through all of them leaves it unsaved). K12's segment C:
+    /// it found the measurements made under another process's load (13, refused) and none on an idle device, at 9 % more
+    /// tuning time; it moved no pick on an idle machine, so it is a protection, not the default.
+    /// </summary>
+    internal static bool BusyCheck = Environment.GetEnvironmentVariable("IDRAK_TUNE_BUSY") is "1" or "true";
+
+    // Launches of each candidate's untimed run, for the tie's fewest launches (TuneTiming.Tied): set by TuneMeasuredTimed
+    // for the measurement it makes.
+    private int[]? _candidateLaunches;
+
     // Floats read to evict the L2 cache before a cold timing: twice the size the device reports (a read through a cache
     // that does not replace strictly the least recently used line leaves part of one cache size behind); none when the
     // device reports no L2 size.
@@ -298,8 +312,10 @@ internal sealed unsafe partial class CudaBackend
     /// rotated past the L2, so each run reads them from memory as a model's pass reads its weights; what the runs read
     /// besides stays where the L2 holds it, as a pass's activations do (none rotated: a run's operands are all such).
     /// <c>Before</c>: a pass's kernel recorded before each run (timed with it, the same for every candidate).
+    /// <c>Prepare</c>: run on the host before each replay of a candidate's graph (a lane's split given to its kernels: a
+    /// function's attribute, read as the graph runs; LaneCarveout).
     /// </summary>
-    private sealed record Replayed(Storage[] Rotated, Action<int, int, Storage[]> Run, int Parts = 1, Action? Before = null);
+    private sealed record Replayed(Storage[] Rotated, Action<int, int, Storage[]> Run, int Parts = 1, Action? Before = null, Action<int>? Prepare = null);
 
     // How a stored product's candidates (a lane, a group's or a fused pass's lane, a rows size) are timed: x's `m` rows a
     // few, as a decoding step runs them, recorded into graphs and replayed, the weights `rotated` past the L2 (each run reads
@@ -376,31 +392,36 @@ internal sealed unsafe partial class CudaBackend
                 _tuneEvents = (start, end);
             }
 
-            // A first run of each candidate outside the timing: loads its kernel and settles the choices it needs itself.
-            foreach (int candidate in candidates)
+            // A first run of each candidate outside the timing: loads its kernel and settles the choices it needs itself. Its
+            // launches are counted for the tie's fewest launches (counted again where the first run measured choices of its
+            // own: its count would hold theirs).
+            var counts = new int[candidates.Length];
+            for (int i = 0; i < candidates.Length; i++)
             {
-                run(candidate);
-            }
-
-            if (record && MeasureReplayed(key, candidates.ToArray(), fallback, replay!) is int replayed)
-            {
-                return replayed;
-            }
-
-            // Cold timings: a scratch block of twice the L2 size, read by the sum kernel before each timed run (reads, so no
-            // dirty lines are left to be written back during the run). Without room for it, warm timings.
-            long flushFloats = cold ? L2FlushFloats(_limits.L2Bytes) : 0;
-            if (flushFloats > 0 && flushFloats < int.MaxValue)
-            {
-                int chosenCold = fallback;
-                var copy = candidates.ToArray();
-                if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, copy, fallback, run, block, (int)flushFloats, before: before)))
+                int measured = MeasuredCount;
+                long launched = Volatile.Read(ref _launches);
+                run(candidates[i]);
+                if (MeasuredCount != measured)
                 {
-                    return chosenCold;
+                    launched = Volatile.Read(ref _launches);
+                    run(candidates[i]);
                 }
+
+                counts[i] = (int)(Volatile.Read(ref _launches) - launched);
             }
 
-            return Measure(key, candidates.ToArray(), fallback, run, 0, 0, part, parts);
+            _candidateLaunches = counts;
+            var list = candidates.ToArray();
+            int chosen = fallback;
+
+            // A choice refused as made on a busy device (IDRAK_TUNE_BUSY) is measured again, so a fill on an idle device saves
+            // every choice.
+            BusyRetried(key, () =>
+            {
+                CalibrateBefore();
+                chosen = MeasureOnce(key, list, fallback, run, record, cold, part, parts, replay, before);
+            });
+            return chosen;
         }
         finally
         {
@@ -415,6 +436,62 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
+    // One measurement of `list` (TuneMeasuredTimed's, after the candidates' first runs): replayed where it records, else
+    // cold or warm timings.
+    private int MeasureOnce(TuneKey key, int[] list, int fallback, Action<int> run, bool record, bool cold, Action<int, int>? part, int parts, Replayed? replay,
+        Action? before)
+    {
+        if (record && MeasureReplayed(key, list, fallback, replay!) is int replayed)
+        {
+            return replayed;
+        }
+
+        // Cold timings: a scratch block of twice the L2 size, read by the sum kernel before each timed run (reads, so no
+        // dirty lines are left to be written back during the run). Without room for it, warm timings.
+        long flushFloats = cold ? L2FlushFloats(_limits.L2Bytes) : 0;
+        if (flushFloats > 0 && flushFloats < int.MaxValue)
+        {
+            int chosenCold = fallback;
+            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, list, fallback, run, block, (int)flushFloats, before: before)))
+            {
+                return chosenCold;
+            }
+        }
+
+        return Measure(key, list, fallback, run, 0, 0, part, parts);
+    }
+
+    // Runs `measure` (a measurement of `key` that ends in KeepMeasured) again while its choice is refused as made on a busy
+    // device, at most TuneTiming.BusyAttempts times with IDRAK_TUNE_BUSY (once without); a refusal left after the last
+    // attempt keeps the choice in this process only. A nested measurement keeps the outer's count.
+    private int _busyAttempt, _busyAttempts = 1;
+    private bool _refusedNow;
+
+    private void BusyRetried(TuneKey key, Action measure)
+    {
+        var (attempt, attempts) = (_busyAttempt, _busyAttempts);
+        try
+        {
+            _busyAttempts = BusyCheck ? TuneTiming.BusyAttempts : 1;
+            TuneTiming.Retried(n =>
+            {
+                _busyAttempt = n;
+                _refusedNow = false;
+                lock (_tuned)
+                {
+                    _lent.Remove(key);                                     // a refused attempt's lent choice: measured again
+                }
+
+                measure();
+                return !_refusedNow;
+            }, _busyAttempts);
+        }
+        finally
+        {
+            (_busyAttempt, _busyAttempts) = (attempt, attempts);
+        }
+    }
+
     /// <summary>Whether the device records graphs (<see cref="CudaFeatures.Graphs"/>: a CUDA 11.4 driver; IDRAK_CUDA_HIDE's "graphs" takes it away).</summary>
     internal bool GraphsRecorded => (_limits.Features & CudaFeatures.Graphs) != 0;
 
@@ -423,9 +500,9 @@ internal sealed unsafe partial class CudaBackend
     private const float ReplayMs = 0.15f;
 
     // Rounds of paired timings a replayed measurement takes (TuneTiming.Choose): each timing a graph of many runs, steady
-    // where a single launch is not; half the eight of single launches (a model's every lane measured at its own sizes,
-    // about 900 measurements, took 60 s of GPU time at eight).
-    private const int ReplayRounds = 4;
+    // where a single launch is not; half the cold rounds (K12's stage 2 measured 24 cold and 12 replayed against 8 and 4:
+    // the fill 2.1x the time, the picks' regret lower).
+    private const int ReplayRounds = TuneTiming.Rounds / 2;
 
     // When the last replayed measurement ended (a Stopwatch timestamp): one within BusyMs of it warms up for BusyWarmMs of
     // GPU time only (TuneTiming.Warm settles the clocks over at least WarmMinMs after a pause).
@@ -489,7 +566,15 @@ internal sealed unsafe partial class CudaBackend
                 }
             }
 
-            void RunPart(int index) => Check(cuGraphLaunch(graphs[index].Executable, _stream), nameof(cuGraphLaunch));
+            void RunPart(int index, bool prepare = true)
+            {
+                if (prepare)
+                {
+                    replay.Prepare?.Invoke(list[index / parts]);
+                }
+
+                Check(cuGraphLaunch(graphs[index].Executable, _stream), nameof(cuGraphLaunch));
+            }
 
             t_timing = true;
             // A measurement right after another finds the device at its clocks: a short warm-up (the clocks drop only
@@ -515,8 +600,9 @@ internal sealed unsafe partial class CudaBackend
                 for (int p = 0; p < parts; p++)
                 {
                     var g = graphs[c * parts + p];
+                    replay.Prepare?.Invoke(list[c]);                           // on the host, before the timing
                     Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
-                    RunPart(c * parts + p);
+                    RunPart(c * parts + p, prepare: false);
                     Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));
                     Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
                     Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
@@ -526,7 +612,9 @@ internal sealed unsafe partial class CudaBackend
                 return (float)Math.Exp(logs / parts);
             }
 
-            chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation)];
+            var launches = _candidateLaunches;
+            chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation,
+                launches: launches is { } l && l.Length == list.Length ? i => l[i] : null)];
             if (LogTuning)
             {
                 Console.Error.WriteLine("idrak tune times (us a run): " + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -869,6 +957,8 @@ internal sealed unsafe partial class CudaBackend
         var repeats = new int[list.Length];
         var medians = LogTuning ? new float[list.Length] : null;
         var confirmation = LogTuning ? new float[1] : null;
+        var launches = _candidateLaunches;
+        Func<int, int>? launchesOf = launches is { } l && l.Length == list.Length ? i => l[i] : null;
         int chosen;
         t_timing = true;
         try
@@ -910,7 +1000,7 @@ internal sealed unsafe partial class CudaBackend
                     return (float)Math.Exp(logs / parts);
                 }
 
-                chosen = list[TuneTiming.Choose(list, fallback, Geometric, medians: medians, confirmation: confirmation)];
+                chosen = list[TuneTiming.Choose(list, fallback, Geometric, medians: medians, confirmation: confirmation, launches: launchesOf)];
             }
             else
             {
@@ -920,7 +1010,7 @@ internal sealed unsafe partial class CudaBackend
                 }
 
                 chosen = list[TuneTiming.Choose(list, fallback, c => TimeRuns(list[c], repeats[c], run, flush, flushFloats, before) / repeats[c], medians: medians,
-                    confirmation: confirmation)];
+                    confirmation: confirmation, launches: launchesOf)];
             }
         }
         finally
@@ -935,23 +1025,159 @@ internal sealed unsafe partial class CudaBackend
 
     // Keeps a measured choice (this backend's own), logs it (IDRAK_TUNE_LOG: `how` it was timed, each candidate's median
     // ratio to the formula's choice) and saves the choices.
+    // With IDRAK_TUNE_BUSY, a measurement made while the device was busy is refused: its choice used in this process only
+    // (lent: never saved), and BusyRetried measures it again.
     private void KeepMeasured(TuneKey key, int[] list, int fallback, int chosen, float[]? medians, float[]? confirmation, string how)
     {
+        string? busy = CalibrateAfter();
         lock (_tuned)
         {
-            _tuned[key] = chosen;
-            _imported?.Remove(key);                                        // measured here: this backend's own
+            if (busy is null)
+            {
+                _tuned[key] = chosen;
+                _imported?.Remove(key);                                    // measured here: this backend's own
+            }
+            else
+            {
+                _lent[key] = chosen;
+            }
+
             MeasuredCount++;
         }
 
         if (medians is not null)
         {
+            var launches = _candidateLaunches is { } l && l.Length == list.Length ? l : null;
             Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): " +
                 string.Join(", ", list.Select((c, i) => $"{c}={medians[i]:F3}")) + $" (time / formula {fallback}'s)" +
-                (float.IsNaN(confirmation![0]) ? "" : $", timed again {confirmation[0]:F3}") + $" -> {chosen}");
+                (float.IsNaN(confirmation![0]) ? "" : $", timed again {confirmation[0]:F3}") + (launches is null ? "" : ", launches " + string.Join(" ", launches)) +
+                $" -> {chosen}");
+        }
+
+        _refusedNow = busy is not null;
+        if (busy is not null)
+        {
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"idrak tune busy {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}: {busy}; attempt {_busyAttempt + 1} of {_busyAttempts}, ") +
+                (_busyAttempt + 1 < _busyAttempts ? "measured again" : "kept in this process only, not saved"));
+            return;
         }
 
         SaveTuning();
+    }
+
+    // IDRAK_TUNE_BUSY: a calibration timed as a measurement starts and as it ends, the sum kernel reading a fixed block of
+    // twice the L2 (the median of 3 timings), against its idle time (the median of 9 after the warm-up, at the first
+    // measurement); past three times its idle spread (at least 3 %) the device was busy. Past the limit at the start, the
+    // device is kept reading the block until it is back within it, at most SettleMs (after a model's load the clocks stay
+    // low through small kernels: a plateau TuneTiming.Warm's settled test can take for settled).
+    private readonly KeptScratch _calibration = new();
+    private float _calibrationIdle = float.NaN, _calibrationLimit, _calibrationStart = float.NaN;
+    private long _calibratedAt;
+    private const double SettleMs = 2000;
+
+    private void CalibrateBefore()
+    {
+        if (!BusyCheck)
+        {
+            return;
+        }
+
+        var waited = Stopwatch.StartNew();
+        float start = CalibrationTime();
+        while (TuneTiming.Busy(start, start, _calibrationIdle, _calibrationLimit) && waited.Elapsed.TotalMilliseconds < SettleMs)
+        {
+            start = CalibrationTime();
+        }
+
+        _calibrationStart = start;
+    }
+
+    // The reason the device was busy during the measurement now kept, or null (always null without IDRAK_TUNE_BUSY).
+    private string? CalibrateAfter()
+    {
+        if (!BusyCheck)
+        {
+            return null;
+        }
+
+        bool held = _streamGate.IsReadLockHeld || _streamGate.IsWriteLockHeld;
+        if (!held)
+        {
+            _streamGate.EnterReadLock();
+        }
+
+        try
+        {
+            float end = CalibrationTime(), start = float.IsNaN(_calibrationStart) ? end : _calibrationStart;
+            return TuneTiming.Busy(start, end, _calibrationIdle, _calibrationLimit)
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"calibration {start:F1} us at the start, {end:F1} at the end against {_calibrationIdle:F1} idle (+{100 * (Math.Max(start, end) / _calibrationIdle - 1f):F1} % past +{100 * _calibrationLimit:F1} %)")
+                : null;
+        }
+        finally
+        {
+            _calibrationStart = float.NaN;
+            if (!held)
+            {
+                _streamGate.ExitReadLock();
+            }
+        }
+    }
+
+    // The calibration's time (us): the median of 3 (the idle time and limit measured first, at the first call; a warm-up
+    // first after a pause of BusyMs).
+    private float CalibrationTime()
+    {
+        long floats = L2FlushFloats(_limits.L2Bytes);
+        if (floats <= 0 || floats >= int.MaxValue)
+        {
+            return float.NaN;
+        }
+
+        var block = P(_calibration.Get(this, (int)floats + 1));
+        MakeTuneEvents();
+        uint blocks = (uint)Math.Min((floats + _shapes.BlockSize - 1) / _shapes.BlockSize, Math.Max(1, _multiprocessors) * 8);
+        float Once()
+        {
+            // A lead read first, untimed: the timed one is launched while it runs, so a host that launches late does not
+            // leave the device idle inside the timing; only the device's own speed is timed.
+            Launch(_sum, blocks, 1, (uint)_shapes.BlockSize, 1, block, block + (ulong)floats * sizeof(float), block, U((int)floats), F(0f));
+            Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
+            Launch(_sum, blocks, 1, (uint)_shapes.BlockSize, 1, block, block + (ulong)floats * sizeof(float), block, U((int)floats), F(0f));
+            Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));
+            Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
+            Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
+            return 1000f * ms;
+        }
+
+        if (float.IsNaN(_calibrationIdle))
+        {
+            TuneTiming.Warm(() => Once() / 1000f);
+            var idle = new float[9];
+            for (int i = 0; i < idle.Length; i++)
+            {
+                idle[i] = Once();
+            }
+
+            Array.Sort(idle);
+            _calibrationIdle = idle[4];
+            _calibrationLimit = Math.Max(3f * (idle[^1] - idle[0]) / idle[4], 0.03f);
+        }
+        else if (Stopwatch.GetElapsedTime(Volatile.Read(ref _calibratedAt)).TotalMilliseconds >= BusyMs)
+        {
+            TuneTiming.Warm(() => Once() / 1000f);
+        }
+
+        var times = new float[3];
+        for (int i = 0; i < times.Length; i++)
+        {
+            times[i] = Once();
+        }
+
+        Volatile.Write(ref _calibratedAt, Stopwatch.GetTimestamp());
+        Array.Sort(times);
+        return times[1];
     }
 
     // Whether candidates can be timed now: not inside another measurement, not while the profiler runs or a graph is
