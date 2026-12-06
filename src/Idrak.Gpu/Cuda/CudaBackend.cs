@@ -1170,7 +1170,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         CopiedFloat4(x, y, n);                                             // the float4 lane's check goes with a whole copy
         if (bytes < 0)
         {
-            base.Copy(x, y, n);                                            // one type's values written in another's: the host's
+            // One type's values written in another's: on the device where its kernel takes both types (CudaBackend.Convert.cs), else the host's.
+            if (!ConvertCopy(x, y, n))
+            {
+                base.Copy(x, y, n);
+            }
+
             return;
         }
 

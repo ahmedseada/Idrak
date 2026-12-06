@@ -14,6 +14,7 @@ internal abstract partial class Tests
         ("KV-cache decoding matches the full forward pass at every position", CachedDecodingMatchesFull),
         ("batched cached decoding matches sequences decoded one by one", BatchedDecoding),
         ("graph replay gives the same tokens as direct execution", GraphReplay),
+        ("cuda copy between element types: every pair of plain number types (floats of 8, 16, 32, 64 bits, integers of 8 to 64, a storage of floats) gives the host's bits (every small code; NaNs with payloads and signs, infinities, signed zeros, subnormals, ties, out of range), on the device", CudaCopyBetweenTypes),
         ("sampler: distribution, top-k, temperature, determinism, CPU parity", SamplerBehaviour),
         ("sampler: top-p, min-p, repeat/presence/frequency penalties, history", SamplerFilters),
         ("sampler: the CPU kernel's one-pass top-k, top-p and top-5 equal the scan-per-choice reference exactly", SamplerSinglePass),
@@ -209,6 +210,165 @@ internal abstract partial class Tests
         {
             Check(direct[s].SequenceEqual(replayed[s]), $"step {s}: direct [{string.Join(",", direct[s])}] vs graph [{string.Join(",", replayed[s])}]");
         }
+    }
+
+    // CudaBackend.Copy between element types (CudaBackend.Convert.cs): for every pair of the plain number types the kernel
+    // takes (and a storage of floats), the same codes copied on the host and on CUDA give the same bytes. Sources: every
+    // code of a type of 8 or 16 bits; for 32 and 64 bits the edges (NaNs with payloads and both signs, infinities, signed
+    // zeros, subnormals, ties of every destination, the integers' ranges) and random bit patterns. The kernel must run (no
+    // host copy): counted by the device's host calls.
+    internal static void CudaCopyBetweenTypes(Device device)
+    {
+        if (device.Backend is not Idrak.Gpu.Cuda.CudaBackend)
+        {
+            Skip($"CUDA's own kernel (not on {device})");
+        }
+
+        IElementType?[] types =
+        [
+            null, Idrak.Abstraction.Types.F32.Type, Idrak.Abstraction.Types.F64.Type, Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.BF16.Type, Idrak.Abstraction.Types.F8E4M3.Type,
+            Idrak.Abstraction.Types.F8E5M2.Type, Idrak.Abstraction.Types.F8E8M0.Type, Idrak.Abstraction.Types.I8.Type, Idrak.Abstraction.Types.U8.Type, Idrak.Abstraction.Types.I16.Type, Idrak.Abstraction.Types.U16.Type,
+            Idrak.Abstraction.Types.I32.Type, Idrak.Abstraction.Types.U32.Type, Idrak.Abstraction.Types.I64.Type, Idrak.Abstraction.Types.U64.Type,
+        ];
+        string Name(IElementType? t) => t?.Name ?? "floats";
+        int Bytes(IElementType? t) => t is null ? 4 : (int)t.ByteCount(1);
+        var random = new Random(61);
+
+        // A source's codes as little-endian bytes.
+        byte[] Codes(IElementType? t)
+        {
+            int size = Bytes(t);
+            var codes = new List<ulong>();
+            if (size <= 2)
+            {
+                for (ulong c = 0; c < 1UL << (8 * size); c++)
+                {
+                    codes.Add(c);
+                }
+            }
+            else
+            {
+                var doubles = new List<double>
+                {
+                    0, -0.0, 1, -1, 0.5, 1.5, 2.5, -2.5, 3.5, 127, 127.5, 128, -128.5, -129, 255.5, 256, 32767.5, 32768, -32768.5, 65535.5, 65536,
+                    65504, 65519.99, 65520, 65536, 448, 464, 480, 57344, 61440, 2147483647.5, 2147483648, -2147483648.5, -2147483649, 4294967295.5,
+                    4294967296, 9.2233720368547758e18, -9.2233720368547758e18, 1.8446744073709552e19, 1e-8, 5.9604644775390625e-8, 2.98e-8,
+                    1.1754943508222875e-38, 1.4e-45, 3.4028234663852886e38, 3.4028235677973366e38, 1e39, 1e300, 5e-324, double.MaxValue,
+                    double.PositiveInfinity, double.NegativeInfinity, 2.0 / 3, -1.0 / 3, Math.ScaleB(1, -14), Math.ScaleB(1, -24), Math.ScaleB(3, -26),
+                    Math.ScaleB(1, -126), Math.ScaleB(1, -133), Math.ScaleB(1, -134), Math.ScaleB(1, 127), Math.ScaleB(1.5, 127), Math.ScaleB(1, 128),
+                };
+                foreach (double d in doubles.ToArray())
+                {
+                    doubles.Add(-d);
+                    doubles.Add(Math.BitIncrement(d));
+                    doubles.Add(Math.BitDecrement(d));
+                }
+
+                bool integer = t is not null && t.Description.Code.Kind == NumberKind.Integer;
+                foreach (double d in doubles)
+                {
+                    if (integer)
+                    {
+                        codes.Add(t!.Description.Code.Signed ? (ulong)(long)Math.Clamp(d, long.MinValue, long.MaxValue)
+                            : (ulong)Math.Clamp(d, 0, ulong.MaxValue));
+                    }
+                    else
+                    {
+                        codes.Add(size == 4 ? BitConverter.SingleToUInt32Bits((float)d) : BitConverter.DoubleToUInt64Bits(d));
+                    }
+                }
+
+                if (size == 4)
+                {
+                    codes.AddRange([0x7FC00000, 0xFFC00000, 0x7FC12345, 0xFFC00001, 0x7F800001, 0xFF800123, 0x00000001, 0x007FFFFF, 0x80000001,
+                        0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7F7FFFFF]);
+                }
+                else
+                {
+                    codes.AddRange([0x7FF8000000000000, 0xFFF8000000000000, 0x7FF8000012345678, 0xFFF0000000000001, 0x7FF0000000000001,
+                        0x0000000000000001, 0x000FFFFFFFFFFFFF, 0x8000000000000000, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0000000080000000]);
+                }
+
+                for (int i = 0; i < 4096; i++)
+                {
+                    codes.Add((ulong)random.NextInt64() ^ ((ulong)random.Next() << 63));
+                }
+            }
+
+            var bytes = new byte[codes.Count * size];
+            for (int i = 0; i < codes.Count; i++)
+            {
+                for (int b = 0; b < size; b++)
+                {
+                    bytes[i * size + b] = (byte)(codes[i] >> (8 * b));
+                }
+            }
+
+            return bytes;
+        }
+
+        // y's bytes after a copy of x's codes on `on`.
+        byte[] Copied(Device on, IElementType? from, IElementType? to, byte[] codes, int n)
+        {
+            var backend = on.Backend;
+            var words = new float[(codes.Length + 3) / 4];
+            Buffer.BlockCopy(codes, 0, words, 0, codes.Length);
+            var x = from is null ? backend.Allocate(words.Length, zeroed: true) : backend.Allocate(from, n, zeroed: true);
+            var y = to is null ? backend.Allocate(n, zeroed: true) : backend.Allocate(to, n, zeroed: true);
+            try
+            {
+                backend.Upload(words.AsSpan(0, x.Length), x);
+                backend.Copy(x, y, n);
+                var back = new float[y.Length];
+                backend.Download(y, back);
+                var bytes = new byte[n * Bytes(to)];
+                Buffer.BlockCopy(back, 0, bytes, 0, bytes.Length);
+                return bytes;
+            }
+            finally
+            {
+                x.Release();
+                y.Release();
+            }
+        }
+
+        int pairs = 0, differ = 0;
+        long values = 0;
+        long hostBefore = device.Backend.HostCalls;
+        foreach (var from in types)
+        {
+            var codes = Codes(from);
+            int n = codes.Length / Bytes(from);
+            foreach (var to in types)
+            {
+                if (from == to || from is null && to == Idrak.Abstraction.Types.F32.Type || from == Idrak.Abstraction.Types.F32.Type && to is null)
+                {
+                    continue;                                                   // one type: its bytes copied as they are
+                }
+
+                var host = Copied(Device.Cpu, from, to, codes, n);
+                var cuda = Copied(device, from, to, codes, n);
+                pairs++;
+                values += n;
+                int size = Bytes(to), shown = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!host.AsSpan(i * size, size).SequenceEqual(cuda.AsSpan(i * size, size)))
+                    {
+                        differ++;
+                        if (shown++ < 3)
+                        {
+                            Console.WriteLine($"    {Name(from)} -> {Name(to)}: code {Convert.ToHexString(codes, i * Bytes(from), Bytes(from))}: host {Convert.ToHexString(host, i * size, size)}, cuda {Convert.ToHexString(cuda, i * size, size)}");
+                        }
+                    }
+                }
+            }
+        }
+
+        long hostCalls = device.Backend.HostCalls - hostBefore;
+        Console.WriteLine($"    {pairs} pairs, {values} values, {differ} differ; host calls {hostCalls}");
+        Check(differ == 0, $"{differ} values differ from the host's copy");
+        Check(hostCalls == 0, $"{hostCalls} copies took the host's path");
     }
 
     internal static void SamplerBehaviour(Device device)

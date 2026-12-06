@@ -465,6 +465,24 @@ internal sealed class WideNumber
     /// <summary>The rounding to <paramref name="t"/>, or null where it is a table or a codebook.</summary>
     public static WideNumber? Of(NumberType t) => t.Valid && t.Width == 1 && t.Kind is NumberKind.Integer or NumberKind.Float ? new WideNumber(t) : null;
 
+    // What a device's own rounding takes of this one (CUDA's copy between types: PtxKernels.Convert.cs), so it rounds
+    // alike: the sign's bit (0 unsigned), the largest code, the magnitude past which a value is out of range (0 where
+    // the largest is not positive), the code (less the sign) of an out-of-range value and of a NaN, whether a NaN's code
+    // takes the sign (false: the type has no NaN, the zero's code instead), and the code of a zero of each sign.
+    internal ulong SignBit => signBit;
+
+    internal ulong LargestCode => largestCode;
+
+    internal double Overflow => overflow;
+
+    internal ulong OverflowCode => (Special(0, nan: false) ?? largestCode) & ~signBit;
+
+    internal ulong NanCode => Special(0, nan: true) ?? Zero(0);
+
+    internal bool NanSigned => Special(0, nan: true) is not null;
+
+    internal ulong ZeroCode(bool negative) => Zero(negative ? signBit : 0);
+
     /// <summary>The code of the number nearest <paramref name="x"/>.</summary>
     public ulong Round(double x) => t.Kind == NumberKind.Integer ? Integer(x) : Float(x);
 
