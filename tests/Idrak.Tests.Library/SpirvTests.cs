@@ -240,10 +240,18 @@ internal abstract partial class Tests
         WriteSpirv(Path.Combine(folder, coop.Name + ".spv"), coop.Words);
         lines.Add(coop.ToString());
 
-        // The float16 key/value cache's kernels, each form at the widest width.
+        // The float16 key/value cache's kernels, each form at the widest width, and its cooperative lane in the common
+        // 16 × 16 × 16 shape at each head-size class.
         for (int form = 0; form < VulkanKernels.HalfForms; form++)
         {
             var half = VulkanKernels.Half((VulkanKernels.HalfForm)form, VulkanKernels.MaxWidth);
+            WriteSpirv(Path.Combine(folder, half.Name + ".spv"), half.Words);
+            lines.Add(half.ToString());
+        }
+
+        foreach (int dim in VulkanKernels.HalfCoopDims)
+        {
+            var half = VulkanKernels.HalfCoop(new VulkanKernels.CoopShape(16, 16, 16), dim, 128);
             WriteSpirv(Path.Combine(folder, half.Name + ".spv"), half.Words);
             lines.Add(half.ToString());
         }

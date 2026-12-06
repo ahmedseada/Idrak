@@ -244,6 +244,76 @@ internal abstract partial class Tests
 
                 Console.WriteLine(Row($"attention decode, {format} cache", line.ToString()));
             }
+
+            // The float16 cache: the SIMT kernel (its own measured splits), the cooperative lane at each split count, and
+            // the measured choice between them; then a prompt of 512 steps (two query rows a cache row a step) through
+            // the decoding kernel, the tiled kernel, the cooperative lane and the measured choice.
+            if (device.Backend.SupportsHalfKeyValues(Dim))
+            {
+                using var half = new KeyValueCache(Heads, Capacity, Dim, device, KeyValueFormat.Float16);
+                bool coop = backend.HalfCoopOffered(Dim);
+                foreach (var (name, lane, splits) in new (string, bool?, int?)[]
+                         {
+                             ("simt", false, null), ("coop 1", true, 1), ("coop 4", true, 4), ("coop 16", true, 16), ("coop 32", true, 32), ("measured", null, null),
+                         })
+                {
+                    if (lane == true && !coop)
+                    {
+                        continue;
+                    }
+
+                    VulkanBackend.HalfCoopLane = lane;
+                    VulkanBackend.AttentionSplits = splits;
+                    try
+                    {
+                        var line = new System.Text.StringBuilder();
+                        foreach (int length in new[] { 200, 1000, 4000 })
+                        {
+                            using var position = Tensor.From([length - 1f], [1], device);
+                            Action run = () => Tensor.AttentionDecodeHalf(q, half, position, 1, 0.088f).Dispose();
+                            line.Append($"{length}: {Micros(run, 10),8:F1} µs  ");
+                        }
+
+                        Console.WriteLine(Row($"attention decode, Float16 cache, {name}", line.ToString()));
+                    }
+                    finally
+                    {
+                        (VulkanBackend.HalfCoopLane, VulkanBackend.AttentionSplits) = (null, null);
+                    }
+                }
+
+                const int Steps = 512;
+                using var prompt = Tensor.From(Values(Heads * 2 * Steps * Dim), [Heads, 2 * Steps, Dim], device);
+                using var start = Tensor.From([512f], [1], device);
+                using var fullKeys = Tensor.From(Values(Heads * Capacity * Dim), [Heads, Capacity, Dim], device);
+                using var floats = new KeyValueCache(Heads, Capacity, Dim, device, KeyValueFormat.Float32);
+                using (var zero = Tensor.From([0f], [1], device))
+                {
+                    half.Layout.Write(fullKeys, fullKeys, half, zero);
+                    floats.Layout.Write(fullKeys, fullKeys, floats, zero);
+                }
+
+                Console.WriteLine(Row("attention prompt, Float32 cache, measured", $"{Micros(() => Tensor.AttentionTiled(prompt, floats.Keys, floats.Values, start, Steps, 0.088f).Dispose(), 5),8:F1} µs"));
+                foreach (var (name, tiled, lane) in new (string, bool?, bool?)[] { ("decoding kernel", false, false), ("tiled", true, false), ("coop", null, true), ("measured", null, null) })
+                {
+                    if (lane == true && !coop)
+                    {
+                        continue;
+                    }
+
+                    VulkanBackend.TiledAttentionKernel = tiled;
+                    VulkanBackend.HalfCoopLane = lane;
+                    try
+                    {
+                        double us = Micros(() => Tensor.AttentionTiledHalf(prompt, half, start, Steps, 0.088f)!.Dispose(), 5);
+                        Console.WriteLine(Row($"attention prompt, Float16 cache, {name}", $"{us,8:F1} µs"));
+                    }
+                    finally
+                    {
+                        (VulkanBackend.TiledAttentionKernel, VulkanBackend.HalfCoopLane) = (null, null);
+                    }
+                }
+            }
         }
 
         // ---- sampling one token (penalties, the draw, the history), as a decoding step does

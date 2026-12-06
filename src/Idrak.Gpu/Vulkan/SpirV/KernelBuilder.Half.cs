@@ -46,4 +46,25 @@ internal sealed partial class KernelBuilder
 
     /// <summary>The float16 number in half <paramref name="parity"/> (0: bits 0 to 15, 1: bits 16 to 31) of <paramref name="word"/>, widened (exact).</summary>
     public Val HalfOf(Val word, Val parity) => UnpackHalf2x16(word.AsUInt().ShiftRight(parity.ShiftLeft(Int(4)))).Low;
+
+    // ------------------------------------------------------------------ the attention lane's matrices (VulkanKernels.HalfCoop.cs)
+
+    /// <summary>
+    /// Loads an accumulator-type matrix (<paramref name="type"/>: 32-bit floats) from the float array
+    /// <paramref name="source"/>, row-major from element <paramref name="offset"/>, rows <paramref name="stride"/> apart.
+    /// Every invocation of the subgroup must take part.
+    /// </summary>
+    public uint MatrixLoadFloat(uint type, SharedArray source, Val offset, int stride) =>
+        _m.Value(SpirvOp.CooperativeMatrixLoadKHR, type, source.Pointer(offset), _m.ConstantUInt(0), _m.ConstantUInt((uint)stride));   // RowMajorKHR
+
+    /// <summary>
+    /// local = local ⊙ <paramref name="factors"/> + <paramref name="addend"/> (a local of the same accumulator type
+    /// <paramref name="type"/>), element by element in float32 arithmetic (each operation rounded, not the matrix units' sums).
+    /// </summary>
+    public void MatrixScaleAdd(uint local, uint type, uint factors, uint addend)
+    {
+        uint value = _m.Value(SpirvOp.Load, type, local);
+        uint scaled = _m.Value(SpirvOp.FMul, type, value, factors);
+        _m.Code(SpirvOp.Store, local, _m.Value(SpirvOp.FAdd, type, scaled, _m.Value(SpirvOp.Load, type, addend)));
+    }
 }
