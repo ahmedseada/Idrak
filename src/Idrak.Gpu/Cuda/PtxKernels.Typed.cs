@@ -1450,6 +1450,9 @@ internal static partial class PtxKernels
 
         /// <summary>The generation module's (DescribedGenerationModule): the rows product's dp4a and decode forms, staged and direct.</summary>
         Dot, DotDirect, Decode, DecodeDirect,
+
+        /// <summary>The float4 lane's module (Float4Module): the residual and norm, and the gated activation, rounding x to its digits as they write it.</summary>
+        Float4Norm, Float4Gated,
     }
 
     /// <summary>
@@ -1647,23 +1650,29 @@ internal static partial class PtxKernels
         return words.Length;
     }
 
-    // A kernel body's instructions with registers named as it asks for them (declared once it is written).
-    private sealed class DescribedEmit
+    // A kernel body's instructions with registers named as it asks for them (declared once it is written). `prefix`: a
+    // part of each register's name after the %, for instructions written into a kernel that names its own registers.
+    private sealed class DescribedEmit(string prefix = "")
     {
         private readonly StringBuilder _s = new();
-        private int _b, _f, _w, _g, _p, _h, _label;
+        private readonly string _e = "%" + prefix + "e", _f32 = "%" + prefix + "f", _w64 = "%" + prefix + "w", _g64 = "%" + prefix + "g", _q = "%" + prefix + "q",
+            _s16 = "%" + prefix + "s", _c8 = "%" + prefix + "c";
+        private int _b, _f, _w, _g, _p, _h, _c, _label;
 
-        public string B() => R("%e", _b++);
+        public string B() => R(_e, _b++);
 
-        public string F() => R("%f", _f++);
+        public string F() => R(_f32, _f++);
 
-        public string W() => R("%w", _w++);
+        public string W() => R(_w64, _w++);
 
-        public string G() => R("%g", _g++);
+        public string G() => R(_g64, _g++);
 
-        public string P() => R("%q", _p++);
+        public string P() => R(_q, _p++);
 
-        public string H() => R("%s", _h++);
+        public string H() => R(_s16, _h++);
+
+        // An 8-bit register (declared only where one is asked for).
+        public string C() => R(_c8, _c++);
 
         public string Label(string name) => string.Create(CultureInfo.InvariantCulture, $"{name}_{_label++}");
 
@@ -1672,7 +1681,16 @@ internal static partial class PtxKernels
         public void Mark(string label) => _s.Append(label).AppendLine(":");
 
         public string Declarations() => string.Create(CultureInfo.InvariantCulture,
-            $"    .reg .b32 %e<{Math.Max(1, _b)}>;\n    .reg .f32 %f<{Math.Max(1, _f)}>;\n    .reg .b64 %w<{Math.Max(1, _w)}>;\n    .reg .f64 %g<{Math.Max(1, _g)}>;\n    .reg .pred %q<{Math.Max(1, _p)}>;\n    .reg .b16 %s<{Math.Max(1, _h)}>;\n");
+            $"    .reg .b32 {_e}<{Math.Max(1, _b)}>;\n    .reg .f32 {_f32}<{Math.Max(1, _f)}>;\n    .reg .b64 {_w64}<{Math.Max(1, _w)}>;\n    .reg .f64 {_g64}<{Math.Max(1, _g)}>;\n    .reg .pred {_q}<{Math.Max(1, _p)}>;\n    .reg .b16 {_s16}<{Math.Max(1, _h)}>;\n")
+            + (_c > 0 ? string.Create(CultureInfo.InvariantCulture, $"    .reg .b8 {_c8}<{_c}>;\n") : "");
+
+        // The instructions written since the last take (for a kernel that splices them among its own).
+        public string Take()
+        {
+            string text = _s.ToString();
+            _s.Clear();
+            return text;
+        }
 
         public override string ToString() => _s.ToString();
 

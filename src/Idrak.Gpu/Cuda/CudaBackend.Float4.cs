@@ -46,13 +46,18 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>How the float4 lane takes x: E2M1 digits a block of 16, as many as the type's gate asks for.</summary>
     private static XRounding Float4Rounding(DescribedPlan plan) => new(XForm.E2M1Blocks16, plan.Float4Digits);
 
-    // The float4 lane's kernels of a type on this device: x's digits and the product in each tile shape and pragma
-    // ([2 · shape + pragma]; zero where its shared memory passes the device's).
-    private sealed class Float4Functions(IntPtr quant, IntPtr[] mma)
+    // The float4 lane's kernels of a type on this device: x's digits, the product in each tile shape and pragma
+    // ([2 · shape + pragma]; zero where its shared memory passes the device's), and the writers of x that round it to the
+    // digits as they write it (the residual and norm, the gated activation; zero where the module has none).
+    private sealed class Float4Functions(IntPtr quant, IntPtr[] mma, IntPtr norm, IntPtr gated)
     {
         public IntPtr Quant { get; } = quant;
 
         public IntPtr[] Mma { get; } = mma;
+
+        public IntPtr Norm { get; } = norm;
+
+        public IntPtr Gated { get; } = gated;
     }
 
     // The type's float4 kernels, loaded the first time (null where the device has no float4 kinds or the module does not
@@ -84,24 +89,31 @@ internal sealed unsafe partial class CudaBackend
                     using var quiet = DeviceException.Handled();
                     try
                     {
-                        IntPtr quant = IntPtr.Zero;
+                        IntPtr quant = IntPtr.Zero, norm = IntPtr.Zero, gated = IntPtr.Zero;
                         var mma = new IntPtr[2 * PtxKernels.Float4Tiles.Length];
                         int carveout = Carveout(plan);
                         foreach (var kernel in kernels)
                         {
                             IntPtr function = loaded.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
-                            if (kernel.Role == PtxKernels.DescribedRole.Float4Quant)
+                            switch (kernel.Role)
                             {
-                                quant = function;
-                            }
-                            else
-                            {
-                                mma[kernel.Index] = function;
+                                case PtxKernels.DescribedRole.Float4Quant:
+                                    quant = function;
+                                    break;
+                                case PtxKernels.DescribedRole.Float4Norm:
+                                    norm = function;
+                                    break;
+                                case PtxKernels.DescribedRole.Float4Gated:
+                                    gated = function;
+                                    break;
+                                default:
+                                    mma[kernel.Index] = function;
+                                    break;
                             }
                         }
 
                         loaded.Publish();
-                        functions = new Float4Functions(quant, mma);
+                        functions = new Float4Functions(quant, mma, norm, gated);
                     }
                     catch (CudaException e)
                     {
@@ -188,13 +200,35 @@ internal sealed unsafe partial class CudaBackend
     private readonly KeptScratch _float4X = new();
 
     // x rounded to the plan's E2M1 digits (PtxKernels.DescribedFloat4Quant): codes [digits][m][k / 2] bytes, scales
-    // [digits][m][k / 16] bytes, the rows' powers of two [m] floats, one after another; their addresses.
+    // [digits][m][k / 16] bytes, the rows' powers of two [m] floats, one after another; their addresses. Where the kernel that
+    // wrote x rounded it so as it wrote it (a norm, the gated activation: Float4Rounded), its digits, nothing launched.
+    // The layout is kept for the writers of the next x of k values a row (RoundingAhead, RoundingFor), as an integer
+    // lane's (DescribedQuantize).
     private (ulong Codes, ulong Scales, ulong Rows) Float4Quantize(DescribedPlan plan, Float4Functions functions, Storage x, int m, int k)
     {
-        long codes = (long)plan.Float4Digits * m * k / 2, scales = (long)plan.Float4Digits * m * k / 16;
+        var layout = Float4Layout(plan, functions, k);
+        if (_rounded is { } kept && ReferenceEquals(kept.X, x) && kept.M == m && kept.Layout == layout && kept.Launch == Volatile.Read(ref _launches))
+        {
+            _rounded = null;
+            return (kept.Codes, kept.Scales, kept.Sums);                     // the writer of x rounded it so
+        }
+
+        _rounded = null;
+        KeepLayout(layout, few: false);
+        var (q, s, g) = Float4Scratch(plan.Float4Digits, m, k);
+        Launch(functions.Quant, (uint)m, 1, 256, 1, P(x), q, s, g, U(m), U(k));
+        return (q, s, g);
+    }
+
+    // The float4 lane's layout of x's rounding (its digits a row of k values; Float4Quantize), as the writers of x know it.
+    private static Rounding Float4Layout(DescribedPlan plan, Float4Functions functions, int k) => new(k, k, 0, false, plan.Float4Digits, functions);
+
+    // The scratch x's E2M1 digits of m rows of k values go into (Float4Quantize's layout): the codes', scales' and rows' addresses.
+    private (ulong Codes, ulong Scales, ulong Rows) Float4Scratch(int digits, int m, int k)
+    {
+        long codes = (long)digits * m * k / 2, scales = (long)digits * m * k / 16;
         var scratch = _float4X.Get(this, (int)((codes + scales + 4L * m + sizeof(float) - 1) / sizeof(float)));
         ulong q = P(scratch), s = q + (ulong)codes, g = s + (ulong)scales;
-        Launch(functions.Quant, (uint)m, 1, 256, 1, P(x), q, s, g, U(m), U(k));
         return (q, s, g);
     }
 

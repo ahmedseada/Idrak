@@ -6,7 +6,10 @@ namespace Idrak.Abstraction.Devices;
 /// <summary>
 /// x as a kernel that writes it rounded it for a stored product (<see cref="Backend.XRoundingWriter"/>), beside the
 /// product's own rounding of the same outputs: int8 digits a block of 32 values (<see cref="XForm.Int8Blocks"/>), each
-/// block's scale its largest magnitude / 127, and where kept each chunk's code sum (d₁ + d₂ / 254 + … over the chunk).
+/// block's scale its largest magnitude / 127, and where kept each chunk's code sum (d₁ + d₂ / 254 + … over the chunk); or
+/// (<see cref="Form"/> <see cref="XForm.E2M1Blocks16"/>) E2M1 digits a block of 16 values: each value's 4-bit code a digit
+/// in <paramref name="Codes"/>, each group's scale (a UE4M3 number) a digit in <paramref name="Scales"/> [digits, rows,
+/// cols / 16], and each row's power of two in <paramref name="Sums"/> [rows].
 /// </summary>
 /// <param name="Name">The writer: its kernel and shape.</param>
 /// <param name="Rows">x's rows.</param>
@@ -21,4 +24,8 @@ namespace Idrak.Abstraction.Devices;
 /// <param name="OwnScales">Its block scales, as <paramref name="Scales"/>.</param>
 /// <param name="OwnSums">Its chunk sums, as <paramref name="Sums"/>.</param>
 public sealed record XRoundingRun(string Name, int Rows, int Cols, int Digits, int Chunk, float[] X, sbyte[] Codes, float[] Scales, float[] Sums,
-    sbyte[] OwnCodes, float[] OwnScales, float[] OwnSums);
+    sbyte[] OwnCodes, float[] OwnScales, float[] OwnSums)
+{
+    /// <summary>The form x is rounded to: <see cref="XForm.Int8Blocks"/> or <see cref="XForm.E2M1Blocks16"/>.</summary>
+    public XForm Form { get; init; } = XForm.Int8Blocks;
+}

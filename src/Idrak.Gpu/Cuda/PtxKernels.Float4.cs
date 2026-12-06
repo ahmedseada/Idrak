@@ -69,14 +69,21 @@ internal static partial class PtxKernels
 
     internal static string Float4QuantName(DescribedPlan p) => string.Create(CultureInfo.InvariantCulture, $"described_{p.Code}_f4quant");
 
+    // The writers of x that round it to the plan's E2M1 digits as they write it (CudaBackend.Float4.cs): the residual and RMS
+    // norm (RegisterNorm's "_v4" kernel, named with that suffix) and the gated activation.
+    internal static string Float4NormName(DescribedPlan p) => string.Create(CultureInfo.InvariantCulture, $"described_{p.Code}_f4norm");
+
+    internal static string Float4GatedName(DescribedPlan p) => string.Create(CultureInfo.InvariantCulture, $"described_{p.Code}_f4gated");
+
     internal static string Float4MmaName(DescribedPlan p, int shape, bool throughput) =>
         string.Create(CultureInfo.InvariantCulture, $"described_{p.Code}_f4mma{Float4Tiles[shape].RowsW}x{Float4Tiles[shape].RowsX}k{Float4Tiles[shape].StageValues}{(throughput ? "_mt" : "")}");
 
     /// <summary>
     /// The float4 lane's module of <paramref name="p"/> for a device whose architecture-specific target is
-    /// <paramref name="target"/> (sm_NNa or sm_NNf): x's digits, then the product in each tile shape whose shared memory
-    /// fits <paramref name="sharedLimit"/> (with the pragma too where <paramref name="features"/> has it). Its PTX ISA the
-    /// least its instructions need at that target (8.7 at sm_NNa, 8.8 at sm_NNf, 9.3 with the pragma).
+    /// <paramref name="target"/> (sm_NNa or sm_NNf): x's digits, the writers of x that round it so as they write it (the
+    /// residual and norm, the gated activation), then the product in each tile shape whose shared memory fits
+    /// <paramref name="sharedLimit"/> (with the pragma too where <paramref name="features"/> has it). Its PTX ISA the least
+    /// its instructions need at that target (8.7 at sm_NNa, 8.8 at sm_NNf, 9.3 with the pragma).
     /// </summary>
     internal static (DescribedKernel[] Kernels, string Source) Float4Module(DescribedPlan p, string target, CudaFeatures features, int sharedLimit)
     {
@@ -86,11 +93,18 @@ internal static partial class PtxKernels
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            var sb = new StringBuilder(string.Create(CultureInfo.InvariantCulture, $".version {version}\n.target {target}\n.address_size 64\n\n.extern .shared .align 16 .b8 float4_smem[];\n\n"));
+            var sb = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
+                $".version {version}\n.target {target}\n.address_size 64\n\n.extern .shared .align 16 .b8 float4_smem[];\n.extern .shared .align 4 .b8 norm_chunks[];\n\n"));
             var kernels = new List<DescribedKernel>();
             int start = sb.Length;
             DescribedFloat4Quant(sb, p);
             kernels.Add(Declared(sb, start, Float4QuantName(p), DescribedRole.Float4Quant, 0, 0));
+            start = sb.Length;
+            RegisterNorm(sb, Float4NormName(p), residual: true, vector: true, float4: p.Float4Digits);
+            kernels.Add(Declared(sb, start, Float4NormName(p) + "_v4", DescribedRole.Float4Norm, 0, 0));
+            start = sb.Length;
+            DescribedFloat4Quant(sb, p, gated: true);
+            kernels.Add(Declared(sb, start, Float4GatedName(p), DescribedRole.Float4Gated, 0, 0));
             for (int shape = 0; shape < Float4Tiles.Length; shape++)
             {
                 if (Float4Shared(p, shape) > sharedLimit)
@@ -115,23 +129,27 @@ internal static partial class PtxKernels
     }
 
     // x's E2M1 digits for the float4 product (XForm.E2M1Blocks16, the proof's emulation the same arithmetic): a block of 256
-    // threads a row of x (k a multiple of 256). The row's power of two G = 2^p, p the least with 2^p · 6 · 448 at or above
+    // threads a row of x (k a multiple of 32). The row's power of two G = 2^p, p the least with 2^p · 6 · 448 at or above
     // the row's largest magnitude M (from M's bits: p = e − 138, plus 1 where M's fraction passes 0.3125; at least −126; 0
     // for a row of zeros). Each block of 32 values two groups of 16 (values 0 .. 7 with 16 .. 23, and 8 .. 15 with 24 .. 31:
     // the kind's k order, a thread's word 8t .. 8t + 7 values 4t + i and 16 + 4t + i); each digit of a group: a its largest
     // magnitude of the rest, its scale v the UE4M3 at or above a / 6 · 2^-p (rounded up: its 3 fraction bits, a subnormal's
     // 2^-9 steps; at most 448), s = v · G, each value's code the rest times 1 / s (rounded to float32) rounded to E2M1 (to
-    // nearest, ties to even, saturated; 0 where s is 0), the rest less the code's number · s. Thread 4b + j of a group of 8 blocks takes values
-    // 4j .. 4j + 3 and 16 + 4j .. of its block (two 16-byte loads): its word of each digit's codes (byte i: value 16 + 4j + i
-    // high, 4j + i low); a group's two threads share its largest by one shuffle. q: the digits' planes of codes [m, k / 2],
-    // s: their planes of scales [m, k / 16] (a byte each), g: the rows' G [m].
-    private static void DescribedFloat4Quant(StringBuilder sb, DescribedPlan p)
+    // nearest, ties to even, saturated; 0 where s is 0), the rest less the code's number · s (Float4GroupScale,
+    // Float4Pair). Thread 4b + j of a group of 8 blocks takes values 4j .. 4j + 3 and 16 + 4j .. of its block (two 16-byte
+    // loads): its word of each digit's codes (byte i: value 16 + 4j + i high, 4j + i low); a group's two threads share its
+    // largest by one shuffle. q: the digits' planes of codes [m, k / 2], s: their planes of scales [m, k / 16] (a byte
+    // each), g: the rows' G [m]. `gated` (the gated activation's writer, Float4GatedName): x is y = act(gate) · up as
+    // gated_act_f32 computes it (GatedActivation, kind p_kind), written to p_y by its first pass, which its second reads
+    // back (each thread its own values).
+    private static void DescribedFloat4Quant(StringBuilder sb, DescribedPlan p, bool gated = false)
     {
         var e = new DescribedEmit();
-        int digits = p.Float4Digits, bytes = 0;
-        string Byte() => R("%c", bytes++);
-        var (pointers, values) = DescribedParameters(e, ["p_x", "p_q", "p_s", "p_g"], ["p_m", "p_k"]);
-        var (x, q, s, g) = (pointers[0], pointers[1], pointers[2], pointers[3]);
+        int digits = p.Float4Digits;
+        var (pointers, values) = gated ? DescribedParameters(e, ["p_gate", "p_up", "p_y", "p_q", "p_s", "p_g"], ["p_m", "p_k", "p_kind"])
+            : DescribedParameters(e, ["p_x", "p_q", "p_s", "p_g"], ["p_m", "p_k"]);
+        int at0 = gated ? 2 : 0;
+        var (x, q, s, g) = (pointers[at0], pointers[at0 + 1], pointers[at0 + 2], pointers[at0 + 3]);
         var (m, k) = (values[0], values[1]);
         string row = e.B(), tid = e.B(), lane = e.B(), warp = e.B(), j = e.B(), blocks = e.B(), first = e.B(), red = e.B();
         e.L($"mov.u32 {row}, %ctaid.x;");
@@ -142,14 +160,38 @@ internal static partial class PtxKernels
         e.L($"shr.u32 {first}, {tid}, 2;");
         e.L($"shr.u32 {blocks}, {k}, 5;");
         e.L($"mov.u32 {red}, float4_most;");
+        if (gated)
+        {
+            e.L($"mov.u32 %s_kind, {values[2]};");
+        }
+
         e.L($"{WaitMark}");
         string xRow = e.W(), wide = e.W();
         e.L($"mul.wide.u32 {xRow}, {row}, {k};");
         e.L($"shl.b64 {xRow}, {xRow}, 2;");
+        string gateRow = "", upRow = "";
+        if (gated)
+        {
+            (gateRow, upRow) = (e.W(), e.W());
+            e.L($"add.u64 {gateRow}, {xRow}, {pointers[0]};");
+            e.L($"add.u64 {upRow}, {xRow}, {pointers[1]};");
+        }
+
         e.L($"add.u64 {xRow}, {xRow}, {x};");
 
-        // The 8 values of block b (values 4j .. 4j + 3 and 16 + 4j .. 16 + 4j + 3).
-        string[] Load(string b)
+        // The byte offset in a row of block b's values 4j .. 4j + 3 (and 16 on: 64 bytes after).
+        string Offset(string b)
+        {
+            string at = e.W(), offset = e.B();
+            e.L($"shl.b32 {offset}, {b}, 5;");
+            e.L($"mad.lo.u32 {offset}, {j}, 4, {offset};");
+            e.L($"mul.wide.u32 {at}, {offset}, 4;");
+            return at;
+        }
+
+        // The 8 values of block b (values 4j .. 4j + 3 and 16 + 4j .. 16 + 4j + 3) of a row at `from` (`fresh`: written by no
+        // earlier part of this kernel, read through the non-coherent cache).
+        string[] LoadAt(string from, string offset, bool fresh)
         {
             var v = new string[8];
             for (int i = 0; i < 8; i++)
@@ -157,14 +199,57 @@ internal static partial class PtxKernels
                 v[i] = e.F();
             }
 
-            string at = e.W(), offset = e.B();
-            e.L($"shl.b32 {offset}, {b}, 5;");
-            e.L($"mad.lo.u32 {offset}, {j}, 4, {offset};");
-            e.L($"mul.wide.u32 {at}, {offset}, 4;");
-            e.L($"add.u64 {at}, {at}, {xRow};");
-            e.L($"ld.global.nc.v4.f32 {{{v[0]}, {v[1]}, {v[2]}, {v[3]}}}, [{at}];");
-            e.L($"ld.global.nc.v4.f32 {{{v[4]}, {v[5]}, {v[6]}, {v[7]}}}, [{at}+64];");
+            string at = e.W();
+            e.L($"add.u64 {at}, {offset}, {from};");
+            string load = fresh ? "ld.global.nc.v4.f32" : "ld.global.v4.f32";
+            e.L($"{load} {{{v[0]}, {v[1]}, {v[2]}, {v[3]}}}, [{at}];");
+            e.L($"{load} {{{v[4]}, {v[5]}, {v[6]}, {v[7]}}}, [{at}+64];");
             return v;
+        }
+
+        // x's 8 values of block b: loaded, or (gated) computed from the gate and up values and written to y.
+        int activations = 0;
+        string[] Load(string b)
+        {
+            string offset = Offset(b);
+            if (!gated)
+            {
+                return LoadAt(xRow, offset, fresh: true);
+            }
+
+            var (gate, up) = (LoadAt(gateRow, offset, fresh: true), LoadAt(upRow, offset, fresh: true));
+            var y = new string[8];
+            for (int i = 0; i < 8; i++)
+            {
+                // act(gate) · up, gated_act_f32's instructions (its registers %f renamed %af, %p %ap; its labels this value's).
+                y[i] = e.F();
+                e.L($"mov.f32 %af1, {gate[i]};");
+                e.L($"mov.f32 %af2, {up[i]};");
+                foreach (string line in GatedActivation.Replace("%f", "%af", StringComparison.Ordinal).Replace("%p", "%ap", StringComparison.Ordinal)
+                    .Replace("ACT_", string.Create(CultureInfo.InvariantCulture, $"ACT{activations}_"), StringComparison.Ordinal).Split('\n'))
+                {
+                    if (line.Trim() is { Length: > 0 } text)
+                    {
+                        if (text.EndsWith(':'))
+                        {
+                            e.Mark(text[..^1]);
+                        }
+                        else
+                        {
+                            e.L($"{text}");
+                        }
+                    }
+                }
+
+                activations++;
+                e.L($"mul.f32 {y[i]}, %af5, %af19;");
+            }
+
+            string yAt = e.W();
+            e.L($"add.u64 {yAt}, {offset}, {xRow};");
+            e.L($"st.global.v4.f32 [{yAt}], {{{y[0]}, {y[1]}, {y[2]}, {y[3]}}};");
+            e.L($"st.global.v4.f32 [{yAt}+64], {{{y[4]}, {y[5]}, {y[6]}, {y[7]}}};");
+            return y;
         }
 
         // The row's largest magnitude: each thread's blocks, the warp's (redux.sync on the floats' bits: non-negative floats
@@ -202,22 +287,7 @@ internal static partial class PtxKernels
             e.L($"max.u32 {mostBits}, {mostBits}, {other};");
         }
 
-        // G = 2^p and 2^-p from M's bits.
-        string pw = e.B(), fraction = e.B(), up = e.P(), zero = e.P(), gBits = e.B(), inverseBits = e.B(), gRow = e.F(), inverse = e.F();
-        e.L($"shr.u32 {pw}, {mostBits}, 23;");
-        e.L($"sub.s32 {pw}, {pw}, 138;");
-        e.L($"and.b32 {fraction}, {mostBits}, 8388607;");
-        e.L($"setp.gt.u32 {up}, {fraction}, 2621440;");
-        e.L($"@{up} add.s32 {pw}, {pw}, 1;");
-        e.L($"max.s32 {pw}, {pw}, -126;");
-        e.L($"setp.eq.u32 {zero}, {mostBits}, 0;");
-        e.L($"@{zero} mov.s32 {pw}, 0;");
-        e.L($"add.s32 {gBits}, {pw}, 127;");
-        e.L($"shl.b32 {gBits}, {gBits}, 23;");
-        e.L($"mov.b32 {gRow}, {gBits};");
-        e.L($"sub.s32 {inverseBits}, 127, {pw};");
-        e.L($"shl.b32 {inverseBits}, {inverseBits}, 23;");
-        e.L($"mov.b32 {inverse}, {inverseBits};");
+        var (gRow, inverse) = Float4RowScale(e, mostBits);
         string isFirst = e.P(), gAt = e.W();
         e.L($"setp.eq.u32 {isFirst}, {tid}, 0;");
         e.L($"mul.wide.u32 {gAt}, {row}, 4;");
@@ -244,7 +314,7 @@ internal static partial class PtxKernels
         e.Mark(pass2);
         e.L($"setp.ge.u32 {more}, {b1}, {blocks};");
         e.L($"@{more} bra {pass2Done};");
-        var rest = Load(b1);
+        var rest = LoadAt(xRow, Offset(b1), fresh: !gated);                // (gated: the y this thread wrote)
         string wordAt = e.W(), scaleAt = e.W(), off = e.B();
         e.L($"shl.b32 {off}, {b1}, 4;");
         e.L($"mad.lo.u32 {off}, {j}, 4, {off};");
@@ -269,55 +339,16 @@ internal static partial class PtxKernels
             string partner = e.F();
             e.L($"shfl.sync.bfly.b32 {partner}, {a}, 1, 31, -1;");
             e.L($"max.f32 {a}, {a}, {partner};");
-
-            // v = the UE4M3 at or above a / 6 · 2^-p, its code; s = v · G.
-            string t = e.F(), normal = e.P(), tBits = e.B(), vNormal = e.F(), steps = e.F(), vSub = e.F(), v = e.F(), vBits = e.B(), code = e.B(), subCode = e.B(), scale = e.F();
-            e.L($"div.rn.f32 {t}, {a}, 0f40C00000;");
-            e.L($"mul.rn.f32 {t}, {t}, {inverse};");
-            e.L($"setp.ge.f32 {normal}, {t}, 0f3C800000;");
-            e.L($"mov.b32 {tBits}, {t};");
-            e.L($"add.u32 {tBits}, {tBits}, 1048575;");
-            e.L($"and.b32 {tBits}, {tBits}, -1048576;");
-            e.L($"mov.b32 {vNormal}, {tBits};");
-            e.L($"min.f32 {vNormal}, {vNormal}, 0f43E00000;");
-            e.L($"mul.rn.f32 {steps}, {t}, 0f44000000;");
-            e.L($"cvt.rpi.f32.f32 {steps}, {steps};");
-            e.L($"mul.rn.f32 {vSub}, {steps}, 0f3B000000;");
-            e.L($"selp.f32 {v}, {vNormal}, {vSub}, {normal};");
-            e.L($"mov.b32 {vBits}, {v};");
-            e.L($"shr.u32 {code}, {vBits}, 20;");
-            e.L($"sub.u32 {code}, {code}, 960;");
-            e.L($"cvt.rzi.u32.f32 {subCode}, {steps};");
-            e.L($"selp.b32 {code}, {code}, {subCode}, {normal};");
-            e.L($"mul.rn.f32 {scale}, {v}, {gRow};");
-            string none = e.P(), reciprocal = e.F();
-            e.L($"setp.eq.f32 {none}, {scale}, 0f00000000;");
-            e.L($"rcp.rn.f32 {reciprocal}, {scale};");
+            var (scale, reciprocal, none, code) = Float4GroupScale(e, a, inverse, gRow);
 
             // The codes (byte i: value 16 + 4j + i's high, 4j + i's low), and each value's rest less its code's number · s.
             string word = e.B();
             e.L($"mov.b32 {word}, 0;");
             for (int i = 0; i < 4; i++)
             {
-                string low = e.F(), high = e.F(), packed = Byte(), wideByte = e.B(), h2 = e.B(), hl = e.H(), hh = e.H(), ql = e.F(), qh = e.F(), pl = e.F(), ph = e.F();
-                e.L($"mul.rn.f32 {low}, {rest[i]}, {reciprocal};");
-                e.L($"mul.rn.f32 {high}, {rest[4 + i]}, {reciprocal};");
-                e.L($"@{none} mov.f32 {low}, 0f00000000;");
-                e.L($"@{none} mov.f32 {high}, 0f00000000;");
-                e.L($"cvt.rn.satfinite.e2m1x2.f32 {packed}, {high}, {low};");
+                string packed = Float4Pair(e, rest[4 + i], rest[i], scale, reciprocal, none, update: d < digits - 1), wideByte = e.B();
                 e.L($"cvt.u32.u8 {wideByte}, {packed};");
                 e.L($"bfi.b32 {word}, {wideByte}, {word}, {8 * i}, 8;");
-                e.L($"cvt.rn.f16x2.e2m1x2 {h2}, {packed};");
-                e.L($"mov.b32 {{{hl}, {hh}}}, {h2};");
-                e.L($"cvt.f32.f16 {ql}, {hl};");
-                e.L($"cvt.f32.f16 {qh}, {hh};");
-                if (d < digits - 1)
-                {
-                    e.L($"mul.rn.f32 {pl}, {ql}, {scale};");
-                    e.L($"mul.rn.f32 {ph}, {qh}, {scale};");
-                    e.L($"sub.rn.f32 {rest[i]}, {rest[i]}, {pl};");
-                    e.L($"sub.rn.f32 {rest[4 + i]}, {rest[4 + i]}, {ph};");
-                }
             }
 
             string wordD = e.W(), scaleD = e.W();
@@ -340,19 +371,278 @@ internal static partial class PtxKernels
         e.L($"bra {pass2};");
         e.Mark(pass2Done);
         e.L($"ret;");
+        string name = gated ? Float4GatedName(p) : Float4QuantName(p);
+        string parameters = gated
+            ? ".param .u64 p_gate, .param .u64 p_up, .param .u64 p_y, .param .u64 p_q, .param .u64 p_s, .param .u64 p_g, .param .u32 p_m, .param .u32 p_k, .param .u32 p_kind"
+            : ".param .u64 p_x, .param .u64 p_q, .param .u64 p_s, .param .u64 p_g, .param .u32 p_m, .param .u32 p_k";
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{Float4QuantName(p)}}(
-                .param .u64 p_x, .param .u64 p_q, .param .u64 p_s, .param .u64 p_g, .param .u32 p_m, .param .u32 p_k
+            .visible .entry {{name}}(
+                {{parameters}}
             )
             .maxntid 256, 1, 1
             {
                 .shared .align 16 .b8 float4_most[32];
             """);
         sb.Append(e.Declarations());
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    .reg .b8 %c<{Math.Max(1, bytes)}>;");
+        if (gated)
+        {
+            sb.AppendLine("    .reg .f32 %af<20>;");
+            sb.AppendLine("    .reg .pred %ap<8>;");
+            sb.AppendLine("    .reg .b32 %s_kind;");
+        }
+
         sb.Append(e.ToString());
         sb.AppendLine("}");
         sb.AppendLine();
+    }
+
+    // A row's power of two G = 2^p from its largest magnitude's bits `mostBits` (XForm.E2M1Blocks16: p the least with G · 6 ·
+    // 448 at or above it: its exponent less 138, plus 1 where its fraction passes 0.3125; at least −126; 0 for a row of
+    // zeros), and 2^-p.
+    private static (string G, string Inverse) Float4RowScale(DescribedEmit e, string mostBits)
+    {
+        string pw = e.B(), fraction = e.B(), up = e.P(), zero = e.P(), gBits = e.B(), inverseBits = e.B(), gRow = e.F(), inverse = e.F();
+        e.L($"shr.u32 {pw}, {mostBits}, 23;");
+        e.L($"sub.s32 {pw}, {pw}, 138;");
+        e.L($"and.b32 {fraction}, {mostBits}, 8388607;");
+        e.L($"setp.gt.u32 {up}, {fraction}, 2621440;");
+        e.L($"@{up} add.s32 {pw}, {pw}, 1;");
+        e.L($"max.s32 {pw}, {pw}, -126;");
+        e.L($"setp.eq.u32 {zero}, {mostBits}, 0;");
+        e.L($"@{zero} mov.s32 {pw}, 0;");
+        e.L($"add.s32 {gBits}, {pw}, 127;");
+        e.L($"shl.b32 {gBits}, {gBits}, 23;");
+        e.L($"mov.b32 {gRow}, {gBits};");
+        e.L($"sub.s32 {inverseBits}, 127, {pw};");
+        e.L($"shl.b32 {inverseBits}, {inverseBits}, 23;");
+        e.L($"mov.b32 {inverse}, {inverseBits};");
+        return (gRow, inverse);
+    }
+
+    // A digit's scale of a group of 16 from `a`, its rest's largest magnitude (XForm.E2M1Blocks16): v the UE4M3 at or above
+    // a / 6 · 2^-p (`inverse`: 2^-p; rounded up to its 3 fraction bits, a subnormal's to 2^-9 steps; at most 448), its code,
+    // s = v · G (`gRow`), whether s is 0, and 1 / s (rcp.rn). Every kernel that rounds x so takes it from here.
+    private static (string Scale, string Reciprocal, string None, string Code) Float4GroupScale(DescribedEmit e, string a, string inverse, string gRow)
+    {
+        string t = e.F(), normal = e.P(), tBits = e.B(), vNormal = e.F(), steps = e.F(), vSub = e.F(), v = e.F(), vBits = e.B(), code = e.B(), subCode = e.B(), scale = e.F();
+        e.L($"div.rn.f32 {t}, {a}, 0f40C00000;");
+        e.L($"mul.rn.f32 {t}, {t}, {inverse};");
+        e.L($"setp.ge.f32 {normal}, {t}, 0f3C800000;");
+        e.L($"mov.b32 {tBits}, {t};");
+        e.L($"add.u32 {tBits}, {tBits}, 1048575;");
+        e.L($"and.b32 {tBits}, {tBits}, -1048576;");
+        e.L($"mov.b32 {vNormal}, {tBits};");
+        e.L($"min.f32 {vNormal}, {vNormal}, 0f43E00000;");
+        e.L($"mul.rn.f32 {steps}, {t}, 0f44000000;");
+        e.L($"cvt.rpi.f32.f32 {steps}, {steps};");
+        e.L($"mul.rn.f32 {vSub}, {steps}, 0f3B000000;");
+        e.L($"selp.f32 {v}, {vNormal}, {vSub}, {normal};");
+        e.L($"mov.b32 {vBits}, {v};");
+        e.L($"shr.u32 {code}, {vBits}, 20;");
+        e.L($"sub.u32 {code}, {code}, 960;");
+        e.L($"cvt.rzi.u32.f32 {subCode}, {steps};");
+        e.L($"selp.b32 {code}, {code}, {subCode}, {normal};");
+        e.L($"mul.rn.f32 {scale}, {v}, {gRow};");
+        string none = e.P(), reciprocal = e.F();
+        e.L($"setp.eq.f32 {none}, {scale}, 0f00000000;");
+        e.L($"rcp.rn.f32 {reciprocal}, {scale};");
+        return (scale, reciprocal, none, code);
+    }
+
+    // Two values' codes of a digit in one byte (the value whose rest is `high` in the upper 4 bits): each rest times 1 / s
+    // (`reciprocal`; 0 where s is 0: `none`) rounded to E2M1 (to nearest, ties to even, saturated); with `update`, each rest
+    // less its code's number · s (`scale`). Every kernel that rounds x so takes its codes from here.
+    private static string Float4Pair(DescribedEmit e, string high, string low, string scale, string reciprocal, string none, bool update)
+    {
+        string lo = e.F(), hi = e.F(), packed = e.C(), h2 = e.B(), hl = e.H(), hh = e.H(), ql = e.F(), qh = e.F(), pl = e.F(), ph = e.F();
+        e.L($"mul.rn.f32 {lo}, {low}, {reciprocal};");
+        e.L($"mul.rn.f32 {hi}, {high}, {reciprocal};");
+        e.L($"@{none} mov.f32 {lo}, 0f00000000;");
+        e.L($"@{none} mov.f32 {hi}, 0f00000000;");
+        e.L($"cvt.rn.satfinite.e2m1x2.f32 {packed}, {hi}, {lo};");
+        if (update)
+        {
+            e.L($"cvt.rn.f16x2.e2m1x2 {h2}, {packed};");
+            e.L($"mov.b32 {{{hl}, {hh}}}, {h2};");
+            e.L($"cvt.f32.f16 {ql}, {hl};");
+            e.L($"cvt.f32.f16 {qh}, {hh};");
+            e.L($"mul.rn.f32 {pl}, {ql}, {scale};");
+            e.L($"mul.rn.f32 {ph}, {qh}, {scale};");
+            e.L($"sub.rn.f32 {low}, {low}, {pl};");
+            e.L($"sub.rn.f32 {high}, {high}, {ph};");
+        }
+
+        return packed;
+    }
+    // RegisterNorm's float4 epilogue (its `float4`: the residual and norm writing x for the float4 lane): after every chunk's
+    // outputs are written (each lane's largest magnitude of them in %xm), the row's largest by the warps' redux.sync on its
+    // bits and the block's norm_most, the row's G from it (Float4RowScale; thread 0 writes it), then each of the warp's
+    // chunks again: a lane's four values (the registers' where one round took the row, else read back from y, this lane's
+    // own writes), each digit of its group of 16 (a block of 32 values is 8 lanes: values 0 .. 7 with 16 .. 23 lanes 0, 1, 4
+    // and 5, the rest lanes 2, 3, 6 and 7; their largest by two butterflies) by Float4GroupScale and Float4Pair as
+    // DescribedFloat4Quant makes it, the lane's four codes and its partner's (lane ^ 4: the values 16 on, the bytes' upper
+    // halves) one word that lanes 0 .. 3 of the block write, the group's scale by its first lane. `columns`: RegisterNorm's
+    // chunk %r7's columns (%c, %q, %o).
+    private static void NormFloat4(StringBuilder b, DescribedEmit e, int digits, Action columns)
+    {
+        b.AppendLine("F4_MOST:");
+        string q = e.W(), s = e.W(), g = e.W();
+        foreach (var (register, parameter) in (ReadOnlySpan<(string, string)>)[(q, "p_q"), (s, "p_s"), (g, "p_g")])
+        {
+            e.L($"ld.param.u64 {register}, [{parameter}];");
+            e.L($"cvta.to.global.u64 {register}, {register};");
+        }
+
+        string bits = e.B(), lead = e.P(), slot = e.B(), red = e.B();
+        e.L($"mov.b32 {bits}, %xm;");
+        e.L($"redux.sync.max.u32 {bits}, {bits}, -1;");
+        e.L($"setp.eq.u32 {lead}, %r8, 0;");
+        e.L($"mov.u32 {red}, norm_most;");
+        e.L($"mad.lo.u32 {slot}, %r9, 4, {red};");
+        e.L($"@{lead} st.shared.u32 [{slot}], {bits};");
+        e.L($"bar.sync 0;");
+        string mostBits = e.B(), w = e.B(), past = e.P(), loop = e.Label("F4_WARPS"), loopDone = e.Label("F4_WARPS_DONE");
+        e.L($"mov.u32 {mostBits}, 0;");
+        e.L($"mov.u32 {w}, 0;");
+        e.Mark(loop);
+        e.L($"setp.ge.u32 {past}, {w}, %r12;");
+        e.L($"@{past} bra {loopDone};");
+        string at = e.B(), other = e.B();
+        e.L($"mad.lo.u32 {at}, {w}, 4, {red};");
+        e.L($"ld.shared.u32 {other}, [{at}];");
+        e.L($"max.u32 {mostBits}, {mostBits}, {other};");
+        e.L($"add.u32 {w}, {w}, 1;");
+        e.L($"bra {loop};");
+        e.Mark(loopDone);
+        var (gRow, inverse) = Float4RowScale(e, mostBits);
+        string isFirst = e.P(), gAt = e.W();
+        e.L($"setp.eq.u32 {isFirst}, %r4, 0;");
+        e.L($"mul.wide.u32 {gAt}, %r1, 4;");
+        e.L($"add.u64 {gAt}, {gAt}, {g};");
+        e.L($"@{isFirst} st.global.f32 [{gAt}], {gRow};");
+
+        // Each digit's plane bases of this row (rows %r2, values a row %r3): codes at q + d · rows · cols / 2 + row · cols / 2,
+        // scales at s + d · rows · cols / 16 + row · cols / 16; the lane's place in its block of 32.
+        string half = e.B(), sixteenth = e.B(), planeQ = e.W(), planeS = e.W(), qRow = e.W(), sRow = e.W();
+        e.L($"shr.u32 {half}, %r3, 1;");
+        e.L($"shr.u32 {sixteenth}, %r3, 4;");
+        e.L($"mul.wide.u32 {planeQ}, %r2, {half};");
+        e.L($"mul.wide.u32 {planeS}, %r2, {sixteenth};");
+        e.L($"mul.wide.u32 {qRow}, %r1, {half};");
+        e.L($"add.u64 {qRow}, {qRow}, {q};");
+        e.L($"mul.wide.u32 {sRow}, %r1, {sixteenth};");
+        e.L($"add.u64 {sRow}, {sRow}, {s};");
+        string l8 = e.B(), group = e.B(), five = e.B(), low = e.P(), groupLead = e.P();
+        e.L($"and.b32 {l8}, %r8, 7;");
+        e.L($"bfe.u32 {group}, {l8}, 1, 1;");
+        e.L($"setp.lt.u32 {low}, {l8}, 4;");
+        e.L($"and.b32 {five}, {l8}, 5;");
+        e.L($"setp.eq.u32 {groupLead}, {five}, 0;");
+        b.Append(e.Take());
+
+        // Four bits a byte: nibbles 0 .. 3 of x into the low halves of bytes 0 .. 3.
+        string Spread(string x)
+        {
+            string t = e.B(), spread = e.B();
+            e.L($"shl.b32 {t}, {x}, 8;");
+            e.L($"or.b32 {spread}, {x}, {t};");
+            e.L($"and.b32 {spread}, {spread}, 16711935;");
+            e.L($"shl.b32 {t}, {spread}, 4;");
+            e.L($"or.b32 {spread}, {spread}, {t};");
+            e.L($"and.b32 {spread}, {spread}, 252645135;");
+            return spread;
+        }
+
+        // The digits of the chunk at %c0 (%q0: inside the row), its values %v0 .. %v3.
+        void Digits()
+        {
+            string blockOf = e.B(), wordOff = e.B(), scaleOff = e.B(), wide = e.W(), wordAt = e.W(), scaleAt = e.W(), storeWord = e.P(), storeScale = e.P();
+            e.L($"shr.u32 {blockOf}, %c0, 5;");
+            e.L($"and.b32 {wordOff}, %c0, 15;");
+            e.L($"mad.lo.u32 {wordOff}, {blockOf}, 16, {wordOff};");
+            e.L($"cvt.u64.u32 {wide}, {wordOff};");
+            e.L($"add.u64 {wordAt}, {qRow}, {wide};");
+            e.L($"shl.b32 {scaleOff}, {blockOf}, 1;");
+            e.L($"add.u32 {scaleOff}, {scaleOff}, {group};");
+            e.L($"cvt.u64.u32 {wide}, {scaleOff};");
+            e.L($"add.u64 {scaleAt}, {sRow}, {wide};");
+            e.L($"and.pred {storeWord}, %q0, {low};");
+            e.L($"and.pred {storeScale}, %q0, {groupLead};");
+            var rest = new string[4];
+            for (int u = 0; u < 4; u++)
+            {
+                rest[u] = e.F();
+                e.L($"mov.f32 {rest[u]}, %v{u};");
+            }
+
+            for (int d = 0; d < digits; d++)
+            {
+                string a = e.F();
+                e.L($"abs.f32 {a}, {rest[0]};");
+                for (int u = 1; u < 4; u++)
+                {
+                    string magnitude = e.F();
+                    e.L($"abs.f32 {magnitude}, {rest[u]};");
+                    e.L($"max.f32 {a}, {a}, {magnitude};");
+                }
+
+                foreach (int lanes in (ReadOnlySpan<int>)[1, 4])
+                {
+                    string partner = e.F();
+                    e.L($"shfl.sync.bfly.b32 {partner}, {a}, {lanes}, 31, -1;");
+                    e.L($"max.f32 {a}, {a}, {partner};");
+                }
+
+                var (scale, reciprocal, none, code) = Float4GroupScale(e, a, inverse, gRow);
+                bool update = d < digits - 1;
+                string first = Float4Pair(e, rest[1], rest[0], scale, reciprocal, none, update), second = Float4Pair(e, rest[3], rest[2], scale, reciprocal, none, update);
+                string low2 = e.B(), high2 = e.B(), nibbles = e.B(), partnerNibbles = e.B(), word = e.B();
+                e.L($"cvt.u32.u8 {low2}, {first};");
+                e.L($"cvt.u32.u8 {high2}, {second};");
+                e.L($"shl.b32 {high2}, {high2}, 8;");
+                e.L($"or.b32 {nibbles}, {low2}, {high2};");
+                e.L($"shfl.sync.bfly.b32 {partnerNibbles}, {nibbles}, 4, 31, -1;");
+                string mine = Spread(nibbles), theirs = Spread(partnerNibbles);
+                e.L($"shl.b32 {theirs}, {theirs}, 4;");
+                e.L($"or.b32 {word}, {mine}, {theirs};");
+                if (d > 0)
+                {
+                    e.L($"add.u64 {wordAt}, {wordAt}, {planeQ};");
+                    e.L($"add.u64 {scaleAt}, {scaleAt}, {planeS};");
+                }
+
+                e.L($"@{storeWord} st.global.u32 [{wordAt}], {word};");
+                e.L($"@{storeScale} st.global.u8 [{scaleAt}], {code};");
+            }
+
+            b.Append(e.Take());
+        }
+
+        // One round: the warp's chunk's values still in its registers.
+        b.AppendLine("setp.gt.u32 %p4, %r6, %r12;");
+        b.AppendLine("@%p4 bra F4_AGAIN;");
+        b.AppendLine("setp.ge.u32 %p5, %r9, %r6;");
+        b.AppendLine("@%p5 bra DONE;");
+        b.AppendLine("mov.u32 %r7, %r9;");
+        columns();
+        Digits();
+        b.AppendLine("bra DONE;");
+        b.AppendLine("F4_AGAIN:");
+        b.AppendLine("mov.u32 %r7, %r9;");
+        b.AppendLine("F4_ROUND:");
+        b.AppendLine("setp.ge.u32 %p5, %r7, %r6;");
+        b.AppendLine("@%p5 bra DONE;");
+        columns();
+        for (int u = 0; u < 4; u++)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"mov.f32 %v{u}, {Zero};");
+        }
+
+        b.AppendLine("add.u64 %rd8, %rd6, %o0;");
+        b.AppendLine("@%q0 ld.global.v4.f32 {%v0, %v1, %v2, %v3}, [%rd8];");
+        Digits();
+        b.AppendLine("add.u32 %r7, %r7, %r12;");
+        b.AppendLine("bra F4_ROUND;");
     }
 
     // The float4 product (prompts; DescribedPlan.Float4Digits): y [m, n] = (Σ over k of the kind's products) · G(row of x)

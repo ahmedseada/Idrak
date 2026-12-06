@@ -1472,13 +1472,42 @@ internal static class ProofCases
     }
 
     // x as E2M1 digits a block of 16 values (XForm.E2M1Blocks16), as the block-scaled float4 kernels compute them in
-    // float32: the row's power of two G = 2^p, p the least with G · 6 · 448 at or above its largest magnitude M (from M's
-    // bits: its exponent less 138, plus 1 where its fraction passes 0.3125; at least −126; 0 for a row of zeros); each block
-    // of 32 values two groups (values 0 .. 7 with 16 .. 23, and 8 .. 15 with 24 .. 31); each digit of a group: the UE4M3 v
-    // at or above (its rest's largest magnitude / 6) · 2^-p (rounded up to 3 fraction bits, a subnormal's to 2^-9 steps,
-    // at most 448), s = v · G, each value's code the rest times 1 / s (rounded to float32)
-    // rounded to E2M1 (to nearest, ties to even, saturated at 6; 0 where s is 0), the rest less the code's number · s.
+    // float32 (E2M1Blocks16Row): each value the sum of its digits' numbers times their groups' s.
     private static void RoundedE2M1Blocks16(ReadOnlySpan<float> row, int terms, Span<double> taken)
+    {
+        int k = row.Length, groups = k / 16, whole = k / 32 * 32;
+        var numbers = new float[terms * k];
+        var scales = new float[terms * groups];
+        float g = E2M1Blocks16Row(row, terms, numbers, scales);
+        for (int j = 0; j < k; j++)
+        {
+            taken[j] = 0;
+            if (j >= whole)
+            {
+                continue;                                                  // (past the whole blocks of 32: none taken)
+            }
+
+            for (int d = 0; d < terms; d++)
+            {
+                float scale = scales[d * groups + E2M1Group(j)] * g, part = numbers[d * k + j] * scale;
+                taken[j] += part;
+            }
+        }
+    }
+
+    // The group of 16 value j of a row is in (XForm.E2M1Blocks16): 2b + h of its block b of 32, h 0 for the block's values
+    // 0 .. 7 and 16 .. 23, 1 for the rest.
+    private static int E2M1Group(int j) => 2 * (j / 32) + (j % 16 >= 8 ? 1 : 0);
+
+    // One row's E2M1 digits a block of 16 values (XForm.E2M1Blocks16), as the block-scaled float4 kernels compute them in
+    // float32: the row's power of two G = 2^p (returned), p the least with G · 6 · 448 at or above its largest magnitude M
+    // (from M's bits: its exponent less 138, plus 1 where its fraction passes 0.3125; at least −126; 0 for a row of zeros);
+    // each block of 32 values two groups (values 0 .. 7 with 16 .. 23, and 8 .. 15 with 24 .. 31); each digit of a group:
+    // the UE4M3 v at or above (its rest's largest magnitude / 6) · 2^-p (rounded up to 3 fraction bits, a subnormal's to
+    // 2^-9 steps, at most 448; into `scales` [terms, k / 16] at E2M1Group), s = v · G, each value's code the rest times
+    // 1 / s (rounded to float32) rounded to E2M1 (to nearest, ties to even, saturated at 6; 0 where s is 0; its number into
+    // `numbers` [terms, k]), the rest less the code's number · s.
+    private static float E2M1Blocks16Row(ReadOnlySpan<float> row, int terms, Span<float> numbers, Span<float> scales)
     {
         float most = 0f;
         foreach (float v in row)
@@ -1489,9 +1518,10 @@ internal static class ProofCases
         uint bits = BitConverter.SingleToUInt32Bits(most);
         int p = bits == 0 ? 0 : Math.Max((int)(bits >> 23) - 138 + ((bits & 0x7FFFFFu) > 0x280000u ? 1 : 0), -126);
         float g = BitConverter.UInt32BitsToSingle((uint)(p + 127) << 23), inverse = BitConverter.UInt32BitsToSingle((uint)(127 - p) << 23);
-        var rest = new float[16];
-        var at = new int[16];
-        for (int b = 0; b + 32 <= row.Length; b += 32)
+        int k = row.Length, groups = k / 16;
+        Span<float> rest = stackalloc float[16];
+        Span<int> at = stackalloc int[16];
+        for (int b = 0; b + 32 <= k; b += 32)
         {
             for (int group = 0; group < 2; group++)
             {
@@ -1503,7 +1533,6 @@ internal static class ProofCases
                 for (int i = 0; i < 16; i++)
                 {
                     rest[i] = row[at[i]];
-                    taken[at[i]] = 0;
                 }
 
                 for (int d = 0; d < terms; d++)
@@ -1515,18 +1544,54 @@ internal static class ProofCases
                     }
 
                     float t = largest / 6f * inverse;
-                    float scale = (t >= 1f / 64 ? MathF.Min(BitConverter.UInt32BitsToSingle((BitConverter.SingleToUInt32Bits(t) + 0xFFFFFu) & 0xFFF00000u), 448f)
-                        : MathF.Ceiling(t * 512f) * (1f / 512)) * g;
+                    float v16 = t >= 1f / 64 ? MathF.Min(BitConverter.UInt32BitsToSingle((BitConverter.SingleToUInt32Bits(t) + 0xFFFFFu) & 0xFFF00000u), 448f)
+                        : MathF.Ceiling(t * 512f) * (1f / 512);
+                    float scale = v16 * g;
+                    scales[d * groups + b / 16 + group] = v16;
                     for (int i = 0; i < 16; i++)
                     {
                         float code = scale == 0f ? 0f : E2M1Nearest(rest[i] * (1f / scale)), part = code * scale;
-                        taken[at[i]] += part;
+                        numbers[d * k + at[i]] = code;
                         rest[i] -= part;
                     }
                 }
             }
         }
+
+        return g;
     }
+
+    // x [rows, cols] as E2M1 digits a block of 16 (E2M1Blocks16Row), as a writer's run records them (XRoundingRun with
+    // XForm.E2M1Blocks16): each value's 4-bit code a digit (its sign at 8, then its number's place among 0, 0.5, 1, 1.5, 2,
+    // 3, 4 and 6) [digits, rows, cols], each group's v a digit [digits, rows, cols / 16], each row's G [rows].
+    private static (sbyte[] Codes, float[] Scales, float[] Sums) E2M1Blocks16OnHost(float[] x, int rows, int cols, int digits)
+    {
+        int values = rows * cols, groups = cols / 16;
+        var codes = new sbyte[digits * values];
+        var scales = new float[digits * rows * groups];
+        var powers = new float[rows];
+        var numbers = new float[digits * cols];
+        var rowScales = new float[digits * groups];
+        for (int r = 0; r < rows; r++)
+        {
+            powers[r] = E2M1Blocks16Row(x.AsSpan(r * cols, cols), digits, numbers, rowScales);
+            for (int d = 0; d < digits; d++)
+            {
+                for (int j = 0; j < cols; j++)
+                {
+                    float number = numbers[d * cols + j];
+                    codes[d * values + r * cols + j] = (sbyte)((float.IsNegative(number) ? 8 : 0) + E2M1Numbers.IndexOf(MathF.Abs(number)));
+                }
+
+                rowScales.AsSpan(d * groups, groups).CopyTo(scales.AsSpan((d * rows + r) * groups, groups));
+            }
+        }
+
+        return (codes, scales, powers);
+    }
+
+    // E2M1's numbers by their 3 magnitude bits.
+    private static ReadOnlySpan<float> E2M1Numbers => [0f, 0.5f, 1f, 1.5f, 2f, 3f, 4f, 6f];
 
     // The E2M1 number nearest y (0, 0.5, 1, 1.5, 2, 3, 4, 6 and their negatives), ties to the even code, past 6 saturated.
     private static float E2M1Nearest(float y)
@@ -1713,7 +1778,8 @@ internal static class ProofCases
                 }
                 else
                 {
-                    hosts[writer] = runs[writer] is { } run ? RoundedOnHost(run.X, run.Rows, run.Cols, run.Digits, run.Chunk) : null;
+                    hosts[writer] = runs[writer] is not { } run ? null : run.Form == XForm.E2M1Blocks16 ? E2M1Blocks16OnHost(run.X, run.Rows, run.Cols, run.Digits)
+                        : RoundedOnHost(run.X, run.Rows, run.Cols, run.Digits, run.Chunk);
                 }
             }
         }, [], () => XRoundingDifference(runs, hosts));
@@ -1733,12 +1799,15 @@ internal static class ProofCases
 
             ran++;
             var (codes, scales, sums) = host;
-            if (FirstOff(run, run.Codes, run.Scales, run.Sums, run.OwnCodes, run.OwnScales, run.OwnSums) is { } own)
+            bool e2m1 = run.Form == XForm.E2M1Blocks16;
+            if ((e2m1 ? FirstOffE2M1(run, run.Codes, run.Scales, run.Sums, run.OwnCodes, run.OwnScales, run.OwnSums, numbers: false)
+                : FirstOff(run, run.Codes, run.Scales, run.Sums, run.OwnCodes, run.OwnScales, run.OwnSums)) is { } own)
             {
                 return $"{run.Name}: against the product's own rounding of its outputs, {own}";
             }
 
-            if (FirstOff(run, run.OwnCodes, run.OwnScales, run.OwnSums, codes, scales, sums) is { } off)
+            if ((e2m1 ? FirstOffE2M1(run, run.OwnCodes, run.OwnScales, run.OwnSums, codes, scales, sums, numbers: true)
+                : FirstOff(run, run.OwnCodes, run.OwnScales, run.OwnSums, codes, scales, sums)) is { } off)
             {
                 return $"{run.Name}: the product's own rounding against the host's, {off}";
             }
@@ -1781,6 +1850,50 @@ internal static class ProofCases
 
         return codes.Length == otherCodes.Length && scales.Length == otherScales.Length && sums.Length == otherSums.Length ? null
             : $"their lengths: {codes.Length}/{scales.Length}/{sums.Length} against {otherCodes.Length}/{otherScales.Length}/{otherSums.Length}";
+    }
+
+    // Where two E2M1 roundings of a run's x first differ (XForm.E2M1Blocks16): a value's code a digit (bit for bit; with
+    // `numbers` its E2M1 number, the host's zero signed where a kernel's may not be), a group's scale or a row's power of
+    // two (bit for bit), or null.
+    private static string? FirstOffE2M1(XRoundingRun run, sbyte[] codes, float[] scales, float[] rows, sbyte[] otherCodes, float[] otherScales, float[] otherRows,
+        bool numbers)
+    {
+        if (codes.Length != otherCodes.Length || scales.Length != otherScales.Length || rows.Length != otherRows.Length)
+        {
+            return $"their lengths: {codes.Length}/{scales.Length}/{rows.Length} against {otherCodes.Length}/{otherScales.Length}/{otherRows.Length}";
+        }
+
+        static float Number(sbyte code) => (code & 8) != 0 ? -E2M1Numbers[code & 7] : E2M1Numbers[code & 7];
+        int values = run.Rows * run.Cols;
+        for (int i = 0; i < codes.Length; i++)
+        {
+            if (numbers ? Number(codes[i]) != Number(otherCodes[i]) : codes[i] != otherCodes[i])
+            {
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"digit {i / values + 1} of row {i % values / run.Cols}, value {i % run.Cols} (x {run.X[i % values]:R}): code {codes[i]} against {otherCodes[i]}");
+            }
+        }
+
+        static bool Same(float a, float b) => BitConverter.SingleToUInt32Bits(a) == BitConverter.SingleToUInt32Bits(b);
+        int groups = run.Cols / 16, perDigit = run.Rows * groups;
+        for (int i = 0; i < scales.Length; i++)
+        {
+            if (!Same(scales[i], otherScales[i]))
+            {
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"digit {i / perDigit + 1}'s scale of row {i % perDigit / groups}, group {i % groups}: {scales[i]:R} against {otherScales[i]:R}");
+            }
+        }
+
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (!Same(rows[i], otherRows[i]))
+            {
+                return string.Create(CultureInfo.InvariantCulture, $"the power of two of row {i}: {rows[i]:R} against {otherRows[i]:R}");
+            }
+        }
+
+        return null;
     }
 
     // x [rows, cols] rounded as the integer lanes round it, in float32 as their kernels compute it: each block of 32 its scale

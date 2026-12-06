@@ -708,16 +708,19 @@ internal static partial class PtxKernels
     // 4 or 8; 0 none) the chunks' code sums at p_sums [p_kp / (4 p_group), ms], ms the rows rounded up to 4; p_kp the row's
     // values (the caller's: the codes of a row are its values). `digits` (quant): x as that many int8 digits, as
     // DescribedQuant makes them (the first round(v · 127 / most), the next the rest times 254 so rounded; digit d's codes in
-    // plane d of p_q, a plane [rows, p_kp]; a chunk's sum d1 + d2 / 254 of the digits' sums).
+    // plane d of p_q, a plane [rows, p_kp]; a chunk's sum d1 + d2 / 254 of the digits' sums). `float4` (vector only; the
+    // float4 lane's module, PtxKernels.Float4.cs): the outputs also rounded to that many E2M1 digits a block of 16 as
+    // DescribedFloat4Quant rounds x (Float4Digits), at p_q, p_s and p_g as it lays them out.
     // `stored` (StoredGainNorms): the gain kept as stored in a per-element type, each of a lane's values read from its own
     // bytes and made float32 in registers by its description's read (never staged), as the float32 gain's are loaded.
-    private static void RegisterNorm(StringBuilder sb, string name, bool residual, bool vector = false, bool quant = false, int digits = 1, ElementGain? stored = null)
+    private static void RegisterNorm(StringBuilder sb, string name, bool residual, bool vector = false, bool quant = false, int digits = 1, int float4 = 0,
+        ElementGain? stored = null)
     {
         const int U = NormValues;
         var inv = CultureInfo.InvariantCulture;
         string[] pointers = residual ? ["a", "b", "sum", "gain", "y"] : ["x", "gain", "y"];
         sb.AppendLine(inv, $".visible .entry {name}{(vector ? "_v4" : "")}(");
-        AppendParameters(sb, quant ? [.. pointers, "q", "s", "sums"] : pointers,
+        AppendParameters(sb, quant ? [.. pointers, "q", "s", "sums"] : float4 > 0 ? [.. pointers, "q", "s", "g"] : pointers,
             quant ? [("u32", "cols"), ("f32", "eps"), ("f32", "offset"), ("u32", "kp"), ("u32", "group")] : [("u32", "cols"), ("f32", "eps"), ("f32", "offset")]);
         sb.AppendLine(")");
         sb.AppendLine("{");
@@ -746,11 +749,22 @@ internal static partial class PtxKernels
             sb.AppendLine("    .reg .pred %qp<4>;");
         }
 
+        if (float4 > 0)
+        {
+            sb.AppendLine("    .reg .f32 %xm, %xt;");
+            sb.AppendLine("    .shared .align 4 .b8 norm_most[128];");
+        }
+
         var b = new StringBuilder();
         b.AppendLine("mov.u32 %r1, %ctaid.x;");
         b.AppendLine("ld.param.u32 %r2, [p_n];");
         b.AppendLine("setp.ge.u32 %p0, %r1, %r2;");
         b.AppendLine("@%p0 bra DONE;");
+        if (float4 > 0)
+        {
+            b.AppendLine(inv, $"mov.f32 %xm, {Zero};");                  // the largest magnitude of this thread's outputs
+        }
+
         b.AppendLine("ld.param.u32 %r3, [p_cols];");
         b.AppendLine("ld.param.f32 %f9, [p_eps];");
         b.AppendLine("ld.param.f32 %f10, [p_offset];");
@@ -921,6 +935,15 @@ internal static partial class PtxKernels
             if (quant)
             {
                 Rounding();
+            }
+
+            if (float4 > 0)
+            {
+                for (int u = 0; u < U; u++)
+                {
+                    b.AppendLine(inv, $"abs.f32 %xt, %v{u};");
+                    b.AppendLine("max.f32 %xm, %xm, %xt;");
+                }
             }
         }
 
@@ -1113,24 +1136,32 @@ internal static partial class PtxKernels
         b.AppendLine("rcp.rn.f32 %f1, %f1;");
 
         // One round (every chunk a warp's first): the values and gains are the registers' (its chunk's columns again).
+        string end = float4 > 0 ? "F4_MOST" : "DONE";
         b.AppendLine("setp.gt.u32 %p4, %r6, %r12;");
         b.AppendLine("@%p4 bra AGAIN;");
         b.AppendLine("setp.ge.u32 %p5, %r9, %r6;");
-        b.AppendLine("@%p5 bra DONE;");
+        b.AppendLine(inv, $"@%p5 bra {end};");
         b.AppendLine("mov.u32 %r7, %r9;");
         Columns();
         Store();
-        b.AppendLine("bra DONE;");
+        b.AppendLine(inv, $"bra {end};");
         b.AppendLine("AGAIN:");
         b.AppendLine("mov.u32 %r7, %r9;");
         b.AppendLine("ROUND:");
         b.AppendLine("setp.ge.u32 %p5, %r7, %r6;");
-        b.AppendLine("@%p5 bra DONE;");
+        b.AppendLine(inv, $"@%p5 bra {end};");
         Columns();
         Load(again: true);
         Store();
         b.AppendLine("add.u32 %r7, %r7, %r12;");
         b.AppendLine("bra ROUND;");
+        if (float4 > 0)
+        {
+            var e = new DescribedEmit("x");
+            NormFloat4(b, e, float4, Columns);
+            sb.Append(e.Declarations());
+        }
+
         AppendBody(sb, b.ToString());
         sb.AppendLine("DONE:");
         sb.AppendLine("    ret;");
