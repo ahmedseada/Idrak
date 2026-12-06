@@ -57,6 +57,13 @@ internal enum VulkanTuneOp : byte
     /// width) or the decoding kernel (its splits measured apart, as <see cref="Attention"/>'s).
     /// </summary>
     RowsAttention,
+
+    /// <summary>
+    /// A stored product's lane over a type's description (VulkanBackend.Described.cs): the variant is the lane kind's
+    /// number (6000 the stored product, as CUDA's), the last field the description's key number
+    /// (<see cref="TypeDescription.KeyNumber"/>), the others the shape.
+    /// </summary>
+    ProductRoute,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>
@@ -394,10 +401,12 @@ internal sealed unsafe partial class VulkanBackend
 
     // The prefix of this device's kernel choices in the cache file: apart from the runtime's (which start with the
     // device key), per device and driver, kernel width, reductions, the cooperative-matrix shape where the products use
-    // one (their candidates join the measurement, so choices stored without them are measured again) and version of the
+    // one (their candidates join the measurement, so choices stored without them are measured again), the features a
+    // lowered backend runs with (IDRAK_VULKAN_HIDE: its choices are its own, never a full device's) and version of the
     // kernels' variants.
     private string KernelTuningPrefix() =>
-        $"kernels/{TuningKey()}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop{shape}/" : "")}v{TuningVersion}/";
+        $"kernels/{TuningKey()}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop{shape}/" : "")}"
+        + $"{(_features.Lowered is null ? "" : string.Create(CultureInfo.InvariantCulture, $"f{(uint)_features.Features:x}a{_features.ApiVersion >> 12:x}/"))}v{TuningVersion}/";
 
     // Reads the stored kernel choices ("prefix op variant a b c d e f", tab, value, tab, device name); `keepKnown`: only
     // those not known here (a cluster's rank 0 reading what others stored since). Unreadable files are ignored. Called

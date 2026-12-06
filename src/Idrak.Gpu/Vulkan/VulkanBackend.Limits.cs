@@ -14,7 +14,7 @@ internal sealed partial class VulkanBackend
     private DeviceLimits? _limits;
 
     /// <summary>This device's limits as the kernels use them, and the kernel width chosen from them.</summary>
-    internal DeviceLimits Limits => _limits ??= DeviceLimits.Of(Facts, _physical.Properties);
+    internal DeviceLimits Limits => _limits ??= DeviceLimits.Of(Facts, _physical.Properties, _features.Features);
 
     /// <summary>Invocations per workgroup of this device's kernels.</summary>
     internal int Width => Limits.Width;
@@ -39,16 +39,15 @@ internal sealed partial class VulkanBackend
 /// <param name="Width">Invocations per workgroup of the kernels (<see cref="VulkanKernels.WidthFor"/>, or
 /// IDRAK_VULKAN_WIDTH within the limits).</param>
 /// <param name="InfNanPreserve">Whether the kernels declare SignedZeroInfNanPreserve for 32-bit floats (where the device
-/// reports it, <see cref="VulkanDeviceFacts.InfNanPreserve"/>, unless IDRAK_VULKAN_INF_NAN=0): the driver then keeps their
+/// reports it, <see cref="VulkanFeatures.InfNan"/>, unless IDRAK_VULKAN_HIDE=infnan): the driver then keeps their
 /// tests against ±∞ and NaN (masks, sentinels, the sampler's +∞ wins and NaN never drawn) as written. Without it a driver
 /// may assume every float is finite and fold such a test either way, depending on the code around it.</param>
 internal sealed record DeviceLimits(int MaxInvocations, int MaxSizeX, int SharedBytes, uint MaxGroupsX, uint MaxGroupsY, uint MaxGroupsZ,
     int SubgroupSize, bool SubgroupReductions, int Butterfly, int Width, bool InfNanPreserve)
 {
-    /// <summary>Tests: false makes backends created afterwards build their kernels without SignedZeroInfNanPreserve;
-    /// IDRAK_VULKAN_INF_NAN=0 sets it for a process.</summary>
-    internal static bool? InfNanOverride { get; set; } =
-        Environment.GetEnvironmentVariable("IDRAK_VULKAN_INF_NAN") is "0" or "false" ? false : null;
+    /// <summary>Tests: false makes backends created afterwards build their kernels without SignedZeroInfNanPreserve (as
+    /// IDRAK_VULKAN_HIDE=infnan).</summary>
+    internal static bool? InfNanOverride { get; set; }
 
     /// <summary>Tests: the kernel width every backend created afterwards uses (a power of two within the device's
     /// limits), instead of the formula's; IDRAK_VULKAN_WIDTH sets it for a process.</summary>
@@ -56,11 +55,11 @@ internal sealed record DeviceLimits(int MaxInvocations, int MaxSizeX, int Shared
         int.TryParse(Environment.GetEnvironmentVariable("IDRAK_VULKAN_WIDTH"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int width) ? width : null;
 
     /// <summary>Tests: false makes backends created afterwards reduce through workgroup memory alone, as on devices
-    /// without subgroup arithmetic; IDRAK_VULKAN_SUBGROUPS=0 sets it for a process.</summary>
-    internal static bool? SubgroupsOverride { get; set; } =
-        Environment.GetEnvironmentVariable("IDRAK_VULKAN_SUBGROUPS") is "0" or "false" ? false : null;
+    /// without subgroup arithmetic (as IDRAK_VULKAN_HIDE=subgroups).</summary>
+    internal static bool? SubgroupsOverride { get; set; }
 
-    internal static DeviceLimits Of(VulkanDeviceFacts facts, in VkPhysicalDeviceProperties p)
+    /// <summary>The limits of a device with <paramref name="facts"/> and <paramref name="p"/>, its kernels using <paramref name="features"/>.</summary>
+    internal static DeviceLimits Of(VulkanDeviceFacts facts, in VkPhysicalDeviceProperties p, VulkanFeatures features)
     {
         int invocations = (int)Math.Min(facts.MaxWorkGroupInvocations, int.MaxValue);
         int sizeX = (int)Math.Min(facts.MaxWorkGroupSize.X, int.MaxValue);
@@ -68,7 +67,7 @@ internal sealed record DeviceLimits(int MaxInvocations, int MaxSizeX, int Shared
         int smallest = (int)Math.Min(facts.MinSubgroupSize > 0 ? facts.MinSubgroupSize : facts.SubgroupSize, VulkanKernels.MaxWidth);
         int butterfly = smallest >= 2 ? (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)smallest + 1) / 2 : 0;
         bool reductions = butterfly >= 2 && facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic | VulkanDeviceFacts.SubgroupShuffle)
-            && SubgroupsOverride != false;
+            && (features & VulkanFeatures.Subgroups) != 0;
         int chosen = VulkanKernels.WidthFor(invocations, sizeX, shared, (int)facts.SubgroupSize);
         if (WidthOverride is int forced && forced >= VulkanKernels.MinWidth && forced <= Math.Min(VulkanKernels.MaxWidth, Math.Min(invocations, sizeX))
             && (forced & (forced - 1)) == 0 && VulkanKernels.SharedBytesBound(forced) <= shared)
@@ -77,7 +76,7 @@ internal sealed record DeviceLimits(int MaxInvocations, int MaxSizeX, int Shared
         }
 
         return new DeviceLimits(invocations, sizeX, shared, p.MaxComputeWorkGroupCountX, p.MaxComputeWorkGroupCountY, p.MaxComputeWorkGroupCountZ,
-            (int)facts.SubgroupSize, reductions, reductions ? butterfly : 0, chosen, facts.InfNanPreserve && InfNanOverride != false);
+            (int)facts.SubgroupSize, reductions, reductions ? butterfly : 0, chosen, facts.InfNanPreserve && (features & VulkanFeatures.InfNan) != 0);
     }
 
     /// <summary>The limits in one line, for benchmark headers.</summary>

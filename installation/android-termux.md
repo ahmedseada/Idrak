@@ -191,7 +191,7 @@ Clear any diagnostic overrides from earlier experiments, keep the heap limit, an
 
 ```bash
 cd ~/Idrak && git pull -q && source ~/.bashrc
-unset IDRAK_VULKAN_WIDTH IDRAK_VULKAN_SUBGROUPS IDRAK_AUTOTUNE IDRAK_VULKAN_STORAGE
+unset IDRAK_VULKAN_WIDTH IDRAK_VULKAN_HIDE IDRAK_AUTOTUNE IDRAK_VULKAN_STORAGE
 export DOTNET_GCHeapHardLimit=0x100000000
 
 # on the GPU

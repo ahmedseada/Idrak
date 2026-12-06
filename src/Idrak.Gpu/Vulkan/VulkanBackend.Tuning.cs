@@ -13,7 +13,7 @@ namespace Idrak.Gpu.Vulkan;
 // descriptors, how many commands a batch takes before it is submitted, and how many submitted batches the host runs
 // ahead of. A few tens of milliseconds, once: the results are kept on disk per device and driver (deviceUUID,
 // driverUUID, driver version), so later processes read them, and a new driver measures again. Each keeps an
-// environment override (IDRAK_VULKAN_PUSH_DESCRIPTORS, IDRAK_VULKAN_BATCH_COMMANDS, IDRAK_VULKAN_IN_FLIGHT).
+// environment override (IDRAK_VULKAN_HIDE=push, IDRAK_VULKAN_BATCH_COMMANDS, IDRAK_VULKAN_IN_FLIGHT).
 //
 // The cache is a tab-separated text file, one line per device, driver and choice (key, value, device name for people
 // reading it), in the library's cache folder (ComputeResources.CacheFolder: IDRAK_CACHE or ~/.cache/idrak) under
@@ -169,7 +169,7 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // Decides the runtime policy: overrides first (`requestedPush` from a test or IDRAK_VULKAN_PUSH_DESCRIPTORS), then the
+    // Decides the runtime policy: overrides first (`requestedPush` from a test; IDRAK_VULKAN_HIDE=push has none), then the
     // cached measurement of this device and driver, else a measurement now. Pushing descriptors writes the storages into
     // the command buffer instead of allocating and updating a set (less host work), but how a driver runs either is its
     // own matter (on a CPU driver, measured with lavapipe, sets ran about 15 µs faster per dispatch); so it is measured.

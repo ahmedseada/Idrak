@@ -69,9 +69,15 @@ internal sealed unsafe partial class VulkanBackend : Backend
     // a test's) is its caller's to dispose.
     private readonly bool _processWide;
 
+    // The device's ordinal (vulkan:N): what each type's plan keeps of the device is kept by it (VulkanTypePlan).
+    private readonly int _ordinal;
+
+    /// <summary>The device's ordinal among the probe's (vulkan:N), a separate backend's too.</summary>
+    internal int Ordinal => _ordinal;
+
     protected override bool LivesForProcess => _processWide;
 
-    private VulkanBackend(PhysicalDevice physical, bool preferMapped, bool? pushDescriptors = null, int? maxAllocations = null,
+    private VulkanBackend(PhysicalDevice physical, int ordinal, bool preferMapped, bool? pushDescriptors = null, int? maxAllocations = null,
         long? stagingBytes = null, long? pageBytes = null, SeparateBackendOptions? separate = null, bool processWide = false)
     {
         _processWide = processWide;
@@ -98,77 +104,32 @@ internal sealed unsafe partial class VulkanBackend : Backend
             QueuePriorities = &priority,
         };
 
+        // The optional features: every one the device reports, as IDRAK_VULKAN_HIDE lowers them (and the tests' own
+        // switches), enabled when the device is created (VulkanBackend.Features.cs, VulkanBackend.Hide.cs).
+        _ordinal = ordinal;
+        var testHidden = (MatrixUnitsOverride == false ? VulkanFeatureSet.Cooperative : 0)
+                         | (SubgroupSizeControlOverride == false ? VulkanFeatures.SizeControl : 0)
+                         | (DeviceLimits.SubgroupsOverride == false ? VulkanFeatures.Subgroups : 0)
+                         | (DeviceLimits.InfNanOverride == false ? VulkanFeatures.InfNan : 0);
+        _features = physical.Features.Lower(VulkanHide.Process, testHidden);
+
         // Push descriptors are enabled wherever the device has them: a dispatch may then write its storages into the
         // command buffer instead of allocating and updating a descriptor set (recording a dispatch on the host: 9.3 → 0.7
         // µs, measured with lavapipe). Whether dispatches do is measured once the queue runs (VulkanBackend.Tuning.cs);
-        // IDRAK_VULKAN_PUSH_DESCRIPTORS = 1 or 0 decides instead.
-        pushDescriptors ??= Environment.GetEnvironmentVariable("IDRAK_VULKAN_PUSH_DESCRIPTORS") switch
-        {
-            "1" or "true" => true,
-            "0" or "false" => false,
-            _ => null,
-        };
-        bool push = HasExtension(physical.Handle, PushDescriptorExtension);
+        // a test's backend may decide instead; IDRAK_VULKAN_HIDE=push turns them off.
+        bool push = _features.Has(VulkanFeatures.Push);
 
         // Subgroup size control only where the device reports it (VulkanBackend.SubgroupSize.cs).
-        _sizeControl = ProbeSubgroupSizeControl(physical);
-        var sizeFeatures = new VkPhysicalDeviceSubgroupSizeControlFeatures
-        {
-            SType = StructurePhysicalDeviceSubgroupSizeControlFeatures,
-            SubgroupSizeControl = 1,
-            ComputeFullSubgroups = _sizeControl.FullSubgroups ? 1u : 0u,
-        };
+        _sizeControl = _features.Has(VulkanFeatures.SizeControl)
+            ? new SubgroupSizeSupport(true, _features.ApiVersion < MakeVersion(1, 3), _features.FullSubgroups)
+            : default;
 
         // Cooperative matrices only where the device reports them (VulkanBackend.Matrix.cs).
-        _matrix = ProbeMatrixUnits(physical, _sizeControl);
-        VkPhysicalDeviceCooperativeMatrixFeatures matrixFeatures;
-        VkPhysicalDeviceShaderFloat16Int8Features float16Features;
-        void* features = MatrixFeatures(&matrixFeatures, &float16Features, _sizeControl.Enabled ? &sizeFeatures : null);
+        _matrix = ProbeMatrixUnits(physical, _features, _sizeControl);
 
         // The memory budget only where the device reports it (VulkanBackend.MemoryBudget.cs): no features to ask for.
         _memoryBudget = UsesMemoryBudget(physical.Handle);
-        fixed (byte* extensionName = "VK_KHR_push_descriptor\0"u8, sizeName = "VK_EXT_subgroup_size_control\0"u8,
-            matrixName = CooperativeMatrixName, float16Name = ShaderFloat16Int8Name, budgetName = "VK_EXT_memory_budget\0"u8)
-        {
-            byte** extensions = stackalloc byte*[5];
-            uint count = 0;
-            if (push)
-            {
-                extensions[count++] = extensionName;
-            }
-
-            if (_memoryBudget)
-            {
-                extensions[count++] = budgetName;
-            }
-
-            if (_sizeControl.Extension)
-            {
-                extensions[count++] = sizeName;
-            }
-
-            if (_matrix is { Emulated: 0 })
-            {
-                extensions[count++] = matrixName;
-            }
-
-            if (_matrix is { Float16Extension: true })
-            {
-                extensions[count++] = float16Name;
-            }
-
-            var deviceInfo = new VkDeviceCreateInfo
-            {
-                SType = StructureDeviceCreateInfo,
-                PNext = features,
-                QueueCreateInfoCount = 1,
-                QueueCreateInfos = &queueInfo,
-                EnabledExtensionCount = count,
-                EnabledExtensionNames = extensions,
-            };
-            Check(vkCreateDevice(physical.Handle, &deviceInfo, null, out _device), nameof(vkCreateDevice));
-        }
-
+        _device = _features.CreateDevice(physical.Handle, &queueInfo, _memoryBudget, _sizeControl.FullSubgroups);
         vkGetDeviceQueue(_device, physical.QueueFamily, 0, out _queue);
         if (push)
         {
@@ -356,24 +317,27 @@ internal sealed unsafe partial class VulkanBackend : Backend
     /// </summary>
     internal static VulkanBackend CreateSeparate(int ordinal, bool preferMapped, bool? pushDescriptors = null, int? maxAllocations = null,
         long? stagingBytes = null, long? pageBytes = null) =>
-        new(Probe.Value.Devices[ordinal], preferMapped, pushDescriptors, maxAllocations, stagingBytes, pageBytes);
+        new(Probe.Value.Devices[ordinal], ordinal, preferMapped, pushDescriptors, maxAllocations, stagingBytes, pageBytes);
 
     // A separate backend of the device (plan 23: a simulated cluster's devices carved from one GPU): its own logical
     // device, queue, pool and cap, with the staging choice every backend of the process makes. Vulkan has no host
     // offloading, so the cap is hard.
     internal static VulkanBackend CreateSeparate(int ordinal, SeparateBackendOptions options) =>
-        new(Probe.Value.Devices[ordinal], preferMapped: Environment.GetEnvironmentVariable("IDRAK_VULKAN_STAGING") is not ("1" or "true"), separate: options);
+        new(Probe.Value.Devices[ordinal], ordinal, preferMapped: Environment.GetEnvironmentVariable("IDRAK_VULKAN_STAGING") is not ("1" or "true"), separate: options);
 
     private static Lazy<VulkanBackend>[] CreateInstances()
     {
         bool staging = Environment.GetEnvironmentVariable("IDRAK_VULKAN_STAGING") is "1" or "true";
-        return [.. Probe.Value.Devices.Select(d => new Lazy<VulkanBackend>(() => new VulkanBackend(d, preferMapped: !staging, processWide: true)))];
+        return [.. Probe.Value.Devices.Select((d, i) => new Lazy<VulkanBackend>(() => new VulkanBackend(d, i, preferMapped: !staging, processWide: true)))];
     }
 
     // A physical device with what the backend reads of it.
     private sealed class PhysicalDevice(IntPtr handle, VkPhysicalDeviceProperties properties, string deviceName, string driver,
-        VkPhysicalDeviceMemoryProperties memory, uint queueFamily, VulkanDeviceFacts facts, int? systemMemoryOf = null)
+        VkPhysicalDeviceMemoryProperties memory, uint queueFamily, VulkanDeviceFacts facts, VulkanFeatureSet features, int? systemMemoryOf = null)
     {
+        /// <summary>The optional features the device reports (VulkanBackend.Features.cs), before IDRAK_VULKAN_HIDE.</summary>
+        public VulkanFeatureSet Features { get; } = features;
+
         /// <summary>The ordinal of the device this one lists again with its storages in system memory, or null (a device as reported).</summary>
         public int? SystemMemoryOf { get; } = systemMemoryOf;
 
@@ -381,7 +345,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         public bool SystemMemory => SystemMemoryOf is not null;
 
         /// <summary>This device listed again, its storages in system memory; <paramref name="ordinal"/> is this one's.</summary>
-        public PhysicalDevice OnSystemMemory(int ordinal) => new(Handle, Properties, DeviceName, Driver, Memory, QueueFamily, Facts, ordinal);
+        public PhysicalDevice OnSystemMemory(int ordinal) => new(Handle, Properties, DeviceName, Driver, Memory, QueueFamily, Facts, Features, ordinal);
 
         public VulkanDeviceFacts Facts { get; } = facts;
 
@@ -475,7 +439,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
                 VkPhysicalDeviceMemoryProperties memory;
                 vkGetPhysicalDeviceMemoryProperties(handle, &memory);
                 var (facts, driver) = QueryFacts(handle, properties, apiVersion);
-                devices.Add(new PhysicalDevice(handle, properties, deviceName, driver, memory, family, facts));
+                var features = VulkanFeatureSet.Probe(handle, properties, apiVersion, family);
+                devices.Add(new PhysicalDevice(handle, properties, deviceName, driver, memory, family, facts, features));
             }
 
             int[] order = DeviceOrder([.. devices.Select(d => new DeviceOrderKey(d.Facts.DeviceType, d.Facts.DeviceUuid, d.Facts.DriverUuid,

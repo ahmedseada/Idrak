@@ -458,6 +458,7 @@ internal unsafe struct VkPhysicalDeviceProperties
     [FieldOffset(296 + 240)] public uint MaxComputeWorkGroupSizeY;
     [FieldOffset(296 + 244)] public uint MaxComputeWorkGroupSizeZ;
     [FieldOffset(296 + 328)] public ulong MinStorageBufferOffsetAlignment;
+    [FieldOffset(296 + 424)] public float TimestampPeriod;
     [FieldOffset(296 + 496)] public ulong NonCoherentAtomSize;
 }
 

@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using static Idrak.Gpu.Vulkan.VulkanDriver;
+
+namespace Idrak.Gpu.Vulkan;
+
+/// <summary>
+/// IDRAK_VULKAN_HIDE: runs a Vulkan device as a lower device or an older driver would, to prove the paths they take on
+/// this one (comma, space or semicolon separated): feature names (<see cref="Names"/>: each one optional feature the
+/// kernels may use), api=1.1 or api=1.2 (a lower Vulkan version: the features core above it only where their extension is
+/// listed) and plain (Vulkan 1.1 with no optional feature at all: the floor every type must run on). An unknown name
+/// throws.
+/// </summary>
+internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, string? Said)
+{
+    /// <summary>The environment variable.</summary>
+    public const string Variable = "IDRAK_VULKAN_HIDE";
+
+    /// <summary>Nothing hidden.</summary>
+    public static VulkanHide None { get; } = new(VulkanFeatures.None, null, false, null);
+
+    /// <summary>The names IDRAK_VULKAN_HIDE takes, and the features each hides ("coop": every cooperative kind).</summary>
+    public static IReadOnlyList<(string Name, VulkanFeatures Features)> Names { get; } =
+    [
+        ("8bit", VulkanFeatures.Storage8), ("16bit", VulkanFeatures.Storage16), ("int8", VulkanFeatures.Int8), ("int16", VulkanFeatures.Int16),
+        ("int64", VulkanFeatures.Int64), ("float16", VulkanFeatures.Float16), ("float64", VulkanFeatures.Float64), ("dot", VulkanFeatures.Dot),
+        ("bf16", VulkanFeatures.BFloat16), ("float8", VulkanFeatures.Float8),
+        ("coop.f16", VulkanFeatures.CoopF16), ("coop.s8", VulkanFeatures.CoopS8), ("coop.bf16", VulkanFeatures.CoopBF16), ("coop.fp8", VulkanFeatures.CoopFp8),
+        ("coop2", VulkanFeatures.Coop2), ("coop", VulkanFeatureSet.Cooperative),
+        ("subgroups", VulkanFeatures.Subgroups), ("sizecontrol", VulkanFeatures.SizeControl), ("rte16", VulkanFeatures.Rte16), ("infnan", VulkanFeatures.InfNan),
+        ("timestamps", VulkanFeatures.Timestamps), ("push", VulkanFeatures.Push), ("graphs", VulkanFeatures.Graphs), ("layout", VulkanFeatures.Layout),
+    ];
+
+    /// <summary>The setting of this process (read once).</summary>
+    public static VulkanHide Process { get; } = Parse(Environment.GetEnvironmentVariable(Variable));
+
+    /// <summary>The setting <paramref name="text"/> means (none for null or blank); an unknown name throws.</summary>
+    public static VulkanHide Parse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return None;
+        }
+
+        var hidden = VulkanFeatures.None;
+        uint? api = null;
+        bool plain = false;
+        var said = new List<string>();
+        foreach (var name in text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name.StartsWith("api=", StringComparison.OrdinalIgnoreCase))
+            {
+                uint version = name[4..] switch
+                {
+                    "1.1" => MakeVersion(1, 1),
+                    "1.2" => MakeVersion(1, 2),
+                    _ => throw new VulkanException($"{Variable}: '{name}' is not api=1.1 or api=1.2"),
+                };
+                api = api is uint before ? Math.Min(before, version) : version;
+                said.Add("as Vulkan " + name[4..]);
+                continue;
+            }
+
+            if (string.Equals(name, "plain", StringComparison.OrdinalIgnoreCase))
+            {
+                plain = true;
+                said.Add("plain (Vulkan 1.1, no optional feature)");
+                continue;
+            }
+
+            int at = -1;
+            for (int i = 0; i < Names.Count; i++)
+            {
+                if (string.Equals(Names[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    at = i;
+                }
+            }
+
+            if (at < 0)
+            {
+                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))})");
+            }
+
+            hidden |= Names[at].Features;
+            said.Add("no " + Names[at].Name);
+        }
+
+        return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said));
+    }
+}
+
+internal sealed unsafe partial class VulkanBackend
+{
+    // The features this backend enabled (VulkanBackend.Features.cs): the device's, lowered by IDRAK_VULKAN_HIDE.
+    private readonly VulkanFeatureSet _features;
+
+    /// <summary>The optional features this backend's kernels may use (the device's, as IDRAK_VULKAN_HIDE lowers them).</summary>
+    internal VulkanFeatureSet Features => _features;
+
+    /// <summary>Whether this backend's kernels may use every feature of <paramref name="features"/>.</summary>
+    internal bool Has(VulkanFeatures features) => _features.Has(features);
+
+    // The process's instance (the cooperative-matrix lists are read through it).
+    internal static IntPtr Instance => s_instance;
+
+    // What the kernels run as beyond the header: lanes that took a plainer path, each kept where it was decided (once).
+    private readonly List<string> _paths = [];
+
+    // Keeps a line of the kernel paths (called once for each thing it names).
+    internal void KeepPath(string line)
+    {
+        lock (_paths)
+        {
+            _paths.Add(line);
+        }
+    }
+
+    /// <summary>
+    /// What this device's kernels run as (the proof records it): the Vulkan version, the SPIR-V the modules declare, the
+    /// features they may use (and what IDRAK_VULKAN_HIDE took away), then each kernel built without its subgroup-size
+    /// request and each lane that took a plainer path.
+    /// </summary>
+    public override IReadOnlyList<string> KernelPaths
+    {
+        get
+        {
+            string header = _features.Describe();
+            lock (_paths)
+            {
+                return [header, .. _unsized.Values.Order(StringComparer.Ordinal), .. _paths];
+            }
+        }
+    }
+
+    /// <summary>
+    /// The pipelines the driver refused with no IDRAK_VULKAN_HIDE setting behind them (a module generated for the
+    /// features this backend enabled should build here): the proof fails on each. A refusal the tests' injection
+    /// (IDRAK_VULKAN_REFUSE_KERNELS) made is not one.
+    /// </summary>
+    public override IReadOnlyList<string> KernelFailures =>
+        [.. _refused.Values.Where(r => !r.Injected).Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.Kernel} at width {r.Width}: {r.Tried}")).Order(StringComparer.Ordinal)];
+}

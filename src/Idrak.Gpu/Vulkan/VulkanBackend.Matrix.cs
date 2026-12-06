@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Text;
 using static Idrak.Gpu.Vulkan.VulkanDriver;
 
 namespace Idrak.Gpu.Vulkan;
@@ -12,19 +11,17 @@ namespace Idrak.Gpu.Vulkan;
 // scope that the kernels tile (VulkanKernels.CoopShapeUsable), those features are enabled when the device is created and
 // the cooperative-matrix products (VulkanKernels.Coop.cs, as precise as the float32 kernels) join the candidates of the
 // float32 product: measured on the device like every other candidate, used only where faster. Of several such shapes, the one with the most multiply-adds per operation (ties: the device's order). A
-// kernel the driver rejects is dropped. Devices without cooperative matrices, and IDRAK_VULKAN_MATRIX=0, keep every
-// product as it was.
+// kernel the driver rejects is dropped. Devices without cooperative matrices, and IDRAK_VULKAN_HIDE=coop.f16 (or coop),
+// keep every product as it was.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>What a device offers of cooperative matrices, as the products use them.</summary>
     /// <param name="Shape">The matrix shape the kernels are built for.</param>
-    /// <param name="Float16Extension">16-bit floats enabled through VK_KHR_shader_float16_int8 (else as core Vulkan 1.2).</param>
     /// <param name="Emulated">Tests: the subgroup size of an emulation on a device without cooperative matrices (0: the device's own).</param>
-    internal readonly record struct MatrixUnitSupport(VulkanKernels.CoopShape Shape, bool Float16Extension, int Emulated);
+    internal readonly record struct MatrixUnitSupport(VulkanKernels.CoopShape Shape, int Emulated);
 
-    /// <summary>Tests: false makes backends created afterwards leave cooperative matrices off; IDRAK_VULKAN_MATRIX=0 sets it for a process.</summary>
-    internal static bool? MatrixUnitsOverride { get; set; } =
-        Environment.GetEnvironmentVariable("IDRAK_VULKAN_MATRIX") is "0" or "false" ? false : null;
+    /// <summary>Tests: false makes backends created afterwards leave cooperative matrices off (as IDRAK_VULKAN_HIDE=coop).</summary>
+    internal static bool? MatrixUnitsOverride { get; set; }
 
     /// <summary>
     /// Tests only: backends created afterwards on a device without cooperative matrices but with shaderFloat16 run the
@@ -73,38 +70,16 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // What the device reports, read before the device is created.
-    private static MatrixUnitSupport? ProbeMatrixUnits(PhysicalDevice physical, SubgroupSizeSupport sizeControl)
+    // What the device offers as this backend enables it (its features, VulkanBackend.Features.cs), before the device is
+    // created: a float16 shape with float32 sums where float16 cooperative matrices are enabled, else (tests) an emulation.
+    private static MatrixUnitSupport? ProbeMatrixUnits(PhysicalDevice physical, VulkanFeatureSet features, SubgroupSizeSupport sizeControl)
     {
-        if (MatrixUnitsOverride == false || !physical.Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic))
+        if (MatrixUnitsOverride == false || !physical.Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic) || !features.Has(VulkanFeatures.Float16))
         {
             return null;
         }
 
-        uint instance = MakeVersion(1, 1);
-        if (Exports(nameof(vkEnumerateInstanceVersion)) && vkEnumerateInstanceVersion(out uint loader) == Success)
-        {
-            instance = Math.Min(loader & ~0xFFFu, MakeVersion(1, 3));                // as the instance was created
-        }
-
-        bool float16Core = Math.Min(physical.Properties.ApiVersion, instance) >= MakeVersion(1, 2);
-        bool float16Extension = !float16Core && HasExtension(physical.Handle, ShaderFloat16Int8Extension);
-        bool cooperative = HasExtension(physical.Handle, CooperativeMatrixExtension);
-        if (!float16Core && !float16Extension || !cooperative && EmulatedMatrixUnits is null)
-        {
-            return null;
-        }
-
-        var float16 = new VkPhysicalDeviceShaderFloat16Int8Features { SType = StructurePhysicalDeviceShaderFloat16Int8Features };
-        var matrixFeatures = new VkPhysicalDeviceCooperativeMatrixFeatures { SType = StructurePhysicalDeviceCooperativeMatrixFeatures, PNext = &float16 };
-        var features = new VkPhysicalDeviceFeatures2 { SType = StructurePhysicalDeviceFeatures2, PNext = cooperative ? &matrixFeatures : &float16 };
-        vkGetPhysicalDeviceFeatures2(physical.Handle, &features);
-        if (float16.ShaderFloat16 == 0)
-        {
-            return null;
-        }
-
-        if (!cooperative || matrixFeatures.CooperativeMatrix == 0)
+        if (!features.Has(VulkanFeatures.CoopF16))
         {
             // Tests: an emulation where the subgroup size divides the shape (else nothing). Its invocations keep elements
             // by subgroup lane, so its subgroups must have exactly that size: a device whose compute subgroups vary (8 to
@@ -112,18 +87,10 @@ internal sealed unsafe partial class VulkanBackend
             int subgroup = (int)physical.Facts.SubgroupSize;
             return EmulatedMatrixUnits is { } shape && subgroup > 0 && shape.M * shape.N % subgroup == 0 && VulkanKernels.CoopShapeUsable(shape)
                 && EmulationSubgroupFixed(physical.Facts, sizeControl, subgroup)
-                ? new MatrixUnitSupport(shape, float16Extension, subgroup) : null;
+                ? new MatrixUnitSupport(shape, subgroup) : null;
         }
 
-        var stages = new VkPhysicalDeviceCooperativeMatrixProperties { SType = StructurePhysicalDeviceCooperativeMatrixProperties };
-        var properties = new VkPhysicalDeviceProperties2 { SType = StructurePhysicalDeviceProperties2, PNext = &stages };
-        vkGetPhysicalDeviceProperties2(physical.Handle, &properties);
-        if ((stages.CooperativeMatrixSupportedStages & ShaderStageCompute) == 0)
-        {
-            return null;
-        }
-
-        return ChooseMatrixShape(ReportedMatrixShapes(physical.Handle)) is { } chosen ? new MatrixUnitSupport(chosen, float16Extension, 0) : null;
+        return ChooseMatrixShape(features.Shapes) is { } chosen ? new MatrixUnitSupport(chosen, 0) : null;
     }
 
     // Whether an emulation's pipelines run in subgroups of exactly `subgroup` invocations: the device has one size, or
@@ -131,38 +98,6 @@ internal sealed unsafe partial class VulkanBackend
     private static bool EmulationSubgroupFixed(VulkanDeviceFacts facts, SubgroupSizeSupport sizeControl, int subgroup) =>
         facts.MinSubgroupSize == facts.MaxSubgroupSize
         || (sizeControl.Enabled && sizeControl.FullSubgroups && facts.MinSubgroupSize <= subgroup && subgroup <= facts.MaxSubgroupSize);
-
-    // The matrix shapes the device lists (vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR), none when it lists none.
-    private static VkCooperativeMatrixProperties[] ReportedMatrixShapes(IntPtr physical)
-    {
-        delegate* unmanaged<IntPtr, uint*, VkCooperativeMatrixProperties*, int> list;
-        fixed (byte* name = "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR\0"u8)
-        {
-            list = (delegate* unmanaged<IntPtr, uint*, VkCooperativeMatrixProperties*, int>)vkGetInstanceProcAddr(s_instance, name);
-        }
-
-        uint count = 0;
-        if (list == null || list(physical, &count, null) != Success || count == 0)
-        {
-            return [];
-        }
-
-        var shapes = new VkCooperativeMatrixProperties[count];
-        for (int i = 0; i < shapes.Length; i++)
-        {
-            shapes[i].SType = StructureCooperativeMatrixProperties;
-        }
-
-        fixed (VkCooperativeMatrixProperties* p = shapes)
-        {
-            if (list(physical, &count, p) is not (Success or Incomplete))
-            {
-                return [];
-            }
-        }
-
-        return shapes[..(int)Math.Min(count, (uint)shapes.Length)];
-    }
 
     /// <summary>
     /// The shape the products use among those a device reports: 16-bit float A and B, 32-bit float C and result, subgroup
@@ -259,26 +194,4 @@ internal sealed unsafe partial class VulkanBackend
         { Emulated: > 0 } m => $"cooperative matrices emulated (tests), {m.Shape}",
         { } m => $"cooperative matrices {m.Shape} (float16 operands, float32 sums), workgroups of {CoopWidth}",
     };
-
-    // The extensions and features to enable for cooperative matrices: appended to the device's extension names and
-    // feature chain (the structures must outlive vkCreateDevice: the caller owns them).
-    private void* MatrixFeatures(VkPhysicalDeviceCooperativeMatrixFeatures* matrix, VkPhysicalDeviceShaderFloat16Int8Features* float16, void* next)
-    {
-        if (_matrix is not { } support)
-        {
-            return next;
-        }
-
-        *float16 = new VkPhysicalDeviceShaderFloat16Int8Features { SType = StructurePhysicalDeviceShaderFloat16Int8Features, PNext = next, ShaderFloat16 = 1 };
-        if (support.Emulated > 0)
-        {
-            return float16;
-        }
-
-        *matrix = new VkPhysicalDeviceCooperativeMatrixFeatures { SType = StructurePhysicalDeviceCooperativeMatrixFeatures, PNext = float16, CooperativeMatrix = 1 };
-        return matrix;
-    }
-
-    private static readonly byte[] CooperativeMatrixName = Encoding.ASCII.GetBytes(CooperativeMatrixExtension + "\0");
-    private static readonly byte[] ShaderFloat16Int8Name = Encoding.ASCII.GetBytes(ShaderFloat16Int8Extension + "\0");
 }

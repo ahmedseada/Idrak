@@ -13,7 +13,7 @@ namespace Idrak.Gpu.Vulkan;
 // candidate on the real inputs writing scratch copies of the outputs, the default kept unless another is clearly
 // faster) and stored with the other kernel choices. The kernels' reductions read the subgroup size at run time, so a
 // pipeline of any size computes the same thing (summed in a different order when the size differs). Devices without
-// the feature, and IDRAK_VULKAN_SUBGROUP_SIZE=0, keep every pipeline as it was.
+// the feature, and IDRAK_VULKAN_HIDE=sizecontrol, keep every pipeline as it was.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>What a device reports of subgroup size control.</summary>
@@ -22,10 +22,8 @@ internal sealed unsafe partial class VulkanBackend
     /// <param name="FullSubgroups">computeFullSubgroups: sized pipelines also require whole subgroups.</param>
     internal readonly record struct SubgroupSizeSupport(bool Enabled, bool Extension, bool FullSubgroups);
 
-    /// <summary>Tests: false makes backends created afterwards leave subgroup size control off;
-    /// IDRAK_VULKAN_SUBGROUP_SIZE=0 sets it for a process.</summary>
-    internal static bool? SubgroupSizeControlOverride { get; set; } =
-        Environment.GetEnvironmentVariable("IDRAK_VULKAN_SUBGROUP_SIZE") is "0" or "false" ? false : null;
+    /// <summary>Tests: false makes backends created afterwards leave subgroup size control off (as IDRAK_VULKAN_HIDE=sizecontrol).</summary>
+    internal static bool? SubgroupSizeControlOverride { get; set; }
 
     private readonly SubgroupSizeSupport _sizeControl;
 
@@ -42,38 +40,6 @@ internal sealed unsafe partial class VulkanBackend
 
     /// <summary>Whether sized pipelines also require whole subgroups (computeFullSubgroups).</summary>
     internal bool FullSubgroups => _sizeControl.FullSubgroups;
-
-    // What the device reports, read before the device is created.
-    private static SubgroupSizeSupport ProbeSubgroupSizeControl(PhysicalDevice physical)
-    {
-        if (SubgroupSizeControlOverride == false)
-        {
-            return default;
-        }
-
-        uint instance = MakeVersion(1, 0);
-        if (Exports(nameof(vkEnumerateInstanceVersion)) && vkEnumerateInstanceVersion(out uint loader) == Success)
-        {
-            instance = Math.Min(loader & ~0xFFFu, MakeVersion(1, 3));                // as the instance was created
-        }
-
-        bool extension = HasExtension(physical.Handle, SubgroupSizeControlExtension);
-        bool core = Math.Min(physical.Properties.ApiVersion, instance) >= MakeVersion(1, 3);
-        if (!extension && !core)
-        {
-            return default;
-        }
-
-        var sizes = new VkPhysicalDeviceSubgroupSizeControlProperties { SType = StructurePhysicalDeviceSubgroupSizeControlProperties };
-        var properties = new VkPhysicalDeviceProperties2 { SType = StructurePhysicalDeviceProperties2, PNext = &sizes };
-        vkGetPhysicalDeviceProperties2(physical.Handle, &properties);
-        var features = new VkPhysicalDeviceSubgroupSizeControlFeatures { SType = StructurePhysicalDeviceSubgroupSizeControlFeatures };
-        var all = new VkPhysicalDeviceFeatures2 { SType = StructurePhysicalDeviceFeatures2, PNext = &features };
-        vkGetPhysicalDeviceFeatures2(physical.Handle, &all);
-        bool enabled = features.SubgroupSizeControl != 0 && (sizes.RequiredSubgroupSizeStages & ShaderStageCompute) != 0
-            && sizes.MinSubgroupSize > 0 && sizes.MaxSubgroupSize >= sizes.MinSubgroupSize;
-        return new SubgroupSizeSupport(enabled, enabled && extension, enabled && features.ComputeFullSubgroups != 0);
-    }
 
     /// <summary>
     /// The subgroup sizes a kernel of workgroup width <paramref name="width"/> may require here: the powers of two from

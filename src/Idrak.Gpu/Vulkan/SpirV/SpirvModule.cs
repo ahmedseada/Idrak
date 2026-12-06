@@ -29,6 +29,7 @@ internal sealed class SpirvModule
     private readonly List<uint> _interface = [];
     private readonly SortedSet<uint> _capabilities = [];
     private readonly SortedSet<string> _extensions = new(StringComparer.Ordinal);
+    private readonly List<uint> _modes = [];                             // execution modes after LocalSize (whole instructions)
     private uint _next = 1;
     private bool _terminated;
 
@@ -61,6 +62,9 @@ internal sealed class SpirvModule
     /// <summary>Declares a SPIR-V extension ("SPV_KHR_cooperative_matrix"), once.</summary>
     public void Extension(string name) => _extensions.Add(name);
 
+    /// <summary>Adds an execution mode of the entry point (after its LocalSize): <paramref name="mode"/> with its literal operands.</summary>
+    public void ExecutionMode(uint mode, params uint[] operands) => Emit(_modes, SpirvOp.ExecutionMode, [Function, mode, .. operands]);
+
     // ------------------------------------------------------------------ types
 
     public uint TypeVoid() => Type("void", () => Emit(_globals, SpirvOp.TypeVoid, Id()));
@@ -74,6 +78,43 @@ internal sealed class SpirvModule
 
     /// <summary>The 16-bit float type (capability Float16, declared by the caller).</summary>
     public uint TypeHalf() => Type("half", () => Emit(_globals, SpirvOp.TypeFloat, Id(), 16));
+
+    // The integer and float types of other widths than 32 (SpirV\KernelBuilder.Integer.cs): each made the first time a
+    // kernel uses it, with its capability, and kept in its own field (no table).
+    private uint _int8, _uint8, _int16, _uint16, _int64, _uint64, _double;
+
+    /// <summary>An 8-bit integer type, signed or not (capability Int8: shaderInt8).</summary>
+    public uint TypeInt8(bool signed) => signed ? Width(ref _int8, 8, 1, 39) : Width(ref _uint8, 8, 0, 39);
+
+    /// <summary>A 16-bit integer type, signed or not (capability Int16: shaderInt16).</summary>
+    public uint TypeInt16(bool signed) => signed ? Width(ref _int16, 16, 1, 22) : Width(ref _uint16, 16, 0, 22);
+
+    /// <summary>A 64-bit integer type, signed or not (capability Int64: shaderInt64).</summary>
+    public uint TypeInt64(bool signed) => signed ? Width(ref _int64, 64, 1, 11) : Width(ref _uint64, 64, 0, 11);
+
+    /// <summary>The 64-bit float type (capability Float64: shaderFloat64).</summary>
+    public uint TypeDouble()
+    {
+        if (_double == 0)
+        {
+            Capability(10);                                                // Float64
+            _double = Emit(_globals, SpirvOp.TypeFloat, Id(), 64);
+        }
+
+        return _double;
+    }
+
+    // An integer type of `bits` (OpTypeInt bits signedness) in `field`, made with `capability` the first time.
+    private uint Width(ref uint field, uint bits, uint signedness, uint capability)
+    {
+        if (field == 0)
+        {
+            Capability(capability);
+            field = Emit(_globals, SpirvOp.TypeInt, Id(), bits, signedness);
+        }
+
+        return field;
+    }
 
     /// <summary>
     /// A cooperative matrix type (SPV_KHR_cooperative_matrix) of <paramref name="component"/>, subgroup scope,
@@ -103,6 +144,14 @@ internal sealed class SpirvModule
         Decorate(id, Decoration.ArrayStride, 4);
         return id;
     });
+
+    /// <summary>A new runtime array of <paramref name="element"/> with its own stride (never shared: the 16-byte views' arrays).</summary>
+    public uint TypeRuntimeArrayStrided(uint element, uint stride)
+    {
+        uint id = Emit(_globals, SpirvOp.TypeRuntimeArray, Id(), element);
+        Decorate(id, Decoration.ArrayStride, stride);
+        return id;
+    }
 
     /// <summary>A new struct type (never shared: structs carry their own layout decorations).</summary>
     public uint TypeStruct(params uint[] members) => TypeStructAs(Id(), members);
@@ -145,6 +194,26 @@ internal sealed class SpirvModule
     public uint ConstantUInt(uint value) => Constant(TypeInt(false), value);
 
     public uint ConstantFloat(float value) => Constant(TypeFloat(), BitConverter.SingleToUInt32Bits(value));
+
+    /// <summary>
+    /// A constant of a type of 8 or 16 bits (<paramref name="bits"/> sign-extended to the word for a signed type, zeros above
+    /// for an unsigned one, as the specification requires) or of 64 bits (two words, low first). Each call declares its own
+    /// (repeated constants are valid SPIR-V): nothing is looked up.
+    /// </summary>
+    public uint ConstantWide(uint type, ulong bits, int width)
+    {
+        uint id = Id();
+        if (width == 64)
+        {
+            Emit(_globals, SpirvOp.Constant, type, id, (uint)bits, (uint)(bits >> 32));
+        }
+        else
+        {
+            Emit(_globals, SpirvOp.Constant, type, id, (uint)bits);
+        }
+
+        return id;
+    }
 
     /// <summary>A composite constant with every component <paramref name="constituent"/> (a cooperative matrix takes one).</summary>
     public uint ConstantComposite(uint type, uint constituent) =>
@@ -266,6 +335,7 @@ internal sealed class SpirvModule
         Emit(words, SpirvOp.MemoryModel, 0, 1);                          // Logical, GLSL450
         Emit(words, SpirvOp.EntryPoint, [5, Function, .. Text("main"), .. _interface]);   // GLCompute
         Emit(words, SpirvOp.ExecutionMode, Function, 17, localX, localY, localZ);         // LocalSize
+        words.AddRange(_modes);
         words.AddRange(_debug);
         words.AddRange(_annotations);
         words.AddRange(_globals);

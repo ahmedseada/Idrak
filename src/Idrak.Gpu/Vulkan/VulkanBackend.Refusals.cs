@@ -44,9 +44,12 @@ internal sealed unsafe partial class VulkanBackend
         RefuseKernels is { } names ? [.. names.Select(n => n.EndsWith(":sized", StringComparison.Ordinal) ? (n[..^":sized".Length], true) : (n, false))] : [];
 
     /// <summary>A refused kernel: what was tried, the error every later dispatch of it gets, and what ran instead.</summary>
-    private sealed class KernelRefusal(string kernel, int width, string tried, KernelUnavailableException error)
+    private sealed class KernelRefusal(string kernel, int width, string tried, KernelUnavailableException error, bool injected)
     {
         public string Kernel { get; } = kernel;
+
+        // Whether the tests' injection (RefuseKernels) refused it, not the driver: no failure of the kernels (KernelFailures).
+        public bool Injected { get; } = injected;
 
         public int Width { get; } = width;
 
@@ -168,7 +171,8 @@ internal sealed unsafe partial class VulkanBackend
             error = new KernelUnavailableException("vulkan", kernel.Name, message);
         }
 
-        var refusal = _refused.GetOrAdd(kernel, _ => new KernelRefusal(kernel.Name, kernel.LocalSizeX, tried, error));
+        bool injected = _injected.Length > 0 && Injects(kernel.Name, sized: false);
+        var refusal = _refused.GetOrAdd(kernel, _ => new KernelRefusal(kernel.Name, kernel.LocalSizeX, tried, error, injected));
         _anyRefused = true;
         if (Telemetry.IsEnabled(TelemetryLevel.Devices) && ReferenceEquals(refusal.Error, error))
         {

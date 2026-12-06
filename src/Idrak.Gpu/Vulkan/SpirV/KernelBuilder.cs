@@ -30,13 +30,25 @@ internal sealed record SpirvKernel(string Name, uint[] Words, int Bindings, int 
         $"{Name}({string.Join(", ", BindingNames)} | {string.Join(", ", PushNames)}) local {LocalSizeX}x{LocalSizeY}x{LocalSizeZ}";
 }
 
-/// <summary>The scalar types kernels compute with.</summary>
+/// <summary>
+/// The scalar types kernels compute with: 32-bit integers and floats, and (SpirV\KernelBuilder.Integer.cs) the other
+/// widths where the device has them (each declares its capability: shaderInt8, shaderInt16, shaderInt64, shaderFloat16,
+/// shaderFloat64).
+/// </summary>
 internal enum ScalarKind
 {
     Bool,
     Int,
     UInt,
     Float,
+    SByte,
+    Byte,
+    Short,
+    UShort,
+    Long,
+    ULong,
+    Half,
+    Double,
 }
 
 /// <summary>
@@ -368,16 +380,16 @@ internal sealed partial class KernelBuilder
     public Val BitReverse(Val x) => Op(SpirvOp.BitReverse, x.Kind, x);
 
     /// <summary>|x| (float or signed int).</summary>
-    public Val Abs(Val x) => Ext(x.Kind == ScalarKind.Float ? Glsl.FAbs : Glsl.SAbs, x);
+    public Val Abs(Val x) => Ext(IsFloat(x.Kind) ? Glsl.FAbs : Glsl.SAbs, x);
 
     /// <summary>The larger of two values of the same type.</summary>
-    public Val Max(Val a, Val b) => Ext(a.Kind switch { ScalarKind.Float => Glsl.FMax, ScalarKind.UInt => Glsl.UMax, _ => Glsl.SMax }, a, b);
+    public Val Max(Val a, Val b) => Ext(IsFloat(a.Kind) ? Glsl.FMax : IsUnsigned(a.Kind) ? Glsl.UMax : Glsl.SMax, a, b);
 
     /// <summary>The smaller of two values of the same type.</summary>
-    public Val Min(Val a, Val b) => Ext(a.Kind switch { ScalarKind.Float => Glsl.FMin, ScalarKind.UInt => Glsl.UMin, _ => Glsl.SMin }, a, b);
+    public Val Min(Val a, Val b) => Ext(IsFloat(a.Kind) ? Glsl.FMin : IsUnsigned(a.Kind) ? Glsl.UMin : Glsl.SMin, a, b);
 
     /// <summary>x limited to [lo, hi].</summary>
-    public Val Clamp(Val x, Val lo, Val hi) => Ext(x.Kind == ScalarKind.Float ? Glsl.FClamp : Glsl.SClamp, x, lo, hi);
+    public Val Clamp(Val x, Val lo, Val hi) => Ext(IsFloat(x.Kind) ? Glsl.FClamp : Glsl.SClamp, x, lo, hi);
 
     /// <summary>condition ? a : b (both evaluated).</summary>
     public Val Select(Val condition, Val a, Val b)
@@ -601,7 +613,7 @@ internal sealed partial class KernelBuilder
             _m.GlobalVariableAs(_pushVariable, _m.TypePointer(StorageClass.PushConstant, _pushStruct), StorageClass.PushConstant);
         }
 
-        // Bindings the kernel only reads are NonWritable (drivers may read them through faster caches).
+        // Bindings the kernel only reads are NonWritable (drivers may read them through faster caches), their 16-byte views too.
         for (int i = 0; i < _bindingVariables.Count; i++)
         {
             if ((_writes & (1UL << i)) == 0)
@@ -609,6 +621,8 @@ internal sealed partial class KernelBuilder
                 _m.Decorate(_bindingVariables[i], Decoration.NonWritable);
             }
         }
+
+        DecorateViews();
 
         var words = _m.Finish((uint)_localX, (uint)_localY, (uint)_localZ);
         return new SpirvKernel(_name, words, _bindingNames.Count, 4 * _push.Count, _localX, _localY, _localZ,
@@ -622,7 +636,40 @@ internal sealed partial class KernelBuilder
         ScalarKind.Bool => _m.TypeBool(),
         ScalarKind.Int => _m.TypeInt(true),
         ScalarKind.UInt => _m.TypeInt(false),
+        ScalarKind.SByte => _m.TypeInt8(true),
+        ScalarKind.Byte => _m.TypeInt8(false),
+        ScalarKind.Short => _m.TypeInt16(true),
+        ScalarKind.UShort => _m.TypeInt16(false),
+        ScalarKind.Long => _m.TypeInt64(true),
+        ScalarKind.ULong => _m.TypeInt64(false),
+        ScalarKind.Half => HalfType(),
+        ScalarKind.Double => _m.TypeDouble(),
         _ => _m.TypeFloat(),
+    };
+
+    // The 16-bit float type with its capability (Float16).
+    private uint HalfType()
+    {
+        _m.Capability(9);                                                  // Float16
+        return _m.TypeHalf();
+    }
+
+    /// <summary>Whether <paramref name="kind"/> is a float type (any width).</summary>
+    internal static bool IsFloat(ScalarKind kind) => kind is ScalarKind.Float or ScalarKind.Half or ScalarKind.Double;
+
+    /// <summary>Whether <paramref name="kind"/> is an unsigned integer type (any width).</summary>
+    internal static bool IsUnsigned(ScalarKind kind) => kind is ScalarKind.UInt or ScalarKind.Byte or ScalarKind.UShort or ScalarKind.ULong;
+
+    /// <summary>Whether <paramref name="kind"/> is a signed integer type (any width).</summary>
+    internal static bool IsSigned(ScalarKind kind) => kind is ScalarKind.Int or ScalarKind.SByte or ScalarKind.Short or ScalarKind.Long;
+
+    /// <summary>The bits of <paramref name="kind"/> (a boolean: 32, as a word).</summary>
+    internal static int BitsOf(ScalarKind kind) => kind switch
+    {
+        ScalarKind.SByte or ScalarKind.Byte => 8,
+        ScalarKind.Short or ScalarKind.UShort or ScalarKind.Half => 16,
+        ScalarKind.Long or ScalarKind.ULong or ScalarKind.Double => 64,
+        _ => 32,
     };
 
     internal Val Op(SpirvOp op, ScalarKind result, params Val[] operands) =>
@@ -682,11 +729,18 @@ internal readonly struct Val
     {
         ScalarKind.Float => Builder.Float(v),
         ScalarKind.UInt => Builder.UInt((uint)v),
-        _ => Builder.Int(v),
+        ScalarKind.Int => Builder.Int(v),
+        ScalarKind.Bool => Builder.Int(v),
+        _ => Builder.Constant(Kind, v),
     };
 
     private Val Literal(float v)
     {
+        if (Kind == ScalarKind.Double)
+        {
+            return Builder.Constant(Kind, v);
+        }
+
         KernelBuilder.Expect(this, ScalarKind.Float);
         return Builder.Float(v);
     }
@@ -694,26 +748,20 @@ internal readonly struct Val
     private static Val Arith(Val a, Val b, SpirvOp signed, SpirvOp unsigned, SpirvOp floating)
     {
         KernelBuilder.Same(a, b);
-        var op = a.Kind switch
-        {
-            ScalarKind.Float => floating,
-            ScalarKind.UInt => unsigned,
-            ScalarKind.Int => signed,
-            _ => throw new InvalidOperationException("SPIR-V kernel: arithmetic on a boolean."),
-        };
+        var op = KernelBuilder.IsFloat(a.Kind) ? floating
+            : KernelBuilder.IsUnsigned(a.Kind) ? unsigned
+            : KernelBuilder.IsSigned(a.Kind) ? signed
+            : throw new InvalidOperationException("SPIR-V kernel: arithmetic on a boolean.");
         return a.Builder.Op(op, a.Kind, a, b);
     }
 
     private static Val Compare(Val a, Val b, SpirvOp signed, SpirvOp unsigned, SpirvOp floating)
     {
         KernelBuilder.Same(a, b);
-        var op = a.Kind switch
-        {
-            ScalarKind.Float => floating,
-            ScalarKind.UInt => unsigned,
-            ScalarKind.Int => signed,
-            _ => throw new InvalidOperationException("SPIR-V kernel: ordering booleans."),
-        };
+        var op = KernelBuilder.IsFloat(a.Kind) ? floating
+            : KernelBuilder.IsUnsigned(a.Kind) ? unsigned
+            : KernelBuilder.IsSigned(a.Kind) ? signed
+            : throw new InvalidOperationException("SPIR-V kernel: ordering booleans.");
         return a.Builder.Op(op, ScalarKind.Bool, a, b);
     }
 
@@ -762,7 +810,7 @@ internal readonly struct Val
 
     public static Val operator /(float a, Val b) => b.Literal(a) / b;
 
-    public static Val operator -(Val a) => a.Kind == ScalarKind.Float
+    public static Val operator -(Val a) => KernelBuilder.IsFloat(a.Kind)
         ? a.Builder.Op(SpirvOp.FNegate, a.Kind, a)
         : a.Builder.Op(SpirvOp.SNegate, a.Kind, a);
 
@@ -815,19 +863,19 @@ internal readonly struct Val
 
     /// <summary>Arithmetic shift for signed values, logical for unsigned.</summary>
     public static Val operator >>(Val a, int bits) =>
-        a.Builder.Op(a.Kind == ScalarKind.UInt ? SpirvOp.ShiftRightLogical : SpirvOp.ShiftRightArithmetic, a.Kind, a, a.Builder.Int(bits));
+        a.Builder.Op(KernelBuilder.IsUnsigned(a.Kind) ? SpirvOp.ShiftRightLogical : SpirvOp.ShiftRightArithmetic, a.Kind, a, a.Builder.Int(bits));
 
     /// <summary>Shift left by a computed amount.</summary>
     public Val ShiftLeft(Val bits) => Builder.Op(SpirvOp.ShiftLeftLogical, Kind, this, bits);
 
     /// <summary>Shift right (arithmetic for signed values) by a computed amount.</summary>
-    public Val ShiftRight(Val bits) => Builder.Op(Kind == ScalarKind.UInt ? SpirvOp.ShiftRightLogical : SpirvOp.ShiftRightArithmetic, Kind, this, bits);
+    public Val ShiftRight(Val bits) => Builder.Op(KernelBuilder.IsUnsigned(Kind) ? SpirvOp.ShiftRightLogical : SpirvOp.ShiftRightArithmetic, Kind, this, bits);
 
     /// <summary>this == other.</summary>
     public Val Eq(Val other)
     {
         KernelBuilder.Same(this, other);
-        var op = Kind switch { ScalarKind.Float => SpirvOp.FOrdEqual, ScalarKind.Bool => SpirvOp.LogicalEqual, _ => SpirvOp.IEqual };
+        var op = KernelBuilder.IsFloat(Kind) ? SpirvOp.FOrdEqual : Kind == ScalarKind.Bool ? SpirvOp.LogicalEqual : SpirvOp.IEqual;
         return Builder.Op(op, ScalarKind.Bool, this, other);
     }
 
@@ -838,19 +886,20 @@ internal readonly struct Val
     public Val Ne(Val other)
     {
         KernelBuilder.Same(this, other);
-        var op = Kind switch { ScalarKind.Float => SpirvOp.FOrdNotEqual, ScalarKind.Bool => SpirvOp.LogicalNotEqual, _ => SpirvOp.INotEqual };
+        var op = KernelBuilder.IsFloat(Kind) ? SpirvOp.FOrdNotEqual : Kind == ScalarKind.Bool ? SpirvOp.LogicalNotEqual : SpirvOp.INotEqual;
         return Builder.Op(op, ScalarKind.Bool, this, other);
     }
 
     /// <summary>this != literal.</summary>
     public Val Ne(int other) => Ne(Literal(other));
 
-    /// <summary>The value converted to float (from a signed or unsigned integer).</summary>
+    /// <summary>The value converted to float (from a signed or unsigned integer, or a float of another width).</summary>
     public Val ToFloat() => Kind switch
     {
         ScalarKind.Float => this,
         ScalarKind.UInt => Builder.Op(SpirvOp.ConvertUToF, ScalarKind.Float, this),
-        _ => Builder.Op(SpirvOp.ConvertSToF, ScalarKind.Float, this),
+        ScalarKind.Int => Builder.Op(SpirvOp.ConvertSToF, ScalarKind.Float, this),
+        _ => Builder.Convert(this, ScalarKind.Float),
     };
 
     /// <summary>The value converted to a signed integer (floats truncate toward zero; unsigned values keep their bits).</summary>
@@ -858,7 +907,8 @@ internal readonly struct Val
     {
         ScalarKind.Int => this,
         ScalarKind.Float => Builder.Op(SpirvOp.ConvertFToS, ScalarKind.Int, this),
-        _ => Builder.Op(SpirvOp.Bitcast, ScalarKind.Int, this),
+        ScalarKind.UInt => Builder.Op(SpirvOp.Bitcast, ScalarKind.Int, this),
+        _ => Builder.Convert(this, ScalarKind.Int),
     };
 
     /// <summary>The value converted to an unsigned integer (floats truncate; signed values keep their bits).</summary>
@@ -866,7 +916,8 @@ internal readonly struct Val
     {
         ScalarKind.UInt => this,
         ScalarKind.Float => Builder.Op(SpirvOp.ConvertFToU, ScalarKind.UInt, this),
-        _ => Builder.Op(SpirvOp.Bitcast, ScalarKind.UInt, this),
+        ScalarKind.Int => Builder.Op(SpirvOp.Bitcast, ScalarKind.UInt, this),
+        _ => Builder.Convert(this, ScalarKind.UInt),
     };
 
     /// <summary>The same 32 bits read as a float.</summary>
@@ -920,6 +971,20 @@ internal sealed class Buf(KernelBuilder builder, uint variable, int binding)
 
     /// <summary>Word <paramref name="index"/>'s bits as an unsigned integer.</summary>
     public Val UInt(Val index) => this[index].AsUInt();
+
+    // The binding read as 16-byte words (SpirV\KernelBuilder.Integer.cs), declared with its first load.
+    private uint _view;
+
+    /// <summary>16-byte word <paramref name="index"/> (words 4·index to 4·index + 3) as four unsigned integers: one 16-byte load.</summary>
+    public (Val X, Val Y, Val Z, Val W) UInt4(Val index)
+    {
+        if (_view == 0)
+        {
+            _view = builder.Vec4View(binding);
+        }
+
+        return builder.LoadVec4(_view, index);
+    }
 }
 
 /// <summary>A float array in workgroup memory (shared by the workgroup) or function memory (an invocation's own).</summary>

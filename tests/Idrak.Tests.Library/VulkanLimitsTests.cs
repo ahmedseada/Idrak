@@ -21,6 +21,8 @@ internal abstract partial class Tests
         ("vulkan limits: with a 1 MiB binding range, gathers from a large table, uploads and downloads run on the device and match the CPU", VulkanLargeStorages),
         ("vulkan limits: subgroup size control only where reported; the size measured per kernel and stored; results as without it", VulkanSubgroupSizes),
         ("vulkan limits: a kernel the driver refuses (IDRAK_VULKAN_REFUSE_KERNELS) never takes the device down: a kernel without variants runs on the host with the CPU's bits, one without its subgroup-size request where it only refused that; asked once per process; listed in the facts", VulkanRefusedKernels),
+        ("vulkan limits: IDRAK_VULKAN_HIDE: each name hides its feature (and what needs it), api=1.1 / 1.2 keep a feature core above it only through its listed extension, plain is Vulkan 1.1 with recorded graphs alone, an unknown name throws", VulkanHideNames),
+        ("vulkan limits: the integer operations of the described lanes (bit fields, bit counts, 16-byte loads, float16 pairs, 4x8-bit packed dot products, 64-bit words, subgroup shuffles and sums) give the CPU's numbers where the device has them", VulkanIntegerOperations),
     ];
 
     internal static void VulkanLoaderNames(Device device)
