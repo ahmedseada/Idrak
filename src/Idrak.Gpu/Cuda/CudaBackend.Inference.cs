@@ -471,28 +471,54 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             U(steps), U(cos is null ? 0 : half), U(interleaved ? 1 : 0), U(rows1), U(rows2), U(flags), U(capacity), U(stride), U(rows1 + 2 * rows2)];
 
         // A row is one head: its block's threads measured once per head size and row count class (about one thread a pair of
-        // values before), since 256 threads over 64 or 128 values leave most idle and pay the block's barriers for nothing.
-        // Each run writes the outputs (and cache slots) the final run writes again.
+        // values before), since 256 threads over 64 or 128 values leave most idle and pay the block's barriers for nothing;
+        // against them a warp a head (norm_rope_heads_warps_f32, WarpRows + the block's warps: 1, 2, 4 or 8 heads a block,
+        // as K3's research kernel a warp a head). Each run writes the outputs (and cache slots) the final run writes again.
         int rows = rows1 + 2 * rows2, formula = RowThreadsFor(cols);
         var key = new TuneKey(TuneOp.RowThreads, 0, cols, TuneSizes.Class(rows), interleaved ? 1 : 0);
-        if (!TryTuned(key, RowThreadCounts, formula, out int threads))
+        var candidates = NormRopeCandidates();
+        if (!TryTuned(key, candidates, formula, out int threads))
         {
-            threads = MeasureRowThreads(key, formula, K("norm_rope_heads_f32"), rows, args.ToArray());
+            threads = MeasureRowThreads(key, candidates, formula, rows, args.ToArray());
         }
 
-        LaunchRows(K("norm_rope_heads_f32"), rows, threads, args);
+        LaunchNormRope(threads, rows, args);
         return true;
     }
 
     // Block sizes a short-row kernel is measured with (each a whole number of warps the reductions take).
     private static readonly int[] RowThreadCounts = [32, 64, 128, 256];
 
+    // A warp a row's candidates: WarpRows + the block's warps.
+    private const int WarpRows = 1000;
+
+    // The fused norm and rope's candidates: the block a row's threads, then a warp a row by the block's warps (those the
+    // device's blocks take); IDRAK_CUDA_HIDE has nothing to take here (the kernel is plain PTX).
+    private int[] NormRopeCandidates() =>
+        [.. RowThreadCounts, .. ((ReadOnlySpan<int>)[1, 2, 4, 8]).ToArray().Where(w => 32 * w <= _limits.MaxThreadsPerBlock).Select(w => WarpRows + w)];
+
+    // The fused norm and rope by candidate `choice`: the block a row (its threads) or a warp a row (WarpRows + warps a block).
+    private void LaunchNormRope(int choice, int rows, ReadOnlySpan<ulong> args)
+    {
+        if (choice <= WarpRows)
+        {
+            LaunchRows(K("norm_rope_heads_f32"), rows, choice, args);
+            return;
+        }
+
+        int warps = choice - WarpRows;
+        if (rows > 0)
+        {
+            Launch(K("norm_rope_heads_warps_f32"), (uint)((rows + warps - 1) / warps), 1, 1, (uint)(32 * warps), 1, args);
+        }
+    }
+
     // Before measuring: the power of two near half the row's length, from one warp to RowThreads.
     private static int RowThreadsFor(int cols) => Math.Clamp((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, cols / 2)), 32, PtxKernels.RowThreads);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     // Replayed (MeasureReplayed), nothing rotated: a row kernel's operands are a pass's activations, which the L2 holds.
-    private int MeasureRowThreads(TuneKey key, int formula, IntPtr function, int rows, ulong[] args) =>
-        Tune(key, RowThreadCounts, formula, threads => LaunchRows(function, rows, threads, args),
-            replay: new Replayed([], (threads, _, _) => LaunchRows(function, rows, threads, args)));
+    private int MeasureRowThreads(TuneKey key, int[] candidates, int formula, int rows, ulong[] args) =>
+        Tune(key, candidates, formula, choice => LaunchNormRope(choice, rows, args),
+            replay: new Replayed([], (choice, _, _) => LaunchNormRope(choice, rows, args)));
 }

@@ -117,6 +117,88 @@ internal static partial class PtxKernels
     }
 
     /// <summary>
+    /// A kernel of one warp a row (row = block index · the block's warps + warp, below the last parameter n), its
+    /// parameters as <see cref="RowBlock"/>'s: the body sees the same names, %tx its lane and %nt 32 (a row's threads), so a
+    /// <see cref="RowBlock"/> body whose reductions are the warp's alone (<see cref="WarpReduce"/>: no barrier, no shared
+    /// slot) runs as it does in a block of 32 threads. A warp past the rows ends at once.
+    /// </summary>
+    private static void RowWarps(StringBuilder sb, string name, string[] pointers, (string Type, string Name)[] scalars, string body)
+    {
+        sb.AppendLine($".visible .entry {name}(");
+        AppendParameters(sb, pointers, scalars);
+        sb.AppendLine(")");
+        sb.AppendLine("{");
+        sb.AppendLine("    .reg .pred %p<17>;");
+        sb.AppendLine("    .reg .f32 %f<32>;");
+        sb.AppendLine("    .reg .b32 %r<32>;");
+        sb.AppendLine("    .reg .b64 %rd<16>;");
+        sb.AppendLine("    .reg .u32 %i, %n, %row, %tx, %nt, %lane, %warp, %nwarps;");
+        sb.AppendLine("    .reg .u64 %off;");
+        sb.AppendLine("    .reg .f32 %bf<4>;");
+        foreach (var p in pointers)
+        {
+            sb.AppendLine($"    .reg .u64 %a_{p}, %b_{p};");
+        }
+
+        foreach (var s in scalars)
+        {
+            sb.AppendLine($"    .reg .{s.Type} %s_{s.Name};");
+        }
+
+        sb.AppendLine("""
+                mov.u32 %tx, %tid.x;
+                mov.u32 %nt, %ntid.x;
+                and.b32 %lane, %tx, 31;
+                shr.u32 %warp, %tx, 5;
+                shr.u32 %nwarps, %nt, 5;
+                mov.u32 %row, %ctaid.x;
+                mad.lo.u32 %row, %row, %nwarps, %warp;
+                ld.param.u32 %n, [p_n];
+                setp.ge.u32 %p0, %row, %n;
+                @%p0 bra DONE;
+                mov.u32 %i, %row;
+                mov.u32 %tx, %lane;
+                mov.u32 %nt, 32;
+                mov.u32 %warp, 0;
+                mov.u32 %nwarps, 1;
+                mul.wide.u32 %off, %row, 4;
+            """);
+        foreach (var p in pointers)
+        {
+            sb.AppendLine($"    ld.param.u64 %b_{p}, [p_{p}];");
+            sb.AppendLine($"    cvta.to.global.u64 %b_{p}, %b_{p};");
+            sb.AppendLine($"    add.u64 %a_{p}, %b_{p}, %off;");
+        }
+
+        foreach (var s in scalars)
+        {
+            sb.AppendLine($"    ld.param.{s.Type} %s_{s.Name}, [p_{s.Name}];");
+        }
+
+        AppendBody(sb, body);
+        sb.AppendLine("DONE:");
+        sb.AppendLine("    ret;");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    /// <summary>
+    /// Combines <paramref name="reg"/> over a warp with add, max or min by butterflies (<see cref="BlockReduce(string, string, string, string)"/>'s first
+    /// stage: for a block of one warp the same result, bit for bit); every lane ends with it. Uses %bf0.
+    /// </summary>
+    private static string WarpReduce(string reg, string op)
+    {
+        var s = new StringBuilder();
+        foreach (int offset in new[] { 16, 8, 4, 2, 1 })
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %bf0, {reg}, {offset}, 31, 0xffffffff;");
+            s.AppendLine($"{op}.f32 {reg}, {reg}, %bf0;");
+        }
+
+        return s.ToString();
+    }
+
+    /// <summary>
     /// Loop of this thread over columns tid, tid + nt, … below <paramref name="limit"/> of the row at
     /// <paramref name="rowPtr"/>: %r6 = column, %rd5 = its address, %f2 = its value. "bra {label}_NEXT" continues.
     /// </summary>
