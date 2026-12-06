@@ -347,8 +347,9 @@ public static class DeviceProof
 
     // The types a case runs with: none (null once) for an untyped case; for the stored product the types the device
     // reads (the open proof) or every type (the full proof: an unread one runs on the host); for a move int32 and the
-    // types read (open), every type (full); for the rounding of x as a kernel writes it only the types a kernel of the
-    // device rounds x for so (Backend.XRoundingWriters): for the others nothing runs, on either side.
+    // types read (open), every type (full); for the rounding of x as a kernel writes it the same, a type no kernel of the
+    // device rounds x for (Backend.XRoundingWriters) given its line "no writer on this device" with nothing run on either
+    // side, so a set that leaves a type without writers shows it.
     private static IEnumerable<IElementType?> Types(IProofCase proof, Backend backend, ProofDepth depth, IReadOnlyList<IElementType> types)
     {
         if (!proof.Typed)
@@ -362,7 +363,7 @@ public static class DeviceProof
             yield break;                                                   // groups of two types: the full proof's
         }
 
-        bool moves = proof is ProofCase { Basic: true }, writes = ReferenceEquals(proof, ProofCases.XRounding);
+        bool moves = proof is ProofCase { Basic: true };
         if (moves && !types.Any(t => ReferenceEquals(t, I32.Type)))
         {
             yield return I32.Type;
@@ -370,11 +371,6 @@ public static class DeviceProof
 
         foreach (var type in types)
         {
-            if (writes && backend.XRoundingWriters(type.Description) == 0)
-            {
-                continue;
-            }
-
             if (depth == ProofDepth.Full || backend.Reads(type.Description) || (moves && (ReferenceEquals(type, I32.Type) || ReferenceEquals(type, F32.Type))))
             {
                 yield return type;
@@ -643,7 +639,9 @@ internal static class ProofRecords
 
 // The cases: one operation each, run on the device and the CPU on the same seeded inputs. Shapes: the open proof's (at
 // most 4K values an operand), then the full proof's odd ones.
-internal sealed class ProofCase(string operation, Operation? op, bool basic, bool typed, bool timedOpen, Func<ProofTrial, IElementType?, int, ProofSetup?> setup) : IProofCase
+// `absent`: why the case has nothing to run on a device for a type (its line's text, the outcome OnHost), or null.
+internal sealed class ProofCase(string operation, Operation? op, bool basic, bool typed, bool timedOpen, Func<ProofTrial, IElementType?, int, ProofSetup?> setup,
+    Func<Backend, IElementType?, string?>? absent = null) : IProofCase
 {
     public string Operation { get; } = operation;
 
@@ -667,6 +665,11 @@ internal sealed class ProofCase(string operation, Operation? op, bool basic, boo
             || (ReferenceEquals(Op, Ops.StoredMatMul) || ReferenceEquals(Op, Ops.Gather)) && type is not null && !device.Reads(type.Description))
         {
             return new ProvedCase(Operation, type?.Name, ProofOutcome.OnHost, null, null, null);
+        }
+
+        if (absent?.Invoke(device, type) is { } why)
+        {
+            return new ProvedCase(Operation, type?.Name, ProofOutcome.OnHost, why, null, null);
         }
 
         string? difference = null;
@@ -1617,7 +1620,8 @@ internal static class ProofCases
     // (RoundedOnHost). A difference refuses the type on the device, as a stored product's does. The device's side is every
     // writer's run (its inputs drawn and uploaded, the writer, the product's own rounding of what it wrote, both read back),
     // the CPU's the host's rounding of the same outputs; the first pair is the one judged, and both sides are timed so, as
-    // every case is. Only the types a kernel of the device rounds x for as it writes it (Types) take the case.
+    // every case is. A type no kernel of the device rounds x for as it writes it has nothing to run: its line says "no
+    // writer on this device" (the outcome OnHost: the product rounds x itself), so the case stays visible.
     public static readonly ProofCase XRounding = new("XRounding", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
     {
         if (type is null || shape > 0 || t.Device.XRoundingWriters(type.Description) is not (> 0 and var writers))
@@ -1644,7 +1648,8 @@ internal static class ProofCases
                 }
             }
         }, [], () => XRoundingDifference(runs, hosts));
-    });
+    }, absent: static (device, type) => type is not null && device.XRoundingWriters(type.Description) == 0
+        ? "no writer on this device: the product rounds x itself" : null);
 
     // The first writer whose rounding differs from the product's own or from the host's (where and by what), or null.
     private static string? XRoundingDifference(XRoundingRun?[] runs, (sbyte[] Codes, float[] Scales, float[] Sums)?[] hosts)

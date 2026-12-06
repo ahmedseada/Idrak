@@ -68,7 +68,8 @@ internal abstract partial class Tests
     private static IElementType TypeOf(string name) => BuiltInTypes.All.Types.First(t => t.Name == name);
 
     // The proof's XRounding case alone, for each type the device rounds x for as a kernel writes it (none on the CPU and on
-    // devices without such writers): every writer agrees with the product's own rounding and the host's, bit for bit.
+    // devices without such writers): every writer agrees with the product's own rounding and the host's, bit for bit; a
+    // type a device reads but has no writer for keeps its line, "no writer on this device", with nothing run.
     internal static void DeviceRoundsXAsItWrites(Device device)
     {
         var backend = Proved(device).Backend;
@@ -77,6 +78,13 @@ internal abstract partial class Tests
         {
             if (backend.XRoundingWriters(type.Description) == 0)
             {
+                if (device.Type != DeviceType.Cpu && backend.Reads(type.Description) && !backend.Refused(Ops.StoredMatMul.Index))
+                {
+                    var none = ProofCases.XRounding.Run(backend, type, seed++, ProofDepth.Full);
+                    Check(none.Outcome == ProofOutcome.OnHost && none.Difference is { } why && why.StartsWith("no writer on this device", StringComparison.Ordinal)
+                          && none.DeviceMs is null && none.CpuMs is null, $"XRounding ({type.Name}) without a writer: {none.Outcome}: {none.Difference}");
+                }
+
                 continue;
             }
 
