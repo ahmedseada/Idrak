@@ -54,6 +54,15 @@ public interface IAttentionCacheInfo
     /// <summary>The positions a query sees back to, its own included; null when it sees the whole sequence.</summary>
     int? SlidingWindow { get; }
 
+    /// <summary>
+    /// Whether this layer's keys and values may be cached as 16-bit floats (<see cref="Generation.KeyValueFormat.Float16"/>,
+    /// the choice of <see cref="Generation.KeyValueFormat.Auto"/>): one float16 rounding of what its key and value
+    /// projections make passes the precision gate of their weights' types (<see cref="Devices.ProductPrecision"/>, from
+    /// the types' descriptions), and the device its weights are on holds such a cache for its head size. False unless the
+    /// layer says so.
+    /// </summary>
+    bool CachesHalf => false;
+
     /// <summary>Whether <paramref name="backend"/> attends for this layer from each row's own start (prompts of different lengths decoded in one batch).</summary>
     bool SupportsRows(Backend backend);
 

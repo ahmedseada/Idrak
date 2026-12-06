@@ -13,15 +13,12 @@ public static class PretrainedModelExtensions
     extension(PretrainedModel model)
     {
         /// <summary>
-        /// A text generator for the model, its KV cache in <paramref name="cacheFormat"/>; null: the library's float32 layout.
+        /// A text generator for the model, its KV cache in <paramref name="cacheFormat"/>; null: the library's default
+        /// (<see cref="KeyValueLayouts.DefaultFormat"/>: IDRAK_KV_CACHE_TYPE, else the precision gate's choice).
         /// </summary>
         public TextGenerator CreateGenerator(KeyValueFormat? cacheFormat = null, int? contextLength = null)
         {
-            if (cacheFormat is null)
-            {
-                return model.CreateGenerator(KeyValueLayouts.For(KeyValueFormat.Float32), contextLength);
-            }
-
+            cacheFormat ??= KeyValueLayouts.DefaultFormat;
             model.Network.Eval();
             return new TextGenerator(model.Network, model.Tokenizer ?? throw new InvalidOperationException("The model has no tokenizer."),
                 Math.Min(contextLength ?? model.MaxPositions, model.MaxPositions)) { CacheFormat = cacheFormat.Value, RecommendedSampling = model.RecommendedSampling };
@@ -38,7 +35,7 @@ public static class PretrainedModelExtensions
 
         /// <summary>
         /// A chat model using the model's own chat template (and its tool-call format), its KV cache in
-        /// <paramref name="cacheFormat"/>; null: the library's float32 layout.
+        /// <paramref name="cacheFormat"/>; null: the library's default (<see cref="KeyValueLayouts.DefaultFormat"/>).
         /// </summary>
         public ChatGenerator CreateChat(KeyValueFormat? cacheFormat = null, int? contextLength = null) =>
             new(model.CreateGenerator(cacheFormat, contextLength), model.ChatTemplate ?? throw new InvalidOperationException("The model has no chat template."));

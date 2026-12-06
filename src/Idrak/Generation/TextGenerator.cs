@@ -80,9 +80,11 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         .FirstOrDefault(l => l is not null)?.Device ?? Model.Parameters().Concat(Model.Buffers()).First().Device;
 
     /// <summary>
-    /// How the KV cache stores keys and values while generating.
+    /// How the KV cache stores keys and values while generating: by default <see cref="KeyValueLayouts.DefaultFormat"/>
+    /// (IDRAK_KV_CACHE_TYPE, else <see cref="KeyValueFormat.Auto"/>: float16 where the model's key and value weights'
+    /// precision gate admits it and the device holds such a cache, float32 otherwise).
     /// </summary>
-    public KeyValueFormat CacheFormat { get; init; } = KeyValueFormat.Float32;
+    public KeyValueFormat CacheFormat { get; init; } = KeyValueLayouts.DefaultFormat;
 
     /// <summary>
     /// The KV cache's layout when set (a format of one's own, or a built-in one with <see cref="KeyValueLayouts.For"/>);
@@ -90,8 +92,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     /// </summary>
     public IKeyValueLayout? CacheLayout { get; init; }
 
-    // The layout caches are created with.
-    private IKeyValueLayout Layout => CacheLayout ?? KeyValueLayouts.For(CacheFormat);
+    // The layout caches are created with (auto: the precision gate's choice over the model's attention layers).
+    private IKeyValueLayout Layout => KeyValueLayouts.Chosen(CacheLayout ?? KeyValueLayouts.For(CacheFormat), Attention.Layers);
 
     /// <summary>
     /// Creates the sampler each generation chooses tokens with (default <see cref="TokenSampler.Create"/>: the built-in

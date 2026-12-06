@@ -1389,8 +1389,10 @@ internal sealed unsafe partial class CudaBackend
     // The kernels that round x for a plan's integer lane over narrow codes as they write it (one or two int8 digits, as
     // DescribedQuant does), each at a prompt's rows and at a decoding step's few: the norm (AddRmsNormRounded) at 19 rows
     // and 3, the gated activation (GatedRounded) at 19 and 3, the decoding attention (DecodeRounding: 2 rows of 4 heads of
-    // 128) in one split (the split's rounding) and in four (the merge's).
-    private const int XRoundingWriterCount = 6, XRoundingCols = 512;
+    // 128) in one split (the split's rounding) and in four (the merge's); the attention lanes' writers (2 rows of 4 cache
+    // heads of 2 query heads of 128): SIMT over a float32 cache in one split and in four (the combine's), SIMT over a
+    // float16 cache, and the tensor cores over a float16 cache in one block, in a cluster and in three splits (the combine's).
+    private const int XRoundingWriterCount = 12, XRoundingCols = 512;
 
     public override int XRoundingWriters(TypeDescription description) =>
         XRoundingFunctions(description) is not null ? XRoundingWriterCount : 0;
@@ -1466,6 +1468,50 @@ internal sealed unsafe partial class CudaBackend
                         return null;
                     }
 
+                    break;
+                }
+
+                case >= 6:
+                {
+                    // The attention lanes (RunLane): lane · 128 + splits, the cache's form.
+                    (int choice, int form, string what) = writer switch
+                    {
+                        6 => (384 + 1, 0, "SIMT over a float32 cache, 1 split"),
+                        7 => (384 + 4, 0, "SIMT over a float32 cache, 4 splits and their combine"),
+                        8 => (384 + 1, 1, "SIMT over a float16 cache, 1 split"),
+                        9 => (128 + 1, 1, "the tensor cores over a float16 cache, one block"),
+                        10 => (128 + 4, 1, "the tensor cores over a float16 cache, a cluster of 4"),
+                        _ => (256 + 3, 1, "the tensor cores over a float16 cache, 3 splits and their combine"),
+                    };
+                    const int cacheHeads = 4;
+                    int queries = rows * cols / dim, rowsPerHead = queries / cacheHeads;
+                    if (Lanes(dim) is not { } lanes || (choice / 128 == 3 ? lanes.Plain[PtxKernels.SimtPartSlot + form]
+                            : choice / 128 == 2 ? lanes.Tensor[PtxKernels.MmaPartSlot] : lanes.Tensor[PtxKernels.MmaCluster(BitOperations.Log2((uint)(choice % 128)), 0)]) == 0)
+                    {
+                        return null;                                       // no such lane here
+                    }
+
+                    var q = Values(queries * dim, 1f);
+                    var (keys, values) = (Values(cacheHeads * capacity * dim, 1f), Values(cacheHeads * capacity * dim, 2f));
+                    var position = Allocate(1, zeroed: false);
+                    made.Add(position);
+                    if (form == 1)
+                    {
+                        var (halfKeys, halfValues) = (Allocate(cacheHeads * capacity * dim / 2, zeroed: false), Allocate(cacheHeads * capacity * dim / 2, zeroed: false));
+                        made.Add(halfKeys);
+                        made.Add(halfValues);
+                        Upload([0f], position);
+                        int pairs = cacheHeads * capacity * dim;
+                        Launch1D(lanes.Plain[PtxKernels.HalfWriteSlot], pairs, P(keys), P(values), P(halfKeys), P(halfValues), P(position), U(cacheHeads), U(capacity),
+                            U(capacity), U(pairs));
+                        (keys, values) = (halfKeys, halfValues);
+                    }
+
+                    Upload([capacity - 57f], position);
+                    y = Values(queries * dim, 0f);
+                    name = $"the attention lane rounding x ({what}), {cacheHeads} cache heads of {rowsPerHead} query rows of {dim}";
+                    RunLane(choice, new LaneAttention(form, q, keys, values, y, cacheHeads, rowsPerHead, 1, capacity, dim, 1f / MathF.Sqrt(dim), default), lanes,
+                        P(position), null);
                     break;
                 }
 

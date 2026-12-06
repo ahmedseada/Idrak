@@ -120,9 +120,10 @@ internal static partial class PtxKernels
     /// A kernel of one warp a row (row = block index · the block's warps + warp, below the last parameter n), its
     /// parameters as <see cref="RowBlock"/>'s: the body sees the same names, %tx its lane and %nt 32 (a row's threads), so a
     /// <see cref="RowBlock"/> body whose reductions are the warp's alone (<see cref="WarpReduce"/>: no barrier, no shared
-    /// slot) runs as it does in a block of 32 threads. A warp past the rows ends at once.
+    /// slot) runs as it does in a block of 32 threads. A warp past the rows ends at once. <paramref name="registers"/>: more
+    /// register declarations of the body's (as RowBlock's).
     /// </summary>
-    private static void RowWarps(StringBuilder sb, string name, string[] pointers, (string Type, string Name)[] scalars, string body)
+    private static void RowWarps(StringBuilder sb, string name, string[] pointers, (string Type, string Name)[] scalars, string body, string? registers = null)
     {
         sb.AppendLine($".visible .entry {name}(");
         AppendParameters(sb, pointers, scalars);
@@ -135,6 +136,11 @@ internal static partial class PtxKernels
         sb.AppendLine("    .reg .u32 %i, %n, %row, %tx, %nt, %lane, %warp, %nwarps;");
         sb.AppendLine("    .reg .u64 %off;");
         sb.AppendLine("    .reg .f32 %bf<4>;");
+        if (registers is not null)
+        {
+            sb.AppendLine(registers);
+        }
+
         foreach (var p in pointers)
         {
             sb.AppendLine($"    .reg .u64 %a_{p}, %b_{p};");

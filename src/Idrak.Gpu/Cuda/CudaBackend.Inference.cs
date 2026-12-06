@@ -53,8 +53,11 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             throw new NotSupportedException($"Decoding attention supports head sizes up to {PtxKernels.DecodeMaxDim} on CUDA.");
         }
 
-        DecodeSplit(WindowedTuning(0, variant, capacity),
-            new DecodeAttention(0, q, keys, values, y, rowsPerHead, steps, capacity, dim, scale, variant, heads * rowsPerHead), position);
+        var attention = new DecodeAttention(0, q, keys, values, y, rowsPerHead, steps, capacity, dim, scale, variant, heads * rowsPerHead);
+        if (!DecodeLanes(WindowedTuning(0, variant, capacity), attention, heads, position))
+        {
+            DecodeSplit(WindowedTuning(0, variant, capacity), attention, position);
+        }
     }
 
     // The tuning variant of a decoding attention kernel (0 float32, 6 rows of different lengths): a window shorter than the
@@ -82,8 +85,16 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // candidates gives the formula's (TryTuned).
     private void DecodeSplit(int variant, in DecodeAttention attention, Storage position)
     {
+        var counters = SplitCounters(attention.Rows);
+        var (splits, minChunk) = DecodeConfig(variant, attention, counters);
+        MarkRepeatable([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]);
+        RunDecode(attention, counters, splits, minChunk, P(position));
+    }
+
+    // DecodeSplit's split count and least chunk for `attention` (measured once per shape, or the forced ones).
+    private (int Splits, int MinChunk) DecodeConfig(int variant, in DecodeAttention attention, Storage counters)
+    {
         int rows = attention.Rows, capacity = attention.Capacity, dim = attention.Dim;
-        var counters = SplitCounters(rows);
         int limit = Math.Clamp(capacity / 64, 1, 64);
         int splits, minChunk = 1;
         if (DecodeSplits is int forced)
@@ -115,8 +126,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             }
         }
 
-        MarkRepeatable([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]);
-        RunDecode(attention, counters, splits, minChunk, P(position));
+        return (splits, minChunk);
     }
 
     // Split counts decoding attention is measured with: SplitCounts up to `limit`, and the formula's choice in order.
@@ -313,7 +323,19 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
-        // Four values a load where the head size is whole fours and the operands lie on 16 bytes (attention_flash4_f32).
+        if (logSumExp is null && PromptLanes(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+        {
+            return;
+        }
+
+        Flash(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+    }
+
+    // attention_flash_f32 (attention_flash4_f32 where the head size is whole fours and the operands lie on 16 bytes: four
+    // values a load).
+    private void Flash(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps,
+        int capacity, int dim, float scale, AttentionVariant variant)
+    {
         bool fours = dim % 4 == 0 && ((P(q) | P(keys) | P(values)) & 15) == 0;
         Launch(K(fours ? "attention_flash4_f32" : "attention_flash_f32"), (uint)((rowsPerHead + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), P(position), P(y), logSumExp is null ? 0UL : P(logSumExp),
@@ -464,7 +486,9 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
     {
         int rows1 = batch * steps * heads, rows2 = batch * steps * kvHeads;
-        int flags = (gainQ is not null ? 1 : 0) | (position is not null ? 4 : 0);
+        // A cache row of `stride` four-byte elements for `cols` values: two 16-bit floats an element where stride · 2 = cols
+        // (KeyValueFormat.Float16), each key and value rounded once as it is written (8).
+        int flags = (gainQ is not null ? 1 : 0) | (position is not null ? 4 : 0) | (position is not null && stride * 2 == cols ? 8 : 0);
         static ulong Optional(Storage? s) => s is null ? 0UL : P(s);
         ReadOnlySpan<ulong> args = [P(q), Optional(gainQ), P(k), Optional(gainK), P(v), Optional(cos), Optional(sin),
             Optional(positions), Optional(position), P(yq), P(yk), P(yv), U(cols), F(epsQ), F(offsetQ), U(heads), F(epsK), F(offsetK), U(kvHeads),

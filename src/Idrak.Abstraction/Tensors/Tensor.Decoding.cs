@@ -117,6 +117,65 @@ public sealed partial class Tensor
         return Tensor.Traced("attention_decode", y, start);
     }
 
+    // The float16 cache's operations (KeyValueFormat.Float16): the device's own kernels (IHalfKeyValueBackend), or a
+    // NotSupportedException naming the device where it has none for this head size.
+    private static IHalfKeyValueBackend HalfKernels(Tensor on, int dim) =>
+        on.Backend.HalfKeyValues is { } half && half.SupportsHalfKeyValues(dim) ? half
+            : throw new NotSupportedException($"A float16 key/value cache of head size {dim} needs kernels {on.Device} does not have; cache float32 there "
+                                              + "(KeyValueFormat.Float32, IDRAK_KV_CACHE_TYPE=float32, or auto).");
+
+    /// <summary>Rounds keys and values [heads, steps, dim] into a float16 cache at the device-side position (both in one pass).</summary>
+    internal static void WriteHalfKeyValues(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
+    {
+        int heads = keys._shape[0], steps = keys._shape[1], dim = keys._shape[2];
+        HalfKernels(keys, dim).KeyValueWriteHalf(keys.Storage, values.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage, heads, steps, cache.Keys._shape[1], dim);
+    }
+
+    /// <summary>The first <paramref name="positions"/> slots of a float16 cache's keys or values as float32, [heads, positions, dim].</summary>
+    internal static Tensor ExpandHalf(KeyValueCache cache, bool keys, int positions)
+    {
+        var rows = keys ? cache.Keys : cache.Values;
+        int heads = rows._shape[0], capacity = rows._shape[1], dim = cache.HeadDim;
+        positions = Math.Clamp(positions, 1, capacity);
+        var half = HalfKernels(rows, dim);
+        var y = Empty([heads, positions, dim], rows.Device);
+        half.KeyValueExpandHalf(rows.Storage, y.Storage, heads, positions, capacity, dim);
+        return y;
+    }
+
+    /// <summary>Attention of q [heads, rowsPerHead, dim] over a float16 cache filled up to <paramref name="position"/> (as <see cref="AttentionDecode"/>).</summary>
+    internal static Tensor AttentionDecodeHalf(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant = default)
+    {
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], rowsPerHead = q._shape[1], dim = q._shape[2];
+        var half = HalfKernels(q, dim);
+        var y = Empty([heads, rowsPerHead, dim], q.Device);
+        half.AttentionDecodeHalf(q.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage, y.Storage, heads, rowsPerHead, steps,
+            cache.Keys._shape[1], dim, scale, variant);
+
+        return Traced("attention_decode", y, start);
+    }
+
+    /// <summary>
+    /// Tiled attention of q [heads, rowsPerHead, dim] over a float16 cache (as <see cref="AttentionTiled"/>, head-major
+    /// output); null where the device has no such pass for this head size and variant.
+    /// </summary>
+    internal static Tensor? AttentionTiledHalf(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant = default)
+    {
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], rowsPerHead = q._shape[1], dim = q._shape[2];
+        var half = HalfKernels(q, dim);
+        var y = Empty([heads, rowsPerHead, dim], q.Device);
+        if (!half.AttentionTiledHalf(q.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage, y.Storage, heads, rowsPerHead, steps,
+                cache.Keys._shape[1], dim, scale, variant))
+        {
+            y.Dispose();
+            return null;
+        }
+
+        return Traced("attention_tiled", y, start);
+    }
+
     /// <summary>
     /// Attention of q [heads, rowsPerHead, dim] over keys and values [heads, capacity, dim] up to the causal limit
     /// position[0] + (row % steps), tiled for many query rows (a prompt or a whole sequence; see Backend.AttentionTiled).

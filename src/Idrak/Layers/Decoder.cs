@@ -300,6 +300,18 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     bool IAttentionCacheInfo.SupportsRows(Backend backend) => SupportsRows(backend);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The key and value projections both over weights as stored (<see cref="Linear.Stored"/>) whose types' gate admits one
+    /// float16 rounding of what they make (a float32 weight's gate is the floor: no), and the key projection's device
+    /// holding a float16 cache of this head size.
+    /// </remarks>
+    bool IAttentionCacheInfo.CachesHalf => _bias is null && HalfGate(Key) && HalfGate(Value) && Key.Device.Backend.SupportsHalfKeyValues(HeadDim);
+
+    // Whether one float16 rounding of what `projection` makes passes the precision gate of its stored weight's type.
+    private static bool HalfGate(Linear projection) =>
+        projection.Stored?.Storage.Description is { } description && ProductPrecision.Passes(description, new XRounding(XForm.Float16, 1));
+
+    /// <inheritdoc />
     /// <remarks>Where the device's segmented attention takes the head size, and no sliding window that can mask or soft-capped scores.</remarks>
     bool IAttentionCacheInfo.SupportsPacking() => SupportsSegmented(Query.Device.Backend);
 

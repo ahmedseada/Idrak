@@ -45,6 +45,11 @@ public sealed partial class RMSNorm
         {
             capacity = cache.Keys.Shape[1];
             stride = cache.Keys.Shape[2];
+            if (stride != dim && !q.Backend.SupportsHalfKeyValues(dim))
+            {
+                yq.Dispose();
+                return null;                        // a cache of packed values only where the device's kernels write them
+            }
         }
 
         if (!q.Backend.NormRopeHeads(q.Storage, k.Storage, v.Storage, n, t, heads, kvHeads, dim, queryNorm?.Gain.Storage, queryNorm?.Epsilon ?? 0f,

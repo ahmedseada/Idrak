@@ -436,6 +436,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // device's kernels through these, and SupportsGraphs and FusedKernels follow from them.
     private readonly IGraphCaptureBackend? _graphs;
     private readonly IRowAttentionBackend? _rows;
+    private readonly IHalfKeyValueBackend? _half;
     private readonly ISegmentedAttentionBackend? _segmented;
     private readonly IRecurrentKernels? _recurrent;
     private readonly IOffloadingBackend? _offloading;
@@ -455,6 +456,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     {
         _graphs = this as IGraphCaptureBackend;
         _rows = this as IRowAttentionBackend;
+        _half = this as IHalfKeyValueBackend;
         _segmented = this as ISegmentedAttentionBackend;
         _recurrent = this as IRecurrentKernels;
         _offloading = this as IOffloadingBackend;
@@ -2128,6 +2130,15 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool SupportsAttentionRows(int dim, AttentionVariant variant = default) =>
         _rows is { } own ? own.SupportsRows(dim, variant) : SupportsSegmentedAttention(dim, variant);
+
+    /// <summary>
+    /// Whether this device caches keys and values of head size <paramref name="dim"/> as 16-bit floats and attends over
+    /// them with its own kernels (<see cref="IHalfKeyValueBackend"/>, the float16 cache format); false where it has none.
+    /// </summary>
+    public bool SupportsHalfKeyValues(int dim) => _half is { } own && own.SupportsHalfKeyValues(dim);
+
+    // The device's own kernels over a float16 cache, or null (the float16 layout's operations reach them through this).
+    internal IHalfKeyValueBackend? HalfKeyValues => _half;
 
     /// <summary>The gradient of <see cref="AttentionSegmented"/> (as <see cref="AttentionTiledBackward"/>); false when unsupported.</summary>
     public bool AttentionSegmentedBackwardKernel(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput,

@@ -310,11 +310,23 @@ internal static partial class PtxKernels
         // key heads are RMS-normalized with their gain when flags & 1, and rotated (half pairs, as rope_f32; half 0: no
         // rotation); values are copied. Queries go to y [batch, heads, steps, cols]; keys and values to y2 / y3
         // [batch, heads2, cap, stride] at row offset + s, offset = pos[0] when flags & 4 (a cache) else 0.
+        // A cache of 16-bit floats (flags & 8: two values a four-byte element, the row `stride` elements) takes each key and
+        // value rounded once to float16 at its place.
         const string Store = """
             add.u32 %r27, %r21, {1};
+            @%p16 bra {2}_H;
             mul.wide.u32 %rd11, %r27, 4;
             add.u64 %rd11, %rd11, %rd10;
             st.global.f32 [%rd11], {0};
+            bra {2}_E;
+            {2}_H:
+            shl.b32 %r28, %r21, 1;
+            add.u32 %r28, %r28, {1};
+            mul.wide.u32 %rd11, %r28, 2;
+            add.u64 %rd11, %rd11, %rd10;
+            cvt.rn.f16.f32 %hs, {0};
+            st.global.b16 [%rd11], %hs;
+            {2}_E:
             """;
         string[] normRopePointers = ["x", "gain", "x2", "gain2", "x3", "cos", "sin", "positions", "pos", "y", "y2", "y3"];
         (string Type, string Name)[] normRopeScalars = [("u32", "cols"), ("f32", "eps"), ("f32", "offset"), ("u32", "heads"), ("f32", "eps2"), ("f32", "offset2"), ("u32", "heads2"),
@@ -345,6 +357,8 @@ internal static partial class PtxKernels
                 @%p14 mov.u64 %rd10, %b_y3;
                 and.b32 %r16, %s_flags, 4;
                 setp.ne.and.u32 %p13, %r16, 0, %p15;
+                and.b32 %r16, %s_flags, 8;
+                setp.ne.and.u32 %p16, %r16, 0, %p13;
                 @%p13 ld.global.f32 %f14, [%b_pos];
                 @%p13 cvt.rzi.u32.f32 %r25, %f14;
                 and.b32 %r16, %s_flags, 1;
@@ -441,13 +455,14 @@ internal static partial class PtxKernels
                 bra PT;
                 PT_END:
                 """;
-        RowBlock(sb, "norm_rope_heads_f32", normRopePointers, normRopeScalars, NormRopeBody(BlockReduce("RSUM", "%f1", "add", Zero)));
+        RowBlock(sb, "norm_rope_heads_f32", normRopePointers, normRopeScalars, NormRopeBody(BlockReduce("RSUM", "%f1", "add", Zero)),
+            registers: "    .reg .b16 %hs;");
 
         // The same a warp a row (norm_rope_heads_warps_f32: the block's warps each its own head, PtxKernels.RowWarps): the
         // instructions of norm_rope_heads_f32 at 32 threads, its sum of squares by the warp's butterflies alone (what the
         // block's reduction gives for one warp, bit for bit), no barrier. A measured choice against the block a row
         // (CudaBackend.NormRopeHeadsKernel): K3 timed a warp a head 0.21 us a launch below a block a head in a replayed step.
-        RowWarps(sb, "norm_rope_heads_warps_f32", normRopePointers, normRopeScalars, NormRopeBody(WarpReduce("%f1", "add")));
+        RowWarps(sb, "norm_rope_heads_warps_f32", normRopePointers, normRopeScalars, NormRopeBody(WarpReduce("%f1", "add")), registers: "    .reg .b16 %hs;");
 
         // act(gate), act'(gate) and the up side's function and slope (GatedActivation, below).
         string activation = GatedActivation;

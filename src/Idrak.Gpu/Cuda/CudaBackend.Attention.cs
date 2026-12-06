@@ -1,0 +1,430 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
+namespace Idrak.Gpu.Cuda;
+
+// The attention lanes (PtxKernels.Attention.cs) and the float16 key/value cache: each head size's two modules, loaded
+// when that head size first attends (the plain one on any device; the tensor-core one with the kernels the device's
+// features allow), and the measured choice among the lanes per shape. Decoding over a float32 cache: the existing
+// attention_decode_f32 with its own measured splits, or the SIMT lane with its splits. Decoding over a float16 cache:
+// the tensor-core lane combined in one kernel (one block, or a cluster of 2, 4 or 8 through distributed shared memory)
+// or by a second kernel after any split count; the SIMT lane where the device has no tensor-core kernel for it or the
+// layer has a window or capped scores. Prompts over a float32 cache: attention_flash4_f32 or the tensor cores with
+// every operand in three bfloat16 terms; over a float16 cache: the tensor cores with float16 operands (else the caller
+// expands the cache to float32).
+internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
+{
+    // One head size's lanes: the plain module's kernels and the tensor-core module's, by PtxKernels' slots (zero where a
+    // kernel was not made or its module did not load).
+    private sealed class AttentionLanes
+    {
+        public readonly IntPtr[] Plain = new IntPtr[PtxKernels.PlainSlots];
+        public readonly IntPtr[] Tensor = new IntPtr[PtxKernels.TensorSlots];
+        public bool Loaded;
+    }
+
+    // A slot per head size the lanes take (dim / 32 − 1), made up front; each is loaded when its head size first attends.
+    private readonly AttentionLanes[] _attention = [.. Enumerable.Range(0, PtxKernels.AttentionMaxDim / 32).Select(_ => new AttentionLanes())];
+
+    /// <summary>Tests and benchmarks: the decoding lane and split count (lane · 128 + splits; see DecodeLanes) instead of the measured one.</summary>
+    internal static int? ForcedDecodeLane { get; set; }
+
+    /// <summary>Tests and benchmarks: the prompt lane over a float32 cache (0 attention_flash4_f32, 1 the tensor cores) instead of the measured one.</summary>
+    internal static int? ForcedPromptLane { get; set; }
+
+    // The lanes of head size `dim` (loaded on its first use), or null where the lanes do not take it.
+    private AttentionLanes? Lanes(int dim)
+    {
+        if (!PtxKernels.AttentionTakes(dim))
+        {
+            return null;
+        }
+
+        var lanes = _attention[dim / 32 - 1];
+        if (Volatile.Read(ref lanes.Loaded))
+        {
+            return lanes;
+        }
+
+        lock (lanes)
+        {
+            if (!lanes.Loaded)
+            {
+                LoadLanes(lanes, dim);
+                Volatile.Write(ref lanes.Loaded, true);
+            }
+        }
+
+        return lanes;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LoadLanes(AttentionLanes lanes, int dim)
+    {
+        var plain = new List<PtxKernels.AttentionKernel>();
+        Load(PtxKernels.AttentionPlain(dim, plain), plain, lanes.Plain, $"the attention lanes of head size {dim}", refusable: false);
+        var tensor = new List<PtxKernels.AttentionKernel>();
+        if (PtxKernels.AttentionTensor(dim, _limits.Features, tensor) is { } text)
+        {
+            Load(text, tensor, lanes.Tensor, $"the tensor-core attention lanes of head size {dim}", refusable: _limits.PlainOnly);
+        }
+
+        // `refusable`: a text the device runs as one that loads only plain texts (IDRAK_CUDA_HIDE=plain) may refuse.
+        void Load(string source, List<PtxKernels.AttentionKernel> kernels, IntPtr[] slots, string what, bool refusable)
+        {
+            if (LoadModuleText(what, source, out string? reason) is not { } loaded)
+            {
+                KeepPath($"{what}: not loaded, the kernels before them run ({reason})");
+                if (!refusable)
+                {
+                    KeepFailure($"{what}: {reason}");
+                }
+
+                return;
+            }
+
+            using var quiet = DeviceException.Handled();
+            try
+            {
+                foreach (var kernel in kernels)
+                {
+                    slots[kernel.Slot] = loaded.Function(kernel.Name, kernel.Parameters, 0, -1);
+                }
+
+                loaded.Publish();
+            }
+            catch (CudaException e)
+            {
+                Array.Clear(slots);
+                KeepFailure($"{what}: {e.Message}");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the float16 cache
+
+    bool IHalfKeyValueBackend.SupportsHalfKeyValues(int dim) => Lanes(dim) is { } lanes && lanes.Plain[PtxKernels.HalfWriteSlot] != 0
+        && lanes.Plain[PtxKernels.SimtPartSlot + 1] != 0 && lanes.Plain[PtxKernels.CombineSlot] != 0;
+
+    void IHalfKeyValueBackend.KeyValueWriteHalf(Storage keys, Storage values, Storage cacheKeys, Storage cacheValues, Storage position, int heads, int steps,
+        int capacity, int dim)
+    {
+        using var operation = EnterOperation();
+        var lanes = HalfLanes(dim);
+        int n = heads * steps * dim;                                        // pairs of keys, then of values
+        Launch1D(lanes.Plain[PtxKernels.HalfWriteSlot], n, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U(heads), U(steps), U(capacity), U(n));
+    }
+
+    void IHalfKeyValueBackend.KeyValueExpandHalf(Storage cache, Storage y, int heads, int positions, int capacity, int dim)
+    {
+        using var operation = EnterOperation();
+        var lanes = HalfLanes(dim);
+        int n = heads * positions * dim / 2;
+        Launch1D(lanes.Plain[PtxKernels.HalfExpandSlot], n, P(cache), P(y), U(positions), U(capacity), U(n));
+    }
+
+    void IHalfKeyValueBackend.AttentionDecodeHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
+        int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        var lanes = HalfLanes(dim);
+        var a = new LaneAttention(1, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        bool tensor = variant.IsPlain && lanes.Tensor[PtxKernels.MmaCluster(0, 0)] != 0;
+        Span<int> candidates = stackalloc int[4 + 2 * SplitCountsLength];
+        int count = 0, limit = Math.Clamp(capacity / 64, 1, 64);
+        Span<int> splits = stackalloc int[SplitCountsLength];
+        splits = splits[..SplitCounts(limit, splits)];
+        int formula;
+        if (tensor)
+        {
+            // One kernel: one block, or the clusters the device runs (each split at least the block's turn of 64 positions).
+            formula = 128 + 1;
+            for (int c = 0; c < PtxKernels.AttentionClusters.Length; c++)
+            {
+                int size = PtxKernels.AttentionClusters[c];
+                if (lanes.Tensor[PtxKernels.MmaCluster(c, 0)] != 0 && size <= limit)
+                {
+                    candidates[count++] = 128 + size;
+                    formula = 128 + size;
+                }
+            }
+
+            // Two kernels: the splits' parts, then their combine.
+            foreach (int s in splits)
+            {
+                if (s >= 2)
+                {
+                    candidates[count++] = 256 + s;
+                }
+            }
+        }
+        else
+        {
+            Span<int> simt = stackalloc int[SplitCountsLength];
+            simt = simt[..SplitCounts(SimtSplits(capacity), simt)];
+            foreach (int s in simt)
+            {
+                candidates[count++] = 384 + s;
+            }
+
+            formula = 384 + simt[Math.Min(simt.Length - 1, 4)];
+        }
+
+        candidates = candidates[..count];
+        var key = new TuneKey(TuneOp.DecodeSplits, WindowedTuning(42, variant, capacity), TuneSizes.Class(heads * rowsPerHead), TuneSizes.Class(capacity), dim,
+            rowsPerHead);
+        int choice = ForcedDecodeLane is int forced ? Offered(forced, candidates)
+            : TryTuned(key, candidates, formula, out int known) ? known : MeasureLanes(key, candidates.ToArray(), formula, a, lanes, null);
+        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
+        RunLane(choice, a, lanes, P(position), null);
+    }
+
+    bool IHalfKeyValueBackend.AttentionTiledHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
+        int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        var lanes = HalfLanes(dim);
+        IntPtr prompt = lanes.Tensor[PtxKernels.PromptHalfSlot];
+        if (!variant.IsPlain || variant.Merged > 0 || prompt == 0)
+        {
+            return false;
+        }
+
+        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
+        LaunchPrompt(prompt, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale);
+        return true;
+    }
+
+    // The lanes of a float16 cache of head size `dim` (its kernels loaded), or the reason there are none.
+    private AttentionLanes HalfLanes(int dim) =>
+        Lanes(dim) is { } lanes && lanes.Plain[PtxKernels.HalfWriteSlot] != 0 ? lanes
+            : throw new NotSupportedException($"A float16 key/value cache of head size {dim} has no kernels on {Name}.");
+
+    // ------------------------------------------------------------------ decoding lanes
+
+    // A decoding attention's operands for the lanes: the cache form (0 float32, 1 float16), heads (the cache's rows), rows
+    // per head (the query rows of a cache head), steps, capacity, head size, scale, variant.
+    private readonly record struct LaneAttention(int Form, Storage Q, Storage Keys, Storage Values, Storage Y, int Heads, int RowsPerHead, int Steps,
+        int Capacity, int Dim, float Scale, AttentionVariant Variant);
+
+    // Decoding over a float32 cache through the lanes: attention_decode_f32 with its own measured splits (lane 0) or the
+    // SIMT lane (384 + splits), measured per shape; false where the lanes do not take the head size (DecodeSplit runs).
+    private bool DecodeLanes(int variant, in DecodeAttention attention, int heads, Storage position)
+    {
+        if (Lanes(attention.Dim) is not { } lanes || lanes.Plain[PtxKernels.SimtPartSlot] == 0 || lanes.Plain[PtxKernels.CombineSlot] == 0)
+        {
+            return false;
+        }
+
+        var counters = SplitCounters(attention.Rows);
+        var config = DecodeConfig(variant, attention, counters);
+        var a = new LaneAttention(0, attention.Q, attention.Keys, attention.Values, attention.Y, heads, attention.RowsPerHead, attention.Steps,
+            attention.Capacity, attention.Dim, attention.Scale, attention.Variant);
+        int limit = SimtSplits(attention.Capacity);
+        Span<int> candidates = stackalloc int[1 + SplitCountsLength];
+        int count = SplitCounts(limit, candidates[1..]);
+        for (int i = 1; i <= count; i++)
+        {
+            candidates[i] += 384;
+        }
+
+        candidates = candidates[..(count + 1)];
+        candidates[0] = 0;
+        var key = new TuneKey(TuneOp.DecodeSplits, variant + 40, TuneSizes.Class(attention.Rows), TuneSizes.Class(attention.Capacity), attention.Dim,
+            attention.RowsPerHead);
+        var existing = (attention, counters, config);
+        int choice = ForcedDecodeLane is int forced ? Offered(forced, candidates)
+            : TryTuned(key, candidates, 0, out int known) ? known : MeasureLanes(key, candidates.ToArray(), 0, a, lanes, existing);
+        MarkRepeatable([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]);
+        RunLane(choice, a, lanes, P(position), existing);
+        return true;
+    }
+
+    // The most splits the SIMT lane is measured with: a split at least a block's turn of 16 positions, at most 64.
+    private static int SimtSplits(int capacity) => Math.Clamp(capacity / 16, 1, 64);
+
+    // A forced lane (tests, benchmarks), refused where this shape does not offer it.
+    private static int Offered(int forced, ReadOnlySpan<int> candidates) =>
+        candidates.Contains(forced) ? forced : throw new NotSupportedException($"The decoding lane {forced} is not offered here (offered: {string.Join(", ", candidates.ToArray())}).");
+
+    // Measures the lanes' candidates over the filled lengths of DecodeTuneLengths (scratch positions), replayed with the
+    // caches rotated past the L2 as a step reads each layer's (as MeasureDecode).
+    private int MeasureLanes(TuneKey key, int[] candidates, int formula, LaneAttention a, AttentionLanes lanes,
+        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing)
+    {
+        int[] lengths = DecodeTuneLengths(a.Capacity);
+        Storage? positions = null;
+        ulong At(int i)
+        {
+            if (positions is null)
+            {
+                positions = Allocate(lengths.Length, zeroed: false);
+                Upload([.. lengths.Select(n => n - 1f)], positions);
+            }
+
+            return P(positions) + (ulong)(4 * i);
+        }
+
+        try
+        {
+            return Tune(key, candidates, formula, c =>
+            {
+                for (int i = 0; i < lengths.Length; i++)
+                {
+                    RunLane(c, a, lanes, At(i), existing);
+                }
+            }, part: (c, i) => RunLane(c, a, lanes, At(i), existing), parts: lengths.Length,
+                replay: new Replayed([a.Keys, a.Values], (c, i, kv) => RunLane(c, a with { Keys = kv[0], Values = kv[1] }, lanes, At(i),
+                    existing is { } e ? (e.Attention with { Keys = kv[0], Values = kv[1] }, e.Counters, e.Config) : null), lengths.Length));
+        }
+        finally
+        {
+            positions?.Release();
+        }
+    }
+
+    // Runs decoding lane `choice` (lane · 128 + splits): 0 attention_decode_f32 with `existing`'s splits; 1 the tensor
+    // cores combined in one kernel (splits = the cluster); 2 the tensor cores' parts and the combine; 3 SIMT (one split:
+    // written directly; else the parts and the combine). The final writer rounds y's x digits for the product after it
+    // where one is known (DecodeRounding).
+    private void RunLane(int choice, in LaneAttention a, AttentionLanes lanes, ulong at,
+        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing)
+    {
+        int lane = choice / 128, splits = Math.Max(1, choice % 128);
+        if (lane == 0)
+        {
+            var (attention, counters, (s, chunk)) = existing ?? throw new InvalidOperationException("The decoding lane 0 runs attention_decode_f32 over a float32 cache only.");
+            RunDecode(attention, counters, s, chunk, at);
+            return;
+        }
+
+        int rows = a.Heads * a.RowsPerHead, zb = (a.RowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows;
+        uint gridX = (uint)(a.Heads * zb);
+        var rounded = DecodeRounding(rows * a.Dim, a.Dim);
+        int digits = rounded?.Layout.Digits ?? 0;
+        bool direct = lane == 1 || (lane == 3 && splits == 1);
+        Storage? part = direct ? null : Allocate(rows * splits * (a.Dim + 2), zeroed: false);
+        try
+        {
+            ulong output = part is null ? P(a.Y) : P(part);
+            Span<ulong> args = stackalloc ulong[20];
+            int n = 0;
+            args[n++] = P(a.Q);
+            args[n++] = P(a.Keys);
+            args[n++] = P(a.Values);
+            args[n++] = at;
+            args[n++] = output;
+            if (direct && rounded is { } r)
+            {
+                args[n++] = r.Codes;
+                args[n++] = r.Scales;
+                args[n++] = r.Sums;
+            }
+
+            args[n++] = U(a.RowsPerHead);
+            args[n++] = U(a.Steps);
+            args[n++] = U(a.Capacity);
+            args[n++] = F(a.Scale);
+            if (lane == 3)
+            {
+                args[n++] = U(a.Variant.Window);
+                args[n++] = F(a.Variant.Softcap);
+            }
+
+            if (direct && rounded is { } w)
+            {
+                args[n++] = U(w.Layout.K);
+                args[n++] = U(w.Layout.Sums ? w.Layout.Chunk : 0);
+                args[n++] = U(w.Rows);
+            }
+
+            args[n++] = U((int)gridX);
+            IntPtr kernel = lane switch
+            {
+                1 => lanes.Tensor[PtxKernels.MmaCluster(BitOperations.Log2((uint)splits), digits)],
+                2 => lanes.Tensor[PtxKernels.MmaPartSlot],
+                _ => splits == 1 ? lanes.Plain[PtxKernels.SimtDirect(a.Form, digits)] : lanes.Plain[PtxKernels.SimtPartSlot + a.Form],
+            };
+            Launch(kernel, gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
+            if (part is not null)
+            {
+                n = 0;
+                args[n++] = P(part);
+                args[n++] = P(a.Y);
+                if (rounded is { } c)
+                {
+                    args[n++] = c.Codes;
+                    args[n++] = c.Scales;
+                    args[n++] = c.Sums;
+                }
+
+                args[n++] = U(splits);
+                if (rounded is { } d)
+                {
+                    args[n++] = U(d.Layout.K);
+                    args[n++] = U(d.Layout.Sums ? d.Layout.Chunk : 0);
+                    args[n++] = U(d.Rows);
+                }
+
+                args[n++] = U(rows);
+                Launch(lanes.Plain[PtxKernels.CombineSlot + digits], (uint)rows, 1, 1, (uint)a.Dim, 1, args[..n]);
+            }
+
+            if (rounded is { } kept)
+            {
+                _rounded = (a.Y, kept.Rows, kept.Layout, Volatile.Read(ref _launches), kept.Codes, kept.Scales, kept.Sums);
+            }
+        }
+        finally
+        {
+            part?.Release();
+        }
+    }
+
+    // ------------------------------------------------------------------ prompt lanes
+
+    // A prompt over a float32 cache through the lanes: attention_flash4_f32 (0) or the tensor cores with every operand in
+    // three bfloat16 terms (1), measured per shape (cold, as a prompt's operations are); false where the tensor-core
+    // kernel is not here or the variant is not plain causal (Flash runs).
+    private bool PromptLanes(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity,
+        int dim, float scale, AttentionVariant variant)
+    {
+        if (!variant.IsPlain || variant.Merged > 0 || Lanes(dim) is not { } lanes || lanes.Tensor[PtxKernels.PromptFloatSlot] == 0)
+        {
+            return false;
+        }
+
+        IntPtr prompt = lanes.Tensor[PtxKernels.PromptFloatSlot];
+        void Run(int lane)
+        {
+            if (lane == 1)
+            {
+                LaunchPrompt(prompt, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale);
+            }
+            else
+            {
+                Flash(q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            }
+        }
+
+        ReadOnlySpan<int> candidates = [0, 1];
+        var key = new TuneKey(TuneOp.AttentionPath, 40, heads, TuneSizes.Class(rowsPerHead), TuneSizes.Class(capacity), dim);
+        int choice = ForcedPromptLane is int forced && candidates.Contains(forced) ? forced
+            : TryTuned(key, candidates, 1, out int known) ? known : Tune(key, candidates, 1, Run, cold: true);
+        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
+        Run(choice);
+        return true;
+    }
+
+    // A prompt kernel of the lanes: a block an m16 tile of a cache head's query rows.
+    private void LaunchPrompt(IntPtr kernel, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
+        int capacity, float scale)
+    {
+        uint tiles = (uint)((rowsPerHead + PtxKernels.AttentionPromptRows - 1) / PtxKernels.AttentionPromptRows);
+        Launch(kernel, tiles, (uint)heads, 1, PtxKernels.AttentionThreads, 1, P(q), P(keys), P(values), P(position), P(y), U(rowsPerHead), U(steps),
+            U(capacity), F(scale), U((int)tiles));
+    }
+}

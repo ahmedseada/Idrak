@@ -13,6 +13,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] KeyValuePluginGroup =
     [
         ("kv plugins: a decoder and a multi-head attention model decode token by token through a format of one's own like the float32 cache; a prompt at once too", KeyValuePluginDecoding),
+        ("kv float16: every decoding and prompt lane over a float32 and a float16 cache, forced in turn, against the float64 reference (float32 arithmetic over the float32 cache; the float16 cache within its rounding's bound)", KeyValueHalfLanes),
     ];
 
     internal const string KeyValuePluginName = "test-kv-scaled";

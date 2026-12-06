@@ -367,7 +367,7 @@ internal static class ModelChoices
     /// <summary>The context window for generating with <paramref name="model"/>: <c>--context</c> or <see cref="DefaultContext"/>, at most the model's.</summary>
     public static int ContextLength(ModelChoice choice, PretrainedModel model) => Math.Min(choice.Context ?? DefaultContext, model.MaxPositions);
 
-    /// <summary>The KV cache layout of <c>--kv</c> (or the alias's "kv"): float32 (<see cref="CacheLayout(string?, string)"/>).</summary>
+    /// <summary>The KV cache layout of <c>--kv</c> (or the alias's "kv"), else the library's default (<see cref="CacheLayout(string?, string)"/>).</summary>
     public static Idrak.Abstraction.Generation.IKeyValueLayout CacheLayout(ModelChoice choice)
     {
         ArgumentNullException.ThrowIfNull(choice);
@@ -375,13 +375,27 @@ internal static class ModelChoices
     }
 
     /// <summary>
-    /// The built-in float32 layout, when <paramref name="name"/> is not given, auto or float32; any other name is refused,
-    /// naming <paramref name="option"/>: picking a format by its name is not on the new design yet.
+    /// The built-in layout <paramref name="name"/> names (float16, float32, or auto: the precision gate's choice), walked
+    /// in <see cref="Idrak.Abstraction.Generation.KeyValueLayouts.BuiltIns"/>; not given, the library's default
+    /// (IDRAK_KV_CACHE_TYPE, else auto). Any other name is refused, naming <paramref name="option"/>.
     /// </summary>
-    public static Idrak.Abstraction.Generation.IKeyValueLayout CacheLayout(string? name, string option) =>
-        string.IsNullOrWhiteSpace(name) || name.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase) || name.Trim().Equals("float32", StringComparison.OrdinalIgnoreCase)
-            ? Idrak.Abstraction.Generation.KeyValueLayouts.For(KeyValueFormat.Float32)
-            : throw new UsageException($"{option} {name}: the key/value cache is float32 only; picking another format by its name is not on the new design yet.");
+    public static Idrak.Abstraction.Generation.IKeyValueLayout CacheLayout(string? name, string option)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return Idrak.Abstraction.Generation.KeyValueLayouts.For(Idrak.Abstraction.Generation.KeyValueLayouts.DefaultFormat);
+        }
+
+        foreach (var layout in Idrak.Abstraction.Generation.KeyValueLayouts.BuiltIns)
+        {
+            if (layout.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return layout;
+            }
+        }
+
+        throw new UsageException($"{option} {name}: not a key/value cache format ({string.Join(", ", Idrak.Abstraction.Generation.KeyValueLayouts.BuiltIns.Select(l => l.Name))}).");
+    }
 
     /// <summary>A text generator for <paramref name="model"/> with the chosen KV cache format and context window.</summary>
     public static Idrak.Generation.TextGenerator CreateGenerator(PretrainedModel model, ModelChoice choice) =>

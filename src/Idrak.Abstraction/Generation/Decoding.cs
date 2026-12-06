@@ -13,11 +13,26 @@ public enum KeyValueFormat
     Float32,
 
     /// <summary>
+    /// 16-bit floats: each key and value rounded once to float16 as it is written (the keys and values are activations,
+    /// never weights), two to a four-byte element of the cache's rows, half the memory and reads of
+    /// <see cref="Float32"/>; on devices whose own kernels write and attend over them (<see cref="Devices.Backend.SupportsHalfKeyValues"/>).
+    /// </summary>
+    Float16,
+
+    /// <summary>
     /// A format of one's own (an <see cref="IKeyValueLayout"/> of one's own):
     /// what <see cref="KeyValueCache.Format"/> and <see cref="DecodingContext.Format"/> report for it. Not a format to
     /// choose; pass the layout itself.
     /// </summary>
     Custom,
+
+    /// <summary>
+    /// The choice by the precision gate (<see cref="KeyValueLayouts.Chosen"/>): <see cref="Float16"/> where one float16
+    /// rounding of what every attention layer's key and value projections make passes the gate of their weights' types
+    /// (<see cref="Devices.ProductPrecision"/>, from the types' descriptions) and each layer's device holds a float16 cache,
+    /// else <see cref="Float32"/>. A cache never stores it; a context given it without the layers to judge caches float32.
+    /// </summary>
+    Auto,
 }
 
 /// <summary>
@@ -43,6 +58,7 @@ public sealed class KeyValueCache : IDisposable
     public KeyValueCache(int rows, int capacity, int headDim, Device device, IKeyValueLayout layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
+        layout = KeyValueLayouts.Chosen(layout, []);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rows);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(headDim);
@@ -377,6 +393,7 @@ public sealed partial class DecodingContext : IDisposable
     public DecodingContext(Device device, int batch, int capacity, IKeyValueLayout layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
+        layout = KeyValueLayouts.Chosen(layout, []);         // the gate's choice with no layers to judge: float32
         Layout = layout;
         Format = KeyValueLayouts.FormatOf(layout);
         _recordableLayout = layout is IRecordableLayout;

@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Modules;
 
 namespace Idrak.Abstraction.Generation;
 
@@ -250,23 +251,108 @@ public interface IRowStartsLayout : IKeyValueLayout
     Tensor? AttendRows(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, Tensor starts, int headsPerRow, AttentionVariant variant);
 }
 
-/// <summary></summary>
+/// <summary>
+/// The built-in key/value cache formats' layouts (<see cref="KeyValueFormat"/>): float32, float16, and the precision
+/// gate's choice between them (<see cref="KeyValueFormat.Auto"/>, <see cref="Chosen"/>).
+/// </summary>
 public static class KeyValueLayouts
 {
-    // The built-ins, indexed by their format.
-    private static readonly IKeyValueLayout[] BuiltIn = [new Float32Layout()];
+    // The built-ins, indexed by their format; then the gate's choice.
+    private static readonly KeyValueLayout[] BuiltIn = [new Float32Layout(), new Float16Layout()];
+    private static readonly KeyValueLayout AutoChoice = new AutoLayout();
 
-    /// <summary>The built-in layout storing <paramref name="format"/>.</summary>
-    public static IKeyValueLayout For(KeyValueFormat format) =>
-        format == KeyValueFormat.Float32 ? BuiltIn[(int)format]
-            : throw new ArgumentException($"{format} is not a built-in format; pass the layout itself (or its name to KeyValueLayouts.Get).", nameof(format));
+    /// <summary>The variable <see cref="DefaultFormat"/> is read from: "IDRAK_KV_CACHE_TYPE" ("float16", "float32" or "auto").</summary>
+    public const string FormatVariable = "IDRAK_KV_CACHE_TYPE";
+
+    private static KeyValueFormat? s_defaultFormat;
+
+    /// <summary>
+    /// The built-in layouts, as an input edge walks them asking each its <see cref="KeyValueLayout.Name"/>: float32, float16
+    /// and auto (the gate's choice).
+    /// </summary>
+    public static IReadOnlyList<KeyValueLayout> BuiltIns { get; } = [BuiltIn[0], BuiltIn[1], AutoChoice];
+
+    /// <summary>
+    /// The format a generator caches in when it is given none: what the app sets, else <see cref="FormatVariable"/>
+    /// (IDRAK_KV_CACHE_TYPE: float16 or float32 forces that format, auto the gate's choice), else <see cref="KeyValueFormat.Auto"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The variable names no built-in format.</exception>
+    public static KeyValueFormat DefaultFormat
+    {
+        get
+        {
+            if (s_defaultFormat is { } set)
+            {
+                return set;
+            }
+
+            string? name = Environment.GetEnvironmentVariable(FormatVariable)?.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                return KeyValueFormat.Auto;
+            }
+
+            foreach (var layout in BuiltIns)
+            {
+                if (string.Equals(layout.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return FormatOf(layout);
+                }
+            }
+
+            throw new InvalidOperationException($"{FormatVariable}={name}: not a key/value cache format (float16, float32 or auto).");
+        }
+        set => s_defaultFormat = value;
+    }
+
+    /// <summary>The built-in layout storing <paramref name="format"/> (<see cref="KeyValueFormat.Auto"/>: the gate's choice, made by <see cref="Chosen"/>).</summary>
+    public static IKeyValueLayout For(KeyValueFormat format) => format switch
+    {
+        KeyValueFormat.Float32 or KeyValueFormat.Float16 => BuiltIn[(int)format],
+        KeyValueFormat.Auto => AutoChoice,
+        _ => throw new ArgumentException($"{format} is not a built-in format; pass the layout itself.", nameof(format)),
+    };
 
     /// <summary>The built-in format <paramref name="layout"/> stores, or <see cref="KeyValueFormat.Custom"/> for a format of one's own.</summary>
     public static KeyValueFormat FormatOf(IKeyValueLayout layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
+        if (ReferenceEquals(layout, AutoChoice))
+        {
+            return KeyValueFormat.Auto;
+        }
+
         int index = Array.IndexOf(BuiltIn, layout);
         return index < 0 ? KeyValueFormat.Custom : (KeyValueFormat)index;
+    }
+
+    /// <summary>
+    /// <paramref name="layout"/>, or for <see cref="KeyValueFormat.Auto"/> the precision gate's choice over
+    /// <paramref name="layers"/>: float16 where there is at least one and every one caches half
+    /// (<see cref="IAttentionCacheInfo.CachesHalf"/>: one float16 rounding of what its key and value projections make passes
+    /// the gate of their weights' types, from the types' descriptions, and its device holds such a cache), else float32.
+    /// </summary>
+    public static IKeyValueLayout Chosen(IKeyValueLayout layout, IEnumerable<IAttentionCacheInfo> layers)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(layers);
+        if (!ReferenceEquals(layout, AutoChoice))
+        {
+            return layout;
+        }
+
+        bool any = false;
+        foreach (var layer in layers)
+        {
+            if (!layer.CachesHalf)
+            {
+                return BuiltIn[(int)KeyValueFormat.Float32];
+            }
+
+            any = true;
+        }
+
+        return BuiltIn[(int)(any ? KeyValueFormat.Float16 : KeyValueFormat.Float32)];
     }
 
     // Whether the built-in formats' tiled pass over `cache` writes q's output token-major on q's device: q [rows, group ·
@@ -274,6 +360,70 @@ public static class KeyValueLayouts
     private static bool Merges(Tensor q, Operations.Operation operation, KeyValueCache cache, int kvHeads, AttentionVariant variant) =>
         kvHeads > 0 && q.Rank == 3 && q.Shape[0] % kvHeads == 0 && q.Shape[0] == cache.Keys.Shape[0]
         && q.Backend.MergesAttention(operation, cache.HeadDim, variant);
+
+    // The gate's choice before it is made: a cache is never stored in it (Chosen replaces it first).
+    private sealed class AutoLayout : KeyValueLayout
+    {
+        public override string Name => "auto";
+
+        public override string Summary => "float16 where the weights' precision gate admits it, float32 otherwise";
+
+        public override int RowWidth(int headDim) => throw Unchosen();
+
+        public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => throw Unchosen();
+
+        public override Tensor Expand(KeyValueCache cache, bool keys) => throw Unchosen();
+
+        private static InvalidOperationException Unchosen() =>
+            new("The auto key/value format is a choice between float16 and float32 (KeyValueLayouts.Chosen), made before a cache is.");
+    }
+
+    // 16-bit floats, two to a four-byte element: written (or the fused projection's writes) rounded once, attended over by
+    // the device's own kernels (IHalfKeyValueBackend) as stored. Expand gives the composed paths (a layer with a position
+    // bias, image spans, the multi-head attention layer) the activations as float32 for the positions they read.
+    private sealed class Float16Layout : KeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout
+    {
+        public override string Name => "float16";
+
+        public override string Summary => "16-bit floats (each key and value rounded once)";
+
+        public override int RowWidth(int headDim) => headDim % 2 == 0 ? headDim / 2
+            : throw new NotSupportedException($"A float16 key/value cache holds two values to an element; head size {headDim} is odd.");
+
+        public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => Tensor.WriteHalfKeyValues(keys, values, cache, position);
+
+        public override Tensor Expand(KeyValueCache cache, bool keys) => Tensor.ExpandHalf(cache, keys, cache.Capacity);
+
+        public override Tensor ExpandPrefix(KeyValueCache cache, bool keys, int positions) => Tensor.ExpandHalf(cache, keys, positions);
+
+        public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels)
+        {
+            if (decoderKernels && Kernels(q, cache, context, steps, scale, default) is { } attended)
+            {
+                return attended;
+            }
+
+            var weights = q.MatMul(Expand(cache, keys: true), transposeB: true).ScaleMaskSoftmax(scale, context.MaskOf(cache));
+            return weights.MatMul(Expand(cache, keys: false));
+        }
+
+        public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
+            Kernels(q, cache, context, steps, scale, variant);
+
+        private static Tensor? Kernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant)
+        {
+            var capabilities = q.Backend.Capabilities;
+            var position = context.PositionOf(cache);
+            // A prompt tiled over the float16 cache where the device has such a pass for the variant; else (and decoding)
+            // the decoding pass, which takes any rows, windows and capped scores (the cache read as stored, never widened).
+            if (steps >= 8 && cache.HeadDim <= capabilities.TiledAttentionHeadDim && Tensor.AttentionTiledHalf(q, cache, position, steps, scale, variant) is { } tiled)
+            {
+                return tiled;
+            }
+
+            return cache.HeadDim <= capabilities.DecodeAttentionHeadDim ? Tensor.AttentionDecodeHalf(q, cache, position, steps, scale, variant) : null;
+        }
+    }
 
     private sealed class Float32Layout : KeyValueLayout, IRowStartsLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout, IMergedHeadsLayout
     {

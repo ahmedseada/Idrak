@@ -66,7 +66,8 @@ internal sealed class MemoryCommand : Command
         var rows = new List<(string Kv, long KvBytes)>();
         foreach (string kv in kvFormats)
         {
-            var layout = Shared.ModelChoices.CacheLayout(kv, "--kv");
+            // auto: the gate's choice needs the loaded weights; without them its upper bound, float32.
+            var layout = KeyValueLayouts.Chosen(Shared.ModelChoices.CacheLayout(kv, "--kv"), []);
             long perPosition = (long)spec.Layers * spec.KvHeads * 2 * (layout.RowWidth(spec.HeadDim) * 4L + (layout is IScaledLayout ? 4 : 0));
             rows.Add((kv, perPosition * contextLength * batch));
         }

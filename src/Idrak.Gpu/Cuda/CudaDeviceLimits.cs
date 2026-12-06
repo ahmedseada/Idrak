@@ -105,6 +105,7 @@ internal sealed record CudaDeviceLimits
         ("optin", CudaFeatures.SharedOptin), ("graphs", CudaFeatures.Graphs),
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
         ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
+        ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters),
     ];
 
     /// <summary>
@@ -120,7 +121,8 @@ internal sealed record CudaDeviceLimits
     /// loads it (<see cref="PtxProbe.Specific"/>: the ISA's least for each architecture is the driver's to say); PTX 9.3's
     /// pragma "mma_throughput" in a kernel that issues mma.sync (compute 8.0); dp4a compute 6.1 and PTX 5.0; the float4
     /// pairs' conversion to bfloat16 pairs (cvt.rn.bf16x2.e2m1x2) compute 10.0 and PTX 9.2, in an architecture-specific
-    /// module (so only where one loads).
+    /// module (so only where one loads); movmatrix sm_75 and 7.8; thread block clusters (.reqnctapercluster, mapa,
+    /// ld.shared::cluster, barrier.cluster) sm_90 and 7.8.
     /// </summary>
     public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
         (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
@@ -134,7 +136,9 @@ internal sealed record CudaDeviceLimits
         | (capability >= 100 && ptx >= 88 ? CudaFeatures.TargetFamily : 0)
         | (capability >= 80 && ptx >= 93 ? CudaFeatures.MmaThroughput : 0)
         | (capability >= 61 && ptx >= 50 ? CudaFeatures.Dot4 : 0)
-        | (capability >= 100 && ptx >= 92 ? CudaFeatures.ConvertFloat4 : 0);
+        | (capability >= 100 && ptx >= 92 ? CudaFeatures.ConvertFloat4 : 0)
+        | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
+        | (capability >= 90 && ptx >= 78 ? CudaFeatures.Clusters : 0);
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -470,9 +474,19 @@ internal enum CudaFeatures
     /// </summary>
     ConvertFloat4 = 16384,
 
+    /// <summary>movmatrix: a warp's 8x8 blocks of 16-bit values transposed in registers (compute 7.5, PTX 7.8): the attention lanes' V operand.</summary>
+    MoveMatrix = 32768,
+
+    /// <summary>
+    /// Thread block clusters (compute 9.0, PTX 7.8): a kernel's blocks launched together a cluster at a time, each reading
+    /// the others' shared memory (the decoding attention's splits combined in one kernel); at most 8 a cluster, the
+    /// portable size.
+    /// </summary>
+    Clusters = 65536,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters,
 }
 
 /// <summary>
