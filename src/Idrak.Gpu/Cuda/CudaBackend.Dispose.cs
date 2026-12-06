@@ -95,7 +95,7 @@ internal sealed unsafe partial class CudaBackend
                 _stagingFailed = true;                                     // no new ring for a disposed backend
             }
 
-            foreach (var (start, end) in new[] { _profileEvents, _tuneEvents })
+            foreach (var (start, end) in new[] { _profileEvents, _tuneEvents, _loopEvents })
             {
                 if (start != IntPtr.Zero)
                 {
@@ -104,7 +104,7 @@ internal sealed unsafe partial class CudaBackend
                 }
             }
 
-            (_profileEvents, _tuneEvents) = (default, default);
+            (_profileEvents, _tuneEvents, _loopEvents) = (default, default, default);
             if (_gridBarrier != 0)
             {
                 Note(cuMemFree(_gridBarrier), nameof(cuMemFree));

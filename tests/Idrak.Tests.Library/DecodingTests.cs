@@ -14,6 +14,7 @@ internal abstract partial class Tests
         ("KV-cache decoding matches the full forward pass at every position", CachedDecodingMatchesFull),
         ("batched cached decoding matches sequences decoded one by one", BatchedDecoding),
         ("graph replay gives the same tokens as direct execution", GraphReplay),
+        ("graph replay of several steps at once (the token loop on CUDA, a launch a step, the steps re-run) gives the tokens of direct execution", GraphReplaySteps),
         ("cuda copy between element types: every pair of plain number types (floats of 8, 16, 32, 64 bits, integers of 8 to 64, a storage of floats) gives the host's bits (every small code; NaNs with payloads and signs, infinities, signed zeros, subnormals, ties, out of range), on the device", CudaCopyBetweenTypes),
         ("sampler: distribution, top-k, temperature, determinism, CPU parity", SamplerBehaviour),
         ("sampler: top-p, min-p, repeat/presence/frequency penalties, history", SamplerFilters),
@@ -39,18 +40,19 @@ internal abstract partial class Tests
         Console.WriteLine($"    q8_0 {plan.KeyNumber} ({(plan.Plan is null ? plan.Reason : "the described lane reads it")}), q4_k {Idrak.Gpu.Cuda.CudaTypePlan.Of(q4).KeyNumber}");
     }
 
-    internal static Sequential TinyGpt(Device device, int vocabulary = 11, int dim = 16, int context = 12)
+    internal static Sequential TinyGpt(Device device, int vocabulary = 11, int dim = 16, int context = 12, bool positions = true)
     {
         var random = new Random(50);
-        var model = new Sequential
+        var model = new Sequential { new Embedding(vocabulary, dim, device, random) };
+        if (positions)
         {
-            new Embedding(vocabulary, dim, device, random),
-            new PositionalEncoding(context, dim, device),
-            new TransformerEncoderLayer(dim, 4, ffDim: 32, dropout: 0f, causal: true, device: device, random: random),
-            new TransformerEncoderLayer(dim, 4, ffDim: 32, dropout: 0f, causal: true, device: device, random: random),
-            new LayerNorm(dim, device: device),
-            new Linear(dim, vocabulary, device: device, random: random),
-        };
+            model.Add(new PositionalEncoding(context, dim, device));
+        }
+
+        model.Add(new TransformerEncoderLayer(dim, 4, ffDim: 32, dropout: 0f, causal: true, device: device, random: random));
+        model.Add(new TransformerEncoderLayer(dim, 4, ffDim: 32, dropout: 0f, causal: true, device: device, random: random));
+        model.Add(new LayerNorm(dim, device: device));
+        model.Add(new Linear(dim, vocabulary, device: device, random: random));
         model.Eval();
         return model;
     }
@@ -195,7 +197,7 @@ internal abstract partial class Tests
                     }
                 }
 
-                if (graph is not null && device.Type == DeviceType.Cuda)
+                if (graph is not null && device.Type == DeviceType.Cuda && device.Backend.SupportsGraphs)
                 {
                     Check(graph.IsRecorded, $"CUDA graph recording failed: {graph.FailureReason}");
                 }
@@ -369,6 +371,94 @@ internal abstract partial class Tests
         Console.WriteLine($"    {pairs} pairs, {values} values, {differ} differ; host calls {hostCalls}");
         Check(differ == 0, $"{differ} values differ from the host's copy");
         Check(hostCalls == 0, $"{hostCalls} copies took the host's path");
+    }
+
+    // DecodingContext.ReplaySteps: a recorded step replayed 4, 2 and 3 times at once gives each step's tokens as the steps
+    // run directly; on CUDA by each lane forced in turn (one launch of the token loop where the driver has conditional
+    // nodes, which must then have run; a launch a step), elsewhere by the device's replays. The model without its
+    // positional encoding, whose position ids a device converts to int32 on the host (not recorded on CUDA).
+    internal static void GraphReplaySteps(Device device)
+    {
+        const int B = 2, V = 11, Steps = 9;
+        int[] chunks = [4, 2, 3];
+        using var model = TinyGpt(device, positions: false);
+        int[][] Run(bool useGraph)
+        {
+            using var context = new DecodingContext(device, B, 12);
+            using var sampler = new TokenSampler(device, B, V, Steps + 1) { Temperature = 0.9f, Seed = 7 };
+            using (Autograd.NoGrad())
+            {
+                using (var scope = new TensorScope())
+                {
+                    sampler.Sample(model.ForwardCached(Tensor.From([1f, 2f, 3f, 4f], [B, 2], device), context));
+                }
+
+                void Step() => sampler.Sample(model.ForwardCached(sampler.Ids.Reshape(B, 1), context));
+                context.Reserve(context.Length + Steps);                   // the caches hold every step before the recording
+                using var graph = useGraph ? context.CaptureStep(Step) : null;
+                if (graph is not null && device.Type == DeviceType.Cuda && device.Backend.SupportsGraphs)
+                {
+                    Check(graph.IsRecorded, $"CUDA graph recording failed: {graph.FailureReason}");
+                }
+
+                foreach (int n in chunks)
+                {
+                    if (graph is not null)
+                    {
+                        Check(context.StepsAtOnce(n) == n, $"{n} steps at once at length {context.Length}");
+                        context.ReplaySteps(graph, n);
+                    }
+                    else
+                    {
+                        for (int s = 0; s < n; s++)
+                        {
+                            using var scope = new TensorScope();
+                            Step();
+                        }
+                    }
+                }
+
+                Check(context.Length == 2 + Steps, $"length {context.Length} after the steps");
+            }
+
+            return [.. sampler.Read(0, Steps + 1).Select(step => step.Select(t => t.Id).ToArray())];
+        }
+
+        var direct = Run(useGraph: false);
+        void Compare(int[][] replayed, string how)
+        {
+            for (int s = 0; s < direct.Length; s++)
+            {
+                Check(direct[s].SequenceEqual(replayed[s]), $"{how}, step {s}: direct [{string.Join(",", direct[s])}] vs [{string.Join(",", replayed[s])}]");
+            }
+        }
+
+        if (device.Backend is not Idrak.Gpu.Cuda.CudaBackend cuda)
+        {
+            Compare(Run(useGraph: true), "replayed");
+            return;
+        }
+
+        // The loop where the device has conditional nodes and loads its kernel (IDRAK_CUDA_HIDE=plain: PTX 8.3 is not plain).
+        bool loops = (cuda.Limits.Features & (Idrak.Gpu.Cuda.CudaFeatures.Graphs | Idrak.Gpu.Cuda.CudaFeatures.GraphLoop))
+                     == (Idrak.Gpu.Cuda.CudaFeatures.Graphs | Idrak.Gpu.Cuda.CudaFeatures.GraphLoop) && !cuda.Limits.PlainOnly;
+        try
+        {
+            foreach (int lane in (int[])[1, 0])
+            {
+                Idrak.Gpu.Cuda.CudaBackend.ForcedTokenLoop = lane;
+                int before = cuda.TokenLoopLaunches;
+                Compare(Run(useGraph: true), lane == 1 ? "the token loop" : "a launch a step");
+                int launched = cuda.TokenLoopLaunches - before;
+                Check(lane == 0 ? launched == 0 : !loops || launched == chunks.Count(n => n >= 2),
+                    $"lane {lane}: {launched} token loop launches (the driver {(loops ? "has" : "has no")} conditional nodes)");
+                Console.WriteLine($"    lane {lane}: {launched} token loop launches; conditional nodes {(loops ? "here" : "not here")}");
+            }
+        }
+        finally
+        {
+            Idrak.Gpu.Cuda.CudaBackend.ForcedTokenLoop = null;
+        }
     }
 
     internal static void SamplerBehaviour(Device device)

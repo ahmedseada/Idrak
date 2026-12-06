@@ -1259,6 +1259,59 @@ public sealed partial class DecodingContext : IDisposable
         Length = length + steps;
     }
 
+    /// <summary>
+    /// Replays a one-position step recorded with <see cref="CaptureStep"/> <paramref name="times"/> times in turn and
+    /// advances the host-side length by as many: the device's measured choice of a launch a step or one launch of a loop
+    /// of them (<see cref="ComputeGraph.Replay(int)"/>), the same work either way. The caches must hold them
+    /// (<see cref="Reserve"/>), and a moving sliding window take them (<see cref="StepsAtOnce"/>).
+    /// </summary>
+    public void ReplaySteps(ComputeGraph graph, int times)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(times);
+        if (times == 1 || !graph.IsRecorded)
+        {
+            for (int i = 0; i < times; i++)
+            {
+                ReplayStep(graph);                                       // a step re-run each time (no device graph) grows and slides itself
+            }
+
+            return;
+        }
+
+        if (Length + times > Capacity)
+        {
+            throw new InvalidOperationException($"Decoding past the context capacity ({Capacity}); call Reset and re-feed a shorter window.");
+        }
+
+        if (Length + times > _slots || !IsCurrent(graph))
+        {
+            throw new InvalidOperationException($"The step was recorded over caches of {_slots} slots that have grown since or must grow for position {Length + times} "
+                + "(DecodingContext.GrowCaches): call Reserve, and record the step again when it returns true or IsCurrent is false.");
+        }
+
+        Slide(times);
+        int length = Length;
+        graph.Replay(times);
+        Length = length + times;
+    }
+
+    /// <summary>
+    /// How many one-position steps, of at most <paramref name="wanted"/>, one <see cref="ReplaySteps"/> may take here: what
+    /// the context's capacity still holds, and at most <see cref="SlidingWindowSteps"/> where a sliding window moves; at
+    /// least 1.
+    /// </summary>
+    public int StepsAtOnce(int wanted)
+    {
+        int steps = Math.Min(wanted, Capacity - Length);
+        if (_windows.Count > 0)
+        {
+            steps = Math.Min(steps, _slidingSteps);
+        }
+
+        return Math.Max(1, steps);
+    }
+
     /// <summary>Forgets all positions (and the <see cref="RotaryOffsets"/>); caches are overwritten from position 0.</summary>
     public void Reset()
     {

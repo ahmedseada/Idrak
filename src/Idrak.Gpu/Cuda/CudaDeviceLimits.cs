@@ -105,7 +105,7 @@ internal sealed record CudaDeviceLimits
         ("optin", CudaFeatures.SharedOptin), ("graphs", CudaFeatures.Graphs),
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
         ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
-        ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters),
+        ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters), ("loop", CudaFeatures.GraphLoop),
     ];
 
     /// <summary>
@@ -123,7 +123,7 @@ internal sealed record CudaDeviceLimits
     /// pairs' conversion to bfloat16 pairs (cvt.rn.bf16x2.e2m1x2) compute 10.0 and PTX 9.2, in an architecture-specific
     /// module (so only where one loads); movmatrix sm_75 and 7.8; thread block clusters (.reqnctapercluster, mapa,
     /// ld.shared::cluster: sm_90 and 7.8; barrier.cluster's .release and .acquire, which the combine takes: 8.0) sm_90 and
-    /// 8.0.
+    /// 8.0; conditional graph nodes (the token loop) a CUDA 12.3 driver, which takes PTX 8.3, on any capability.
     /// </summary>
     public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
         (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
@@ -139,7 +139,8 @@ internal sealed record CudaDeviceLimits
         | (capability >= 61 && ptx >= 50 ? CudaFeatures.Dot4 : 0)
         | (capability >= 100 && ptx >= 92 ? CudaFeatures.ConvertFloat4 : 0)
         | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
-        | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0);
+        | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0)
+        | (ptx >= 83 ? CudaFeatures.GraphLoop : 0);
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -485,9 +486,17 @@ internal enum CudaFeatures
     /// </summary>
     Clusters = 65536,
 
+    /// <summary>
+    /// Conditional graph nodes (a CUDA 12.3 driver, which takes PTX 8.3): a WHILE node repeating a recorded decoding step
+    /// while a kernel of its body sets its condition (cudaGraphSetConditional, which the driver's own JIT resolves: no
+    /// device runtime library is linked), the token loop (CudaBackend.Loop.cs). Taken only with <see cref="Graphs"/>.
+    /// Without it each step is launched on its own.
+    /// </summary>
+    GraphLoop = 131072,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop,
 }
 
 /// <summary>

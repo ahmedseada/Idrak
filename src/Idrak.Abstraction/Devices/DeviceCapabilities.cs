@@ -33,6 +33,26 @@ public interface IGraphCaptureBackend
     /// <summary>Runs a graph returned by <see cref="EndCapture"/> again (its storages hold the inputs of the run).</summary>
     void ReplayGraph(IntPtr executable);
 
+    /// <summary>
+    /// Runs a graph returned by <see cref="EndCapture"/> (<paramref name="executable"/>, recorded as <paramref name="graph"/>)
+    /// <paramref name="times"/> times in turn. Default: as many launches of it. A device that runs a loop of a graph by
+    /// itself (a conditional node repeating it while a counter it keeps lasts) may run them by one launch instead, as its
+    /// measured choice; <paramref name="loop"/> is what it keeps for the graph's loop between calls (null at the first),
+    /// freed by <see cref="DestroyLoop"/> before the graph.
+    /// </summary>
+    void ReplayGraph(IntPtr executable, IntPtr graph, int times, ref object? loop)
+    {
+        for (int i = 0; i < times; i++)
+        {
+            ReplayGraph(executable);
+        }
+    }
+
+    /// <summary>Frees what <see cref="ReplayGraph(IntPtr, IntPtr, int, ref object?)"/> kept for a graph's loop.</summary>
+    void DestroyLoop(object loop)
+    {
+    }
+
     /// <summary>Frees a graph returned by <see cref="EndCapture"/>.</summary>
     void DestroyGraph(IntPtr executable, IntPtr graph);
 }

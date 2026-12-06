@@ -345,8 +345,32 @@ internal static unsafe partial class CudaDriver
     public static partial int cuGraphLaunch(IntPtr executable, IntPtr stream);
 
     [LibraryImport(Library)]
+    public static partial int cuGraphUpload(IntPtr executable, IntPtr stream);
+
+    [LibraryImport(Library)]
     public static partial int cuGraphExecDestroy(IntPtr executable);
 
     [LibraryImport(Library)]
     public static partial int cuGraphDestroy(IntPtr graph);
+
+    // The token loop's graph (CudaBackend.Loop.cs): a graph built node by node, its WHILE node's condition (a CUDA 12.3
+    // driver), the recorded step as a child graph of the node's body, and the kernel that counts the steps down.
+
+    [LibraryImport(Library)]
+    public static partial int cuGraphCreate(out IntPtr graph, uint flags);
+
+    [LibraryImport(Library)]
+    public static partial int cuGraphGetNodes(IntPtr graph, IntPtr* nodes, nuint* count);
+
+    [LibraryImport(Library)]
+    public static partial int cuGraphConditionalHandleCreate(out ulong handle, IntPtr graph, IntPtr context, uint defaultLaunchValue, uint flags);
+
+    [LibraryImport(Library)]
+    public static partial int cuGraphAddNode_v2(out IntPtr node, IntPtr graph, IntPtr* dependencies, void* edges, nuint count, void* parameters);
+
+    [LibraryImport(Library)]
+    public static partial int cuGraphAddChildGraphNode(out IntPtr node, IntPtr graph, IntPtr* dependencies, nuint count, IntPtr child);
+
+    [LibraryImport(Library)]
+    public static partial int cuGraphAddKernelNode_v2(out IntPtr node, IntPtr graph, IntPtr* dependencies, nuint count, void* parameters);
 }

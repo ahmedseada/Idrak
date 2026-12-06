@@ -217,6 +217,17 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
                 Check(result, nameof(cuGraphInstantiateWithFlags));
             }
 
+            // Uploaded now, on the work stream, rather than by its first launch (whose time the token loop's measured
+            // choice reads: CudaBackend.Loop.cs).
+            result = cuGraphUpload(executable, _stream);
+            if (result != 0)
+            {
+                cuGraphExecDestroy(executable);
+                cuGraphDestroy(graph);
+                owned.ForEach(o => o.Release());
+                Check(result, nameof(cuGraphUpload));
+            }
+
             GraphCreated();
             lock (_graphHandles)
             {

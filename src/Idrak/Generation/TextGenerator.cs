@@ -895,22 +895,33 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     }
                 }
 
+                // A recorded step is replayed up to the next chunk's end at once (DecodingContext.ReplaySteps: the device's
+                // measured choice of a launch a step or one launch of a loop of them).
                 // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply).
-                if (graph is not null && (decoding.Reserve(decoding.Length + 1) | !decoding.IsCurrent(graph)))
+                bool records = options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable;
+                int steps = 1;
+                if (graph is not null || records)
+                {
+                    int chunk = Math.Max(1, options.ChunkSize);
+                    steps = decoding.StepsAtOnce(Math.Min(chunk - produced % chunk, limit - produced));
+                }
+
+                if (graph is not null && (decoding.Reserve(decoding.Length + steps) | !decoding.IsCurrent(graph)))
                 {
                     graph.Dispose();
                     graph = null;
                 }
 
-                if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable)
+                if (graph is null && records)
                 {
+                    decoding.Reserve(decoding.Length + steps);
                     graph = decoding.CaptureStep(Step);
                 }
 
                 steppedOnce = true;
                 if (graph is not null)
                 {
-                    decoding.ReplayStep(graph);
+                    decoding.ReplaySteps(graph, steps);
                 }
                 else
                 {
@@ -919,9 +930,11 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     {
                         Step();
                     }
+
+                    steps = 1;
                 }
 
-                produced++;
+                produced += steps;
             }
         }
         finally
@@ -1303,6 +1316,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                         break;
                     }
 
+                    int steps = 1;                                              // positions this turn of the loop adds
                     if (!options.UseCache || decoding.Length >= decoding.Capacity)
                     {
                         // Full recompute needs every id on the host; a full window is re-read from its last half.
@@ -1333,15 +1347,25 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     {
                         // The first step runs as it is: the device measures its card-dependent choices for these
                         // shapes (which it cannot while recording), and the graph recorded from the second step keeps them.
+                        // A recorded step is replayed up to the next chunk's end at once (DecodingContext.ReplaySteps: the
+                        // device's measured choice of a launch a step or one launch of a loop of them).
                         // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply).
-                        if (graph is not null && (decoding.Reserve(decoding.Length + 1) | !decoding.IsCurrent(graph)))
+                        bool records = options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable;
+                        if (graph is not null || records)
+                        {
+                            int chunk = Math.Max(1, options.ChunkSize);
+                            steps = decoding.StepsAtOnce(Math.Min(chunk - produced % chunk, limit - produced));
+                        }
+
+                        if (graph is not null && (decoding.Reserve(decoding.Length + steps) | !decoding.IsCurrent(graph)))
                         {
                             graph.Dispose();
                             graph = null;
                         }
 
-                        if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable)
+                        if (graph is null && records)
                         {
+                            decoding.Reserve(decoding.Length + steps);
                             graph = decoding.CaptureStep(Step);
                         }
 
@@ -1349,15 +1373,16 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                         if (graph is not null)
                         {
-                            decoding.ReplayStep(graph);
+                            decoding.ReplaySteps(graph, steps);
                         }
                         else
                         {
                             RunStep();
+                            steps = 1;
                         }
                     }
 
-                    produced++;
+                    produced += steps;
                 }
 
                 string rest = Collect(produced, final: true);

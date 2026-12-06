@@ -82,7 +82,7 @@ public sealed class ComputeGraph : IDisposable
 
     /// <summary>
     /// Records <paramref name="step"/> on <paramref name="device"/>. The step is executed once as part of recording
-    /// only on devices without graph support; on CUDA, recording does not run it (call <see cref="Replay"/>).
+    /// only on devices without graph support; on CUDA, recording does not run it (call <see cref="Replay()"/>).
     /// </summary>
     public static ComputeGraph Capture(Device device, Action step) => Capture(device, step, "a step");
 
@@ -161,6 +161,31 @@ public sealed class ComputeGraph : IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs the recorded work <paramref name="times"/> times in turn (asynchronously on the GPU): on a device that runs a
+    /// loop of a recorded graph by itself, its measured choice of a launch each time or one launch of the loop
+    /// (<see cref="IGraphCaptureBackend.ReplayGraph(IntPtr, IntPtr, int, ref object?)"/>), the same work either way; else
+    /// <see cref="Replay()"/> as many times.
+    /// </summary>
+    public void Replay(int times)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(times);
+        if (_graphs is { } graphs)
+        {
+            graphs.ReplayGraph(_executable, _graph, times, ref _loop);
+            return;
+        }
+
+        for (int i = 0; i < times; i++)
+        {
+            Replay();
+        }
+    }
+
+    // What the device keeps for the graph's loop between replays (Replay(int)), or null.
+    private object? _loop;
+
     /// <summary>Destroys the graph and returns its memory to the device pool.</summary>
     public void Dispose()
     {
@@ -173,6 +198,11 @@ public sealed class ComputeGraph : IDisposable
         if (_graphs is { } graphs)
         {
             _device.Backend.Synchronize();
+            if (_loop is { } loop)
+            {
+                graphs.DestroyLoop(loop);
+            }
+
             graphs.DestroyGraph(_executable, _graph);
         }
 
