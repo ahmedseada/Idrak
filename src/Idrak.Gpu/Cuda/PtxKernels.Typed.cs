@@ -1448,6 +1448,9 @@ internal static partial class PtxKernels
         Rows, RowsDirect, RowsMany, RowsManyDirect, RowsGated, RowsAddNorm, Mma, Pack, HalfMma, HalfPack, Widen, Gather, Quant, Int, Narrow, Tile, Float4Quant,
         Float4Mma,
 
+        /// <summary>The term product's (PtxKernels.TermTile.cs): a tile shape split over the grid's z or stream-k.</summary>
+        Terms,
+
         /// <summary>The generation module's (DescribedGenerationModule): the rows product's dp4a and decode forms, staged and direct.</summary>
         Dot, DotDirect, Decode, DecodeDirect,
 

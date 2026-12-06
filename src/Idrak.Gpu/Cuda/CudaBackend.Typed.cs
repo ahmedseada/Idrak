@@ -1839,9 +1839,11 @@ internal sealed unsafe partial class CudaBackend
 
     // The float tile in tile shape `shape`, k split in up to `splits` parts (each whole steps of 8; their sums added in order
     // by SplitSum): x float32 as it is, W's stored values widened in registers (PtxKernels.DescribedTile). R5: K2 measured
-    // the float32 SIMT tile with 16-bit weights widened in registers faster than the 16-bit tensor-core routes that pass the
-    // 1e-6 floor (f16 x 2 terms, bf16 x 3 terms); one float32 sum over k = 6144 fails the floor on a real down projection
-    // (1.40e-6), block sums of 8, 32 and 64 values pass (5.1e-7, 2.7e-7, 2.3e-7): the three are the tuner's candidates.
+    // the float32 SIMT tile with 16-bit weights widened in registers faster than its research kernel's 16-bit tensor-core
+    // routes that pass the 1e-6 floor (f16 x 2 terms, bf16 x 3 terms); Idrak's own (the term lanes, CudaBackend.Terms.cs)
+    // are measured beside it, the tile the first candidate. One float32 sum over k = 6144 fails the floor on a real down
+    // projection (1.40e-6), block sums of 8, 32 and 64 values pass (5.1e-7, 2.7e-7, 2.3e-7): the three are the tuner's
+    // candidates.
     private bool RunDescribedTile(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
     {
         if (!DescribedTileTakes(plan, w.Description!, m, k, shape) || Described(plan, 16, true) is not { } functions)
@@ -1935,6 +1937,7 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedMmaLane and < DescribedMmaLane + 16 => PtxKernels.MmaRounding(false),
         _ when IsNarrowLane(lane) || IsDotLane(lane) => new XRounding(XForm.Int8Blocks, Math.Max(1, plan.XDigits)),
         _ when IsFloat4Lane(lane) => Float4Rounding(plan),
+        _ when IsTermLane(lane) => TermRounding(plan),
         >= DescribedIntLane and < DescribedIntLane + 4 => PtxKernels.IntRounding,
         _ => XRounding.Exact,
     };
@@ -1969,7 +1972,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
-        Span<int> candidates = stackalloc int[64];
+        Span<int> candidates = stackalloc int[RoutedLanes];
         int count = AddDescribed(plan, description, m, k, candidates);
         if (!Float4Reads(weight))
         {
@@ -2036,10 +2039,13 @@ internal sealed unsafe partial class CudaBackend
         return lane;
     }
 
+    // The most candidates AddDescribed gives a shape (a prompt's float tile's 48 and term lanes' 20 among them).
+    private const int RoutedLanes = 128;
+
     // The described lane's candidates: for prompts a whole-byte integer code's integer product by its k
-    // splits and the integer product over narrow codes by its k splits, the block-scaled float4 product by its k splits
-    // (offered by the plan and the device; a weight whose scales its kind does not hold leaves it: RoutedLane), then the
-    // rows product.
+    // splits and the integer product over narrow codes by its k splits, the float tile and the term lane by their tile
+    // shapes and k splits, the block-scaled float4 product by its k splits (offered by the plan and the device; a weight
+    // whose scales its kind does not hold leaves it: RoutedLane), then the rows product.
     private int AddDescribed(DescribedPlan plan, TypeDescription description, int m, int k, Span<int> into)
     {
         int count = 0;
@@ -2115,6 +2121,7 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
+        count = AddTerms(plan, description, m, k, into, count);                     // (CudaBackend.Terms.cs)
         count = AddFloat4(plan, description, m, k, into, count);                    // (CudaBackend.Float4.cs)
 
         if (RowsRow(plan, description, k, out _, out _))
@@ -2267,6 +2274,7 @@ internal sealed unsafe partial class CudaBackend
         _ when IsNarrowLane(lane) => RunNarrowLane(lane, plan!, x, weight, y, m, n, k),
         _ when lane >= DescribedTileLane && lane < TileLaneEnd => RunDescribedTile(plan!, (lane - DescribedTileLane) / 4, DescribedSplits[(lane - DescribedTileLane) % 4], x, weight, y, m, n, k),
         _ when IsFloat4Lane(lane) => RunFloat4(lane, plan!, x, weight, y, m, n, k),
+        _ when IsTermLane(lane) => RunTerms(lane, plan!, x, weight, y, m, n, k),
         _ => false,
     };
 
@@ -2286,6 +2294,7 @@ internal sealed unsafe partial class CudaBackend
         _ when lane >= DescribedTileLane && lane < TileLaneEnd => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, float32 tile (x as it is, the stored values widened in registers; {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Rows} x {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Columns} tiles, sums a block of {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Block}){((lane - DescribedTileLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedTileLane) % 4]}")}"),
         _ when IsFloat4Lane(lane) => Float4Name(lane),
+        _ when IsTermLane(lane) => TermLaneName(lane),
         _ when IsDotLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, rows product by dp4a (the codes made int8 in registers, x as int8 digits a block of 32{(DirectOf(lane) ? ", the stored bytes read where they lie" : "")}; {1 << GenerationSplit(lane)} warps a group of 8 rows)"),
         _ when IsGenerationLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -2305,7 +2314,7 @@ internal sealed unsafe partial class CudaBackend
     public override int StoredProductWays(TypeDescription description, int m, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
-        Span<int> candidates = stackalloc int[64];
+        Span<int> candidates = stackalloc int[RoutedLanes];
         return DescribedOf(description) is { } plan ? AddDescribed(plan, description, m, k, candidates) + SizeWays(plan, description, m, k).Length : 0;
     }
 
@@ -2314,7 +2323,7 @@ internal sealed unsafe partial class CudaBackend
     {
         ArgumentNullException.ThrowIfNull(weight);
         using var operation = EnterOperation();
-        Span<int> candidates = stackalloc int[64];
+        Span<int> candidates = stackalloc int[RoutedLanes];
         if (weight.Description is not { } description || DescribedOf(description) is not { } plan || way < 0)
         {
             return null;
@@ -2352,7 +2361,7 @@ internal sealed unsafe partial class CudaBackend
             return null;
         }
 
-        Span<int> candidates = stackalloc int[64];
+        Span<int> candidates = stackalloc int[RoutedLanes];
         int lanes = AddDescribed(plan, description, m, k, candidates);
         if (way >= 0)
         {

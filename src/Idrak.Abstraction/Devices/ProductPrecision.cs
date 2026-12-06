@@ -15,7 +15,10 @@ public enum XForm : byte
     /// </summary>
     Int8Blocks,
 
-    /// <summary>float16 terms, each row brought into float16's range by a power of two: x = t₁ + t₂ + …, each term the rest rounded to float16.</summary>
+    /// <summary>
+    /// float16 terms, each row (or each block of a row's values) brought into float16's range by a power of two: x = t₁ + t₂
+    /// + …, each term the rest rounded to float16.
+    /// </summary>
     Float16,
 
     /// <summary>bfloat16 terms: x = t₁ + t₂ + …, each term the rest rounded to bfloat16.</summary>

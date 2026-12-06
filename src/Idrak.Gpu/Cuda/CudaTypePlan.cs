@@ -166,6 +166,23 @@ internal sealed class CudaTypePlan
             Volatile.Write(ref _normsLoaded, true);
         }
 
+        // The term lane's kernels (CudaBackend.Terms.cs: one module a type and device), once loaded.
+        private object? _terms;
+        private bool _termsLoaded;
+
+        /// <summary>Whether the term lane's kernels were loaded (<see cref="Terms"/>: what, null where they could not be).</summary>
+        public bool TermsLoaded => Volatile.Read(ref _termsLoaded);
+
+        /// <summary>The term lane's kernels, or null (not loaded, or they could not be).</summary>
+        public object? Terms => Volatile.Read(ref _terms);
+
+        /// <summary>Keeps the term lane's kernels (the caller holds its load lock).</summary>
+        public void KeepTerms(object? functions)
+        {
+            Volatile.Write(ref _terms, functions);
+            Volatile.Write(ref _termsLoaded, true);
+        }
+
         // Kernels in sizes other than the module's (measured candidates and choices), each a module of its own, by name; 0
         // where one did not load. Few entries, walked.
         private (string Name, IntPtr Function)[] _variants = [];
