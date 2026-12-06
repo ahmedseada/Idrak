@@ -13,8 +13,9 @@ namespace Idrak.Gpu.Cuda;
 // the tensor-core lane combined in one kernel (one block, or a cluster of 2, 4 or 8 through distributed shared memory)
 // or by a second kernel after any split count; the SIMT lane where the device has no tensor-core kernel for it or the
 // layer has a window or capped scores. Prompts over a float32 cache: attention_flash4_f32 or the tensor cores with
-// every operand in three bfloat16 terms; over a float16 cache: the tensor cores with float16 operands (else the caller
-// expands the cache to float32).
+// every operand in three bfloat16 terms; over a float16 cache: the tensor cores with float16 operands. Everything else
+// over a float16 cache (image spans, a position bias, windows and caps outside the lanes, head sizes the lanes do not
+// take) runs on the float16 span kernels, which read the cache as stored too (SpansHalf): no path widens it.
 internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 {
     // One head size's lanes: the plain module's kernels and the tensor-core module's, by PtxKernels' slots (zero where a
@@ -34,6 +35,9 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
     /// <summary>Tests and benchmarks: the prompt lane over a float32 cache (0 attention_flash4_f32, 1 the tensor cores) instead of the measured one.</summary>
     internal static int? ForcedPromptLane { get; set; }
+
+    /// <summary>Tests: the generic float16 span kernel even where the tiled one takes the head size (true), instead of the tiled one where it loads.</summary>
+    internal static bool ForcedGenericHalfSpans { get; set; }
 
     // The lanes of head size `dim` (loaded on its first use), or null where the lanes do not take it.
     private AttentionLanes? Lanes(int dim)
@@ -117,31 +121,44 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
     // ------------------------------------------------------------------ the float16 cache
 
-    bool IHalfKeyValueBackend.SupportsHalfKeyValues(int dim) => Lanes(dim) is { } lanes && lanes.Plain[PtxKernels.HalfWriteSlot] != 0
-        && lanes.Plain[PtxKernels.SimtPartSlot + 1] != 0 && lanes.Plain[PtxKernels.CombineSlot] != 0;
+    // A float16 cache of any even head size a generic span class takes, where that class's module loads here; a head size
+    // the lanes take also needs their write, SIMT split and combine (the lanes then decode and prompt over it).
+    bool IHalfKeyValueBackend.SupportsHalfKeyValues(int dim) => HalfGeneric(dim) is { Write: not 0 }
+        && (!PtxKernels.AttentionTakes(dim) || HalfLaneKernels(dim) is { } lanes && lanes.Plain[PtxKernels.SimtPartSlot + 1] != 0 && lanes.Plain[PtxKernels.CombineSlot] != 0);
 
     void IHalfKeyValueBackend.KeyValueWriteHalf(Storage keys, Storage values, Storage cacheKeys, Storage cacheValues, Storage position, int heads, int steps,
         int capacity, int dim)
     {
         using var operation = EnterOperation();
-        var lanes = HalfLanes(dim);
         int n = heads * steps * dim;                                        // pairs of keys, then of values
-        Launch1D(lanes.Plain[PtxKernels.HalfWriteSlot], n, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U(heads), U(steps), U(capacity), U(n));
+        if (HalfLaneKernels(dim) is { } lanes)
+        {
+            Launch1D(lanes.Plain[PtxKernels.HalfWriteSlot], n, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U(heads), U(steps), U(capacity), U(n));
+            return;
+        }
+
+        Launch1D(HalfGenericOf(dim).Write, n, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U(heads), U(steps), U(capacity), U(dim / 2), U(n));
     }
 
-    void IHalfKeyValueBackend.KeyValueExpandHalf(Storage cache, Storage y, int heads, int positions, int capacity, int dim)
+    void IHalfKeyValueBackend.AttentionSpansHalf(Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position, Storage? bias,
+        Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
+        AttentionVariant variant)
     {
         using var operation = EnterOperation();
-        var lanes = HalfLanes(dim);
-        int n = heads * positions * dim / 2;
-        Launch1D(lanes.Plain[PtxKernels.HalfExpandSlot], n, P(cache), P(y), U(positions), U(capacity), U(n));
+        SpansHalf(q, keys, values, starts, ends, position, bias, y, heads, kvHeads, headsPerTable, rows, steps, capacity, dim, biasRows, biasColumns, scale, variant);
     }
 
     void IHalfKeyValueBackend.AttentionDecodeHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
         int capacity, int dim, float scale, AttentionVariant variant)
     {
         using var operation = EnterOperation();
-        var lanes = HalfLanes(dim);
+        if (HalfLaneKernels(dim) is not { } lanes)
+        {
+            // A head size the lanes do not take: the span kernels, causal from the position (each cache row its queries').
+            SpansHalf(q, keys, values, null, null, position, null, y, heads, heads, 1, rowsPerHead, steps, capacity, dim, 1, 0, scale, variant);
+            return;
+        }
+
         var a = new LaneAttention(1, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         bool tensor = variant.IsPlain && lanes.Tensor[PtxKernels.MmaCluster(0, 0)] != 0;
         Span<int> candidates = stackalloc int[4 + 2 * SplitCountsLength];
@@ -197,22 +214,157 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         int capacity, int dim, float scale, AttentionVariant variant)
     {
         using var operation = EnterOperation();
-        var lanes = HalfLanes(dim);
-        IntPtr prompt = lanes.Tensor[PtxKernels.PromptHalfSlot];
-        if (!variant.IsPlain || variant.Merged > 0 || prompt == 0)
+        if (!variant.IsPlain || variant.Merged > 0 || HalfLaneKernels(dim) is not { } lanes || lanes.Tensor[PtxKernels.PromptHalfSlot] == 0)
         {
             return false;
         }
 
         MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
-        LaunchPrompt(prompt, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale);
+        LaunchPrompt(lanes.Tensor[PtxKernels.PromptHalfSlot], q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale);
         return true;
     }
 
-    // The lanes of a float16 cache of head size `dim` (its kernels loaded), or the reason there are none.
-    private AttentionLanes HalfLanes(int dim) =>
-        Lanes(dim) is { } lanes && lanes.Plain[PtxKernels.HalfWriteSlot] != 0 ? lanes
-            : throw new NotSupportedException($"A float16 key/value cache of head size {dim} has no kernels on {Name}.");
+    // The lanes of a float16 cache of head size `dim` (their kernels loaded), or null where the lanes do not take it (the
+    // span kernels then attend and write: SpansHalf, HalfGeneric).
+    private AttentionLanes? HalfLaneKernels(int dim) =>
+        PtxKernels.AttentionTakes(dim) && Lanes(dim) is { } lanes && lanes.Plain[PtxKernels.HalfWriteSlot] != 0 ? lanes : null;
+
+    // ------------------------------------------------------------------ the float16 span kernels
+
+    // A float16 span module's kernels (zero where its module cannot run here), loaded when first needed.
+    private sealed class HalfSpanKernels
+    {
+        public IntPtr Attention;
+        public IntPtr Write;
+        public bool Loaded;
+    }
+
+    // A slot per class of the generic float16 span kernel (PtxKernels.SpansHalf.cs), and per padded head size of the tiled
+    // one (PtxKernels.SpansTiled.cs), made up front; each loaded when a head size of it first attends.
+    private readonly HalfSpanKernels[] _halfGeneric = [.. Enumerable.Range(0, PtxKernels.SpanHalfGenericClasses).Select(_ => new HalfSpanKernels())];
+    private readonly HalfSpanKernels[] _halfTiled = [.. Enumerable.Range(0, PtxKernels.SpanSlots).Select(_ => new HalfSpanKernels())];
+
+    // Attention over float16 caches as stored (IHalfKeyValueBackend.AttentionSpansHalf): the tiled kernel where it takes
+    // the head size (a multiple of 4 up to 256) and its module loads here (the device's shared memory holds its tiles),
+    // else the generic one of the head size's class.
+    private void SpansHalf(Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position, Storage? bias, Storage y, int heads,
+        int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale, AttentionVariant variant)
+    {
+        if (heads <= 0 || rows <= 0)
+        {
+            return;
+        }
+
+        int fd = PtxKernels.SpanFloatDim(dim);
+        IntPtr kernel;
+        int blockRows, shared;
+        if (fd > 0 && !ForcedGenericHalfSpans && HalfTiled(fd) is { } tiled)
+        {
+            (kernel, blockRows, shared) = (tiled.Attention, PtxKernels.SpanFloatRows(fd), PtxKernels.SpanHalfShared(fd));
+        }
+        else
+        {
+            int d = PtxKernels.SpanHalfGenericDim(dim);
+            (kernel, blockRows, shared) = (HalfGenericOf(dim).Attention, PtxKernels.SpanHalfGenericRows(d), PtxKernels.SpanHalfGenericShared(d));
+        }
+
+        static ulong Optional(Storage? storage) => storage is null ? 0UL : P(storage);
+        MarkRepeatable([P(y)], [P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias)]);
+        t_sharedBytes = (uint)shared;
+        Launch(kernel, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
+            P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias), P(y), U(rows), U(capacity), U(dim), F(scale),
+            U(heads / kvHeads), U(Math.Max(1, headsPerTable)), F(variant.Softcap), U(Math.Max(1, steps)), U(variant.Window), U(Math.Max(1, biasRows)),
+            U(biasColumns));
+    }
+
+    // The generic float16 span module of head size `dim`'s class, or the reason there is none.
+    private HalfSpanKernels HalfGenericOf(int dim) =>
+        HalfGeneric(dim) ?? throw new NotSupportedException($"A float16 key/value cache of head size {dim} has no kernels on {Name}.");
+
+    // The generic float16 span module of head size `dim`'s class (loaded on first use), or null where no class takes the
+    // head size or its module cannot run here.
+    private HalfSpanKernels? HalfGeneric(int dim)
+    {
+        int d = PtxKernels.SpanHalfGenericDim(dim);
+        if (d == 0)
+        {
+            return null;
+        }
+
+        var slot = _halfGeneric[PtxKernels.SpanHalfGenericSlot(d)];
+        if (!Volatile.Read(ref slot.Loaded))
+        {
+            lock (slot)
+            {
+                if (!slot.Loaded)
+                {
+                    var (name, source) = PtxKernels.SpanHalfGenericModule(d);
+                    LoadHalfSpans(slot, name, source, PtxKernels.SpanHalfGenericName(d), PtxKernels.SpanHalfGenericShared(d), PtxKernels.HalfWriteAnyName);
+                    Volatile.Write(ref slot.Loaded, true);
+                }
+            }
+        }
+
+        return slot.Attention != 0 ? slot : null;
+    }
+
+    // The tiled float16 span module of padded head size `d` (loaded on first use), or null where it cannot run here.
+    private HalfSpanKernels? HalfTiled(int d)
+    {
+        var slot = _halfTiled[PtxKernels.SpanSlot(d)];
+        if (!Volatile.Read(ref slot.Loaded))
+        {
+            lock (slot)
+            {
+                if (!slot.Loaded)
+                {
+                    var (name, source) = PtxKernels.SpanHalfModule(d);
+                    LoadHalfSpans(slot, name, source, PtxKernels.SpanHalfName(d), PtxKernels.SpanHalfShared(d), null);
+                    Volatile.Write(ref slot.Loaded, true);
+                }
+            }
+        }
+
+        return slot.Attention != 0 ? slot : null;
+    }
+
+    // Loads a float16 span module into `slot`: its attention kernel, of `dynamicBytes` of shared memory, and its write
+    // where named. A module whose shared memory the device's reported limits do not hold is left (a path, judged before it
+    // is loaded); one the driver refuses is a failure.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LoadHalfSpans(HalfSpanKernels slot, string moduleName, string source, string attention, int dynamicBytes, string? write)
+    {
+        if (dynamicBytes > _limits.SharedPerBlockOptin)
+        {
+            KeepPath($"{moduleName}: not loaded, {SharedReason(attention, 0, dynamicBytes)}");
+            return;
+        }
+
+        if (LoadModuleText(moduleName, source, out string? reason) is not { } loaded)
+        {
+            KeepPath($"{moduleName}: not loaded ({reason})");
+            KeepFailure($"{moduleName}: {reason}");
+            return;
+        }
+
+        using var quiet = DeviceException.Handled();
+        try
+        {
+            slot.Attention = loaded.Function(attention, PtxKernels.SpanHalfParameterCount, dynamicBytes, -1);
+            if (write is not null)
+            {
+                slot.Write = loaded.Function(write, PtxKernels.HalfWriteAnyParameterCount, 0, -1);
+            }
+
+            loaded.Publish();
+        }
+        catch (CudaException e)
+        {
+            (slot.Attention, slot.Write) = (0, 0);
+            KeepPath($"{moduleName}: not loaded ({e.Message})");
+            KeepFailure($"{moduleName}: {e.Message}");
+        }
+    }
 
     // ------------------------------------------------------------------ decoding lanes
 

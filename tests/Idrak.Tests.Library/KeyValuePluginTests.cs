@@ -6,25 +6,27 @@ using Idrak.Generation;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 
-// Key/value cache formats defined outside the library: written with public operations, and attended
-// through the composed fallback (expanded to float32, masked products) by decoder and multi-head attention layers.
+// Key/value cache formats defined outside the library: written with public operations, and attended over as they store
+// them (masked products over the stored rows and their scales, no rescaled copy) by decoder and multi-head attention layers.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] KeyValuePluginGroup =
     [
         ("kv plugins: a decoder and a multi-head attention model decode token by token through a format of one's own like the float32 cache; a prompt at once too", KeyValuePluginDecoding),
         ("kv float16: every decoding and prompt lane over a float32 and a float16 cache, forced in turn, against the float64 reference (float32 arithmetic over the float32 cache; the float16 cache within its rounding's bound)", KeyValueHalfLanes),
+        ("kv float16: every path besides the lanes reads the cache as stored (the span kernels, tiled and generic): causal ranges with a window, a cap and a position bias, image spans (two tables, grouped heads, a cap, an empty range), decoding at head sizes the lanes do not take (80 to 600), against the float64 reference", KeyValueHalfSpans),
+        ("kv float16: the layers attend over a float16 cache as stored, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and, with them off, the composed path; an image block in the prompt), and a position bias in both", KeyValueHalfLayers),
     ];
 
     internal const string KeyValuePluginName = "test-kv-scaled";
 
     // Each cached row divided by its mean magnitude, the magnitude kept as the row's scale: device work only, from
-    // public operations; expanded back by one product.
+    // public operations; attended over as stored, each scale applied to the scores and weights of its slot.
     internal sealed class ScaledLayout : KeyValueLayout, IScaledLayout
     {
         public int Writes { get; private set; }
 
-        public int Expansions { get; private set; }
+        public int Attends { get; private set; }
 
         public override string Name => KeyValuePluginName;
 
@@ -53,13 +55,19 @@ internal abstract partial class Tests
             return column.MatMul(ones);
         }
 
-        public override Tensor Expand(KeyValueCache cache, bool keys)
+        // softmax(scale · (q · r_c) · k_c + mask) over the stored rows r_c and their scales, then Σ_c w_c · v_c · r_c: each
+        // score times its key's scale, each weight times its value's scale before the product with the stored rows.
+        public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels)
         {
-            Expansions++;
-            var (rows, scales) = keys ? (cache.Keys, cache.KeyScales!) : (cache.Values, cache.ValueScales!);
-            int n = rows.Shape[0], capacity = rows.Shape[1], dim = rows.Shape[2];
-            return rows * Widen(scales.Reshape(n * capacity, 1), dim).Reshape(n, capacity, dim);
+            Attends++;
+            int n = cache.Keys.Shape[0], capacity = cache.Keys.Shape[1], queries = q.Shape[1];
+            var scores = q.MatMul(cache.Keys, transposeB: true) * Slots(cache.KeyScales!, n, queries, capacity);
+            var weights = scores.ScaleMaskSoftmax(scale, context.MaskOf(cache)) * Slots(cache.ValueScales!, n, queries, capacity);
+            return weights.MatMul(cache.Values);
         }
+
+        // Scales [n, capacity] over [n, queries, capacity]: each slot's scale down its column (a broadcast view).
+        private static Tensor Slots(Tensor scales, int n, int queries, int capacity) => scales.Reshape(n, 1, capacity).Expand(n, queries, capacity);
     }
 
     internal static void KeyValuePluginDecoding(Device device)
@@ -101,10 +109,10 @@ internal abstract partial class Tests
         {
             foreach (bool prompt in new[] { false, true })
             {
-                int writes = layout.Writes, expansions = layout.Expansions;
+                int writes = layout.Writes, attends = layout.Attends;
                 var reference = Decode(model, float32, ids, vocabulary, prompt);
                 var actual = Decode(model, layout, ids, vocabulary, prompt);
-                Check(layout.Writes > writes && layout.Expansions > expansions, $"{name}: written and attended through the layout");
+                Check(layout.Writes > writes && layout.Attends > attends, $"{name}: written and attended through the layout");
                 for (int i = 0; i < ids.Length; i++)
                 {
                     AssertClose(reference[i], actual[i], 1e-3f, $"{name}, {(prompt ? "prompt" : "token by token")}, position {i}");

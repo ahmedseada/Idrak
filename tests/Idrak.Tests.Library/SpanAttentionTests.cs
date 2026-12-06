@@ -19,7 +19,7 @@ internal abstract partial class Tests
         ("attention spans: bidirectional multi-head attention runs on the key-range kernel or the full scores as measured or forced, and matches the composed path, forward and gradients", BidirectionalAttentionLayer),
         ("attention spans: the fastest path (forced key ranges, forced composed, measured) gives AttentionSpans' result with every key and with a dense mask; the memory guard; IDRAK_ATTENTION_PATH", FastestAttention),
         ("attention spans: grouped heads and several tables compose on the device (a table at a time, the ranges as a mask) and match AttentionSpans, forward and gradients; a device without its own kernel for the head size composes them unforced, one with it keeps its kernel", SpanAttentionComposedGroups),
-        ("attention spans: the CUDA span modules (float32, every padded head size) declare their kernels and parameters, and are judged by the shared memory a device reports", SpanModules),
+        ("attention spans: the CUDA span modules (float32 every padded head size; float16 every padded head size and class) declare their kernels and parameters, and are judged by the shared memory a device reports", SpanModules),
         ("attention spans backward: training through the fastest path (forced key ranges, forced composed, measured with the gradient) gives the same gradients; the key-range path runs AttentionSpansBackward", SpanTrainingPaths),
         ("attention spans: a checkpointed pass's recompute takes the path its first pass took (composed in the first pass, the key ranges forced before the backward pass) and gives the gradients of the stored pass bit for bit; the first pass computes as with gradients (Autograd.IsFirstPass) and nothing is replayed past the recompute", CheckpointedAttentionPath),
     ];
@@ -330,6 +330,37 @@ internal abstract partial class Tests
             Check(shared <= documented.SharedPerBlockOptin && (d > Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim || (shared <= old.SharedPerBlockOptin) == (d < 104))
                   && Idrak.Gpu.Cuda.PtxKernels.SpanFloatRows(d) == (d > Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim ? 32 : 64), $"f32 d{d}: {shared} bytes of shared memory");
         }
+
+        // The float16 forms (the cache read as stored): the tiled one per padded head size, one kernel of 19 parameters in
+        // less shared memory than the float32 one's (its keys and values as 16-bit words), each size its own slot; the
+        // generic one per class, its kernel and the cache's write, no static shared memory.
+        int slot = 0;
+        for (int d = 8; d <= Idrak.Gpu.Cuda.PtxKernels.SpanMaxDim; d += d < Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim ? 8 : 16)
+        {
+            var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfModule(d);
+            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source);
+            Check(counts.Count == 1 && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.SpanHalfName(d)) == Idrak.Gpu.Cuda.PtxKernels.SpanHalfParameterCount
+                  && source.ReplaceLineEndings("\n").StartsWith(".version 6.0\n.target sm_50", StringComparison.Ordinal)
+                  && Idrak.Gpu.Cuda.PtxKernels.SpanHalfShared(d) < Idrak.Gpu.Cuda.PtxKernels.SpanFloatShared(d) && Idrak.Gpu.Cuda.PtxKernels.SpanSlot(d) == slot++,
+                $"f16 d{d}: its kernel ({counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.SpanHalfName(d))} parameters), {Idrak.Gpu.Cuda.PtxKernels.SpanHalfShared(d)} bytes, slot {Idrak.Gpu.Cuda.PtxKernels.SpanSlot(d)}");
+        }
+
+        Check(slot == Idrak.Gpu.Cuda.PtxKernels.SpanSlots, $"{slot} padded head sizes, {Idrak.Gpu.Cuda.PtxKernels.SpanSlots} slots");
+        for (int c = 0; c < Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericClasses; c++)
+        {
+            int d = 128 << c;
+            var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericModule(d);
+            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source);
+            Check(counts.Count == 2 && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericName(d)) == Idrak.Gpu.Cuda.PtxKernels.SpanHalfParameterCount
+                  && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.HalfWriteAnyName) == Idrak.Gpu.Cuda.PtxKernels.HalfWriteAnyParameterCount
+                  && Idrak.Gpu.Cuda.PtxKernels.StaticSharedBytes(source).All(k => k.Value == 0) && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericSlot(d) == c
+                  && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericShared(d) == (16 << 10) + 64 * d,
+                $"f16 generic d{d}: {string.Join(", ", counts.Select(k => $"{k.Key} {k.Value}"))}, {Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericShared(d)} bytes");
+        }
+
+        Check(Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericDim(6) == 128 && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericDim(130) == 256
+              && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericDim(600) == 1024 && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericDim(7) == 0
+              && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericDim(1026) == 0, "float16 head sizes: every even one up to 1024, in classes of 128, 256, 512 and 1024");
 
         Check(Idrak.Gpu.Cuda.PtxKernels.SpanFloatDim(72) == 72 && Idrak.Gpu.Cuda.PtxKernels.SpanFloatDim(68) == 72 && Idrak.Gpu.Cuda.PtxKernels.SpanFloatDim(13) == 0
               && Idrak.Gpu.Cuda.PtxKernels.SpanFloatDim(132) == 144 && Idrak.Gpu.Cuda.PtxKernels.SpanFloatDim(256) == 256 && Idrak.Gpu.Cuda.PtxKernels.SpanFloatDim(260) == 0,

@@ -88,12 +88,16 @@ public interface IRowAttentionBackend
 
 /// <summary>
 /// Keys and values cached as 16-bit floats (the float16 cache format: each value rounded once to float16 as it is
-/// written, two to a four-byte element of the cache's rows), written and attended over by the device's own kernels. A
-/// device without it holds no such cache.
+/// written, two to a four-byte element of the cache's rows), written and attended over by the device's own kernels, which
+/// read the cache as stored (each value widened only in a register, where a product takes it; never a wider copy of the
+/// cache). A device without it holds no such cache.
 /// </summary>
 public interface IHalfKeyValueBackend
 {
-    /// <summary>Whether the device holds a float16 cache of head size <paramref name="dim"/> (writes and attention alike).</summary>
+    /// <summary>
+    /// Whether the device holds a float16 cache of head size <paramref name="dim"/>: its writes and every attention below
+    /// for that head size alike.
+    /// </summary>
     bool SupportsHalfKeyValues(int dim);
 
     /// <summary>
@@ -102,10 +106,21 @@ public interface IHalfKeyValueBackend
     /// </summary>
     void KeyValueWriteHalf(Storage keys, Storage values, Storage cacheKeys, Storage cacheValues, Storage position, int heads, int steps, int capacity, int dim);
 
-    /// <summary>The first <paramref name="positions"/> slots of a float16 cache [heads, capacity, dim / 2 elements] as float32 into y [heads, positions, dim].</summary>
-    void KeyValueExpandHalf(Storage cache, Storage y, int heads, int positions, int capacity, int dim);
+    /// <summary>
+    /// Attention of q [heads, rows, dim] over float16 caches (keys and values [kvHeads, capacity, dim / 2 elements], query
+    /// head h reading cache row h / (heads / kvHeads)) as stored, each query row over its own range of slots: from the
+    /// tables <paramref name="starts"/>, <paramref name="ends"/> ([tables · rows] integers as floats, head h reading table
+    /// h / <paramref name="headsPerTable"/>, as <see cref="Backend.AttentionSpans"/>) where given, else causal from
+    /// <paramref name="position"/>[0]: row i's last slot min(position + i % <paramref name="steps"/>, capacity − 1), its
+    /// first that one's window back (<see cref="AttentionVariant.Window"/>; 0: from slot 0). The scores scaled, soft-capped
+    /// by the variant, plus <paramref name="bias"/>[((h · rows + i) mod biasRows) · biasColumns + slot] where a bias is
+    /// given; a row whose range is empty gets zeros. What the composed paths attend with: image spans, a position bias,
+    /// windows and caps outside the decoding kernels, the multi-head attention layer, every head size the device holds.
+    /// </summary>
+    void AttentionSpansHalf(Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position, Storage? bias, Storage y, int heads,
+        int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale, AttentionVariant variant);
 
-    /// <summary><see cref="Backend.AttentionDecode"/> over float16 caches (keys and values [heads, capacity, dim / 2 elements]).</summary>
+    /// <summary><see cref="Backend.AttentionDecode"/> over float16 caches (keys and values [heads, capacity, dim / 2 elements]), every head size the device holds.</summary>
     void AttentionDecodeHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity,
         int dim, float scale, AttentionVariant variant);
 

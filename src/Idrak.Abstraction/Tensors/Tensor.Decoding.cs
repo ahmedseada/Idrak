@@ -131,16 +131,55 @@ public sealed partial class Tensor
         HalfKernels(keys, dim).KeyValueWriteHalf(keys.Storage, values.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage, heads, steps, cache.Keys._shape[1], dim);
     }
 
-    /// <summary>The first <paramref name="positions"/> slots of a float16 cache's keys or values as float32, [heads, positions, dim].</summary>
-    internal static Tensor ExpandHalf(KeyValueCache cache, bool keys, int positions)
+    /// <summary>
+    /// Attention of q [heads, rows, dim] over a float16 cache read as stored (heads a multiple of the cache's rows: query head
+    /// h reads cache row h / (heads / cache rows)), each query row over its own range of slots from the tables
+    /// <paramref name="starts"/>, <paramref name="ends"/> ([tables · rows], query head h reading table h / (heads / tables)),
+    /// as <see cref="AttentionSpans"/> over the keys and values the cache holds; only the variant's soft-cap is read.
+    /// </summary>
+    internal static Tensor AttentionSpansHalf(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant)
     {
-        var rows = keys ? cache.Keys : cache.Values;
-        int heads = rows._shape[0], capacity = rows._shape[1], dim = cache.HeadDim;
-        positions = Math.Clamp(positions, 1, capacity);
-        var half = HalfKernels(rows, dim);
-        var y = Empty([heads, positions, dim], rows.Device);
-        half.KeyValueExpandHalf(rows.Storage, y.Storage, heads, positions, capacity, dim);
-        return y;
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], rows = q._shape[1], dim = q._shape[2], kvHeads = cache.Keys._shape[0];
+        int tables = rows == 0 ? 1 : starts.Size / rows;
+        if (q.Rank != 3 || dim != cache.HeadDim || kvHeads == 0 || heads % kvHeads != 0 || starts.Size != ends.Size || tables == 0 || tables * rows != starts.Size
+            || heads % tables != 0)
+        {
+            throw new ArgumentException($"Attention over a float16 cache of {kvHeads} rows of head size {cache.HeadDim} takes q [heads, rows, dim] (heads a "
+                + $"multiple of the cache's rows) and tables of ranges that divide the heads; got {FormatShape(q._shape)} and {starts.Size} starts, {ends.Size} ends.");
+        }
+
+        var half = HalfKernels(q, dim);
+        var y = Empty([heads, rows, dim], q.Device);
+        half.AttentionSpansHalf(q.Storage, cache.Keys.Storage, cache.Values.Storage, starts.Storage, ends.Storage, null, null, y.Storage, heads, kvHeads,
+            heads / tables, rows, 1, cache.Keys._shape[1], dim, 1, 0, scale, new AttentionVariant(0, variant.Softcap));
+        return Traced("attention_spans", y, start);
+    }
+
+    /// <summary>
+    /// Attention of q [rows, queries, dim] (a cache row's queries: query heads sharing it stacked along them, queries =
+    /// group · <paramref name="steps"/>) over a float16 cache read as stored, each query over the cached positions up to
+    /// its own (position[0] + query % steps) within the variant's window; the scores scaled, soft-capped by the variant,
+    /// plus <paramref name="bias"/> where given (additive, [biasRows, slots]: its rows repeating over the scores' rows
+    /// [rows · queries], its columns the cache's first slots, those a query can see).
+    /// </summary>
+    internal static Tensor AttentionComposedHalf(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant, Tensor? bias)
+    {
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], queries = q._shape[1], dim = q._shape[2];
+        int columns = bias is null ? 0 : bias._shape[^1], biasRows = bias is null ? 1 : bias.Size / Math.Max(1, columns);
+        if (q.Rank != 3 || heads != cache.Keys._shape[0] || dim != cache.HeadDim || steps <= 0 || queries % steps != 0
+            || bias is not null && (columns == 0 || (long)biasRows * columns != bias.Size || (long)heads * queries % biasRows != 0))
+        {
+            throw new ArgumentException($"Attention over a float16 cache of {cache.Keys._shape[0]} rows of head size {cache.HeadDim} takes q [rows, group · steps, "
+                + $"dim] and a bias whose rows divide the scores'; got {FormatShape(q._shape)}, {steps} steps{(bias is null ? "" : $", a bias {FormatShape(bias._shape)}")}.");
+        }
+
+        var half = HalfKernels(q, dim);
+        var y = Empty([heads, queries, dim], q.Device);
+        half.AttentionSpansHalf(q.Storage, cache.Keys.Storage, cache.Values.Storage, null, null, position.Storage, bias?.Storage, y.Storage, heads, heads, 1,
+            queries, steps, cache.Keys._shape[1], dim, biasRows, columns, scale, variant with { Merged = 0 });
+        return Traced("attention_composed", y, start);
     }
 
     /// <summary>Attention of q [heads, rowsPerHead, dim] over a float16 cache filled up to <paramref name="position"/> (as <see cref="AttentionDecode"/>).</summary>

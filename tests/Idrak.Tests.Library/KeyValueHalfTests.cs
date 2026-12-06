@@ -5,6 +5,8 @@ using Idrak;
 using Idrak.Abstraction.Devices;
 using Idrak.Generation;
 using Idrak.Gpu.Cuda;
+using Idrak.Layers;
+using Idrak.Models.Abstractions;
 
 // The float16 key/value cache and the attention lanes, each lane forced in turn against a float64 reference: over a
 // float32 cache within float32 arithmetic, over a float16 cache within the kernel's own arithmetic of the cache as stored
@@ -135,7 +137,7 @@ internal abstract partial class Tests
                             using var y = half ? Tensor.AttentionTiledHalf(qt, cache, position, steps, scale) : Tensor.AttentionTiled(qt, cache.Keys, cache.Values, position, steps, scale);
                             if (y is null)
                             {
-                                lines.Add($"prompt {format} dim {dim} lane {lane}: no tiled pass here (the cache expanded to float32 instead)");
+                                lines.Add($"prompt {format} dim {dim} lane {lane}: no tiled pass here (the decoding pass instead)");
                                 continue;
                             }
 
@@ -186,6 +188,353 @@ internal abstract partial class Tests
         {
             File.WriteAllLines(path, lines);
         }
+    }
+
+    // The paths outside the lanes over a float16 cache (the span kernels: the tiled one where it takes the head size, and
+    // the generic one, forced there too), each against the float64 reference: within float32 arithmetic of the cache as
+    // stored, within the float16 rounding's bound of the keys and values as given.
+    internal static void KeyValueHalfSpans(Device device)
+    {
+        if (!device.Backend.SupportsHalfKeyValues(128))
+        {
+            Skip($"{device} holds no float16 key/value cache");
+        }
+
+        var random = new Random(23);
+        var lines = new List<string>();
+        foreach (int dim in new[] { 64, 128, 80, 90, 130, 320, 600 })
+        {
+            if (!device.Backend.SupportsHalfKeyValues(dim))
+            {
+                Check(dim > 256, $"a float16 cache of head size {dim}: held wherever the generic span kernel's class fits a device");
+                lines.Add($"dim {dim}: no float16 cache of this head size here");
+                continue;
+            }
+
+            foreach (bool generic in PtxKernels.SpanFloatDim(dim) > 0 ? new[] { false, true } : [true])
+            {
+                CudaBackend.ForcedGenericHalfSpans = generic;
+                try
+                {
+                    HalfCausalPaths(device, random, dim, generic ? "generic" : "tiled", lines);
+                    HalfImageSpans(device, random, dim, generic ? "generic" : "tiled", lines);
+                }
+                finally
+                {
+                    CudaBackend.ForcedGenericHalfSpans = false;
+                }
+            }
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, lines);
+        }
+    }
+
+    // Causal ranges from the position (two cache rows, two query heads each, three steps after 297 positions): plain, a
+    // window of 100 with scores capped at 3, a position bias over the filled slots (its rows repeating over the cache
+    // rows) and all three; then decoding through the device's own pass where the lanes do not take the head size.
+    private static void HalfCausalPaths(Device device, Random random, int dim, string kernel, List<string> lines)
+    {
+        const int heads = 2, group = 2, steps = 3, filled = 300, capacity = 512, window = 100;
+        int rows = group * steps;
+        float scale = 1f / MathF.Sqrt(dim);
+        float[] q = Spread(random, heads * rows * dim, 1f), k = Spread(random, heads * filled * dim, 1f), v = Spread(random, heads * filled * dim, 2f);
+        float[] bias = Spread(random, rows * filled, 1.5f);
+        using var qt = Tensor.From(q, [heads, rows, dim], device);
+        using var kt = Tensor.From(k, [heads, filled, dim], device);
+        using var vt = Tensor.From(v, [heads, filled, dim], device);
+        using var bt = Tensor.From(bias, [rows, filled], device);
+        using var zero = Tensor.From([0f], [1], device);
+        using var position = Tensor.From([filled - steps + 0f], [1], device);
+        using var cache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16));
+        cache.Layout.Write(kt, vt, cache, zero);
+        float[] hk = Halved(k), hv = Halved(v);
+        foreach (var (name, variant, biased) in new[]
+                 {
+                     ("causal", default(AttentionVariant), false), ($"window {window}, cap 3", new AttentionVariant(window, 3f), false),
+                     ("bias", default(AttentionVariant), true), ($"bias, window {window}, cap 3", new AttentionVariant(window, 3f), true),
+                 })
+        {
+            (int, int) Range(int h, int i)
+            {
+                int limit = filled - steps + i % steps + 1;
+                return (variant.Window > 0 && limit > variant.Window ? limit - variant.Window : 0, limit);
+            }
+
+            double Bias(int h, int i, int c) => biased ? bias[(h * rows + i) % rows * filled + c] : 0;
+            double[] stored = SpanReference(q, hk, hv, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
+            double[] given = SpanReference(q, k, v, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
+            using var y = Tensor.AttentionComposedHalf(qt, cache, position, steps, scale, variant, biased ? bt : null);
+            float[] got = y.ToArray();
+            double own = RelativeRms(got, stored), total = RelativeRms(got, given);
+            lines.Add($"causal {kernel} dim {dim} {name}: {own:E2} (stored), {total:E2} (given)");
+            Check(own <= 1e-5, $"the {kernel} span kernel over a float16 cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored");
+            Check(total <= 6e-4, $"the {kernel} span kernel over a float16 cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given");
+        }
+
+        if (!PtxKernels.AttentionTakes(dim))
+        {
+            double[] stored = SpanReference(q, hk, hv, heads, heads, rows, filled, dim, scale, (h, i) => (0, filled - steps + i % steps + 1));
+            using var y = Tensor.AttentionDecodeHalf(qt, cache, position, steps, scale);
+            double own = RelativeRms(y.ToArray(), stored);
+            lines.Add($"decode {kernel} dim {dim}: {own:E2} (stored)");
+            Check(own <= 1e-5, $"decoding over a float16 cache of head size {dim} (no lane takes it: the {kernel} span kernel): {own:E2} from the float64 reference");
+        }
+    }
+
+    // An image prefill's ranges: two sequences (two tables) of 40 steps after 17 positions, one cache row each read by two
+    // query heads; causal, the image block [10, 25) seen whole, row 5 of nothing, the second sequence a window of 30;
+    // plain and capped at 2.5.
+    private static void HalfImageSpans(Device device, Random random, int dim, string kernel, List<string> lines)
+    {
+        const int sequences = 2, group = 2, before = 17, steps = 40, capacity = 64;
+        int kvHeads = sequences, heads = kvHeads * group, filled = before + steps;
+        float scale = 1f / MathF.Sqrt(dim);
+        var starts = new float[sequences * steps];
+        var ends = new float[sequences * steps];
+        for (int b = 0; b < sequences; b++)
+        {
+            for (int i = 0; i < steps; i++)
+            {
+                int end = before + (i is >= 10 and < 25 ? 25 : i + 1), start = b == 1 && end > 30 ? end - 30 : 0;
+                (starts[b * steps + i], ends[b * steps + i]) = i == 5 ? (0f, 0f) : (start, end);
+            }
+        }
+
+        float[] q = Spread(random, heads * steps * dim, 1f), k = Spread(random, kvHeads * filled * dim, 1f), v = Spread(random, kvHeads * filled * dim, 2f);
+        using var qt = Tensor.From(q, [heads, steps, dim], device);
+        using var kt = Tensor.From(k, [kvHeads, filled, dim], device);
+        using var vt = Tensor.From(v, [kvHeads, filled, dim], device);
+        using var st = Tensor.From(starts, [sequences * steps], device);
+        using var en = Tensor.From(ends, [sequences * steps], device);
+        using var zero = Tensor.From([0f], [1], device);
+        using var cache = new KeyValueCache(kvHeads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16));
+        cache.Layout.Write(kt, vt, cache, zero);
+        (int, int) Range(int h, int i) => ((int)starts[h / (heads / sequences) * steps + i], (int)ends[h / (heads / sequences) * steps + i]);
+        foreach (float cap in new[] { 0f, 2.5f })
+        {
+            double[] stored = SpanReference(q, Halved(k), Halved(v), heads, kvHeads, steps, filled, dim, scale, Range, cap);
+            double[] given = SpanReference(q, k, v, heads, kvHeads, steps, filled, dim, scale, Range, cap);
+            using var y = cache.Layout.AttendSpans(qt, cache, st, en, scale, new AttentionVariant(0, cap), null);
+            float[] got = y.ToArray();
+            double own = RelativeRms(got, stored), total = RelativeRms(got, given);
+            lines.Add($"spans {kernel} dim {dim} cap {cap}: {own:E2} (stored), {total:E2} (given)");
+            Check(own <= 1e-5, $"image spans over a float16 cache (the {kernel} span kernel, dim {dim}, cap {cap}): {own:E2} from the float64 reference over the cache as stored");
+            Check(total <= 6e-4, $"image spans over a float16 cache (the {kernel} span kernel, dim {dim}, cap {cap}): {total:E2} from the float64 reference over the keys and values as given");
+            Check(got.AsSpan(5 * dim, dim).IndexOfAnyExcept(0f) < 0, "a row of no slots gets zeros");
+        }
+    }
+
+    // The layers over a float16 cache against the same layers over a float32 cache, token by token and a prompt at once:
+    // the multi-head attention layer (head size 8), a decoder (head size 6; with a window and capped scores through the
+    // kernels, and with the window kernels off through the composed path; an image block in the prompt), a multi-head
+    // attention layer and a decoder block with a position bias (head size 4). Each within the float16 rounding of the keys
+    // and values.
+    internal static void KeyValueHalfLayers(Device device)
+    {
+        if (!device.Backend.SupportsHalfKeyValues(128))
+        {
+            Skip($"{device} holds no float16 key/value cache");
+        }
+
+        var float32 = KeyValueLayouts.For(KeyValueFormat.Float32);
+        var float16 = KeyValueLayouts.For(KeyValueFormat.Float16);
+        var lines = new List<string>();
+        // The outputs a step at a time (or the whole input as one prompt): `opens` when the model opens no step itself (a
+        // bare layer; a Sequential opens its own).
+        float[][] Decode(Func<Tensor, DecodingContext, Tensor> model, IKeyValueLayout layout, float[][] inputs, int[] shape, bool prompt, bool opens)
+        {
+            using var context = new DecodingContext(device, 1, 16, layout);
+            var outputs = new List<float[]>();
+            using var noGrad = Autograd.NoGrad();
+            for (int at = 0; at < inputs.Length;)
+            {
+                int count = prompt ? inputs.Length : 1;
+                using var scope = new TensorScope();
+                float[] x = [.. inputs.Skip(at).Take(count).SelectMany(row => row)];
+                if (opens)
+                {
+                    context.BeginStep(count);
+                }
+
+                float[] y = model(Tensor.From(x, [1, count, .. shape[2..]], device), context).ToArray();
+                if (opens)
+                {
+                    context.EndStep(count);
+                }
+
+                int per = y.Length / count;
+                for (int i = 0; i < count; i++)
+                {
+                    outputs.Add(y[(i * per)..((i + 1) * per)]);
+                }
+
+                at += count;
+            }
+
+            return [.. outputs];
+        }
+
+        void Compare(string name, Func<Tensor, DecodingContext, Tensor> model, float[][] inputs, int[] shape, bool opens = false)
+        {
+            foreach (bool prompt in new[] { false, true })
+            {
+                var reference = Decode(model, float32, inputs, shape, prompt, opens);
+                var half = Decode(model, float16, inputs, shape, prompt, opens);
+                float largest = 0f;
+                for (int i = 0; i < inputs.Length; i++)
+                {
+                    for (int j = 0; j < reference[i].Length; j++)
+                    {
+                        largest = MathF.Max(largest, MathF.Abs(reference[i][j] - half[i][j]) / MathF.Max(1f, MathF.Abs(reference[i][j])));
+                    }
+
+                    AssertClose(reference[i], half[i], 1e-2f, $"{name}, {(prompt ? "prompt" : "token by token")}, position {i}");
+                }
+
+                lines.Add($"{name} {(prompt ? "prompt" : "steps")}: {largest:E2} from the float32 cache's");
+            }
+        }
+
+        int[] ids = [1, 5, 3, 7, 2, 9, 4, 8, 6, 10];
+        float[][] tokens = [.. ids.Select(id => new[] { (float)id })];
+        var (attentionModel, _) = TinyLanguageModel(device);
+        using (attentionModel)
+        {
+            Compare("multi-head attention", attentionModel.ForwardCached, tokens, [1, 1]);
+        }
+
+        bool saved = CausalSelfAttention.WindowKernels;
+        try
+        {
+            foreach (bool kernels in new[] { true, false })
+            {
+                CausalSelfAttention.WindowKernels = kernels;
+                foreach (var (name, spec) in new[] { ("decoder", SmallSpec), ("decoder, window 3, cap 5", SmallSpec with { SlidingWindow = 3, AttentionSoftcap = 5f }) })
+                {
+                    using var decoder = spec.Build(new RandomWeights(41), new DecoderBuildOptions { Device = device });
+                    Compare($"{name}{(kernels ? "" : ", window kernels off")}", decoder.ForwardCached, tokens, [1, 1]);
+                }
+            }
+        }
+        finally
+        {
+            CausalSelfAttention.WindowKernels = saved;
+        }
+
+        // An image block in the prompt (seen whole), then tokens a step at a time: the decoder's image spans over the cache
+        // (IKeyValueLayout.AttendSpans), plain and with a window of 3 and scores capped at 5.
+        foreach (var (name, spec) in new[] { ("decoder with an image", SmallSpec), ("decoder with an image, window 3, cap 5", SmallSpec with { SlidingWindow = 3, AttentionSoftcap = 5f }) })
+        {
+            using var decoder = spec.Build(new RandomWeights(41), new DecoderBuildOptions { Device = device });
+            float[] features = RandomArray(new Random(9), 4 * spec.Dim);
+            float[] Run(IKeyValueLayout layout)
+            {
+                using var context = new DecodingContext(device, 1, 16, layout);
+                using var noGrad = Autograd.NoGrad();
+                using var scope = new TensorScope();
+                var image = Tensor.From(features, [4, spec.Dim], device);
+                var outputs = new List<float>(decoder.ForwardCached(Tensor.From([1f, 5, 0, 0, 0, 0, 3, 7, 2, 9], [1, 10], device), [new PromptImage(2, image)],
+                    new ImageBlocksRule(), context).ToArray());
+                foreach (int id in new[] { 4, 8, 6 })
+                {
+                    outputs.AddRange(decoder.ForwardCached(Tensor.From([(float)id], [1, 1], device), context).ToArray());
+                }
+
+                return [.. outputs];
+            }
+
+            float[] reference = Run(float32), half = Run(float16);
+            float largest = 0f;
+            for (int j = 0; j < reference.Length; j++)
+            {
+                largest = MathF.Max(largest, MathF.Abs(reference[j] - half[j]) / MathF.Max(1f, MathF.Abs(reference[j])));
+            }
+
+            AssertClose(reference, half, 1e-2f, name);
+            lines.Add($"{name}: {largest:E2} from the float32 cache's");
+        }
+
+        // A position bias: a causal multi-head attention layer and a decoder block over hidden states.
+        const int d = 16, heads = 4;
+        var random = new Random(31);
+        float[][] states = [.. Enumerable.Range(0, 9).Select(_ => RandomArray(random, d))];
+        var relative = new RelativePositionBias(heads, 4, bidirectional: false, device, new Random(2));
+        using (var layer = new MultiHeadAttention(new Linear(d, 3 * d, device: device, random: random), new Linear(d, d, device: device, random: random), heads, causal: true)
+               { PositionBias = relative })
+        {
+            Compare("multi-head attention with a position bias", layer.ForwardCached, states, [1, 1, d], opens: true);
+        }
+
+        var bias = new RelativePositionBias(heads, 3, bidirectional: false, device, new Random(5));
+        var attention = new CausalSelfAttention(d, heads, heads, d / heads, null, 9, device: device, random: random) { PositionBias = bias };
+        using (var block = new Sequential(new DecoderBlock(new RMSNorm(d, device: device), attention, new RMSNorm(d, device: device),
+                   new FeedForward(d, 2 * d, false, FeedForwardActivation.Gelu, device: device, random: random))))
+        {
+            Compare("a decoder block with a position bias", block.ForwardCached, states, [1, 1, d]);
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, lines);
+        }
+    }
+
+    // Attention in float64 of q [heads, rows, dim] over k, v [kvHeads, keyRows, dim] (query head h reads key/value head
+    // h / (heads / kvHeads)): row i of head h over the slots range(h, i) = [first, end), its scores scale · q·k capped to
+    // cap · tanh(s / cap), plus bias(h, i, slot); a row of no slots gets zeros.
+    private static double[] SpanReference(float[] q, float[] k, float[] v, int heads, int kvHeads, int rows, int keyRows, int dim, float scale,
+        Func<int, int, (int First, int End)> range, float cap = 0f, Func<int, int, int, double>? bias = null)
+    {
+        var y = new double[heads * rows * dim];
+        var weights = new double[keyRows];
+        int group = heads / kvHeads;
+        for (int h = 0; h < heads; h++)
+        {
+            int g = h / group;
+            for (int i = 0; i < rows; i++)
+            {
+                var (first, end) = range(h, i);
+                int row = h * rows + i;
+                if (end <= first)
+                {
+                    continue;
+                }
+
+                double top = double.NegativeInfinity;
+                for (int p = first; p < end; p++)
+                {
+                    double s = 0;
+                    for (int c = 0; c < dim; c++)
+                    {
+                        s += (double)q[row * dim + c] * k[(g * keyRows + p) * dim + c];
+                    }
+
+                    weights[p] = (cap > 0 ? cap * Math.Tanh(s * scale / cap) : s * scale) + (bias?.Invoke(h, i, p) ?? 0);
+                    top = Math.Max(top, weights[p]);
+                }
+
+                double sum = 0;
+                for (int p = first; p < end; p++)
+                {
+                    weights[p] = Math.Exp(weights[p] - top);
+                    sum += weights[p];
+                }
+
+                for (int p = first; p < end; p++)
+                {
+                    double w = weights[p] / sum;
+                    for (int c = 0; c < dim; c++)
+                    {
+                        y[row * dim + c] += w * v[(g * keyRows + p) * dim + c];
+                    }
+                }
+            }
+        }
+
+        return y;
     }
 
     // Whether the forced decoding lane is offered for this shape (a cluster the device runs, a split count the capacity takes).

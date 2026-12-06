@@ -312,18 +312,11 @@ public sealed class MultiHeadAttention : Module, ICachedModule, IAttentionCacheI
                 throw new NotSupportedException("A step of an attention layer with a position bias cannot be recorded as a graph (its bias rows follow the position on the host); decode it step by step.");
             }
 
-            // The filled slots only: the keys before this step and its own (one step's query sees them all; several
-            // steps' queries take the causal mask's columns of those slots).
-            int start = context.LengthOf(cache), slots = start + t;
-            var keys = FilledSlots.Of(cache, keys: true, slots);
-            var values = FilledSlots.Of(cache, keys: false, slots);
-            var mask = _bias.For(t, slots, start, input.Device);                                  // [H, t, slots]
-            if (t > 1)
-            {
-                mask = mask + FilledSlots.Columns(context.MaskOf(cache)!, slots);
-            }
-
-            output = q.MatMul(keys, transposeB: true).ScaleMaskSoftmax(_scale, mask).MatMul(values);
+            // The bias's rows over the filled slots: the keys before this step and its own (one step's query sees them all;
+            // several steps' queries under the causal mask's columns of those slots), the cache read by its layout as stored.
+            int start = context.LengthOf(cache);
+            var bias = _bias.For(t, start + t, start, input.Device);                                 // [H, t, slots]
+            output = cache.Layout.AttendComposed(q, cache, context, t, _scale, default, bias);
         }
         else
         {
@@ -841,23 +834,4 @@ public sealed class PositionalEncoding : Module, ICachedModule, IPositionAware
 
     /// <inheritdoc />
     public override string ToString() => $"PositionalEncoding({MaxLength} x {Dim})";
-}
-
-/// <summary>
-/// The filled slots of a key/value cache, for attention composed from basic operations over what a step can see (a
-/// position bias's layers, whose step knows its position on the host): the first slots of the keys or values as float32,
-/// and the same columns of a [rows, capacity] mask, so the scores, the softmax and the values' product cover the filled
-/// slots, not the whole capacity.
-/// </summary>
-internal static class FilledSlots
-{
-    /// <summary>The keys (or values) of the first <paramref name="slots"/> slots, [rows, slots, headDim] (the layout's prefix, cut to them).</summary>
-    public static Tensor Of(KeyValueCache cache, bool keys, int slots)
-    {
-        var prefix = cache.Layout.ExpandPrefix(cache, keys, slots);
-        return prefix.Shape[1] == slots ? prefix : prefix.Narrow(1, 0, slots);
-    }
-
-    /// <summary>The first <paramref name="slots"/> columns of a mask over the slots, [..., slots].</summary>
-    public static Tensor Columns(Tensor mask, int slots) => mask.Shape[^1] == slots ? mask : mask.Narrow(mask.Rank - 1, 0, slots);
 }

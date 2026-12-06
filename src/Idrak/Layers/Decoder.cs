@@ -303,9 +303,9 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <remarks>
     /// The key and value projections both over weights as stored (<see cref="Linear.Stored"/>) whose types' gate admits one
     /// float16 rounding of what they make (a float32 weight's gate is the floor: no), and the key projection's device
-    /// holding a float16 cache of this head size.
+    /// holding a float16 cache of this head size (which it attends over as stored on every path, a position bias's too).
     /// </remarks>
-    bool IAttentionCacheInfo.CachesHalf => _bias is null && HalfGate(Key) && HalfGate(Value) && Key.Device.Backend.SupportsHalfKeyValues(HeadDim);
+    bool IAttentionCacheInfo.CachesHalf => HalfGate(Key) && HalfGate(Value) && Key.Device.Backend.SupportsHalfKeyValues(HeadDim);
 
     // Whether one float16 rounding of what `projection` makes passes the precision gate of its stored weight's type.
     private static bool HalfGate(Linear projection) =>
@@ -550,13 +550,17 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             q = pq;
         }
 
-        // Keys as the cache holds them, up to this step's last position: the ranges stop at each row's last key, so only
-        // that prefix is read (a float32 cache in place; a layout of one's own expanded for those slots only, not every
-        // slot of the context window).
-        int filled = context.LengthOf(cache) + images.Steps;
-        var keys = cache.Layout.ExpandPrefix(cache, keys: true, filled);
-        var values = cache.Layout.ExpandPrefix(cache, keys: false, filled);
-        return AttendSpans(q, keys, values, images, context.LengthOf(cache), context.RowStarts);
+        // The keys and values as the cache holds them, each row over its range of slots (the ranges stop at each row's last
+        // key): the layout attends, reading its format as stored (a float32 cache in place, a float16 cache's 16-bit words).
+        int offset = context.LengthOf(cache), batch = images.Batch, steps = images.Steps;
+        var rowStarts = context.RowStarts;
+        var (starts, ends) = images.Spans(SpanWindow, offset, rowStarts, q.Device);
+        var heads = q.Reshape(batch * KvHeads * Group, steps, HeadDim);
+        // A device without its own kernel for this head size would attend on the host: a format that may compose the full
+        // scores gets the same ranges as a mask (Tensor.AttentionFastest; soft-capped scores keep the kernel's path).
+        Func<Tensor?>? mask = _softcap is null ? () => images.Mask(SpanWindow, offset, rowStarts, cache.Capacity, q.Device) : null;
+        var attended = cache.Layout.AttendSpans(heads, cache, starts, ends, ScoreScale, new AttentionVariant(0, _softcap ?? 0f), mask);
+        return attended.Reshape(batch * KvHeads, Group * steps, HeadDim);
     }
 
     // q [n·kv, group·t, d] over keys and values [n·kv, keyRows, d], query row i of sequence b over its range of
@@ -577,43 +581,15 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         return attended.Reshape(n * KvHeads, Group * t, HeadDim);
     }
 
-    // Attention from basic operations (any layout, any backend), soft-capped, with the causal mask and, for a window, the
-    // positions before it masked too. Without a position bias over every cached slot, the scores [rows, group·t, capacity]
-    // under device-side masks (so recordable); with one (never recorded: its rows follow the host's position) over the
-    // filled slots only, [rows, group·t, filled], the bias's rows over them, and the causal mask's columns of them only
-    // when the step has several queries (one query sees every filled slot).
+    // Attention outside the decoding kernels (a position bias, or windows and caps with the window kernels off), the
+    // cache read by its layout as its format stores it (IKeyValueLayout.AttendComposed): soft-capped, the causal mask and,
+    // for a window, the positions before it masked too; with a position bias (never recorded: its rows follow the host's
+    // position) its rows over the filled slots, [heads, t, filled].
     private Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int t, float scale)
     {
         int start = context.LengthOf(cache);
-        int? filled = _bias is null ? null : start + t;
-        var keys = filled is { } f ? FilledSlots.Of(cache, keys: true, f) : cache.Layout.Expand(cache, keys: true);
-        var values = filled is { } g ? FilledSlots.Of(cache, keys: false, g) : cache.Layout.Expand(cache, keys: false);
-        int slots = keys.Shape[1];
-        var raw = q.MatMul(keys, transposeB: true);
-        if (_softcap is { } cap)
-        {
-            (raw, scale) = (Softcap(raw, scale, cap), 1f);
-        }
-
-        Tensor? mask = filled is null || t > 1 ? FilledSlots.Columns(context.MaskOf(cache)!, slots) : null;
-        if (_bias is not null)
-        {
-            // The step's rows of the bias over the filled slots, [heads, t, slots] (under the causal mask [t, slots]).
-            var bias = _bias.For(t, slots, start, q.Device);
-            mask = mask is null ? bias : bias + mask;
-        }
-
-        if (Windowed)
-        {
-            // Key j is before query i's window when j <= position + i - window: the causal mask of a cache `window` slots
-            // wider, read from slot `window` on, is 0 exactly there (-1e9 elsewhere), so -1e9 - it masks those keys.
-            int capacity = cache.Capacity, window = _window!.Value;
-            var wider = Tensor.DecoderMask(context.PositionOf(cache), t, capacity + window);
-            var before = wider.Narrow(1, window, slots) * -1f + -1e9f;
-            mask = mask is null ? before : mask + before;
-        }
-
-        return raw.ScaleMaskSoftmax(scale, mask).MatMul(values);
+        var bias = _bias?.For(t, start + t, start, q.Device);
+        return cache.Layout.AttendComposed(q, cache, context, t, scale, Variant, bias);
     }
 
     // A whole pass with the position bias: the scores q · kᵀ [n·kv, group·t, t] composed, (soft-capped,) the bias of each

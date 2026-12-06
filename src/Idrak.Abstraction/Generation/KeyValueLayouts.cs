@@ -9,11 +9,11 @@ namespace Idrak.Abstraction.Generation;
 
 /// <summary>
 /// How a <see cref="KeyValueCache"/> stores keys and values and attends over them: the attention layers write and read
-/// a
-/// cache through its layout instead of branching on the format. Chosen once when the cache is created (decoding steps
+/// a cache through its layout instead of branching on the format, and every attention reads the cache as its format
+/// stores it (no wider copy of the cache is ever asked for). Chosen once when the cache is created (decoding steps
 /// recorded as CUDA graphs keep the same kernels). The built-in format's layout comes from
-/// <see cref="KeyValueLayouts.For"/>. <see cref="KeyValueLayout"/> is a base that attends through basic operations every
-/// backend has; what a format can do beyond that is an interface of its own, tested once when the cache is made
+/// <see cref="KeyValueLayouts.For"/>. <see cref="KeyValueLayout"/> is a base for a format of one's own; what a format can
+/// do beyond attending is an interface of its own, tested once when the cache is made
 /// (<see cref="IScaledLayout"/>, <see cref="IRecordableLayout"/>, <see cref="ISlidingWindowLayout"/>,
 /// <see cref="IFusedWriteLayout"/>, <see cref="IRowStartsLayout"/>).
 /// </summary>
@@ -32,25 +32,6 @@ public interface IKeyValueLayout
     void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position);
 
     /// <summary>
-    /// The cached keys (<paramref name="keys"/> true) or values as float32, [rows, capacity, headDim]. Slots not written yet
-    /// may hold anything: attention masks them out. The result may be the cache's own tensor (the float32 format), so it is
-    /// only read, never changed or disposed.
-    /// </summary>
-    Tensor Expand(KeyValueCache cache, bool keys);
-
-    /// <summary>
-    /// The cached keys (<paramref name="keys"/> true) or values of the first <paramref name="positions"/> slots as float32,
-    /// [rows, at least <paramref name="positions"/>, headDim]: what attention over a prefix of the cache reads (an image
-    /// prefill step, whose key ranges end at the step's last position), without a float32 copy of every slot. A format
-    /// with nothing better returns <see cref="Expand"/> (every slot). Only read, never changed or disposed (it may be the
-    /// cache's own tensor).
-    /// </summary>
-    /// <param name="cache">The cache.</param>
-    /// <param name="keys">Keys (true) or values.</param>
-    /// <param name="positions">How many slots from the first are read (clamped to [1, capacity]).</param>
-    Tensor ExpandPrefix(KeyValueCache cache, bool keys, int positions);
-
-    /// <summary>
     /// Attention of q [rows, queries, headDim] over the cached positions up to each query's own → [rows, queries, headDim].
     /// A decoder's query heads sharing a key/value head are stacked along the queries (queries = group ·
     /// <paramref name="steps"/>; the mask rows repeat).
@@ -65,6 +46,44 @@ public interface IKeyValueLayout
     /// kernels; false from the multi-head attention layer. A format of one's own may ignore it.
     /// </param>
     Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels);
+
+    /// <summary>
+    /// <see cref="Attend"/> within the <paramref name="variant"/>'s window (each query sees the cached positions from its
+    /// own back by the window), its scores soft-capped by the variant, and an additive <paramref name="bias"/> where given:
+    /// what the paths outside the decoding kernels attend with (a layer with a position bias, windows and capped scores
+    /// when the window kernels are off, the multi-head attention layer's bias), the cache read as its format stores it.
+    /// The bias is [biasRows, slots] for the slots filled so far (<see cref="DecodingContext.LengthOf"/> + steps; its
+    /// rows repeat over the scores' rows [rows · queries], as a mask's do in <see cref="Tensor.ScaleMaskSoftmax"/>), added
+    /// to the soft-capped scaled scores.
+    /// </summary>
+    /// <param name="q">The queries, [rows, queries, headDim] (queries = group · steps).</param>
+    /// <param name="cache">The cache, already holding this step's keys and values.</param>
+    /// <param name="context">The decoding state (position, mask).</param>
+    /// <param name="steps">New positions in this step.</param>
+    /// <param name="scale">The scale of the scores.</param>
+    /// <param name="variant">A sliding window or soft-capped scores (default: neither).</param>
+    /// <param name="bias">An additive bias over the filled slots, or null.</param>
+    Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias);
+
+    /// <summary>
+    /// Attention of q [heads, rows, headDim] over the cache's slots, each query row over its own range of them, as
+    /// <see cref="Tensor.AttentionSpans"/> over the keys and values the cache holds (heads a multiple of the cache's rows:
+    /// query head h reads cache row h / (heads / cache rows)): an image prefill step's attention, its ranges in
+    /// <paramref name="starts"/> and <paramref name="ends"/> ([tables · rows], query head h reading table h / (heads /
+    /// tables)). Only the variant's soft-cap is read (a window belongs in the ranges).
+    /// </summary>
+    /// <param name="q">The queries.</param>
+    /// <param name="cache">The cache, already holding this step's keys and values.</param>
+    /// <param name="starts">Each row's first slot.</param>
+    /// <param name="ends">Each row's end (exclusive).</param>
+    /// <param name="scale">The scale of the scores.</param>
+    /// <param name="variant">Soft-capped scores (its window is not read).</param>
+    /// <param name="mask">
+    /// Builds the same ranges as an additive mask [tables · rows, capacity], for a format that may attend through the full
+    /// scores where the device has no kernel of its own for the head size (<see cref="Tensor.AttentionFastest"/>); null
+    /// where they must not be composed (soft-capped scores). It may return null.
+    /// </param>
+    Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask);
 }
 
 /// <summary>
@@ -132,8 +151,14 @@ public interface IMergedHeadsLayout : IKeyValueLayout
 public interface IFusedWriteLayout : IKeyValueLayout;
 
 /// <summary>
-/// A base for a key/value cache format of one's own (<see cref="IKeyValueLayout"/>): it implements <see cref="RowWidth"/>, <see cref="Write"/> and <see cref="Expand"/>, and attends through the default <see cref="Attend"/> (keys and values expanded to float32, then masked products), which runs on every backend. The
-/// built-in formats (<see cref="KeyValueFormat"/>) use their own kernels. A format of one's own is passed as its layout; what it can do beyond the base is the interface of that capability (<see cref="IScaledLayout"/> when its rows have scales, <see cref="IRecordableLayout"/> when it only queues device work).
+/// A base for a key/value cache format of one's own (<see cref="IKeyValueLayout"/>): it implements <see cref="RowWidth"/>,
+/// <see cref="Write"/> and <see cref="Attend"/>, attending over the cache as its format stores it (from basic operations
+/// every backend has, or kernels of its own; the library never asks a format for a wider copy of what it holds).
+/// <see cref="AttendComposed"/> with no window, cap or bias is <see cref="Attend"/>; with them, and
+/// <see cref="AttendSpans"/>, a format attends where it overrides them and is refused naming itself otherwise. The
+/// built-in formats (<see cref="KeyValueFormat"/>) use their own kernels. A format of one's own is passed as its layout;
+/// what it can do beyond the base is the interface of that capability (<see cref="IScaledLayout"/> when its rows have
+/// scales, <see cref="IRecordableLayout"/> when it only queues device work).
 /// </summary>
 /// <example>
 /// <code> var layout = new MyLayout(); // its Name: "my-format" using var context = new
@@ -159,29 +184,11 @@ public abstract class KeyValueLayout : IKeyValueLayout
     public abstract void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position);
 
     /// <summary>
-    /// The cached keys (<paramref name="keys"/> true) or values as float32, [rows, capacity, headDim]. Slots not written yet
-    /// may hold anything: attention masks them out. The result may be the cache's own tensor (the float32 format), so it is
-    /// only read, never changed or disposed.
-    /// </summary>
-    public abstract Tensor Expand(KeyValueCache cache, bool keys);
-
-    /// <summary>
-    /// The cached keys (<paramref name="keys"/> true) or values of the first <paramref name="positions"/> slots as float32,
-    /// [rows, at least <paramref name="positions"/>, headDim]: what attention over a prefix of the cache reads (an image
-    /// prefill step, whose key ranges end at the step's last position), without a float32 copy of every slot. The
-    /// default is <see cref="Expand"/> (every slot); the built-in float32 cache is read in place. Only read, never changed or disposed (it may be the cache's own tensor).
-    /// </summary>
-    /// <param name="cache">The cache.</param>
-    /// <param name="keys">Keys (true) or values.</param>
-    /// <param name="positions">How many slots from the first are read (clamped to [1, capacity]).</param>
-    public virtual Tensor ExpandPrefix(KeyValueCache cache, bool keys, int positions) => Expand(cache, keys);
-
-    /// <summary>
-    /// Attention of q [rows, queries, headDim] over the cached positions up to each query's own → [rows, queries, headDim].
-    /// The default expands keys and values (<see cref="Expand"/>) and computes
-    /// softmax(scale · q·Kᵀ + mask)·V with the context's causal mask (<see cref="DecodingContext.Mask"/>), from basic
-    /// operations every backend has. A decoder's query heads sharing a key/value head are stacked along the queries
-    /// (queries = group · <paramref name="steps"/>; the mask rows repeat).
+    /// Attention of q [rows, queries, headDim] over the cached positions up to each query's own → [rows, queries, headDim],
+    /// read as the format stores them (for example softmax(scale · q·Kᵀ + mask)·V from basic operations, with the
+    /// context's causal mask <see cref="DecodingContext.MaskOf"/>, where its rows are what q multiplies). A decoder's query
+    /// heads sharing a key/value head are stacked along the queries (queries = group · <paramref name="steps"/>; the mask
+    /// rows repeat).
     /// </summary>
     /// <param name="q">The queries.</param>
     /// <param name="cache">The cache, already holding this step's keys and values.</param>
@@ -192,13 +199,21 @@ public abstract class KeyValueLayout : IKeyValueLayout
     /// True from decoder models (<c>DecoderSpec</c>), whose built-in formats use the decoding and tiled attention
     /// kernels; false from the multi-head attention layer. A format of one's own may ignore it.
     /// </param>
-    public virtual Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels)
-    {
-        var keys = Expand(cache, keys: true);
-        var values = Expand(cache, keys: false);
-        var weights = q.MatMul(keys, transposeB: true).ScaleMaskSoftmax(scale, context.MaskOf(cache));
-        return weights.MatMul(values);
-    }
+    public abstract Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels);
+
+    /// <summary>
+    /// <see cref="IKeyValueLayout.AttendComposed"/>: with no window, cap or bias <see cref="Attend"/> (as the multi-head
+    /// attention layer attends); otherwise refused, naming the format, unless it overrides this.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A window, a soft-cap or a bias, and the format attends with none of them.</exception>
+    public virtual Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias) =>
+        variant.IsPlain && bias is null ? Attend(q, cache, context, steps, scale, decoderKernels: false)
+            : throw new NotSupportedException($"The key/value cache format {Name} attends with no sliding window, soft-capped scores or position bias (it overrides AttendComposed for them).");
+
+    /// <summary><see cref="IKeyValueLayout.AttendSpans"/>: refused, naming the format, unless it overrides this.</summary>
+    /// <exception cref="NotSupportedException">The format attends over no ranges of slots.</exception>
+    public virtual Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask) =>
+        throw new NotSupportedException($"The key/value cache format {Name} attends over no ranges of slots (image prompts need it; it overrides AttendSpans for them).");
 
     /// <summary>
     /// Copies <paramref name="rows"/> [n, steps, width] (four-byte elements: floats, or values packed into them) into
@@ -372,15 +387,16 @@ public static class KeyValueLayouts
 
         public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => throw Unchosen();
 
-        public override Tensor Expand(KeyValueCache cache, bool keys) => throw Unchosen();
+        public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels) => throw Unchosen();
 
         private static InvalidOperationException Unchosen() =>
             new("The auto key/value format is a choice between float16 and float32 (KeyValueLayouts.Chosen), made before a cache is.");
     }
 
-    // 16-bit floats, two to a four-byte element: written (or the fused projection's writes) rounded once, attended over by
-    // the device's own kernels (IHalfKeyValueBackend) as stored. Expand gives the composed paths (a layer with a position
-    // bias, image spans, the multi-head attention layer) the activations as float32 for the positions they read.
+    // 16-bit floats, two to a four-byte element: written (or the fused projection's writes) rounded once, and attended over
+    // as stored by the device's own kernels (IHalfKeyValueBackend) on every path: the decoding and prompt lanes, and the
+    // span kernels for the rest (image spans, a position bias, windows and caps outside the lanes, the multi-head attention
+    // layer, every head size the device holds). No path makes a wider copy of the cache.
     private sealed class Float16Layout : KeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout
     {
         public override string Name => "float16";
@@ -392,36 +408,33 @@ public static class KeyValueLayouts
 
         public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => Tensor.WriteHalfKeyValues(keys, values, cache, position);
 
-        public override Tensor Expand(KeyValueCache cache, bool keys) => Tensor.ExpandHalf(cache, keys, cache.Capacity);
+        // Decoder models through the lanes; the multi-head attention layer through the span kernels, causal from the position.
+        public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels) =>
+            decoderKernels ? Kernels(q, cache, context, steps, scale, default)
+                : Tensor.AttentionComposedHalf(q, cache, context.PositionOf(cache), steps, scale, default, null);
 
-        public override Tensor ExpandPrefix(KeyValueCache cache, bool keys, int positions) => Tensor.ExpandHalf(cache, keys, positions);
+        public override Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias) =>
+            Tensor.AttentionComposedHalf(q, cache, context.PositionOf(cache), steps, scale, variant, bias);
 
-        public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels)
-        {
-            if (decoderKernels && Kernels(q, cache, context, steps, scale, default) is { } attended)
-            {
-                return attended;
-            }
-
-            var weights = q.MatMul(Expand(cache, keys: true), transposeB: true).ScaleMaskSoftmax(scale, context.MaskOf(cache));
-            return weights.MatMul(Expand(cache, keys: false));
-        }
+        // The cache as stored: never the full scores (they would need its keys and values as float32).
+        public override Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask) =>
+            Tensor.AttentionSpansHalf(q, cache, starts, ends, scale, variant);
 
         public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
             Kernels(q, cache, context, steps, scale, variant);
 
-        private static Tensor? Kernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant)
+        private static Tensor Kernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant)
         {
-            var capabilities = q.Backend.Capabilities;
             var position = context.PositionOf(cache);
-            // A prompt tiled over the float16 cache where the device has such a pass for the variant; else (and decoding)
-            // the decoding pass, which takes any rows, windows and capped scores (the cache read as stored, never widened).
-            if (steps >= 8 && cache.HeadDim <= capabilities.TiledAttentionHeadDim && Tensor.AttentionTiledHalf(q, cache, position, steps, scale, variant) is { } tiled)
+            // A prompt tiled over the float16 cache where the device has such a pass for the head size and variant; else (and
+            // decoding) the decoding pass, which takes any rows, windows, capped scores and every head size the device holds
+            // a float16 cache of (the cache read as stored, never widened).
+            if (steps >= 8 && cache.HeadDim <= q.Backend.Capabilities.TiledAttentionHeadDim && Tensor.AttentionTiledHalf(q, cache, position, steps, scale, variant) is { } tiled)
             {
                 return tiled;
             }
 
-            return cache.HeadDim <= capabilities.DecodeAttentionHeadDim ? Tensor.AttentionDecodeHalf(q, cache, position, steps, scale, variant) : null;
+            return Tensor.AttentionDecodeHalf(q, cache, position, steps, scale, variant);
         }
     }
 
@@ -439,8 +452,6 @@ public static class KeyValueLayouts
             Tensor.WriteKeyValues(values, cache.Values, position);
         }
 
-        public override Tensor Expand(KeyValueCache cache, bool keys) => keys ? cache.Keys : cache.Values;
-
         public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels)
         {
             if (decoderKernels && Kernels(q, cache, context, steps, scale, default) is { } attended)
@@ -452,6 +463,51 @@ public static class KeyValueLayouts
             var weights = q.MatMul(cache.Keys, transposeB: true).ScaleMaskSoftmax(scale, context.MaskOf(cache));
             return weights.MatMul(cache.Values);
         }
+
+        // From basic operations over the cache's own rows (read in place): softmax(cap(scale · q·Kᵀ) + bias + masks)·V.
+        // Without a bias over every slot under device-side masks (so recordable); with one (never recorded: its rows follow
+        // the host's position) over the filled slots only, the causal mask's columns of them only when the step has
+        // several queries (one query sees every filled slot).
+        public override Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias)
+        {
+            int? filled = bias is null ? null : context.LengthOf(cache) + steps;
+            var keys = filled is { } f ? Filled(cache.Keys, f) : cache.Keys;
+            var values = filled is { } g ? Filled(cache.Values, g) : cache.Values;
+            int slots = keys.Shape[1];
+            var raw = q.MatMul(keys, transposeB: true);
+            if (variant.Softcap > 0f)
+            {
+                (raw, scale) = ((raw * (scale / variant.Softcap)).Tanh() * variant.Softcap, 1f);
+            }
+
+            Tensor? mask = filled is null || steps > 1 ? Filled(context.MaskOf(cache)!, slots) : null;
+            if (bias is not null)
+            {
+                mask = mask is null ? bias : bias + mask;
+            }
+
+            if (variant.Window > 0)
+            {
+                // Key j is before query i's window when j <= position + i - window: the causal mask of a cache `window` slots
+                // wider, read from slot `window` on, is 0 exactly there (-1e9 elsewhere), so -1e9 - it masks those keys.
+                int window = variant.Window;
+                var wider = Tensor.DecoderMask(context.PositionOf(cache), steps, cache.Capacity + window);
+                var before = wider.Narrow(1, window, slots) * -1f + -1e9f;
+                mask = mask is null ? before : mask + before;
+            }
+
+            return raw.ScaleMaskSoftmax(scale, mask).MatMul(values);
+        }
+
+        // As stored, in place: the span kernel, or the full scores where the device has no kernel of its own for the head size.
+        public override Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask) =>
+            cache.HeadDim > q.Backend.Capabilities.SpanAttentionHeadDim && mask?.Invoke() is { } full
+                ? Tensor.AttentionFastest(q, cache.Keys, cache.Values, starts, ends, scale, everyKey: false, full)
+                : Tensor.AttentionSpans(q, cache.Keys, cache.Values, starts, ends, scale, new AttentionVariant(0, variant.Softcap));
+
+        // The first `slots` columns of the keys, values ([rows, capacity, headDim]) or a mask ([steps, capacity]): the tensor
+        // itself when it has no more.
+        private static Tensor Filled(Tensor rows, int slots) => rows.Shape[1] == slots ? rows : rows.Narrow(1, 0, slots);
 
         public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
             Kernels(q, cache, context, steps, scale, variant);

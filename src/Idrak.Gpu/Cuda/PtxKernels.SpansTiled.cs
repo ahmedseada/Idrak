@@ -27,6 +27,13 @@ namespace Idrak.Gpu.Cuda;
 // row's range scores -∞ for it, and a row whose range
 // is empty keeps a sum of 0: zeros, and a log-sum-exp of -∞. Head sizes that are multiples of 4 (rows read as float4):
 // up to 256. Grid: x = ⌈rows / rows per block⌉, y = heads.
+//
+// - attention_spans_h_d{D}: the same kernel over a float16 key/value cache, read as stored: the keys and values come as
+//   the cache's 16-bit words (four values a read), are staged in shared memory as those words (Kᵀ [D][32] halves, then
+//   V [32][D]) and widened to float32 in registers only where a product takes them; the same arithmetic in the same
+//   order otherwise. Each row's range comes from the tables or, without them, causal from the position (row i's last
+//   slot min(position + i % steps, keyRows − 1), from its window's start), and an additive bias may be added to the
+//   soft-capped scores (SpanHalfParameters). No log-sum-exp (a cache is attended over without a gradient).
 internal static partial class PtxKernels
 {
     /// <summary>The largest head size of the float32 span kernel (A1: 129 to 256 in blocks of 32 rows, 2 a thread).</summary>
@@ -66,6 +73,125 @@ internal static partial class PtxKernels
             SpanFloat(sb, d, strided: false);
             SpanFloat(sb, d, strided: true);
         }, version: "6.0", target: "sm_50");
+
+    /// <summary>The padded head sizes of the span kernels (<see cref="SpanFloatDim"/>), each with its slot (<see cref="SpanSlot"/>).</summary>
+    public const int SpanSlots = FlashMaxDim / 8 + (SpanMaxDim - FlashMaxDim) / 16;
+
+    /// <summary>The slot of padded head size <paramref name="d"/> among the <see cref="SpanSlots"/>: multiples of 8 up to 128, then of 16.</summary>
+    public static int SpanSlot(int d) => d <= FlashMaxDim ? d / 8 - 1 : FlashMaxDim / 8 + (d - FlashMaxDim) / 16 - 1;
+
+    /// <summary>The float16 span kernel's name for padded head size <paramref name="d"/> (the keys and values a float16 cache's, read as stored).</summary>
+    public static string SpanHalfName(int d) => string.Create(CultureInfo.InvariantCulture, $"attention_spans_h_d{d}");
+
+    /// <summary>Dynamic shared memory of the float16 span kernel (bytes): Qᵀ, Kᵀ (then V) as the cache's 16-bit words, P and the block's range.</summary>
+    public static int SpanHalfShared(int d) => 4 * (SpanFloatRows(d) * d + SpanFloatRows(d) * SpanPStride + 8) + 2 * SpanFloatKeys * d;
+
+    /// <summary>
+    /// The float16 span module for padded head size <paramref name="d"/> (PTX 6.0, sm_50): its one kernel,
+    /// <see cref="SpanHalfName"/>, of <see cref="SpanHalfParameterCount"/> parameters.
+    /// </summary>
+    public static (string Name, string Source) SpanHalfModule(int d)
+    {
+        var (name, _, source) = Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f16 d{d}"), sb => SpanFloat(sb, d, strided: false, half: true),
+            version: "6.0", target: "sm_50");
+        return (name, source);
+    }
+
+    // The parameters of the float16 span kernels (this one and the generic one, PtxKernels.SpansHalf.cs): q; the cache's
+    // keys and values; the tables of ranges (0: causal from the position); the position (a float, 0 with the tables); an
+    // additive bias (0: none) and y; the sizes as attention_spans_f32's; the soft-cap; the steps and the window of the
+    // causal ranges; the bias's rows (repeating over the scores' rows) and columns (the slots).
+    private const string SpanHalfParameters =
+        ".param .u64 p_q, .param .u64 p_k, .param .u64 p_v, .param .u64 p_st, .param .u64 p_en, .param .u64 p_pos, .param .u64 p_bias, .param .u64 p_y, "
+        + ".param .u32 p_rows, .param .u32 p_keys, .param .u32 p_dim, .param .f32 p_scale, .param .u32 p_group, .param .u32 p_hpt, .param .f32 p_softcap, "
+        + ".param .u32 p_steps, .param .u32 p_window, .param .u32 p_brows, .param .u32 p_bcols";
+
+    /// <summary>Parameters each float16 span kernel declares (tiled and generic alike).</summary>
+    public const int SpanHalfParameterCount = 19;
+
+    // The float16 span kernels' named registers, after their parameters are read into %rd1 (q) .. %rd7 (the position)
+    // and %hbias: the predicates %tables, %biased (and %p15: a position given), the position, steps, last slot, window and
+    // the bias's rows and columns. Expects keyRows in `keys`; uses `f` for the position's float.
+    private static string SpanHalfRegisters(string keys, string f) => $"""
+            ld.param.u64 %hbias, [p_bias];
+            setp.ne.u64 %tables, %rd4, 0;
+            setp.ne.u64 %p15, %rd7, 0;
+            setp.ne.u64 %biased, %hbias, 0;
+            @%tables cvta.to.global.u64 %rd4, %rd4;
+            @%tables cvta.to.global.u64 %rd5, %rd5;
+            @%p15 cvta.to.global.u64 %rd7, %rd7;
+            @%biased cvta.to.global.u64 %hbias, %hbias;
+            ld.param.u32 %hsteps, [p_steps];
+            ld.param.u32 %hwin, [p_window];
+            ld.param.u32 %hbrows, [p_brows];
+            ld.param.u32 %hbcols, [p_bcols];
+            sub.u32 %hlast, {keys}, 1;
+            mov.u32 %hpos, 0;
+            @%p15 ld.global.f32 {f}, [%rd7];
+            @%p15 cvt.rzi.u32.f32 %hpos, {f};
+        """;
+
+    // The float16 span kernels' declarations of SpanHalfRegisters' registers, the 16-bit words' and `rows` bias rows'.
+    private static string SpanHalfDeclarations(int rows) => string.Create(CultureInfo.InvariantCulture, $"""
+                .reg .pred %tables, %biased;
+                .reg .b32 %hpos, %hsteps, %hlast, %hwin, %hbrows, %hbcols, %w0, %w1;
+                .reg .b16 %hh<4>;
+                .reg .b64 %hbias;
+                .reg .b64 %brow<{rows}>;
+            """);
+
+    // lo, hi = query row `row`'s range of slots (0, 0 past the head's rows): with %tables its table row's (as SpanRange),
+    // else causal from the position, hi = min(%hpos + row % %hsteps, keyRows − 1) + 1 and lo its window's start (%hwin; 0:
+    // none); clamped to [0, keyRows]. Uses t, a, b, fa, fb, p and %p13, %p14.
+    private static string SpanHalfRange(string row, string lo, string hi, string rows, string keys, string table, string starts, string ends,
+        string t, string a, string b, string fa, string fb, string p) => $"""
+            mov.u32 {lo}, 0;
+            mov.u32 {hi}, 0;
+            setp.lt.u32 {p}, {row}, {rows};
+            rem.u32 {t}, {row}, %hsteps;
+            add.u32 {t}, {t}, %hpos;
+            min.u32 {t}, {t}, %hlast;
+            add.u32 {t}, {t}, 1;
+            @{p} mov.u32 {hi}, {t};
+            setp.gt.u32 %p13, {t}, %hwin;
+            setp.ne.and.u32 %p13, %hwin, 0, %p13;
+            and.pred %p13, %p13, {p};
+            @%p13 sub.u32 {lo}, {t}, %hwin;
+            and.pred %p14, {p}, %tables;
+            add.u32 {t}, {table}, {row};
+            mul.wide.u32 {a}, {t}, 4;
+            add.u64 {b}, {a}, {ends};
+            add.u64 {a}, {a}, {starts};
+            @%p14 ld.global.f32 {fa}, [{a}];
+            @%p14 ld.global.f32 {fb}, [{b}];
+            @%p14 cvt.rzi.s32.f32 {lo}, {fa};
+            @%p14 cvt.rzi.s32.f32 {hi}, {fb};
+            max.s32 {lo}, {lo}, 0;
+            min.s32 {lo}, {lo}, {keys};
+            max.s32 {hi}, {hi}, 0;
+            min.s32 {hi}, {hi}, {keys};
+        """;
+
+    // brow = where query row `row` of the head (its scores' row headRows + row) reads its bias: the bias's row
+    // (headRows + row) mod %hbrows, %hbcols floats each (0 without a bias). Uses t.
+    private static string SpanHalfBiasRow(string brow, string row, string headRows, string t) => $"""
+            mov.u64 {brow}, 0;
+            add.u32 {t}, {headRows}, {row};
+            @%biased rem.u32 {t}, {t}, %hbrows;
+            @%biased mul.wide.u32 {brow}, {t}, %hbcols;
+            @%biased shl.b64 {brow}, {brow}, 2;
+            @%biased add.u64 {brow}, {brow}, %hbias;
+        """;
+
+    // score += the bias at slot `key` of the row (brow) where the slot is in the row's range (`inRange`) and a bias is
+    // given. Uses a, f and %p14.
+    private static string SpanHalfBias(string score, string brow, string key, string inRange, string a, string f) => $"""
+            and.pred %p14, {inRange}, %biased;
+            mul.wide.u32 {a}, {key}, 4;
+            add.u64 {a}, {a}, {brow};
+            @%p14 ld.global.f32 {f}, [{a}];
+            @%p14 add.f32 {score}, {score}, {f};
+        """;
 
     /// <summary>The float32 span kernel's name for padded head size <paramref name="d"/> reading rows through a layout (AttentionSpansStrided).</summary>
     public static string SpanFloatStridedName(int d) => string.Create(CultureInfo.InvariantCulture, $"attention_spans_f32s_d{d}");
@@ -179,6 +305,21 @@ internal static partial class PtxKernels
                     add.u64 %rd3, %rd3, %rd8;
                 """;
 
+    // The float16 kernel's: q and y as the contiguous kernel's, the cache's keys and values in 16-bit words.
+    private const string HalfOffsets = """
+
+                    mul.wide.u32 %rd8, %r11, %r3;
+                    shl.b64 %rd8, %rd8, 2;
+                    add.u64 %rd1, %rd1, %rd8;
+                    add.u64 %rd6, %rd6, %rd8;
+                    div.u32 %r12, %r10, %r4;
+                    mul.lo.u32 %r12, %r12, %r2;
+                    mul.wide.u32 %rd8, %r12, %r3;
+                    shl.b64 %rd8, %rd8, 1;
+                    add.u64 %rd2, %rd2, %rd8;
+                    add.u64 %rd3, %rd3, %rd8;
+                """;
+
     private const string StridedOffsets = """
 
                     div.u32 %r61, %r10, %r50;
@@ -220,83 +361,151 @@ internal static partial class PtxKernels
 
     // strided: the kernel attention_spans_f32s_d{D}, reading queries, keys and values and writing the output through row
     // layouts (SpanLayoutParameters, SpanKeyLayoutParameters; the log-sum-exp stays [heads, rows]): the same arithmetic in
-    // the same order as the contiguous kernel, only the addresses differ.
-    private static void SpanFloat(StringBuilder sb, int d, bool strided)
+    // the same order as the contiguous kernel, only the addresses differ. half: attention_spans_h_d{D}, the keys and values
+    // a float16 cache's [kvHeads, keyRows, dim / 2 words] read as stored (the header's 16-bit form): their words staged in
+    // shared memory as they are and widened in registers where the products take them; the ranges from the tables or the
+    // position, an additive bias, no log-sum-exp.
+    private static void SpanFloat(StringBuilder sb, int d, bool strided, bool half = false)
     {
-        string name = strided ? SpanFloatStridedName(d) : SpanFloatName(d);
+        string name = half ? SpanHalfName(d) : strided ? SpanFloatStridedName(d) : SpanFloatName(d);
         string qRow = strided ? "%r53" : "%r3", kRow = strided ? "%r60" : "%r3", yRow = strided ? "%r56" : "%r3";
         int j = d / 8;                                 // output columns per thread: tc + 8·jj
         int rt = SpanRowsPerThread(d), rows = 16 * rt; // query rows per thread and per block
         int rtShift = rt == 4 ? 2 : 1, rowShift = rows == 64 ? 6 : 5;
-        int qBytes = 4 * rows * d, kBytes = 4 * SpanFloatKeys * d, pBytes = 4 * rows * SpanPStride;
+        int kv = half ? 2 : 4;                         // bytes a key or value takes, as stored
+        int qBytes = 4 * rows * d, kBytes = kv * SpanFloatKeys * d, pBytes = 4 * rows * SpanPStride;
         int quads = d / 4;
         var s = new StringBuilder();
-        s.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .extern .shared .align 16 .b8 {{name}}_smem[];
-            .visible .entry {{name}}(
-                {{SpanParameters}}, .param .f32 p_softcap{{(strided ? ",\n    " + SpanLayoutParameters + ",\n    " + SpanKeyLayoutParameters : "")}}
-            )
-            {
-                .reg .pred %p<16>;
-                .reg .b32 %r<64>;
-                .reg .b64 %rd<24>;
-                .reg .f32 %f<24>;
-                .reg .f32 %s<{{4 * rt}}>;
-                .reg .f32 %o<{{rt * j}}>;
-                .reg .f32 %m<{{rt}}>;
-                .reg .f32 %l<{{rt}}>;
-                .reg .b32 %lo<{{rt}}>;
-                .reg .b32 %hi<{{rt}}>;
-                .reg .f32 %qv<{{rt}}>;
-                .reg .f32 %kv<4>;
-                .reg .f32 %softcap, %captmp;
-                .reg .pred %capped;
-                ld.param.u64 %rd1, [p_q];
-                ld.param.u64 %rd2, [p_k];
-                ld.param.u64 %rd3, [p_v];
-                ld.param.u64 %rd4, [p_st];
-                ld.param.u64 %rd5, [p_en];
-                ld.param.u64 %rd6, [p_y];
-                ld.param.u64 %rd7, [p_lse];
-                cvta.to.global.u64 %rd1, %rd1;
-                cvta.to.global.u64 %rd2, %rd2;
-                cvta.to.global.u64 %rd3, %rd3;
-                cvta.to.global.u64 %rd4, %rd4;
-                cvta.to.global.u64 %rd5, %rd5;
-                cvta.to.global.u64 %rd6, %rd6;
-                setp.ne.u64 %p15, %rd7, 0;
-                @%p15 cvta.to.global.u64 %rd7, %rd7;
-                ld.param.u32 %r1, [p_rows];
-                ld.param.u32 %r2, [p_keys];
-                ld.param.u32 %r3, [p_dim];
-                ld.param.f32 %f1, [p_scale];
-                ld.param.u32 %r4, [p_group];
-                ld.param.u32 %r5, [p_hpt];
-                ld.param.f32 %softcap, [p_softcap];{{(strided ? StridedLoads : "")}}
-                setp.gt.f32 %capped, %softcap, 0f00000000;
-                mov.u32 %r6, %tid.x;
-                and.b32 %r7, %r6, 7;
-                shr.u32 %r8, %r6, 3;
-                mov.u32 %r9, %ctaid.x;
-                shl.b32 %r9, %r9, {{rowShift}};
-                mov.u32 %r10, %ctaid.y;
-                mul.lo.u32 %r11, %r10, %r1;{{(strided ? StridedOffsets : ContiguousOffsets)}}
-                div.u32 %r13, %r10, %r5;
-                mul.lo.u32 %r13, %r13, %r1;
-                mov.u32 %r14, {{name}}_smem;
-                add.u32 %r15, %r14, {{qBytes}};
-                add.u32 %r16, %r15, {{kBytes}};
-                add.u32 %r17, %r16, {{pBytes}};
-            """);
+        if (half)
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                .extern .shared .align 16 .b8 {{name}}_smem[];
+                .visible .entry {{name}}(
+                    {{SpanHalfParameters}}
+                )
+                {
+                    .reg .pred %p<16>;
+                    .reg .b32 %r<64>;
+                    .reg .b64 %rd<24>;
+                    .reg .f32 %f<24>;
+                    .reg .f32 %s<{{4 * rt}}>;
+                    .reg .f32 %o<{{rt * j}}>;
+                    .reg .f32 %m<{{rt}}>;
+                    .reg .f32 %l<{{rt}}>;
+                    .reg .b32 %lo<{{rt}}>;
+                    .reg .b32 %hi<{{rt}}>;
+                    .reg .f32 %qv<{{rt}}>;
+                    .reg .f32 %kv<4>;
+                    .reg .f32 %softcap, %captmp;
+                    .reg .pred %capped;
+                {{SpanHalfDeclarations(rt)}}
+                    ld.param.u64 %rd1, [p_q];
+                    ld.param.u64 %rd2, [p_k];
+                    ld.param.u64 %rd3, [p_v];
+                    ld.param.u64 %rd4, [p_st];
+                    ld.param.u64 %rd5, [p_en];
+                    ld.param.u64 %rd6, [p_y];
+                    ld.param.u64 %rd7, [p_pos];
+                    cvta.to.global.u64 %rd1, %rd1;
+                    cvta.to.global.u64 %rd2, %rd2;
+                    cvta.to.global.u64 %rd3, %rd3;
+                    cvta.to.global.u64 %rd6, %rd6;
+                    ld.param.u32 %r1, [p_rows];
+                    ld.param.u32 %r2, [p_keys];
+                    ld.param.u32 %r3, [p_dim];
+                    ld.param.f32 %f1, [p_scale];
+                    ld.param.u32 %r4, [p_group];
+                    ld.param.u32 %r5, [p_hpt];
+                    ld.param.f32 %softcap, [p_softcap];
+                {{SpanHalfRegisters("%r2", "%f2")}}
+                    setp.gt.f32 %capped, %softcap, 0f00000000;
+                    mov.u32 %r6, %tid.x;
+                    and.b32 %r7, %r6, 7;
+                    shr.u32 %r8, %r6, 3;
+                    mov.u32 %r9, %ctaid.x;
+                    shl.b32 %r9, %r9, {{rowShift}};
+                    mov.u32 %r10, %ctaid.y;
+                    mul.lo.u32 %r11, %r10, %r1;{{HalfOffsets}}
+                    div.u32 %r13, %r10, %r5;
+                    mul.lo.u32 %r13, %r13, %r1;
+                    mov.u32 %r14, {{name}}_smem;
+                    add.u32 %r15, %r14, {{qBytes}};
+                    add.u32 %r16, %r15, {{kBytes}};
+                    add.u32 %r17, %r16, {{pBytes}};
+                """);
+        }
+        else
+        {
+            s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                .extern .shared .align 16 .b8 {{name}}_smem[];
+                .visible .entry {{name}}(
+                    {{SpanParameters}}, .param .f32 p_softcap{{(strided ? ",\n    " + SpanLayoutParameters + ",\n    " + SpanKeyLayoutParameters : "")}}
+                )
+                {
+                    .reg .pred %p<16>;
+                    .reg .b32 %r<64>;
+                    .reg .b64 %rd<24>;
+                    .reg .f32 %f<24>;
+                    .reg .f32 %s<{{4 * rt}}>;
+                    .reg .f32 %o<{{rt * j}}>;
+                    .reg .f32 %m<{{rt}}>;
+                    .reg .f32 %l<{{rt}}>;
+                    .reg .b32 %lo<{{rt}}>;
+                    .reg .b32 %hi<{{rt}}>;
+                    .reg .f32 %qv<{{rt}}>;
+                    .reg .f32 %kv<4>;
+                    .reg .f32 %softcap, %captmp;
+                    .reg .pred %capped;
+                    ld.param.u64 %rd1, [p_q];
+                    ld.param.u64 %rd2, [p_k];
+                    ld.param.u64 %rd3, [p_v];
+                    ld.param.u64 %rd4, [p_st];
+                    ld.param.u64 %rd5, [p_en];
+                    ld.param.u64 %rd6, [p_y];
+                    ld.param.u64 %rd7, [p_lse];
+                    cvta.to.global.u64 %rd1, %rd1;
+                    cvta.to.global.u64 %rd2, %rd2;
+                    cvta.to.global.u64 %rd3, %rd3;
+                    cvta.to.global.u64 %rd4, %rd4;
+                    cvta.to.global.u64 %rd5, %rd5;
+                    cvta.to.global.u64 %rd6, %rd6;
+                    setp.ne.u64 %p15, %rd7, 0;
+                    @%p15 cvta.to.global.u64 %rd7, %rd7;
+                    ld.param.u32 %r1, [p_rows];
+                    ld.param.u32 %r2, [p_keys];
+                    ld.param.u32 %r3, [p_dim];
+                    ld.param.f32 %f1, [p_scale];
+                    ld.param.u32 %r4, [p_group];
+                    ld.param.u32 %r5, [p_hpt];
+                    ld.param.f32 %softcap, [p_softcap];{{(strided ? StridedLoads : "")}}
+                    setp.gt.f32 %capped, %softcap, 0f00000000;
+                    mov.u32 %r6, %tid.x;
+                    and.b32 %r7, %r6, 7;
+                    shr.u32 %r8, %r6, 3;
+                    mov.u32 %r9, %ctaid.x;
+                    shl.b32 %r9, %r9, {{rowShift}};
+                    mov.u32 %r10, %ctaid.y;
+                    mul.lo.u32 %r11, %r10, %r1;{{(strided ? StridedOffsets : ContiguousOffsets)}}
+                    div.u32 %r13, %r10, %r5;
+                    mul.lo.u32 %r13, %r13, %r1;
+                    mov.u32 %r14, {{name}}_smem;
+                    add.u32 %r15, %r14, {{qBytes}};
+                    add.u32 %r16, %r15, {{kBytes}};
+                    add.u32 %r17, %r16, {{pBytes}};
+                """);
+        }
 
-        // Each thread's rows rt·tr + i: their ranges, running maxima and sums.
+        // Each thread's rows rt·tr + i: their ranges, running maxima and sums (and over a float16 cache their bias rows).
         for (int i = 0; i < rt; i++)
         {
+            string lo = string.Create(CultureInfo.InvariantCulture, $"%lo{i}"), hi = string.Create(CultureInfo.InvariantCulture, $"%hi{i}");
             s.AppendLine(CultureInfo.InvariantCulture, $"""
                     shl.b32 %r19, %r8, {rtShift};
                     add.u32 %r19, %r19, %r9;
                     add.u32 %r19, %r19, {i};
-                {SpanRange("%r19", string.Create(CultureInfo.InvariantCulture, $"%lo{i}"), string.Create(CultureInfo.InvariantCulture, $"%hi{i}"), "%r1", "%r2", "%r13", "%rd4", "%rd5", "%r18", "%rd9", "%rd10", "%f2", "%f3", "%p1")}
+                {(half ? SpanHalfRange("%r19", lo, hi, "%r1", "%r2", "%r13", "%rd4", "%rd5", "%r18", "%rd9", "%rd10", "%f2", "%f3", "%p1")
+                    + "\n" + SpanHalfBiasRow(string.Create(CultureInfo.InvariantCulture, $"%brow{i}"), "%r19", "%r11", "%r18")
+                    : SpanRange("%r19", lo, hi, "%r1", "%r2", "%r13", "%rd4", "%rd5", "%r18", "%rd9", "%rd10", "%f2", "%f3", "%p1"))}
                     mov.f32 %m{i}, 0fFF800000;
                     mov.f32 %l{i}, 0f00000000;
                 """);
@@ -311,7 +520,8 @@ internal static partial class PtxKernels
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 and.b32 %r19, %r6, {rows - 1};
                 add.u32 %r19, %r19, %r9;
-            {SpanRange("%r19", "%r22", "%r23", "%r1", "%r2", "%r13", "%rd4", "%rd5", "%r18", "%rd9", "%rd10", "%f2", "%f3", "%p1")}
+            {(half ? SpanHalfRange("%r19", "%r22", "%r23", "%r1", "%r2", "%r13", "%rd4", "%rd5", "%r18", "%rd9", "%rd10", "%f2", "%f3", "%p1")
+                : SpanRange("%r19", "%r22", "%r23", "%r1", "%r2", "%r13", "%rd4", "%rd5", "%r18", "%rd9", "%rd10", "%f2", "%f3", "%p1"))}
                 and.b32 %r24, %r6, 31;
                 shr.u32 %r25, %r6, 5;
             """);
@@ -363,7 +573,8 @@ internal static partial class PtxKernels
             """);
         for (int it = 0; it < kIterations; it++)
         {
-            // Kᵀ[d][c] = k[tile + c, d]: thread t takes key t % 32 of the quads t / 32, +4, ...
+            // Kᵀ[d][c] = k[tile + c, d]: thread t takes key t % 32 of the quads t / 32, +4, ... (over a float16 cache the
+            // quad's two words as stored, each value a 16-bit word of Kᵀ).
             s.AppendLine(CultureInfo.InvariantCulture, $$"""
                     add.u32 %r26, %r6, {{it * 128}};
                     setp.lt.u32 %p4, %r26, {{kElements}};
@@ -375,21 +586,45 @@ internal static partial class PtxKernels
                     setp.lt.and.u32 %p1, %r28, %r3, %p1;
                     cvt.u64.u32 %rd9, %r28;
                     mad.wide.u32 %rd9, %r29, {{kRow}}, %rd9;
-                    shl.b64 %rd9, %rd9, 2;
-                    add.u64 %rd9, %rd9, %rd2;
-                    mov.f32 %f4, 0f00000000;
-                    mov.f32 %f5, 0f00000000;
-                    mov.f32 %f6, 0f00000000;
-                    mov.f32 %f7, 0f00000000;
-                    @%p1 ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd9];
-                    mad.lo.u32 %r30, %r28, {{SpanFloatKeys}}, %r27;
-                    shl.b32 %r30, %r30, 2;
-                    add.u32 %r30, %r30, %r15;
-                    @%p4 st.shared.f32 [%r30], %f4;
-                    @%p4 st.shared.f32 [%r30+{{4 * SpanFloatKeys}}], %f5;
-                    @%p4 st.shared.f32 [%r30+{{8 * SpanFloatKeys}}], %f6;
-                    @%p4 st.shared.f32 [%r30+{{12 * SpanFloatKeys}}], %f7;
                 """);
+            if (half)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                        shl.b64 %rd9, %rd9, 1;
+                        add.u64 %rd9, %rd9, %rd2;
+                        mov.b32 %w0, 0;
+                        mov.b32 %w1, 0;
+                        @%p1 ld.global.v2.b32 {%w0, %w1}, [%rd9];
+                        mov.b32 {%hh0, %hh1}, %w0;
+                        mov.b32 {%hh2, %hh3}, %w1;
+                        mad.lo.u32 %r30, %r28, {{SpanFloatKeys}}, %r27;
+                        shl.b32 %r30, %r30, 1;
+                        add.u32 %r30, %r30, %r15;
+                        @%p4 st.shared.b16 [%r30], %hh0;
+                        @%p4 st.shared.b16 [%r30+{{2 * SpanFloatKeys}}], %hh1;
+                        @%p4 st.shared.b16 [%r30+{{4 * SpanFloatKeys}}], %hh2;
+                        @%p4 st.shared.b16 [%r30+{{6 * SpanFloatKeys}}], %hh3;
+                    """);
+            }
+            else
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                        shl.b64 %rd9, %rd9, 2;
+                        add.u64 %rd9, %rd9, %rd2;
+                        mov.f32 %f4, 0f00000000;
+                        mov.f32 %f5, 0f00000000;
+                        mov.f32 %f6, 0f00000000;
+                        mov.f32 %f7, 0f00000000;
+                        @%p1 ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd9];
+                        mad.lo.u32 %r30, %r28, {{SpanFloatKeys}}, %r27;
+                        shl.b32 %r30, %r30, 2;
+                        add.u32 %r30, %r30, %r15;
+                        @%p4 st.shared.f32 [%r30], %f4;
+                        @%p4 st.shared.f32 [%r30+{{4 * SpanFloatKeys}}], %f5;
+                        @%p4 st.shared.f32 [%r30+{{8 * SpanFloatKeys}}], %f6;
+                        @%p4 st.shared.f32 [%r30+{{12 * SpanFloatKeys}}], %f7;
+                    """);
+            }
         }
 
         s.AppendLine("bar.sync 0;");
@@ -398,11 +633,12 @@ internal static partial class PtxKernels
             s.AppendLine(CultureInfo.InvariantCulture, $"    mov.f32 %s{i}, 0f00000000;");
         }
 
-        // S[rt·tr + i, 4tc + jj] = Σ_d Qᵀ[d][rt·tr + i] · Kᵀ[d][4tc + jj], eight d per loop step.
+        // S[rt·tr + i, 4tc + jj] = Σ_d Qᵀ[d][rt·tr + i] · Kᵀ[d][4tc + jj], eight d per loop step (over a float16 cache the
+        // four keys' 16-bit words widened in registers).
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 shl.b32 %r32, %r8, {rtShift + 2};
                 add.u32 %r32, %r32, %r14;
-                shl.b32 %r33, %r7, 4;
+                shl.b32 %r33, %r7, {(half ? 3 : 4)};
                 add.u32 %r33, %r33, %r15;
                 mov.u32 %r34, 0;
             DOT:
@@ -420,7 +656,21 @@ internal static partial class PtxKernels
                 s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.v2.f32 {{%qv0, %qv1}}, [%r32+{u * 4 * rows}];");
             }
 
-            s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.v4.f32 {{%kv0, %kv1, %kv2, %kv3}}, [%r33+{u * 4 * SpanFloatKeys}];");
+            if (half)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.v2.b32 {{%w0, %w1}}, [%r33+{u * 2 * SpanFloatKeys}];");
+                s.AppendLine("    mov.b32 {%hh0, %hh1}, %w0;");
+                s.AppendLine("    mov.b32 {%hh2, %hh3}, %w1;");
+                for (int c = 0; c < 4; c++)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    cvt.f32.f16 %kv{c}, %hh{c};");
+                }
+            }
+            else
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.v4.f32 {{%kv0, %kv1, %kv2, %kv3}}, [%r33+{u * 4 * SpanFloatKeys}];");
+            }
+
             for (int i = 0; i < rt; i++)
             {
                 for (int c = 0; c < 4; c++)
@@ -432,14 +682,15 @@ internal static partial class PtxKernels
 
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 add.u32 %r32, %r32, {8 * 4 * rows};
-                add.u32 %r33, %r33, {8 * 4 * SpanFloatKeys};
+                add.u32 %r33, %r33, {8 * kv * SpanFloatKeys};
                 add.u32 %r34, %r34, 1;
                 bra DOT;
             DOT_END:
                 bar.sync 0;
             """);
 
-        // V[c][d] = v[tile + c, d] over Kᵀ's space (quads along the row: coalesced reads, consecutive writes).
+        // V[c][d] = v[tile + c, d] over Kᵀ's space (quads along the row: coalesced reads, consecutive writes; over a float16
+        // cache each quad's two words as stored).
         int vIterations = (kElements + 127) / 128;
         for (int it = 0; it < vIterations; it++)
         {
@@ -454,21 +705,41 @@ internal static partial class PtxKernels
                     setp.lt.and.u32 %p1, %r28, %r3, %p1;
                     cvt.u64.u32 %rd9, %r28;
                     mad.wide.u32 %rd9, %r29, {{kRow}}, %rd9;
-                    shl.b64 %rd9, %rd9, 2;
-                    add.u64 %rd9, %rd9, %rd3;
-                    mov.f32 %f4, 0f00000000;
-                    mov.f32 %f5, 0f00000000;
-                    mov.f32 %f6, 0f00000000;
-                    mov.f32 %f7, 0f00000000;
-                    @%p1 ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd9];
-                    mad.lo.u32 %r30, %r27, {{d}}, %r28;
-                    shl.b32 %r30, %r30, 2;
-                    add.u32 %r30, %r30, %r15;
-                    @%p4 st.shared.v4.f32 [%r30], {%f4, %f5, %f6, %f7};
                 """);
+            if (half)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                        shl.b64 %rd9, %rd9, 1;
+                        add.u64 %rd9, %rd9, %rd3;
+                        mov.b32 %w0, 0;
+                        mov.b32 %w1, 0;
+                        @%p1 ld.global.v2.b32 {%w0, %w1}, [%rd9];
+                        mad.lo.u32 %r30, %r27, {{d}}, %r28;
+                        shl.b32 %r30, %r30, 1;
+                        add.u32 %r30, %r30, %r15;
+                        @%p4 st.shared.v2.b32 [%r30], {%w0, %w1};
+                    """);
+            }
+            else
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                        shl.b64 %rd9, %rd9, 2;
+                        add.u64 %rd9, %rd9, %rd3;
+                        mov.f32 %f4, 0f00000000;
+                        mov.f32 %f5, 0f00000000;
+                        mov.f32 %f6, 0f00000000;
+                        mov.f32 %f7, 0f00000000;
+                        @%p1 ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd9];
+                        mad.lo.u32 %r30, %r27, {{d}}, %r28;
+                        shl.b32 %r30, %r30, 2;
+                        add.u32 %r30, %r30, %r15;
+                        @%p4 st.shared.v4.f32 [%r30], {%f4, %f5, %f6, %f7};
+                    """);
+            }
         }
 
-        // Softmax per row (log2 domain): soft-cap, mask, the row's maximum over the 8 threads of the row, the rescale, P.
+        // Softmax per row (log2 domain): soft-cap, (over a float16 cache the bias,) mask, the row's maximum over the 8
+        // threads of the row, the rescale, P.
         s.AppendLine("""
                 shl.b32 %r35, %r7, 2;
                 add.u32 %r35, %r35, %r31;
@@ -478,15 +749,32 @@ internal static partial class PtxKernels
             s.AppendLine("    mov.f32 %f8, 0fFF800000;");
             for (int c = 0; c < 4; c++)
             {
-                s.AppendLine(CultureInfo.InvariantCulture, $"""
-                        {SoftcapPtx(string.Create(CultureInfo.InvariantCulture, $"%s{4 * i + c}"), "%softcap", "%capped", "%captmp")}
-                        mul.f32 %s{4 * i + c}, %s{4 * i + c}, 0f3FB8AA3B;
-                        add.u32 %r36, %r35, {c};
-                        setp.lt.s32 %p6, %r36, %hi{i};
-                        setp.ge.and.s32 %p6, %r36, %lo{i}, %p6;
-                        selp.f32 %s{4 * i + c}, %s{4 * i + c}, 0fFF800000, %p6;
-                        max.f32 %f8, %f8, %s{4 * i + c};
-                    """);
+                string score = string.Create(CultureInfo.InvariantCulture, $"%s{4 * i + c}");
+                if (half)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"""
+                            {SoftcapPtx(score, "%softcap", "%capped", "%captmp")}
+                            add.u32 %r36, %r35, {c};
+                            setp.lt.s32 %p6, %r36, %hi{i};
+                            setp.ge.and.s32 %p6, %r36, %lo{i}, %p6;
+                        {SpanHalfBias(score, string.Create(CultureInfo.InvariantCulture, $"%brow{i}"), "%r36", "%p6", "%rd10", "%f17")}
+                            mul.f32 {score}, {score}, 0f3FB8AA3B;
+                            selp.f32 {score}, {score}, 0fFF800000, %p6;
+                            max.f32 %f8, %f8, {score};
+                        """);
+                }
+                else
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"""
+                            {SoftcapPtx(score, "%softcap", "%capped", "%captmp")}
+                            mul.f32 %s{4 * i + c}, %s{4 * i + c}, 0f3FB8AA3B;
+                            add.u32 %r36, %r35, {c};
+                            setp.lt.s32 %p6, %r36, %hi{i};
+                            setp.ge.and.s32 %p6, %r36, %lo{i}, %p6;
+                            selp.f32 %s{4 * i + c}, %s{4 * i + c}, 0fFF800000, %p6;
+                            max.f32 %f8, %f8, %s{4 * i + c};
+                        """);
+                }
             }
 
             foreach (int offset in new[] { 1, 2, 4 })
@@ -531,13 +819,14 @@ internal static partial class PtxKernels
                 """);
         }
 
-        // O[rt·tr + i, tc + 8c] += Σ_key P[rt·tr + i, key] · V[key, tc + 8c], four keys per loop step (P read as float4).
+        // O[rt·tr + i, tc + 8c] += Σ_key P[rt·tr + i, key] · V[key, tc + 8c], four keys per loop step (P read as float4;
+        // over a float16 cache each value's 16-bit word widened in a register).
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 bar.sync 0;
                 shl.b32 %r38, %r8, {rtShift};
                 mul.lo.u32 %r38, %r38, {4 * SpanPStride};
                 add.u32 %r38, %r38, %r16;
-                shl.b32 %r39, %r7, 2;
+                shl.b32 %r39, %r7, {(half ? 1 : 2)};
                 add.u32 %r39, %r39, %r15;
                 mov.u32 %r34, 0;
             PV:
@@ -553,7 +842,16 @@ internal static partial class PtxKernels
         {
             for (int c = 0; c < j; c++)
             {
-                s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.f32 %f12, [%r39+{u * 4 * d + c * 32}];");
+                if (half)
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.b16 %hh0, [%r39+{u * 2 * d + c * 16}];");
+                    s.AppendLine("    cvt.f32.f16 %f12, %hh0;");
+                }
+                else
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    ld.shared.f32 %f12, [%r39+{u * 4 * d + c * 32}];");
+                }
+
                 for (int i = 0; i < rt; i++)
                 {
                     s.AppendLine(CultureInfo.InvariantCulture, $"    fma.rn.f32 %o{i * j + c}, %s{4 * i + u}, %f12, %o{i * j + c};");
@@ -563,7 +861,7 @@ internal static partial class PtxKernels
 
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 add.u32 %r38, %r38, 16;
-                add.u32 %r39, %r39, {4 * 4 * d};
+                add.u32 %r39, %r39, {4 * kv * d};
                 add.u32 %r34, %r34, 1;
                 bra PV;
             PV_END:
@@ -573,7 +871,8 @@ internal static partial class PtxKernels
             TILE_END:
             """);
 
-        // o /= l (the row's sum over its 8 threads; zeros when it saw nothing), lse = (m + log2 l) · ln 2 (-∞ then).
+        // o /= l (the row's sum over its 8 threads; zeros when it saw nothing), lse = (m + log2 l) · ln 2 (-∞ then; none
+        // over a float16 cache).
         for (int i = 0; i < rt; i++)
         {
             foreach (int offset in new[] { 1, 2, 4 })
@@ -603,6 +902,12 @@ internal static partial class PtxKernels
                         mul.f32 %f15, %o{i * j + c}, %f14;
                         @%p12 st.global.f32 [%rd11+{32 * c}], %f15;
                     """);
+            }
+
+            if (half)
+            {
+                s.AppendLine(CultureInfo.InvariantCulture, $"WRITTEN{i}:");
+                continue;
             }
 
             s.AppendLine(CultureInfo.InvariantCulture, $"""

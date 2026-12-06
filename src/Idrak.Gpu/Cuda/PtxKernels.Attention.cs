@@ -11,7 +11,8 @@ namespace Idrak.Gpu.Cuda;
 // all of them), decoding over a float16 cache on the tensor cores (mma m16n8k16 f16 -> f32, its splits combined by a
 // second kernel or inside a cluster through distributed shared memory), and prompts on the tensor cores over a float16
 // cache (float16 operands) or a float32 cache (each operand split into three bfloat16 terms, exactly). The float16
-// cache's writes and its expansion to float32 come with them. The existing kernels (attention_decode_f32,
+// cache's writes come with them; the cache is only ever read as stored (head sizes these lanes do not take, and the
+// paths that need more than causal ranges, attend through PtxKernels.SpansHalf.cs). The existing kernels (attention_decode_f32,
 // attention_flash4_f32) stay as the lanes these are measured against and the fallbacks where a device lacks a feature.
 internal static partial class PtxKernels
 {
@@ -37,8 +38,8 @@ internal static partial class PtxKernels
     internal readonly record struct AttentionKernel(string Name, int Parameters, int Slot);
 
     // Slots of the plain module (SIMT, any device): the split kernels by cache form (0 float32, 1 float16); the direct
-    // kernels by form and x digits (0, 1, 2); the combine by digits; the float16 cache's write and expansion.
-    internal const int SimtPartSlot = 0, SimtDirectSlot = 2, CombineSlot = 8, HalfWriteSlot = 11, HalfExpandSlot = 12, PlainSlots = 13;
+    // kernels by form and x digits (0, 1, 2); the combine by digits; the float16 cache's write.
+    internal const int SimtPartSlot = 0, SimtDirectSlot = 2, CombineSlot = 8, HalfWriteSlot = 11, PlainSlots = 12;
 
     internal static int SimtDirect(int form, int digits) => SimtDirectSlot + 3 * form + digits;
 
@@ -53,7 +54,7 @@ internal static partial class PtxKernels
 
     /// <summary>
     /// The plain module of head size <paramref name="dim"/> (PTX 6.0, sm_50: any device): SIMT decoding over either cache
-    /// form, the splits' combine, and the float16 cache's write and expansion. <paramref name="kernels"/>: what it declares.
+    /// form, the splits' combine, and the float16 cache's write. <paramref name="kernels"/>: what it declares.
     /// </summary>
     public static string AttentionPlain(int dim, List<AttentionKernel> kernels)
     {
@@ -76,7 +77,6 @@ internal static partial class PtxKernels
         }
 
         kernels.Add(HalfWrite(sb, dim));
-        kernels.Add(HalfExpand(sb, dim));
         return sb.ToString();
     }
 
@@ -641,7 +641,7 @@ internal static partial class PtxKernels
         return new AttentionKernel(name, parameters, slot);
     }
 
-    // ------------------------------------------------------------------ the float16 cache's write and expansion
+    // ------------------------------------------------------------------ the float16 cache's write
 
     // Keys and values [heads, steps, dim] (float32) rounded to float16 into the caches [heads, cap, dim / 2 words] at slots
     // pos + s (past the capacity: not written): thread i a pair of values, the keys' pairs first, then the values'.
@@ -693,47 +693,6 @@ internal static partial class PtxKernels
         sb.AppendLine("    ret;");
         sb.AppendLine("}");
         return new AttentionKernel(name, parameters, HalfWriteSlot);
-    }
-
-    // The first `positions` slots of a float16 cache [heads, cap, dim / 2 words] as float32 into y [heads, positions, dim]:
-    // thread i a pair of values.
-    private static AttentionKernel HalfExpand(StringBuilder sb, int dim)
-    {
-        string name = string.Create(CultureInfo.InvariantCulture, $"kv_expand_h_d{dim}");
-        string[] pointers = ["cache", "out"];
-        (string, string)[] scalars = [("u32", "positions"), ("u32", "cap")];
-        int parameters = AttentionHead(sb, name, pointers, scalars, 0, 0, "");
-        var t = new AttentionText(sb);
-        AttentionPointers(t, pointers);
-        int pairs = dim / 2;
-        t.L($"ld.param.u32 %r1, [p_positions];");
-        t.L($"ld.param.u32 %r2, [p_cap];");
-        t.L($"ld.param.u32 %r3, [p_n];");
-        t.L($"mov.u32 %r4, %ctaid.x;");
-        t.L($"mov.u32 %r5, %ntid.x;");
-        t.L($"mov.u32 %r6, %tid.x;");
-        t.L($"mad.lo.u32 %r4, %r4, %r5, %r6;");
-        t.L($"setp.ge.u32 %p0, %r4, %r3;");
-        t.L($"@%p0 bra DONE;");
-        t.L($"rem.u32 %r8, %r4, {pairs};");
-        t.L($"div.u32 %r9, %r4, {pairs};");
-        t.L($"rem.u32 %r10, %r9, %r1;");
-        t.L($"div.u32 %r11, %r9, %r1;");
-        t.L($"mad.lo.u32 %r12, %r11, %r2, %r10;");
-        t.L($"mad.lo.u32 %r12, %r12, {pairs}, %r8;");
-        t.L($"mul.wide.u32 %rd1, %r12, 4;");
-        t.L($"add.u64 %rd1, %rd1, %b_cache;");
-        t.L($"ld.global.b32 %r13, [%rd1];");
-        t.L($"mov.b32 {{%h0, %h1}}, %r13;");
-        t.L($"cvt.f32.f16 %f0, %h0;");
-        t.L($"cvt.f32.f16 %f1, %h1;");
-        t.L($"mul.wide.u32 %rd2, %r4, 8;");
-        t.L($"add.u64 %rd2, %rd2, %b_out;");
-        t.L($"st.global.v2.f32 [%rd2], {{%f0, %f1}};");
-        sb.AppendLine("DONE:");
-        sb.AppendLine("    ret;");
-        sb.AppendLine("}");
-        return new AttentionKernel(name, parameters, HalfExpandSlot);
     }
 
     // ------------------------------------------------------------------ tensor cores: fragments
