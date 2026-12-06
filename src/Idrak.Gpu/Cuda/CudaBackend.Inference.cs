@@ -292,6 +292,11 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     {
         var stored = StoredGainNorms(gain);
         bool whole = Whole(cols, x, gain, y);
+        if (stored is { Loaded: false } && BlockGainNorm(x, null, null, gain, y, rows, cols, eps, offset))
+        {
+            return;
+        }
+
         MarkRepeatable([P(y)], [P(x), P(gain)]);
         if (stored is { Loaded: false }
             || !LaunchNorm(stored is { } own ? whole ? own.Rms4 : own.Rms : K(whole ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
@@ -343,7 +348,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
                         }
 
                         loaded.Publish();
-                        functions = new StoredGainFunctions(true, made[0], made[1], made[2], made[3], made[4], made[5]);
+                        functions = new StoredGainFunctions(true, made[0], made[1], made[2], made[3], made[4], made[5], made[6], made[7], made[8], made[9]);
                     }
                     catch (CudaException e)
                     {
@@ -362,11 +367,124 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
     }
 
-    // A stored gain's RMS norm kernels (StoredGainNorms): rms_norm_affine, add_rms_norm_affine (each for any row and for
-    // rows of whole fours) and the residual norm's rounding writers of one and two digits; Loaded false: none.
-    private sealed record StoredGainFunctions(bool Loaded, IntPtr Rms, IntPtr Rms4, IntPtr Add, IntPtr Add4, IntPtr Quant, IntPtr Quant2)
+    // A gain of zeros (BlockGainNorm's first pass, a call's, in queue order) and the rows its measurement scales.
+    private readonly KeptScratch _zeroGain = new(), _gainRowsScratch = new();
+
+    // An RMS norm (with the residual addition where `b` is given) over a gain kept as stored in a type its norms do not read
+    // a value at a time (a type of blocks, decided from its description: DescribedPlan.ElementRead gives no read): the
+    // float32 gain's norm over a gain of zeros with offset 1 (each output v · scale · 1, so v · scale exactly), then each
+    // row scaled by the gain read through the described lane's plan in registers (GainRows: y · (gain + offset), the
+    // float32 gain's add and multiply), so the float32 gain's bits; nothing of the gain is written anywhere. Its threads a
+    // block measured once a row length, rows' class and type. False where the described lane does not read the gain's type
+    // at the row's length (the host's norm then).
+    private bool BlockGainNorm(Storage a, Storage? b, Storage? sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        public static readonly StoredGainFunctions None = new(false, 0, 0, 0, 0, 0, 0);
+        if (rows <= 0 || cols <= 0 || (long)rows * cols > int.MaxValue || gain.Description is not { } description || DescribedOf(description) is not { } plan
+            || !DescribedRow(plan, description, cols, out int rowBytes, out int align) || Described(plan, align, cols % 2 == 0) is not { } functions
+            || GainRowsOf(plan, align, cols % 2 == 0, functions) is not { } scale || scale == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        t_repeatable = false;
+        var zeros = _zeroGain.Get(this, cols);
+        Fill(zeros, cols, 0f);
+        bool whole = b is null ? Whole(cols, a, zeros, y) : Whole(cols, a, b, sum!, zeros, y);
+        bool normed = b is null
+            ? LaunchNorm(K(whole ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(a), P(zeros), P(y), U(cols), F(eps), F(1f), U(rows))
+            : LaunchNorm(K(whole ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols, P(a), P(b), P(sum!), P(zeros), P(y), U(cols), F(eps), F(1f), U(rows));
+        if (!normed)
+        {
+            return false;
+        }
+
+        // The threads a block: whole groups of four lanes, a warp to the lookup's most, those the device's blocks and shared
+        // memory take; measured on rows of their own (each run scales them again: its values are not read), 64 before.
+        Span<int> candidates = stackalloc int[4];
+        int offered = 0;
+        for (int threads = _limits.WarpSize; threads <= PtxKernels.DescribedGatherThreads; threads *= 2)
+        {
+            if (threads <= _limits.MaxThreadsPerBlock && PtxKernels.DescribedGatherShared(plan, threads) <= _limits.SharedPerBlockOptin)
+            {
+                candidates[offered++] = threads;
+            }
+        }
+
+        if (offered == 0)
+        {
+            return false;
+        }
+
+        int fallback = candidates[..offered].Contains(64) ? 64 : candidates[0];
+        var key = new TuneKey(TuneOp.RowThreads, 2, cols, TuneSizes.Class(rows), 0, 0, 0, plan.Owner!.KeyNumber);
+        if (!TryTuned(key, candidates[..offered], fallback, out int chosen))
+        {
+            var scratch = _gainRowsScratch.Get(this, rows * cols);
+            chosen = Tune(key, candidates[..offered], fallback, t => ScaleRows(plan, scale, t, gain, scratch, rows, cols, rowBytes, offset));
+        }
+
+        ScaleRows(plan, scale, chosen, gain, y, rows, cols, rowBytes, offset);
+        return true;
+    }
+
+    // y [rows, cols] scaled in place by (gain + offset), the gain read through its plan (GainRows), `threads` a block.
+    private void ScaleRows(DescribedPlan plan, IntPtr scale, int threads, Storage gain, Storage y, int rows, int cols, int rowBytes, float offset)
+    {
+        int chunks = (cols + plan.PatternValues - 1) / plan.PatternValues;
+        chunks = (chunks + threads / 4 - 1) / (threads / 4);
+        t_sharedBytes = (uint)PtxKernels.DescribedGatherShared(plan, threads);
+        Launch(scale, (uint)((long)rows * chunks), 1, (uint)threads, 1, P(gain), P(y), U(rows), U(cols), U(rowBytes), U(chunks), F(offset));
+    }
+
+    // A plan's gain-rows kernel for rows of `align` (DescribedFunctions.GainRows: PtxKernels.GainRowsModule), loaded once;
+    // 0 where it does not load (KernelPaths says why).
+    private IntPtr? GainRowsOf(DescribedPlan plan, int align, bool pairs, DescribedFunctions functions)
+    {
+        if (functions.GainRowsTried)
+        {
+            return functions.GainRows;
+        }
+
+        lock (_typedLock)
+        {
+            if (!functions.GainRowsTried)
+            {
+                var (name, source) = PtxKernels.GainRowsModule(plan, align, pairs);
+                IntPtr loaded = IntPtr.Zero;
+                if (LoadModuleText(name, source, out string? reason) is { } module)
+                {
+                    using var quiet = DeviceException.Handled();
+                    try
+                    {
+                        loaded = module.Function(name, 7, PtxKernels.DescribedGatherShared(plan), Carveout(plan));
+                        module.Publish();
+                    }
+                    catch (CudaException e)
+                    {
+                        reason = $"{name}: {e.Message}";
+                    }
+                }
+
+                if (loaded == IntPtr.Zero)
+                {
+                    KeepFailure($"{name}: the stored gain's rows did not load: {reason}");
+                }
+
+                functions.GainRows = loaded;
+                functions.GainRowsTried = true;
+            }
+
+            return functions.GainRows;
+        }
+    }
+
+    // A stored gain's RMS norm kernels (StoredGainNorms): rms_norm_affine, add_rms_norm_affine (each for any row and for
+    // rows of whole fours), the residual norm's rounding writers of one and two digits, and the q / k norms with the
+    // rotation (rms_norm_rope, its pair, norm_rope_heads and its warp-a-head form); Loaded false: none.
+    private sealed record StoredGainFunctions(bool Loaded, IntPtr Rms, IntPtr Rms4, IntPtr Add, IntPtr Add4, IntPtr Quant, IntPtr Quant2, IntPtr Rope, IntPtr Rope2,
+        IntPtr Heads, IntPtr HeadsWarps)
+    {
+        public static readonly StoredGainFunctions None = new(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
@@ -497,6 +615,11 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
+        if (stored is { Loaded: false } && BlockGainNorm(a, b, sum, gain, y, rows, cols, eps, offset))
+        {
+            return;
+        }
+
         MarkRepeatable([P(sum), P(y)], [P(a), P(b), P(gain)]);
         if (stored is { Loaded: false } || !LaunchNorm(stored is { } own ? whole ? own.Add4 : own.Add : K(whole ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols,
             P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
@@ -548,15 +671,17 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
-        if (StoredGainNorms(gain) is not null)
+        var stored = StoredGainNorms(gain);
+        if (stored is { Loaded: false })
         {
-            // A gain kept as stored in a type of its own: its RMS norm reads it through its type, then the rotation in place.
+            // A gain of a type its norms do not read in registers: its RMS norm (the host's), then the rotation in place.
             RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
             RopeKernel(y, y, cos, sin, positions, rows, heads, steps, cols, half, interleaved, 1f);
             return;
         }
 
-        LaunchRows(K("rms_norm_rope_f32"), rows, P(x), P(gain), P(cos), P(sin), P(positions), P(y),
+        // A gain kept as stored in a type of its own: the same pass, each gain value read through its type in registers.
+        LaunchRows(stored?.Rope ?? K("rms_norm_rope_f32"), rows, P(x), P(gain), P(cos), P(sin), P(positions), P(y),
             U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows));
     }
 
@@ -564,14 +689,16 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
     {
-        if (StoredGainNorms(gain) is not null || StoredGainNorms(gain2) is not null)
+        var stored = StoredGainNorms(gain);
+        if (stored is { Loaded: false } || !Equals(gain.Description, gain2.Description))
         {
+            // Gains of two types (or one its norms do not read in registers): each tensor's pass on its own.
             RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows1, cols, eps, offset, heads, steps, half, interleaved);
             RmsNormRopeKernel(x2, gain2, cos, sin, positions, y2, rows2, cols, eps2, offset2, heads2, steps, half, interleaved);
             return;
         }
 
-        LaunchRows(K("rms_norm_rope2_f32"), rows1 + rows2, P(x), P(gain), P(cos), P(sin), P(positions), P(y), P(x2), P(gain2), P(y2),
+        LaunchRows(stored?.Rope2 ?? K("rms_norm_rope2_f32"), rows1 + rows2, P(x), P(gain), P(cos), P(sin), P(positions), P(y), P(x2), P(gain2), P(y2),
             U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows1), F(eps2), F(offset2), U(heads2),
             U(rows1 + rows2));
     }
@@ -580,10 +707,16 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions,
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
     {
-        if (gainQ is not null && StoredGainNorms(gainQ) is not null || gainK is not null && StoredGainNorms(gainK) is not null)
+        // Gains kept as stored in a type of their own: the same pass with each gain value read through its type in registers
+        // (one type for both); a type its norms do not read so, or two types, leave the gains to their norms (RmsNormRopePair).
+        var storedQ = gainQ is null ? null : StoredGainNorms(gainQ);
+        var storedK = gainK is null ? null : StoredGainNorms(gainK);
+        if (storedQ is { Loaded: false } || storedK is { Loaded: false } || gainQ is not null && gainK is not null && !Equals(gainQ.Description, gainK.Description))
         {
-            return false;                                                  // gains kept as stored: their norms read them (RmsNormRopePair)
+            return false;
         }
+
+        var stored = storedQ ?? storedK;
 
         int rows1 = batch * steps * heads, rows2 = batch * steps * kvHeads;
         // A cache row of `stride` four-byte elements for `cols` values: two 16-bit floats an element where stride · 2 = cols
@@ -598,15 +731,17 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         // values before), since 256 threads over 64 or 128 values leave most idle and pay the block's barriers for nothing;
         // against them a warp a head (norm_rope_heads_warps_f32, WarpRows + the block's warps: 1, 2, 4 or 8 heads a block,
         // as K3's research kernel a warp a head). Each run writes the outputs (and cache slots) the final run writes again.
+        // A stored gain's pass takes the float32 gain's choice at the shape (measured on whichever runs first): the block a
+        // head and the warp a head sum the squares in their own orders, and one choice keeps the float32 gain's bits.
         int rows = rows1 + 2 * rows2, formula = RowThreadsFor(cols);
         var key = new TuneKey(TuneOp.RowThreads, 0, cols, TuneSizes.Class(rows), interleaved ? 1 : 0);
         var candidates = NormRopeCandidates();
         if (!TryTuned(key, candidates, formula, out int threads))
         {
-            threads = MeasureRowThreads(key, candidates, formula, rows, args.ToArray());
+            threads = MeasureRowThreads(key, candidates, formula, rows, args.ToArray(), stored);
         }
 
-        LaunchNormRope(threads, rows, args);
+        LaunchNormRope(threads, rows, args, stored);
         return true;
     }
 
@@ -621,19 +756,20 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     private int[] NormRopeCandidates() =>
         [.. RowThreadCounts, .. ((ReadOnlySpan<int>)[1, 2, 4, 8]).ToArray().Where(w => 32 * w <= _limits.MaxThreadsPerBlock).Select(w => WarpRows + w)];
 
-    // The fused norm and rope by candidate `choice`: the block a row (its threads) or a warp a row (WarpRows + warps a block).
-    private void LaunchNormRope(int choice, int rows, ReadOnlySpan<ulong> args)
+    // The fused norm and rope by candidate `choice`: the block a row (its threads) or a warp a row (WarpRows + warps a block);
+    // `stored`: gains kept as stored, their type's kernels (StoredGainNorms).
+    private void LaunchNormRope(int choice, int rows, ReadOnlySpan<ulong> args, StoredGainFunctions? stored = null)
     {
         if (choice <= WarpRows)
         {
-            LaunchRows(K("norm_rope_heads_f32"), rows, choice, args);
+            LaunchRows(stored?.Heads ?? K("norm_rope_heads_f32"), rows, choice, args);
             return;
         }
 
         int warps = choice - WarpRows;
         if (rows > 0)
         {
-            Launch(K("norm_rope_heads_warps_f32"), (uint)((rows + warps - 1) / warps), 1, 1, (uint)(32 * warps), 1, args);
+            Launch(stored?.HeadsWarps ?? K("norm_rope_heads_warps_f32"), (uint)((rows + warps - 1) / warps), 1, 1, (uint)(32 * warps), 1, args);
         }
     }
 
@@ -642,7 +778,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     // Replayed (MeasureReplayed), nothing rotated: a row kernel's operands are a pass's activations, which the L2 holds.
-    private int MeasureRowThreads(TuneKey key, int[] candidates, int formula, int rows, ulong[] args) =>
-        Tune(key, candidates, formula, choice => LaunchNormRope(choice, rows, args),
-            replay: new Replayed([], (choice, _, _) => LaunchNormRope(choice, rows, args)));
+    private int MeasureRowThreads(TuneKey key, int[] candidates, int formula, int rows, ulong[] args, StoredGainFunctions? stored = null) =>
+        Tune(key, candidates, formula, choice => LaunchNormRope(choice, rows, args, stored),
+            replay: new Replayed([], (choice, _, _) => LaunchNormRope(choice, rows, args, stored)));
 }

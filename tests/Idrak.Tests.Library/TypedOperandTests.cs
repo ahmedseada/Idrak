@@ -12,6 +12,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] TypedOperandGroup =
     [
         ("typed operands: an RMS norm's gain kept as stored in every built-in type is read through its type where the norm reads it (alone, after a residual addition, with an offset): its float32 values' bits, on every device", StoredGainsInNorms),
+        ("typed operands: the queries' and keys' norms with the rotation over gains kept as stored (one tensor, the pair, the heads' pass) read each gain through its type: the float32 gain's bits where the pass reads the type in registers", StoredGainsInNormRope),
         ("typed operands: the element-wise and row operations, the sums, Copy2D, ArgMax and the float32 product read an input of every built-in type through its type a chunk at a time (rows across its units, past two chunks): the same bits as on its values as float32", TypedInputsReadThroughTheirTypes),
         ("typed operands: values float32 cannot hold (float64, int64, int32, uint32, uint64) are computed in float64 by unary, binary, affine, the sums and the product, never narrowed (the float64 result rounded once); an operation without a float64 lane refuses them, naming itself", WideInputsInFloat64),
         ("typed operands: the 16-bit floats' native lane (bfloat16, float16 by their bits) reads every one of the 65,536 codes as the type's own read does, bit for bit, and Gather gives the same rows by either read", NativeKindLaneReads),
@@ -56,17 +57,23 @@ internal abstract partial class Tests
                     using var hb = Tensor.From(bs, [rows, cols], Device.Cpu);
                     using var hgain = Tensor.From(exact, [cols], Device.Cpu);
                     static bool Same(Tensor a, Tensor b) => a.ToArray().AsSpan().SequenceEqual(b.ToArray());
+                    // CUDA reads every type its described lane reads on the device (a type of blocks through its plan, the
+                    // rest a value at a time): the device's float32 gain's bits, nothing through the host.
+                    bool onDevice = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.CudaBackend.DescribedReason(type.Description) is null;
                     foreach (float offset in new[] { 0f, 1f })
                     {
+                        using var trace = Idrak.Abstraction.Operations.Kernels.Trace(device.Backend);
                         using var got = x.RmsNormAffine(stored, 1e-6f, offset);
                         using var expected = x.RmsNormAffine(gain, 1e-6f, offset);
                         using var host = hx.RmsNormAffine(hgain, 1e-6f, offset);
-                        Check(Same(got, expected) || device.Type != DeviceType.Cpu && Same(got, host), $"{type.Name}: [{rows}, {cols}] RMS norm, offset {offset}: the float32 gain's bits");
+                        Check(Same(got, expected) || !onDevice && Same(got, host), $"{type.Name}: [{rows}, {cols}] RMS norm, offset {offset}: the float32 gain's bits");
                         var (sum, normed) = Tensor.AddRmsNormAffine(x, b, stored, 1e-6f, offset);
                         var (sum2, normed2) = Tensor.AddRmsNormAffine(x, b, gain, 1e-6f, offset);
                         var (sum3, normed3) = Tensor.AddRmsNormAffine(hx, hb, hgain, 1e-6f, offset);
-                        Check(Same(sum, sum2) && (Same(normed, normed2) || device.Type != DeviceType.Cpu && Same(normed, normed3)),
+                        Check(Same(sum, sum2) && (Same(normed, normed2) || !onDevice && Same(normed, normed3)),
                             $"{type.Name}: [{rows}, {cols}] residual and RMS norm, offset {offset}: the float32 gain's bits");
+                        long hostNorms = trace.HostCallsByOperation.GetValueOrDefault("RmsNormAffine") + trace.HostCallsByOperation.GetValueOrDefault("AddRmsNormAffine");
+                        Check(!onDevice || device.Type == DeviceType.Cpu || hostNorms == 0, $"{type.Name}: [{rows}, {cols}] the norms read the gain on the device ({hostNorms} through the host)");
                         foreach (var t in new[] { sum, normed, sum2, normed2, sum3, normed3 })
                         {
                             t.Dispose();
@@ -80,6 +87,98 @@ internal abstract partial class Tests
 
         Check(checkedTypes > 10, $"only {checkedTypes} type and width pairs checked");
         Console.WriteLine($"  {checkedTypes} stored gains: the float32 gain's bits");
+    }
+
+    // The queries' and keys' norms with the rotation over gains kept as stored (RmsNormRope, RmsNormRopePair and the heads'
+    // pass NormRopeHeads, whose block a head and warp a head the device measures): every built-in type a head's gain can be
+    // written as, against the same operations over the float32 gain of its values on the same device: its bits where the
+    // device reads the type in registers in the fused pass; within the rotation's rounding where it composes the passes.
+    internal static void StoredGainsInNormRope(Device device)
+    {
+        var backend = device.Backend;
+        var random = new Random(37);
+        const int Cols = 64, Half = 32, Heads = 4, KvHeads = 2, Steps = 3, Positions = 8;
+        int rows1 = Steps * Heads, rows2 = Steps * KvHeads, fused = 0, composed = 0;
+        float[] Values(int count, double low, double span) => [.. Enumerable.Range(0, count).Select(_ => (float)(low + random.NextDouble() * span))];
+        using var cos = Tensor.From(Values(Positions * Half, -1, 2), [Positions, Half], device);
+        using var sin = Tensor.From(Values(Positions * Half, -1, 2), [Positions, Half], device);
+        using var positions = Tensor.From([5f, 6f, 7f], [Steps], device);
+        foreach (var type in BuiltInTypes.All.Types.Where(t => t.Unwritable is null && !CpuBackend.WideValues(t) && t.Native != NativeKind.Float32))
+        {
+            if (type.ByteCount(2L * Cols) != 2 * type.ByteCount(Cols) || type.Description.Values > Cols || Cols % type.Description.Values != 0)
+            {
+                continue;
+            }
+
+            var values = Values(Cols, -0.5, 2);
+            using var storedQ = Tensor.Stored(type, values, [Cols], device);
+            using var storedK = Tensor.Stored(type, Values(Cols, -0.5, 2), [Cols], device);
+            using var gainQ = Tensor.From(storedQ.ToArray(), [Cols], device);
+            using var gainK = Tensor.From(storedK.ToArray(), [Cols], device);
+            using var q = Tensor.From(Values(rows1 * Cols, -2, 4), [rows1, Cols], device);
+            using var k = Tensor.From(Values(rows2 * Cols, -2, 4), [rows2, Cols], device);
+            using var v = Tensor.From(Values(rows2 * Cols, -2, 4), [rows2, Cols], device);
+            bool inRegisters = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.DescribedPlan.ElementRead(type.Description) is not null;
+            float worst = 0;
+            bool Same(Tensor a, Tensor b, string what)
+            {
+                var (x, y) = (a.ToArray(), b.ToArray());
+                float apart = x.Zip(y, (p, r) => MathF.Abs(p - r)).Max();
+                worst = Math.Max(worst, apart);
+                bool same = x.AsSpan().SequenceEqual(y);
+                Check(same || !inRegisters && apart <= 1e-5f, $"{type.Name}: {what}: {(inRegisters ? "the float32 gain's bits" : "within the rotation's rounding")} ({apart} apart)");
+                return same;
+            }
+
+            foreach (bool interleaved in new[] { false, true })
+            {
+                using var y = Tensor.Empty([rows1, Cols], device, track: false);
+                using var expected = Tensor.Empty([rows1, Cols], device, track: false);
+                backend.RmsNormRope(q.Storage, storedQ.Storage, cos.Storage, sin.Storage, positions.Storage, y.Storage, rows1, Cols, 1e-6f, 1f, Heads, Steps, Half, interleaved);
+                backend.RmsNormRope(q.Storage, gainQ.Storage, cos.Storage, sin.Storage, positions.Storage, expected.Storage, rows1, Cols, 1e-6f, 1f, Heads, Steps, Half, interleaved);
+                Same(y, expected, $"RmsNormRope{(interleaved ? ", interleaved" : "")}");
+
+                using var y2 = Tensor.Empty([rows2, Cols], device, track: false);
+                using var expected2 = Tensor.Empty([rows2, Cols], device, track: false);
+                backend.RmsNormRopePair(q.Storage, storedQ.Storage, y.Storage, rows1, 1e-6f, 0f, Heads, k.Storage, storedK.Storage, y2.Storage, rows2, 1e-5f, 0f, KvHeads,
+                    cos.Storage, sin.Storage, positions.Storage, Cols, Steps, Half, interleaved);
+                backend.RmsNormRopePair(q.Storage, gainQ.Storage, expected.Storage, rows1, 1e-6f, 0f, Heads, k.Storage, gainK.Storage, expected2.Storage, rows2, 1e-5f, 0f, KvHeads,
+                    cos.Storage, sin.Storage, positions.Storage, Cols, Steps, Half, interleaved);
+                Same(y, expected, "RmsNormRopePair's queries");
+                Same(y2, expected2, "RmsNormRopePair's keys");
+
+                using var yq = Tensor.Empty([rows1 * Cols], device, track: false);
+                using var yk = Tensor.Empty([rows2 * Cols], device, track: false);
+                using var yv = Tensor.Empty([rows2 * Cols], device, track: false);
+                using var eq = Tensor.Empty([rows1 * Cols], device, track: false);
+                using var ek = Tensor.Empty([rows2 * Cols], device, track: false);
+                using var ev = Tensor.Empty([rows2 * Cols], device, track: false);
+                bool heads = backend.NormRopeHeads(q.Storage, k.Storage, v.Storage, 1, Steps, Heads, KvHeads, Cols, storedQ.Storage, 1e-6f, 0f, storedK.Storage, 1e-6f, 0f,
+                    cos.Storage, sin.Storage, positions.Storage, Half, interleaved, yq.Storage, yk.Storage, yv.Storage, null, Steps, Cols);
+                bool headsExpected = backend.NormRopeHeads(q.Storage, k.Storage, v.Storage, 1, Steps, Heads, KvHeads, Cols, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f,
+                    cos.Storage, sin.Storage, positions.Storage, Half, interleaved, eq.Storage, ek.Storage, ev.Storage, null, Steps, Cols);
+                if (heads && headsExpected)
+                {
+                    Same(yq, eq, "NormRopeHeads' queries");
+                    Same(yk, ek, "NormRopeHeads' keys");
+                    Same(yv, ev, "NormRopeHeads' values");
+                }
+
+                Check(heads == headsExpected || !inRegisters, $"{type.Name}: the heads' pass over the stored gains {(heads ? "ran" : "did not run")}, over the float32 gains {(headsExpected ? "ran" : "did not")}");
+            }
+
+            if (inRegisters)
+            {
+                fused++;
+            }
+            else
+            {
+                composed++;
+            }
+        }
+
+        Check(fused > 3 || device.Type != DeviceType.Cpu && device.Kind is not "cuda", $"only {fused} types read in registers");
+        Console.WriteLine($"  {fused} stored gains' types in the fused passes (the float32 gain's bits), {composed} composed");
     }
 
     // int8 codes in groups of `group` one-value blocks, a float32 scale over the group after its codes (a shared level).

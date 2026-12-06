@@ -241,6 +241,18 @@ internal sealed unsafe partial class CudaBackend
         // as stored asks), null where none loads; ExpertsTried once it was asked (written after Experts).
         public ExpertFunctions? Experts { get; set; }
 
+        // The gain-rows kernel (GainRowsOf, CudaBackend.Inference.cs: a norm's gain kept as stored in a type of blocks), 0
+        // where it does not load; GainRowsTried once it was asked (written after GainRows).
+        public IntPtr GainRows { get; set; }
+
+        public bool GainRowsTried
+        {
+            get => Volatile.Read(ref _gainRowsTried);
+            set => Volatile.Write(ref _gainRowsTried, value);
+        }
+
+        private bool _gainRowsTried;
+
         public bool ExpertsTried
         {
             get => Volatile.Read(ref _expertsTried);

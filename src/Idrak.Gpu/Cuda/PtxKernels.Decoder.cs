@@ -14,12 +14,15 @@ internal static partial class PtxKernels
 
     public static readonly string[] DecoderNames =["rms_norm_f32", "rms_norm_backward_f32", "rope_f32", "rms_norm_affine_f32", "gated_act_f32", "gated_act_quant_f32", "gated_act_quant2_f32", "gated_act_bwd_f32", "add_rms_norm_affine_f32", "rms_norm_affine_f32_v4", "add_rms_norm_affine_f32_v4", "add_rms_norm_affine_quant_f32_v4", "add_rms_norm_affine_quant2_f32_v4", "rms_norm_rope_f32", "rms_norm_rope2_f32", "softmax_ce_rows_f32", "norm_rope_heads_f32", "norm_rope_heads_warps_f32"];
 
+    // A row kernel's start: the row's first value's byte offset in %rd1.
+    private const string NormRowStart = """
+        mul.lo.u32 %r5, %row, %s_cols;
+        mul.wide.u32 %rd1, %r5, 4;
+        """;
+
     private static void BuildDecoder(StringBuilder sb)
     {
-        const string RowStart = """
-            mul.lo.u32 %r5, %row, %s_cols;
-            mul.wide.u32 %rd1, %r5, 4;
-            """;
+        const string RowStart = NormRowStart;
 
         // y = x · inv, inv = 1 / sqrt(mean(x²) + eps) per row (stored for the backward pass): one block per row.
         RowBlock(sb, "rms_norm_f32", ["x", "y", "inv"], [("u32", "cols"), ("f32", "eps")],
@@ -124,11 +127,133 @@ internal static partial class PtxKernels
         RegisterNorm(sb, "add_rms_norm_affine_quant_f32", residual: true, vector: true, quant: true);
         RegisterNorm(sb, "add_rms_norm_affine_quant2_f32", residual: true, vector: true, quant: true, digits: 2);
 
+        NormRopeKernels(sb, RowStart);
+
+        // act(gate), act'(gate) and the up side's function and slope (GatedActivation, below).
+        string activation = GatedActivation;
+
+        // y = act(gate) · up.
+        Elementwise(sb, "gated_act_f32", ["gate", "up", "y"], [("u32", "kind")],
+            """
+            ld.global.f32 %f1, [%a_gate];
+            ld.global.f32 %f2, [%a_up];
+            """ + "\n" + activation + "\n" + """
+            mul.f32 %f5, %f5, %f19;
+            st.global.f32 [%a_y], %f5;
+            """);
+
+        // y = act(gate) · up as gated_act_f32 computes it, each output also rounded to int8 as the described lane's
+        // DescribedQuant rounds x (WarpRounding, a value a lane: p_wk a multiple of 32 and the launch's blocks whole warps),
+        // for the product after it (CudaBackend.GatedRounded). "2": x as two digits.
+        foreach (int digits in (ReadOnlySpan<int>)[1, 2])
+        {
+            Elementwise(sb, digits == 1 ? "gated_act_quant_f32" : "gated_act_quant2_f32", ["gate", "up", "y", .. WarpRoundingPointers],
+                [("u32", "kind"), .. WarpRoundingScalars],
+                """
+                ld.global.f32 %f1, [%a_gate];
+                ld.global.f32 %f2, [%a_up];
+                """ + "\n" + activation + "\n" + """
+                mul.f32 %f5, %f5, %f19;
+                st.global.f32 [%a_y], %f5;
+                """ + "\n" + WarpRounding("%f5", "%i", digits, "GQ"), WarpRoundingRegisters);
+        }
+
+        // dgate += dy · up · act'(gate) (flags & 1), dup += dy · act(gate) (flags & 2); flags & 4 / 8: written (= instead of +=).
+        Elementwise(sb, "gated_act_bwd_f32", ["gate", "up", "dy", "dgate", "dup"], [("u32", "kind"), ("u32", "flags")],
+            """
+            ld.global.f32 %f1, [%a_gate];
+            ld.global.f32 %f2, [%a_up];
+            ld.global.f32 %f13, [%a_dy];
+            """ + "\n" + activation + "\n" + """
+            and.b32 %r5, %s_flags, 1;
+            setp.eq.u32 %p7, %r5, 0;
+            @%p7 bra NO_DGATE;
+            mul.f32 %f14, %f13, %f19;
+            mov.f32 %f15, 0f00000000;
+            and.b32 %r6, %s_flags, 4;
+            setp.eq.u32 %p8, %r6, 0;
+            @%p8 ld.global.f32 %f15, [%a_dgate];
+            fma.rn.f32 %f15, %f14, %f6, %f15;
+            st.global.f32 [%a_dgate], %f15;
+            NO_DGATE:
+            and.b32 %r5, %s_flags, 2;
+            setp.eq.u32 %p7, %r5, 0;
+            @%p7 bra NO_DUP;
+            mov.f32 %f16, 0f00000000;
+            and.b32 %r6, %s_flags, 8;
+            setp.eq.u32 %p8, %r6, 0;
+            @%p8 ld.global.f32 %f16, [%a_dup];
+            mul.f32 %f18, %f5, %f17;
+            fma.rn.f32 %f16, %f13, %f18, %f16;
+            st.global.f32 [%a_dup], %f16;
+            NO_DUP:
+            """);
+
+        // Rotary embedding of x [rows = batch·steps·heads, dim]: one thread per (row, pair). The pair of pair index p is
+        // (2p, 2p+1) when interleaved, else (p, p + half). y must already hold x (dimensions beyond 2·half pass through).
+        // sign = -1 applies the inverse rotation (the backward pass).
+        Elementwise(sb, "rope_f32", ["x", "y", "cos", "sin", "positions"],
+            [("u32", "heads"), ("u32", "steps"), ("u32", "dim"), ("u32", "half"), ("u32", "interleaved"), ("f32", "sign")], """
+            div.u32 %r5, %i, %s_half;
+            rem.u32 %r6, %i, %s_half;
+            div.u32 %r7, %r5, %s_heads;
+            rem.u32 %r7, %r7, %s_steps;
+            mul.wide.u32 %rd1, %r7, 4;
+            add.u64 %rd2, %b_positions, %rd1;
+            ld.global.f32 %f1, [%rd2];
+            cvt.rzi.u32.f32 %r8, %f1;
+            mad.lo.u32 %r9, %r8, %s_half, %r6;
+            mul.wide.u32 %rd3, %r9, 4;
+            add.u64 %rd4, %b_cos, %rd3;
+            ld.global.f32 %f2, [%rd4];
+            add.u64 %rd4, %b_sin, %rd3;
+            ld.global.f32 %f3, [%rd4];
+            mul.f32 %f3, %f3, %s_sign;
+            setp.ne.u32 %p1, %s_interleaved, 0;
+            shl.b32 %r10, %r6, 1;
+            add.u32 %r11, %r10, 1;
+            add.u32 %r13, %r6, %s_half;
+            selp.u32 %r14, %r10, %r6, %p1;
+            selp.u32 %r15, %r11, %r13, %p1;
+            mul.lo.u32 %r16, %r5, %s_dim;
+            add.u32 %r14, %r14, %r16;
+            add.u32 %r15, %r15, %r16;
+            mul.wide.u32 %rd5, %r14, 4;
+            mul.wide.u32 %rd6, %r15, 4;
+            add.u64 %rd7, %b_x, %rd5;
+            ld.global.f32 %f4, [%rd7];
+            add.u64 %rd7, %b_x, %rd6;
+            ld.global.f32 %f5, [%rd7];
+            mul.f32 %f6, %f5, %f3;
+            neg.f32 %f6, %f6;
+            fma.rn.f32 %f6, %f4, %f2, %f6;
+            mul.f32 %f7, %f4, %f3;
+            fma.rn.f32 %f7, %f5, %f2, %f7;
+            add.u64 %rd8, %b_y, %rd5;
+            st.global.f32 [%rd8], %f6;
+            add.u64 %rd8, %b_y, %rd6;
+            st.global.f32 [%rd8], %f7;
+            """);
+    }
+
+    // The q / k norms with the rotation (rms_norm_rope_f32, rms_norm_rope2_f32, norm_rope_heads_f32 and its warp-a-head form):
+    // with `stored` (StoredGainNorms' module), the same kernels over gains kept as stored in a per-element type, each gain
+    // value read from its own bytes and made float32 in registers by the element's read (StoredGainLoads) where the float32
+    // gain's is loaded, nothing else changed.
+    private static void NormRopeKernels(StringBuilder sb, string rowStart, ElementGain? stored = null)
+    {
+        string Gain(string text) => stored is { } read ? StoredGainLoads(text, read) : text;
+        string? Registers(string? own) => stored is null ? own : own is null ? StoredGainRegisters : own + "\n" + StoredGainRegisters;
+        void Block(string name, string[] pointers, (string Type, string Name)[] scalars, string text, string? registers = null) =>
+            RowBlock(sb, name, pointers, scalars, Gain(text), registers: Registers(registers));
+        void Warps(string name, string[] pointers, (string Type, string Name)[] scalars, string text, string? registers = null) =>
+            RowWarps(sb, name, pointers, scalars, Gain(text), Registers(registers));
+
         // RMS normalization with gain of each head's vector, then the rotary embedding (as rope_f32) in one pass: rows
         // are batch·steps·heads vectors of cols values; the row's position is positions[(row / heads) % steps].
-        RowBlock(sb, "rms_norm_rope_f32", ["x", "gain", "cos", "sin", "positions", "y"],
+        Block("rms_norm_rope_f32", ["x", "gain", "cos", "sin", "positions", "y"],
             [("u32", "cols"), ("f32", "eps"), ("f32", "offset"), ("u32", "heads"), ("u32", "steps"), ("u32", "half"), ("u32", "interleaved")],
-            RowStart + $"""
+            rowStart + $"""
             add.u64 %rd2, %b_x, %rd1;
             add.u64 %rd3, %b_y, %rd1;
             cvt.rn.f32.u32 %f10, %s_cols;
@@ -211,7 +336,7 @@ internal static partial class PtxKernels
             """);
 
         // The same for two tensors in one launch (the query and key heads): rows past rows1 belong to x2 (gain2, y2, heads2).
-        RowBlock(sb, "rms_norm_rope2_f32", ["x", "gain", "cos", "sin", "positions", "y", "x2", "gain2", "y2"],
+        Block("rms_norm_rope2_f32", ["x", "gain", "cos", "sin", "positions", "y", "x2", "gain2", "y2"],
             [("u32", "cols"), ("f32", "eps"), ("f32", "offset"), ("u32", "heads"), ("u32", "steps"), ("u32", "half"), ("u32", "interleaved"),
                 ("u32", "rows1"), ("f32", "eps2"), ("f32", "offset2"), ("u32", "heads2")],
             """
@@ -223,7 +348,7 @@ internal static partial class PtxKernels
             @%p15 mov.u32 %s_heads, %s_heads2;
             @%p15 mov.f32 %s_eps, %s_eps2;
             @%p15 mov.f32 %s_offset, %s_offset2;
-            """ + RowStart + $"""
+            """ + rowStart + $"""
             add.u64 %rd2, %b_x, %rd1;
             add.u64 %rd3, %b_y, %rd1;
             cvt.rn.f32.u32 %f10, %s_cols;
@@ -373,7 +498,7 @@ internal static partial class PtxKernels
                 mad.lo.u32 %r17, %r17, %r24, %r25;
                 add.u32 %r17, %r17, %r18;
                 mul.lo.u32 %r21, %r17, %r26;
-                """ + RowStart + $"""
+                """ + rowStart + $"""
                 add.u64 %rd2, %b_x, %rd1;
                 mov.f32 %f1, {One};
                 @!%p11 bra NORM_END;
@@ -455,120 +580,14 @@ internal static partial class PtxKernels
                 bra PT;
                 PT_END:
                 """;
-        RowBlock(sb, "norm_rope_heads_f32", normRopePointers, normRopeScalars, NormRopeBody(BlockReduce("RSUM", "%f1", "add", Zero)),
+        Block("norm_rope_heads_f32", normRopePointers, normRopeScalars, NormRopeBody(BlockReduce("RSUM", "%f1", "add", Zero)),
             registers: "    .reg .b16 %hs;");
 
         // The same a warp a row (norm_rope_heads_warps_f32: the block's warps each its own head, PtxKernels.RowWarps): the
         // instructions of norm_rope_heads_f32 at 32 threads, its sum of squares by the warp's butterflies alone (what the
         // block's reduction gives for one warp, bit for bit), no barrier. A measured choice against the block a row
         // (CudaBackend.NormRopeHeadsKernel): K3 timed a warp a head 0.21 us a launch below a block a head in a replayed step.
-        RowWarps(sb, "norm_rope_heads_warps_f32", normRopePointers, normRopeScalars, NormRopeBody(WarpReduce("%f1", "add")), registers: "    .reg .b16 %hs;");
-
-        // act(gate), act'(gate) and the up side's function and slope (GatedActivation, below).
-        string activation = GatedActivation;
-
-        // y = act(gate) · up.
-        Elementwise(sb, "gated_act_f32", ["gate", "up", "y"], [("u32", "kind")],
-            """
-            ld.global.f32 %f1, [%a_gate];
-            ld.global.f32 %f2, [%a_up];
-            """ + "\n" + activation + "\n" + """
-            mul.f32 %f5, %f5, %f19;
-            st.global.f32 [%a_y], %f5;
-            """);
-
-        // y = act(gate) · up as gated_act_f32 computes it, each output also rounded to int8 as the described lane's
-        // DescribedQuant rounds x (WarpRounding, a value a lane: p_wk a multiple of 32 and the launch's blocks whole warps),
-        // for the product after it (CudaBackend.GatedRounded). "2": x as two digits.
-        foreach (int digits in (ReadOnlySpan<int>)[1, 2])
-        {
-            Elementwise(sb, digits == 1 ? "gated_act_quant_f32" : "gated_act_quant2_f32", ["gate", "up", "y", .. WarpRoundingPointers],
-                [("u32", "kind"), .. WarpRoundingScalars],
-                """
-                ld.global.f32 %f1, [%a_gate];
-                ld.global.f32 %f2, [%a_up];
-                """ + "\n" + activation + "\n" + """
-                mul.f32 %f5, %f5, %f19;
-                st.global.f32 [%a_y], %f5;
-                """ + "\n" + WarpRounding("%f5", "%i", digits, "GQ"), WarpRoundingRegisters);
-        }
-
-        // dgate += dy · up · act'(gate) (flags & 1), dup += dy · act(gate) (flags & 2); flags & 4 / 8: written (= instead of +=).
-        Elementwise(sb, "gated_act_bwd_f32", ["gate", "up", "dy", "dgate", "dup"], [("u32", "kind"), ("u32", "flags")],
-            """
-            ld.global.f32 %f1, [%a_gate];
-            ld.global.f32 %f2, [%a_up];
-            ld.global.f32 %f13, [%a_dy];
-            """ + "\n" + activation + "\n" + """
-            and.b32 %r5, %s_flags, 1;
-            setp.eq.u32 %p7, %r5, 0;
-            @%p7 bra NO_DGATE;
-            mul.f32 %f14, %f13, %f19;
-            mov.f32 %f15, 0f00000000;
-            and.b32 %r6, %s_flags, 4;
-            setp.eq.u32 %p8, %r6, 0;
-            @%p8 ld.global.f32 %f15, [%a_dgate];
-            fma.rn.f32 %f15, %f14, %f6, %f15;
-            st.global.f32 [%a_dgate], %f15;
-            NO_DGATE:
-            and.b32 %r5, %s_flags, 2;
-            setp.eq.u32 %p7, %r5, 0;
-            @%p7 bra NO_DUP;
-            mov.f32 %f16, 0f00000000;
-            and.b32 %r6, %s_flags, 8;
-            setp.eq.u32 %p8, %r6, 0;
-            @%p8 ld.global.f32 %f16, [%a_dup];
-            mul.f32 %f18, %f5, %f17;
-            fma.rn.f32 %f16, %f13, %f18, %f16;
-            st.global.f32 [%a_dup], %f16;
-            NO_DUP:
-            """);
-
-        // Rotary embedding of x [rows = batch·steps·heads, dim]: one thread per (row, pair). The pair of pair index p is
-        // (2p, 2p+1) when interleaved, else (p, p + half). y must already hold x (dimensions beyond 2·half pass through).
-        // sign = -1 applies the inverse rotation (the backward pass).
-        Elementwise(sb, "rope_f32", ["x", "y", "cos", "sin", "positions"],
-            [("u32", "heads"), ("u32", "steps"), ("u32", "dim"), ("u32", "half"), ("u32", "interleaved"), ("f32", "sign")], """
-            div.u32 %r5, %i, %s_half;
-            rem.u32 %r6, %i, %s_half;
-            div.u32 %r7, %r5, %s_heads;
-            rem.u32 %r7, %r7, %s_steps;
-            mul.wide.u32 %rd1, %r7, 4;
-            add.u64 %rd2, %b_positions, %rd1;
-            ld.global.f32 %f1, [%rd2];
-            cvt.rzi.u32.f32 %r8, %f1;
-            mad.lo.u32 %r9, %r8, %s_half, %r6;
-            mul.wide.u32 %rd3, %r9, 4;
-            add.u64 %rd4, %b_cos, %rd3;
-            ld.global.f32 %f2, [%rd4];
-            add.u64 %rd4, %b_sin, %rd3;
-            ld.global.f32 %f3, [%rd4];
-            mul.f32 %f3, %f3, %s_sign;
-            setp.ne.u32 %p1, %s_interleaved, 0;
-            shl.b32 %r10, %r6, 1;
-            add.u32 %r11, %r10, 1;
-            add.u32 %r13, %r6, %s_half;
-            selp.u32 %r14, %r10, %r6, %p1;
-            selp.u32 %r15, %r11, %r13, %p1;
-            mul.lo.u32 %r16, %r5, %s_dim;
-            add.u32 %r14, %r14, %r16;
-            add.u32 %r15, %r15, %r16;
-            mul.wide.u32 %rd5, %r14, 4;
-            mul.wide.u32 %rd6, %r15, 4;
-            add.u64 %rd7, %b_x, %rd5;
-            ld.global.f32 %f4, [%rd7];
-            add.u64 %rd7, %b_x, %rd6;
-            ld.global.f32 %f5, [%rd7];
-            mul.f32 %f6, %f5, %f3;
-            neg.f32 %f6, %f6;
-            fma.rn.f32 %f6, %f4, %f2, %f6;
-            mul.f32 %f7, %f4, %f3;
-            fma.rn.f32 %f7, %f5, %f2, %f7;
-            add.u64 %rd8, %b_y, %rd5;
-            st.global.f32 [%rd8], %f6;
-            add.u64 %rd8, %b_y, %rd6;
-            st.global.f32 [%rd8], %f7;
-            """);
+        Warps("norm_rope_heads_warps_f32", normRopePointers, normRopeScalars, NormRopeBody(WarpReduce("%f1", "add")), registers: "    .reg .b16 %hs;");
     }
 
     // act(gate) and act'(gate) into %f5 and %f6 (kind %s_kind: 0 SiLU, 1 GELU tanh, 2 ReLU, 3 tanh) from %f1; the up side's
@@ -660,6 +679,7 @@ internal static partial class PtxKernels
     [
         ("rms_norm_affine_f32", 7), ("rms_norm_affine_f32_v4", 7), ("add_rms_norm_affine_f32", 9), ("add_rms_norm_affine_f32_v4", 9),
         ("add_rms_norm_affine_quant_f32_v4", 14), ("add_rms_norm_affine_quant2_f32_v4", 14),
+        ("rms_norm_rope_f32", 14), ("rms_norm_rope2_f32", 21), ("norm_rope_heads_f32", 28), ("norm_rope_heads_warps_f32", 28),
     ];
 
     /// <summary>
@@ -689,7 +709,90 @@ internal static partial class PtxKernels
         RegisterNorm(sb, "add_rms_norm_affine_f32", residual: true, vector: true, stored: read);
         RegisterNorm(sb, "add_rms_norm_affine_quant_f32", residual: true, vector: true, quant: true, stored: read);
         RegisterNorm(sb, "add_rms_norm_affine_quant2_f32", residual: true, vector: true, quant: true, digits: 2, stored: read);
+        NormRopeKernels(sb, NormRowStart, read);
         return sb.ToString();
+    }
+
+    /// <summary>The gain-rows kernel's name (<see cref="GainRowsModule"/>) of a plan for rows aligned to <paramref name="align"/> bytes.</summary>
+    internal static string GainRowsName(DescribedPlan p, int align, bool pairs) => DescribedModuleName(p, align, pairs) + "_gainrows";
+
+    /// <summary>
+    /// The module scaling rows by a gain kept as stored in a type of blocks (CudaBackend.BlockGainNorm): y [count, dim] =
+    /// y · (gain + p_offset), each gain value read through the described lane's plan in registers as the stored lookup reads a
+    /// table's row (DescribedGather), its tables the module's own; plain PTX (6.0, sm_50). Its one kernel takes 7
+    /// parameters: the gain, y, the rows, the row's values, its bytes, the blocks a row and the offset.
+    /// </summary>
+    internal static (string Name, string Source) GainRowsModule(DescribedPlan p, int align, bool pairs)
+    {
+        var sb = new StringBuilder(".version 6.0\n.target sm_50\n.address_size 64\n");
+        int words = DescribedModuleTables(sb, p);
+        DescribedGather(sb, p, align, pairs, words, gainRows: true);
+        return (GainRowsName(p, align, pairs), sb.ToString());
+    }
+
+    // The registers StoredGainLoads' reads take: the loaded bits, a 16-bit half, an address, the table's address and its offset.
+    private const string StoredGainRegisters = "    .reg .b32 %gsb;\n    .reg .b16 %gsh;\n    .reg .b64 %gsw, %gst, %gsx;";
+
+    // A row kernel's body (NormRopeKernels') with each float32 gain load (`add.u64 %rd7, <col · 4>, %b_gain;` then a
+    // load of %rd7 into a float register, predicated or not) replaced by the element's read of the same column: its own
+    // bytes (the column · the element's bytes past the gain) loaded and made float32 in registers as RegisterNorm's
+    // StoredGain makes them, under the load's predicate (a register the predicate leaves keeps its value).
+    private static string StoredGainLoads(string body, ElementGain read)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        string load = read.Bytes switch
+        {
+            1 => read.Read == DescribedPlan.Read.Signed ? "s8" : "u8",
+            2 => read.Read == DescribedPlan.Read.Signed ? "s16" : "u16",
+            _ => "u32",
+        };
+        int replaced = 0;
+        string text = System.Text.RegularExpressions.Regex.Replace(body.Replace("\r\n", "\n", StringComparison.Ordinal),
+            @"add\.u64 %rd7, (%rd\d+), %b_gain;\n(@%p\d+ )?ld\.global\.f32 (%f\d+), \[%rd7\];", match =>
+            {
+                replaced++;
+                string offset = match.Groups[1].Value, when = match.Groups[2].Value, target = match.Groups[3].Value;
+                var s = new StringBuilder();
+                s.Append(inv, $"shr.u64 %gsw, {offset}, 2;\n");
+                s.Append(inv, $"mul.lo.u64 %gsw, %gsw, {read.Bytes};\n");
+                s.Append("add.u64 %gsw, %gsw, %b_gain;\n");
+                s.Append("mov.b32 %gsb, 0;\n");
+                s.Append(inv, $"{when}ld.global.nc.{load} %gsb, [%gsw];\n");
+                switch (read.Read)
+                {
+                    case DescribedPlan.Read.Table:
+                        s.Append("mov.u64 %gst, stored_gain_table;\n");
+                        s.Append("mul.wide.u32 %gsx, %gsb, 4;\n");
+                        s.Append("add.u64 %gst, %gst, %gsx;\n");
+                        s.Append(inv, $"{when}ld.global.nc.f32 {target}, [%gst];");
+                        break;
+                    case DescribedPlan.Read.Signed:
+                        s.Append(inv, $"{when}cvt.rn.f32.s32 {target}, %gsb;");
+                        break;
+                    case DescribedPlan.Read.Unsigned:
+                        s.Append(inv, $"{when}cvt.rn.f32.u32 {target}, %gsb;");
+                        break;
+                    case DescribedPlan.Read.High:
+                        s.Append(inv, $"shl.b32 %gsb, %gsb, {32 - 8 * read.Bytes};\n");
+                        s.Append(inv, $"{when}mov.b32 {target}, %gsb;");
+                        break;
+                    case DescribedPlan.Read.Half:
+                        s.Append("cvt.u16.u32 %gsh, %gsb;\n");
+                        s.Append(inv, $"{when}cvt.f32.f16 {target}, %gsh;");
+                        break;
+                    default:
+                        s.Append(inv, $"{when}mov.b32 {target}, %gsb;");
+                        break;
+                }
+
+                if (read.Offset != 0)
+                {
+                    s.Append(inv, $"\n{when}add.rn.f32 {target}, {target}, 0f{BitConverter.SingleToUInt32Bits((float)read.Offset):X8};");
+                }
+
+                return s.ToString();
+            });
+        return replaced > 0 ? text : throw new InvalidOperationException("A norm's kernel body loads no float32 gain to read as stored.");
     }
 
     // A row's RMS norm with gain (with `residual`, of the residual sum a + b, which it stores) holding the row in

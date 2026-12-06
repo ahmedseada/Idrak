@@ -6158,13 +6158,41 @@ internal static partial class PtxKernels
     // lane t decodes the values it reads in each step (2t + 0, 1, 8, 9) and stores those within the row; the block's
     // threads (any whole groups up to DescribedGatherThreads) its groups. Nothing of the table is written anywhere but y's
     // values.
-    private static void DescribedGather(StringBuilder sb, DescribedPlan p, int align, bool pairs, int tableWords)
+    // `gainRows` (GainRowsModule): a gain kept as stored (the table's one row, p_table) scaling rows of y in place, y [count,
+    // dim] = y · (gain + p_offset), each gain value read through the plan in registers as the lookup reads it (the same
+    // blocks, groups and lanes; block b the y row b / p_chunks), then the float32 add and multiply an RMS norm's gain takes
+    // (RegisterNorm: add.f32 then mul.f32).
+    private static void DescribedGather(StringBuilder sb, DescribedPlan p, int align, bool pairs, int tableWords, bool gainRows = false)
     {
         var e = new DescribedEmit();
         int stage = DescribedGatherStage(p), radixBytes = p.NarrowRadix is { } radix ? 8 * radix.Length : 0, tables = DescribedTablesBytes(p) + radixBytes;
-        var (pointers, values) = DescribedParameters(e, ["p_table", "p_ids", "p_y"], ["p_count", "p_dim", "p_vocab", "p_rb", "p_chunks"]);
-        var (table, ids, y) = (pointers[0], pointers[1], pointers[2]);
-        var (dim, vocab, rb, chunksPerRow) = (values[1], values[2], values[3], values[4]);
+        var (pointers, values) = gainRows ? DescribedParameters(e, ["p_table", "p_y"], ["p_count", "p_dim", "p_rb", "p_chunks"])
+            : DescribedParameters(e, ["p_table", "p_ids", "p_y"], ["p_count", "p_dim", "p_vocab", "p_rb", "p_chunks"]);
+        var (table, ids, y) = gainRows ? (pointers[0], "", pointers[1]) : (pointers[0], pointers[1], pointers[2]);
+        var (dim, vocab, rb, chunksPerRow) = gainRows ? (values[1], "", values[2], values[3]) : (values[1], values[2], values[3], values[4]);
+        string gainOffset = "";
+        if (gainRows)
+        {
+            gainOffset = e.F();
+            e.L($"ld.param.f32 {gainOffset}, [p_offset];");
+        }
+
+        // A value `f` at its place in y's row (`yAt`, within it where `store`): the lookup's store, or y's value scaled by it.
+        void Store(string f, string store, string yAt)
+        {
+            if (!gainRows)
+            {
+                e.L($"@{store} st.global.f32 [{yAt}], {f};");
+                return;
+            }
+
+            string old = e.F(), scaled = e.F();
+            e.L($"mov.f32 {old}, 0f00000000;");
+            e.L($"@{store} ld.global.f32 {old}, [{yAt}];");
+            e.L($"add.f32 {f}, {f}, {gainOffset};");
+            e.L($"mul.f32 {scaled}, {old}, {f};");
+            e.L($"@{store} st.global.f32 [{yAt}], {scaled};");
+        }
         string tid = e.B(), g = e.B(), t = e.B(), smem = e.B(), block = e.B(), row = e.B(), chunk = e.B(), j = e.B(), blocks = e.B(), threads = e.B(), groups = e.B();
         e.L($"mov.u32 {tid}, %tid.x;");
         e.L($"mov.u32 {threads}, %ntid.x;");
@@ -6207,10 +6235,18 @@ internal static partial class PtxKernels
 
         // The row's id (an id outside the table reads nothing and stores zeros) and this group's pattern block.
         string id = e.B(), inTable = e.P(), valid = e.P(), idAt = e.W(), rowAt = e.W(), first = e.B(), firstWide = e.W();
-        e.L($"mul.wide.u32 {idAt}, {row}, 4;");
-        e.L($"add.u64 {idAt}, {idAt}, {ids};");
-        e.L($"ld.global.u32 {id}, [{idAt}];");
-        e.L($"setp.lt.u32 {inTable}, {id}, {vocab};");
+        if (gainRows)
+        {
+            e.L($"mov.u32 {id}, 0;");                                         // (the gain: the table's one row)
+            e.L($"setp.eq.u32 {inTable}, {id}, 0;");
+        }
+        else
+        {
+            e.L($"mul.wide.u32 {idAt}, {row}, 4;");
+            e.L($"add.u64 {idAt}, {idAt}, {ids};");
+            e.L($"ld.global.u32 {id}, [{idAt}];");
+            e.L($"setp.lt.u32 {inTable}, {id}, {vocab};");
+        }
         e.L($"setp.lt.u32 {valid}, {j}, {blocks};");
         e.L($"mul.wide.u32 {rowAt}, {id}, {rb};");
         e.L($"add.u64 {rowAt}, {rowAt}, {table};");
@@ -6335,7 +6371,7 @@ internal static partial class PtxKernels
                         e.L($"and.pred {store}, {store}, {valid};");
                         e.L($"mul.wide.u32 {yAt}, {kv}, 4;");
                         e.L($"add.u64 {yAt}, {yAt}, {yRow};");
-                        e.L($"@{store} st.global.f32 [{yAt}], {f};");
+                        Store(f, store, yAt);
                     }
                 }
             }
@@ -6361,16 +6397,31 @@ internal static partial class PtxKernels
                 e.L($"and.pred {store}, {store}, {valid};");
                 e.L($"mul.wide.u32 {yAt}, {kv}, 4;");
                 e.L($"add.u64 {yAt}, {yAt}, {yRow};");
-                e.L($"@{store} st.global.f32 [{yAt}], {f};");
+                Store(f, store, yAt);
             }
         }
 
         e.L($"ret;");
+        if (gainRows)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $$"""
+                .visible .entry {{GainRowsName(p, align, pairs)}}(
+                    .param .u64 p_table, .param .u64 p_y,
+                    .param .u32 p_count, .param .u32 p_dim, .param .u32 p_rb, .param .u32 p_chunks, .param .f32 p_offset
+                )
+                """);
+        }
+        else
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $$"""
+                .visible .entry {{DescribedGatherName(p, align, pairs)}}(
+                    .param .u64 p_table, .param .u64 p_ids, .param .u64 p_y,
+                    .param .u32 p_count, .param .u32 p_dim, .param .u32 p_vocab, .param .u32 p_rb, .param .u32 p_chunks
+                )
+                """);
+        }
+
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{DescribedGatherName(p, align, pairs)}}(
-                .param .u64 p_table, .param .u64 p_ids, .param .u64 p_y,
-                .param .u32 p_count, .param .u32 p_dim, .param .u32 p_vocab, .param .u32 p_rb, .param .u32 p_chunks
-            )
             .maxntid {{DescribedGatherThreads}}, 1, 1
             {
             """);
