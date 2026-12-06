@@ -126,10 +126,29 @@ public abstract partial class Backend
         }
 
         var rows = scratch.Take(positions * filters);
-        BatchedMatMul(grouped, weight, rows, groups, positions, perGroup, patch, false, true, 0f);
+        FilterProducts(grouped, weight, rows, groups, positions, perGroup, patch, transposed: true);
 
         // rows [G, N, OH·OW, Fg] → y [N, G, Fg, OH·OW].
         Permute(rows, y, [g.N, groups, perGroup, outputs], [outputs * perGroup, positions * perGroup, 1, perGroup], false);
+    }
+
+    /// <summary>
+    /// The composed convolution's products by its filters, a group at a time: c [groups, m, n] = a [groups, m, k] ·
+    /// op(the group's filters), op the filters [n, k] transposed (the forward pass: <paramref name="transposed"/>) or [k, n]
+    /// as they are (the input gradient). <see cref="BatchedMatMul"/> by default, whose products read float32 words: filters
+    /// kept as stored (a checkpoint's bfloat16 or float16 filters) go to the host's products, which read them through their
+    /// type where they lie (the operands moved as stored, never widened). The CPU takes them its own way.
+    /// </summary>
+    protected virtual void FilterProducts(Storage a, Storage weight, Storage c, int groups, int m, int n, int k, bool transposed)
+    {
+        if (weight.Typed && weight.Type.Native != NativeKind.Float32)
+        {
+            using var h = new HostCall(this, nameof(BatchedMatMul));
+            Cpu.CpuBackend.Instance.HostFilterProducts(h[a], h[weight], h[c], groups, m, n, k, transposed);
+            return;
+        }
+
+        BatchedMatMul(a, weight, c, groups, m, n, k, false, transposed, 0f);
     }
 
     /// <summary>The input gradient as products and folded patches (the default of <see cref="ConvolutionBackwardInputKernel"/>).</summary>
@@ -163,12 +182,12 @@ public abstract partial class Backend
                 var cols = scratch.Take(positions * part.PatchSize);
                 if (groups == 1)
                 {
-                    BatchedMatMul(rows, weight, cols, 1, positions, patch, perGroup, false, false, 0f);
+                    FilterProducts(rows, weight, cols, 1, positions, patch, perGroup, transposed: false);
                 }
                 else
                 {
                     var grouped = scratch.Take(positions * part.PatchSize);
-                    BatchedMatMul(rows, weight, grouped, groups, positions, patch, perGroup, false, false, 0f);
+                    FilterProducts(rows, weight, grouped, groups, positions, patch, perGroup, transposed: false);
                     Permute(grouped, cols, [positions, groups, patch], [patch, positions * patch, 1], false);
                 }
 

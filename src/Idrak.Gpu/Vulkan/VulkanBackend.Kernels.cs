@@ -348,7 +348,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
-        if (!Fit(a, v, c))
+        if (!Fit(a, v, c) || StoredOperand(v))
         {
             base.AddRowVectorKernel(a, v, c, rows, cols);
             return;
@@ -470,7 +470,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
     {
-        if (!Fit(x, bias, y))
+        if (!Fit(x, bias, y) || StoredOperand(bias))
         {
             base.BiasGeluKernel(x, bias, y, n, cols);
             return;
@@ -670,7 +670,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
     {
-        if (!Fit(x, gamma, beta, y, stats))
+        if (!Fit(x, gamma, beta, y, stats) || StoredOperand(gamma) || StoredOperand(beta))
         {
             base.LayerNormTrainKernel(x, gamma, beta, y, stats, rows, cols, eps);
             return;

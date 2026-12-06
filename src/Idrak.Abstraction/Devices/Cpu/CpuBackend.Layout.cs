@@ -677,12 +677,66 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* px = D(x), ws = scale is null ? null : D(scale), wt = shift is null ? null : D(shift), py = V(y))
         {
+            // A scale or shift kept as stored (a convolution's bias, a flow's shift) in a type the CPU reads a value at a
+            // time in registers: each group's value made float32 where its run uses it (WithVector), never read into a
+            // buffer; a type not read so through TypedInput.
+            if (StoredOperand(scale) || StoredOperand(shift))
+            {
+                var user = new GroupScale(x, scale is not null, shift, (byte*)wt, px, py, n, groups, inner, accumulate);
+                if (scale is null ? user.Run(new FloatVector(null)) : WithVector(scale, (byte*)ws, ref user))
+                {
+                    return;
+                }
+            }
+
             TypedInput ts = scale is null ? default : new(scale, ws, 0, groups, "GroupScaleShift"), tt = shift is null ? default : new(shift, wt, 1, groups, "GroupScaleShift");
             float* ps = scale is null ? null : ts.Range(0, groups), pt = shift is null ? null : tt.Range(0, groups);
             int runs = n / Math.Max(1, inner);
             Rows("GroupScaleShift", new GroupRows(px, null, ps, pt, null, py, groups, inner, accumulate ? 3 : 2, runs, 0f, new TypedRanges(x, 0, "GroupScaleShift")), runs,
                 inner, 1);
         }
+    }
+
+    // GroupScaleShift over a stored scale or shift, given the scale's read (TS; none: FloatVector(null)): the shift's next.
+    private readonly struct GroupScale(Storage x, bool scaled, Storage? shift, byte* wt, float* px, float* py, int n, int groups, int inner, bool accumulate) : IVectorUser
+    {
+        public bool Run<TS>(TS scale) where TS : struct, IVectorRead
+        {
+            var user = new GroupShift<TS>(x, scale, scaled, shift is not null, px, py, n, groups, inner, accumulate);
+            return shift is null ? user.Run(new FloatVector(null)) : WithVector(shift, wt, ref user);
+        }
+    }
+
+    private readonly struct GroupShift<TS>(Storage x, TS scale, bool scaled, bool shifted, float* px, float* py, int n, int groups, int inner, bool accumulate) : IVectorUser
+        where TS : struct, IVectorRead
+    {
+        public bool Run<TT>(TT shift) where TT : struct, IVectorRead
+        {
+            int runs = n / Math.Max(1, inner);
+            Rows("GroupScaleShift", new StoredGroupRows<TS, TT>(px, scale, shift, scaled, shifted, py, groups, inner, accumulate ? 3 : 2, runs,
+                new TypedRanges(x, 0, "GroupScaleShift")), runs, inner, 1);
+            return true;
+        }
+    }
+
+    // GroupRows' kinds 2 and 3 over a scale and shift read through TS and TT (1 and 0 where absent: `scaled`, `shifted`).
+    private struct StoredGroupRows<TS, TT>(float* x, TS scale, TT shift, bool scaled, bool shifted, float* y, int groups, int inner, int kind, long runs,
+        TypedRanges tx) : IRowKernel
+        where TS : struct, IVectorRead where TT : struct, IVectorRead
+    {
+        private float* _y = y;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Row<TV, TF>(int run) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            int g = run % groups;
+            long at = (long)run * inner;
+            float a = scaled ? scale.One(g) : 1f, b = shifted ? shift.One(g) : 0f;
+            var map = new GroupMap(tx.At(x, at, inner) + at, null, _y + at, kind, a, b, 0f, 0f);
+            RowMap<TV, TF, GroupMap>(ref map, inner);
+        }
+
+        public void Redirect(ref Scratch scratch) => _y = scratch.Take(runs * inner);
     }
 
     // A run of inner elements of group g = run mod groups. Kind 0: y = (x - mean[g]) · inv[g]; 1: dx += inv[g] / M ·

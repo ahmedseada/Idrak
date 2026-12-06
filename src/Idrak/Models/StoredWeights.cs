@@ -85,6 +85,42 @@ public static class StoredWeights
     }
 
     /// <summary>
+    /// <see cref="FoldWeightNorm(ReadOnlySpan{float}, ReadOnlySpan{float}, ReadOnlySpan{int})"/> of gains and directions kept as
+    /// stored, each value read through its type as the fold uses it (never widened as a whole): the same arithmetic on the
+    /// same values, so the same weight.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The gains do not count the rows.</exception>
+    public static float[] FoldWeightNorm(StoredValues gains, StoredValues directions, ReadOnlySpan<int> shape)
+    {
+        int rows = shape.Length == 0 ? 1 : shape[0], columns = rows == 0 ? 0 : directions.Count / rows;
+        if (gains.Count != rows)
+        {
+            throw new InvalidDataException($"A weight norm's gains hold {gains.Count} values for {rows} filters.");
+        }
+
+        var folded = new float[directions.Count];
+        for (int o = 0; o < rows; o++)
+        {
+            double norm = 0;
+            int first = o * columns;
+            for (int i = 0; i < columns; i++)
+            {
+                float v = directions[first + i];
+                norm += (double)v * v;
+            }
+
+            double scale = gains[o] / Math.Sqrt(norm);
+            var target = folded.AsSpan(first, columns);
+            for (int i = 0; i < columns; i++)
+            {
+                target[i] = (float)(directions[first + i] * scale);
+            }
+        }
+
+        return folded;
+    }
+
+    /// <summary>
     /// A <see cref="Layers.Conv2d"/> from PyTorch's tensors <c>{name}.weight</c> [out, in / groups, kh, kw] and, when the
     /// checkpoint has it, <c>{name}.bias</c> [out]; the kernel size comes from the weight. The weight is read once, straight
     /// into the layer's [out, in / groups · kh · kw] tensor.

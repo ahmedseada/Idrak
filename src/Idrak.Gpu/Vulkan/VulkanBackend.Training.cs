@@ -135,7 +135,7 @@ internal sealed partial class VulkanBackend
 
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
-        if (!Fit(x, scale ?? x, shift ?? x, y))
+        if (!Fit(x, scale ?? x, shift ?? x, y) || StoredOperand(scale) || StoredOperand(shift))
         {
             base.GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);
             return;

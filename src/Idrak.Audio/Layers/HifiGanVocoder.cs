@@ -157,6 +157,16 @@ public sealed class HifiGanVocoder : IVocoder, IDisposable
         }
     }
 
+    // Over a generator standardizing with 1 / scale and −mean / scale per band made on the host (FromStored: from a
+    // checkpoint's mean and scale read a value at a time through their type).
+    private HifiGanVocoder(HifiGanGenerator generator, HifiGanVocoderConfig config, float[] inverse, float[] shift)
+    {
+        Generator = generator;
+        Config = config;
+        _scaleInverse = TensorScope.Untrack(Tensor.From(inverse, [config.Mels], generator.WeightsDevice ?? Device.Default));
+        _shift = TensorScope.Untrack(Tensor.From(shift, [config.Mels], _scaleInverse.Device));
+    }
+
     /// <summary>The generator.</summary>
     public HifiGanGenerator Generator { get; }
 
@@ -230,9 +240,23 @@ public sealed class HifiGanVocoder : IVocoder, IDisposable
                 return new HifiGanVocoder(generator, config);
             }
 
-            using var mean = Tensor.From(stored.Read(meanName), [config.Mels], Device.Cpu);
-            using var scale = Tensor.From(stored.Read(scaleName), [config.Mels], Device.Cpu);
-            return new HifiGanVocoder(generator, config, mean, scale);
+            // 1 / scale and −mean / scale per band (the public constructor's arithmetic), each stored value read through its
+            // type as it is used (StoredLayers.Values): a bfloat16 or float16 checkpoint's mean and scale never widened whole.
+            var means = stored.Values(meanName);
+            var scales = stored.Values(scaleName);
+            if (means.Count != config.Mels || scales.Count != config.Mels)
+            {
+                throw new InvalidDataException($"'{meanName}' and '{scaleName}' hold {means.Count} and {scales.Count} values for {config.Mels} mel bands.");
+            }
+
+            float[] inverse = new float[config.Mels], shift = new float[config.Mels];
+            for (int i = 0; i < inverse.Length; i++)
+            {
+                inverse[i] = 1f / scales[i];
+                shift[i] = -means[i] * inverse[i];
+            }
+
+            return new HifiGanVocoder(generator, config, inverse, shift);
         }
         catch
         {

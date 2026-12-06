@@ -773,7 +773,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
-        if (groups <= 0 || inner <= 0 || PointwiseKernel("group_scale_shift_f32", n) is not { } f)
+        if (groups <= 0 || inner <= 0 || StoredOperand(scale) || StoredOperand(shift) || PointwiseKernel("group_scale_shift_f32", n) is not { } f)
         {
             base.GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);
             return;

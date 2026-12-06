@@ -8,7 +8,7 @@ namespace Idrak.Models;
 /// checkpoint's prefix, one model's layer names read from another's checkpoint), and, when asked to, a weight stored
 /// weight-normed read folded: a <c>….weight</c> the store lacks, held as gains and directions (PyTorch's
 /// <c>weight_g</c> and <c>weight_v</c>, or <c>parametrizations.weight.original0</c> and <c>original1</c>), reads as
-/// <see cref="StoredWeights.FoldWeightNorm"/> folds them. A tensor read under its stored name keeps everything the store
+/// <see cref="StoredWeights.FoldWeightNorm(ReadOnlySpan{float}, ReadOnlySpan{float}, ReadOnlySpan{int})"/> folds them. A tensor read under its stored name keeps everything the store
 /// gives (transposed reads, read time and bytes); nothing is read until asked for.
 /// </summary>
 /// <example>
@@ -85,9 +85,36 @@ public sealed class RenamedTensorStore : ITensorStore
     /// <inheritdoc />
     public float[] Read(string name) => Resolve(name) switch
     {
-        (_, { } norm) => StoredWeights.FoldWeightNorm(_inner.Read(norm.Gains), _inner.Read(norm.Directions), _inner.ShapeOf(norm.Directions)),
+        (_, { } norm) => Fold(norm.Gains, norm.Directions),
         var (stored, _) => _inner.Read(stored),
     };
+
+    /// <inheritdoc />
+    /// <remarks>A folded weight is float32, the fold's own result; a tensor read under its stored name, the inner store's type.</remarks>
+    public IElementType TypeOf(string name) => Resolve(name) is (var stored, null) ? _inner.TypeOf(stored) : Idrak.Abstraction.Types.F32.Type;
+
+    /// <inheritdoc />
+    public byte[] ReadStored(string name) =>
+        Resolve(name) is (var stored, null) ? _inner.ReadStored(stored) : System.Runtime.InteropServices.MemoryMarshal.AsBytes(Read(name).AsSpan()).ToArray();
+
+    /// <inheritdoc />
+    public bool ReadStoredRows(string name, int first, int count, Span<byte> destination) =>
+        Resolve(name) is (var stored, null) && _inner.ReadStoredRows(stored, first, count, destination);   // a folded weight is computed whole
+
+    /// <inheritdoc />
+    public float AddedOffset(string name) => Resolve(name) is (var stored, null) ? _inner.AddedOffset(stored) : 0f;
+
+    // A weight norm folded (StoredWeights.FoldWeightNorm): from float32 gains and directions as read, else from their stored
+    // values read through their type as the fold uses them (never widened whole): the same arithmetic on the same values.
+    private float[] Fold(string gains, string directions)
+    {
+        var shape = _inner.ShapeOf(directions);
+        bool asRead = _inner.TypeOf(gains).Native == NativeKind.Float32 && _inner.TypeOf(directions).Native == NativeKind.Float32
+            || _inner.AddedOffset(gains) != 0f || _inner.AddedOffset(directions) != 0f;
+        return asRead ? StoredWeights.FoldWeightNorm(_inner.Read(gains), _inner.Read(directions), shape)
+            : StoredWeights.FoldWeightNorm(new StoredValues(_inner.TypeOf(gains), _inner.ReadStored(gains), gains),
+                new StoredValues(_inner.TypeOf(directions), _inner.ReadStored(directions), directions), shape);
+    }
 
     /// <inheritdoc />
     /// <remarks>Two stored tensors are compared by the inner store (piece by piece where it can); a folded weight is computed first.</remarks>

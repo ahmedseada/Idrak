@@ -119,13 +119,18 @@ public sealed partial class Conv2d : Module
         var flat = weight;
         if (shape.Length == 4)
         {
-            // The same values as [out, in / groups · kh · kw] (the order Im2Col writes a patch in), in a tensor of its own.
-            flat = Tensor.Persistent(weight.ToArray(), [shape[0], perGroup * area], weight.Device, weight.RequiresGrad);
+            // The same values as [out, in / groups · kh · kw] (the order Im2Col writes a patch in), in a tensor of its own (filters
+            // kept as stored: the same stored bytes).
+            flat = StoredFilters(weight) ? Tensor.Stored(weight.Type, weight.ToBytes(), [shape[0], perGroup * area], weight.Device)
+                : Tensor.Persistent(weight.ToArray(), [shape[0], perGroup * area], weight.Device, weight.RequiresGrad);
             weight.Dispose();
         }
 
         return new Conv2d(flat, bias, perGroup * groups, geometry);
     }
+
+    // Filters kept as their checkpoint stores them (a type of their own): moved as their stored bytes, never widened.
+    internal static bool StoredFilters(Tensor weight) => weight.Storage.Typed && weight.Type.Native != NativeKind.Float32;
 
     /// <summary>Input channels.</summary>
     public int InChannels { get; }
@@ -344,7 +349,8 @@ public sealed class ConvTranspose2d : Module
         var flat = weight;
         if (shape.Length == 4)
         {
-            flat = Tensor.Persistent(weight.ToArray(), [shape[0], perGroup * area], weight.Device, weight.RequiresGrad);
+            flat = Conv2d.StoredFilters(weight) ? Tensor.Stored(weight.Type, weight.ToBytes(), [shape[0], perGroup * area], weight.Device)
+                : Tensor.Persistent(weight.ToArray(), [shape[0], perGroup * area], weight.Device, weight.RequiresGrad);
             weight.Dispose();
         }
 

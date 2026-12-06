@@ -110,8 +110,15 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
 
     private float? _softcap;
 
-    /// <summary>A float32 weight of its own, no adapter: the layer is x·W (+ b), which fused operations may compute themselves.</summary>
-    internal static bool PlainFloat(Linear layer) => layer._weight is not null && layer._tiedTo is null && layer.Adapter is null && layer._softcap is null;
+    /// <summary>
+    /// A float32 weight of its own, no adapter, and a bias (where it has one) of float32's own words: the layer is x·W (+ b),
+    /// which fused operations may compute themselves (they read the bias as float32 words).
+    /// </summary>
+    internal static bool PlainFloat(Linear layer) => layer._weight is not null && layer._tiedTo is null && layer.Adapter is null && layer._softcap is null && FloatBias(layer);
+
+    // A bias of float32's own words, or none: a bias kept as its checkpoint stores it (another type) is added by the
+    // operation that reads it through its type (Tensor + bias: AddRowVector; BiasGelu), never by a fused product's epilogue.
+    private static bool FloatBias(Linear layer) => layer.Bias is not { } bias || !StoredTable(bias);
 
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
@@ -124,7 +131,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
     // x·W + b (and the adapter's update).
     private Tensor Project(Tensor input)
     {
-        if (Bias is not null && _weight is not null && _tiedTo is null && Adapter is null && input.Rank >= 2)
+        if (Bias is not null && _weight is not null && _tiedTo is null && Adapter is null && input.Rank >= 2 && FloatBias(this))
         {
             return Tensor.MatMulBias(input, _weight, Bias);                 // one pass where the device has one
         }
@@ -202,7 +209,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
     {
         foreach (var l in layers)
         {
-            if (l._weight is null || l.TiedTo is not null || l.Adapter is not null || l.InFeatures != k || (long)l.OutFeatures * k < 1 << 16)
+            if (l._weight is null || l.TiedTo is not null || l.Adapter is not null || l.InFeatures != k || (long)l.OutFeatures * k < 1 << 16 || !FloatBias(l))
             {
                 return false;
             }

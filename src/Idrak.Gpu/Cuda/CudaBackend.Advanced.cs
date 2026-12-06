@@ -81,6 +81,22 @@ internal sealed unsafe partial class CudaBackend
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
         int flags = (scale is null ? 0 : 1) | (shift is null ? 0 : 2) | (accumulate ? 4 : 0);
+        if (StoredPair(scale, shift) is { } stored)
+        {
+            // A scale or shift kept as stored (a transposed convolution's bias, a flow's shift): its type's kernel, each
+            // read through its type (or float32's words), else the host's.
+            if (stored.Loaded)
+            {
+                Launch1D(stored.GroupScale, n, P(x), Pn(scale), Pn(shift), P(y), U(groups), U(inner), U(flags | StoredFlags(scale, shift)), U(n));
+            }
+            else
+            {
+                base.GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);
+            }
+
+            return;
+        }
+
         Launch1D(K("group_scale_shift_f32"), n, P(x), Pn(scale), Pn(shift), P(y), U(groups), U(inner), U(flags), U(n));
     }
 

@@ -700,7 +700,10 @@ internal static partial class PtxKernels
     // weight gradient's, whose columns ty + 16·j at term tx let consecutive threads read consecutive positions (rule 83;
     // its tiled B tile is stored [term][column] with rows of 17, so those stores fall in different banks). What a thread's
     // rows and columns need of the indices is worked out once (rule 85); a step decomposes each operand's term once.
-    private static void ConvProduct(StringBuilder sb, string name, ConvPass pass, bool blocked)
+    // `stored` (PtxKernels.StoredOperands, the forward pass and the input gradient): the filters, the left operand, kept as
+    // stored in a per-element type: each staged as its stored bits in shared memory and made float32 by its element read
+    // where the sum reads it (never staged wider); the bias read as stored where the flags say (StoredBias).
+    private static void ConvProduct(StringBuilder sb, string name, ConvPass pass, bool blocked, ElementGain? stored = null)
     {
         var invariant = CultureInfo.InvariantCulture;
         string[] pointers = pass switch
@@ -726,12 +729,19 @@ internal static partial class PtxKernels
         p.AppendLine("    .reg .b32 %r<64>;");
         p.AppendLine("    .reg .b64 %rd<16>;");
         p.AppendLine("    .reg .b64 %ra<4>, %rb<4>;");
+        if (stored is not null)
+        {
+            p.AppendLine("    .reg .b32 %vab<4>;");
+            p.AppendLine(StoredRegisters);
+        }
+
         p.AppendLine("    .reg .u32 " + string.Join(", ", ConvScalars.Select(s => $"%s_{s}")) + ";");
         p.AppendLine("    .reg .u32 %area, %ohow, %hw, %fg, %cg, %patch, %batch, %bi, %n, %q, %sp, %rows, %cols, %k0, %k1, %t, %me, %tx, %ty, %rowBase, %colBase;");
         p.AppendLine("    .reg .u32 %sA, %sB, %aRead, %bRead, %lka, %lkb, %kka, %kkb, %qa, %xb, %abase, %bbase, %khd, %kwd, %ohs, %ows;");
         p.AppendLine("    .reg .u32 %lr<4>, %lcol<4>, %lsa<4>, %lsb<4>, %ar<4>, %ao<4>, %bc<4>, %bh<4>, %bw<4>, %bo<4>;");
         p.AppendLine("    .reg .u64 " + string.Join(", ", pointers.Select(q => $"%g_{q}")) + ";");
-        p.AppendLine(invariant, $"    .shared .align 4 .f32 As[{aLength}];");
+        p.AppendLine(stored is { } staged ? string.Create(invariant, $"    .shared .align 4 .b8 As[{aLength * staged.Bytes}];")
+            : string.Create(invariant, $"    .shared .align 4 .f32 As[{aLength}];"));
         p.AppendLine(invariant, $"    .shared .align 4 .f32 Bs[{bLength}];");
         foreach (string s in ConvScalars)
         {
@@ -792,6 +802,8 @@ internal static partial class PtxKernels
                 mov.u32 %lka, %tx;
                 mov.u32 %lkb, {termB};
             """);
+        // A staged filter's place in bytes: four a float32, its stored bytes where staged as stored.
+        string aBytes = stored is { } sized ? string.Create(invariant, $"mul.lo.u32 %r2, %r2, {sized.Bytes};") : "shl.b32 %r2, %r2, 2;";
         for (int j = 0; j < slots; j++)
         {
             string aPlace = blocked ? string.Create(invariant, $"mad.lo.u32 %r2, %lka, {ConvStride}, %lr{j};")
@@ -800,7 +812,7 @@ internal static partial class PtxKernels
                     add.u32 %lr{j}, %ty, {16 * j};
                     add.u32 %lcol{j}, {columnB}, {16 * j};
                     {aPlace}
-                    shl.b32 %r2, %r2, 2;
+                    {aBytes}
                     add.u32 %lsa{j}, %sA, %r2;
                     mad.lo.u32 %r2, %lkb, {bStride}, %lcol{j};
                     shl.b32 %r2, %r2, 2;
@@ -808,7 +820,8 @@ internal static partial class PtxKernels
                 """);
         }
 
-        string aRow = blocked ? "shl.b32 %r2, %ty, 2;" : string.Create(invariant, $"mul.lo.u32 %r2, %ty, {ConvTileEdge * 4};");
+        int aSize = stored?.Bytes ?? 4;
+        string aRow = stored is null && blocked ? "shl.b32 %r2, %ty, 2;" : string.Create(invariant, $"mul.lo.u32 %r2, %ty, {(blocked ? 1 : ConvTileEdge) * aSize};");
         p.AppendLine(invariant, $"""
                 {aRow}
                 add.u32 %aRead, %sA, %r2;
@@ -851,7 +864,15 @@ internal static partial class PtxKernels
         string aPointer = weight ? "%g_dy" : "%g_w";
         for (int j = 0; j < slots; j++)
         {
-            p.AppendLine(invariant, $"""
+            p.AppendLine(stored is { } filter ? string.Create(invariant, $"""
+                    setp.lt.u32 %p3, %ar{j}, %rows;
+                    and.pred %p3, %p3, %p10;
+                    add.u32 %r40, %abase, %ao{j};
+                    mul.wide.u32 %ra{j}, %r40, {filter.Bytes};
+                    add.u64 %ra{j}, {aPointer}, %ra{j};
+                    mov.b32 %vab{j}, 0;
+                    @%p3 ld.global.nc.{ElementLoad(filter)} %vab{j}, [%ra{j}];
+                """) : string.Create(invariant, $"""
                     setp.lt.u32 %p3, %ar{j}, %rows;
                     and.pred %p3, %p3, %p10;
                     add.u32 %r40, %abase, %ao{j};
@@ -859,7 +880,7 @@ internal static partial class PtxKernels
                     add.u64 %ra{j}, {aPointer}, %ra{j};
                     mov.f32 %va{j}, {Zero};
                     @%p3 ld.global.f32 %va{j}, [%ra{j}];
-                """);
+                """));
         }
 
         for (int j = 0; j < slots; j++)
@@ -869,7 +890,8 @@ internal static partial class PtxKernels
 
         for (int j = 0; j < slots; j++)
         {
-            p.AppendLine(invariant, $"    st.shared.f32 [%lsa{j}], %va{j};");
+            p.AppendLine(stored is { } bits ? string.Create(invariant, $"    st.shared.u{8 * bits.Bytes} [%lsa{j}], %vab{j};")
+                : string.Create(invariant, $"    st.shared.f32 [%lsa{j}], %va{j};"));
             p.AppendLine(invariant, $"    st.shared.f32 [%lsb{j}], %vb{j};");
         }
 
@@ -880,7 +902,8 @@ internal static partial class PtxKernels
             {
                 for (int i = 0; i < 4; i++)
                 {
-                    p.AppendLine(invariant, $"    ld.shared.f32 %f{2 + i}, [%aRead+{4 * (e * ConvStride + 16 * i)}];");
+                    p.AppendLine(stored is { } read ? StagedFilter(read, $"%aRead+{read.Bytes * (e * ConvStride + 16 * i)}", $"%f{2 + i}")
+                        : string.Create(invariant, $"    ld.shared.f32 %f{2 + i}, [%aRead+{4 * (e * ConvStride + 16 * i)}];"));
                     p.AppendLine(invariant, $"    ld.shared.f32 %f{6 + i}, [%bRead+{4 * (e * ConvStride + 16 * i)}];");
                 }
 
@@ -894,7 +917,7 @@ internal static partial class PtxKernels
             }
             else
             {
-                p.AppendLine(invariant, $"    ld.shared.f32 %f2, [%aRead+{4 * e}];");
+                p.AppendLine(stored is { } read ? StagedFilter(read, $"%aRead+{read.Bytes * e}", "%f2") : string.Create(invariant, $"    ld.shared.f32 %f2, [%aRead+{4 * e}];"));
                 p.AppendLine(invariant, $"    ld.shared.f32 %f3, [%bRead+{4 * e * bStride}];");
                 p.AppendLine("    fma.rn.f32 %acc0, %f2, %f3, %acc0;");
             }
@@ -920,7 +943,7 @@ internal static partial class PtxKernels
                         @!%p4 bra S_SKIP_{i}_{j};
                         mov.f32 %f10, %acc{i * per + j};
                     """);
-                p.AppendLine(Store(pass, $"S_{i}_{j}"));
+                p.AppendLine(Store(pass, $"S_{i}_{j}", stored));
                 p.AppendLine(invariant, $"S_SKIP_{i}_{j}:");
             }
         }
@@ -1157,9 +1180,38 @@ internal static partial class PtxKernels
             """),
     };
 
-    // Stores the sum %f10 for row %r40, column %r41.
-    private static string Store(ConvPass pass, string label) => pass switch
+    // A staged filter value at shared `address` made float32 into `target` by its element read.
+    private static string StagedFilter(ElementGain read, string address, string target) =>
+        string.Create(CultureInfo.InvariantCulture, $"ld.shared.{ElementLoad(read)} %eb, [{address}];\n") + ElementValue(read, target);
+
+    // Stores the sum %f10 for row %r40, column %r41 (`stored`: the forward pass's bias read as stored where the flags say).
+    private static string Store(ConvPass pass, string label, ElementGain? stored = null) => pass switch
     {
+        // The bias read as its type where StoredBias is set, else as float32's word; the activation's code below that bit.
+        ConvPass.Forward when stored is { } read => $"""
+                mad.lo.u32 %r53, %q, %fg, %r40;
+                and.b32 %r54, %s_flags, 1;
+                setp.eq.u32 %p6, %r54, 0;
+                @%p6 bra {label}_ACT;
+                and.b32 %r54, %s_flags, {StoredBias};
+                setp.ne.u32 %p7, %r54, 0;
+                @!%p7 mul.wide.u32 %rd3, %r53, 4;
+                @%p7 mul.wide.u32 %rd3, %r53, {read.Bytes};
+                add.u64 %rd3, %g_bias, %rd3;
+                @!%p7 ld.global.f32 %f11, [%rd3];
+                {StoredElement(read, "[%rd3]", "%f11", "@%p7 ")}
+                add.f32 %f10, %f10, %f11;
+            {label}_ACT:
+                and.b32 %r54, %s_flags, {StoredBias - 1};
+                shr.u32 %r54, %r54, 1;
+                {Activation("%f10", "%r54", label)}
+                mad.lo.u32 %r55, %n, %s_F, %r53;
+                mad.lo.u32 %r55, %r55, %ohow, %r41;
+                mul.wide.u32 %rd3, %r55, 4;
+                add.u64 %rd3, %g_y, %rd3;
+                st.global.f32 [%rd3], %f10;
+            """,
+
         // y[(n·F + f)·OHOW + column] = act(sum + bias[f]), f = q·Fg + row
         ConvPass.Forward => $"""
                 mad.lo.u32 %r53, %q, %fg, %r40;

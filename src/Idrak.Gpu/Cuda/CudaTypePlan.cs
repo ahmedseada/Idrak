@@ -166,6 +166,24 @@ internal sealed class CudaTypePlan
             Volatile.Write(ref _normsLoaded, true);
         }
 
+        // The kernels over operands kept as stored in the type (a bias, a layer norm's gain and shift, a group's scale and
+        // shift, a convolution's filters: CudaBackend.StoredOperands.cs, one module a type and device), once loaded.
+        private object? _operands;
+        private bool _operandsLoaded;
+
+        /// <summary>Whether the stored operands' kernels were loaded (<see cref="Operands"/>: what, null where the type has none or they could not load).</summary>
+        public bool OperandsLoaded => Volatile.Read(ref _operandsLoaded);
+
+        /// <summary>The stored operands' kernels, or null (not loaded, the type not read so, or they could not load).</summary>
+        public object? Operands => Volatile.Read(ref _operands);
+
+        /// <summary>Keeps the stored operands' kernels (the caller holds its load lock).</summary>
+        public void KeepOperands(object? functions)
+        {
+            Volatile.Write(ref _operands, functions);
+            Volatile.Write(ref _operandsLoaded, true);
+        }
+
         // The term lane's kernels (CudaBackend.Terms.cs: one module a type and device), once loaded.
         private object? _terms;
         private bool _termsLoaded;

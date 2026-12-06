@@ -1277,6 +1277,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
+        if (StoredRowVector(a, v, c, rows, cols, gelu: false))
+        {
+            return;                                                         // a bias kept as stored, read through its type
+        }
+
         int n = rows * cols;
         Launch1D(_addRowVec, n, P(a), P(v), P(c), U(cols), U(n));
     }

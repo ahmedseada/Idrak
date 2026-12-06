@@ -458,6 +458,11 @@ internal sealed unsafe partial class CpuBackend
 
     private static void LayerNorm(Storage x, Storage gamma, Storage beta, Storage y, Storage? stats, int rows, int cols, float eps)
     {
+        if ((StoredOperand(gamma) || StoredOperand(beta)) && StoredLayerNorm(x, gamma, beta, y, stats, rows, cols, eps))
+        {
+            return;
+        }
+
         fixed (float* wx = D(x), wg = D(gamma), wb = D(beta), py = V(y), ps = stats is null ? null : V(stats))
         {
             int step = RowStep(rows, cols, !NativeFloats(x));
@@ -468,6 +473,87 @@ internal sealed unsafe partial class CpuBackend
                 int e = Math.Min(rows, r + step);
                 Rows("LayerNorm", new LayerRows(tx.Range((long)r * cols, (long)(e - r) * cols), pg, pb, py, ps, cols, eps, rows), e, cols, 4, r);
             }
+        }
+    }
+
+    // A layer norm over a gain or shift kept as stored in a type the CPU reads a value at a time in registers (WithVector):
+    // each value made float32 where the step uses it (StoredLayerMap, LayerMap's operations: the same bits), never read
+    // into a buffer; a float32 one of the two read where it lies. False where a type is not read so (TypedInput then).
+    private static bool StoredLayerNorm(Storage x, Storage gamma, Storage beta, Storage y, Storage? stats, int rows, int cols, float eps)
+    {
+        fixed (float* wg = D(gamma), wb = D(beta))
+        {
+            var user = new LayerGain(x, beta, (byte*)wb, y, stats, rows, cols, eps);
+            return WithVector(gamma, (byte*)wg, ref user);
+        }
+    }
+
+    // A stored layer norm's operands, given the gain's read: the shift's read next.
+    private readonly struct LayerGain(Storage x, Storage beta, byte* wb, Storage y, Storage? stats, int rows, int cols, float eps) : IVectorUser
+    {
+        public bool Run<TG>(TG gamma) where TG : struct, IVectorRead
+        {
+            var shift = new LayerShift<TG>(x, gamma, y, stats, rows, cols, eps);
+            return WithVector(beta, wb, ref shift);
+        }
+    }
+
+    // A stored layer norm's rows, given the gain's (TG) and the shift's (TB) reads.
+    private readonly struct LayerShift<TG>(Storage x, TG gamma, Storage y, Storage? stats, int rows, int cols, float eps) : IVectorUser where TG : struct, IVectorRead
+    {
+        public bool Run<TB>(TB beta) where TB : struct, IVectorRead
+        {
+            fixed (float* wx = D(x), py = V(y), ps = stats is null ? null : V(stats))
+            {
+                int step = RowStep(rows, cols, !NativeFloats(x));
+                var tx = new TypedInput(x, wx, 0, (long)step * cols, "LayerNorm");
+                for (int r = 0; r < rows; r += step)
+                {
+                    int e = Math.Min(rows, r + step);
+                    Rows("LayerNorm", new StoredLayerRows<TG, TB>(tx.Range((long)r * cols, (long)(e - r) * cols), gamma, beta, py, ps, cols, eps, rows), e, cols, 4, r);
+                }
+            }
+
+            return true;
+        }
+    }
+
+    // LayerRows over a gain and shift read through TG and TB.
+    private struct StoredLayerRows<TG, TB>(float* x, TG gamma, TB beta, float* y, float* stats, int cols, float eps, int rows) : IRowKernel
+        where TG : struct, IVectorRead where TB : struct, IVectorRead
+    {
+        private float* _y = y, _stats = stats;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            long at = (long)r * cols;
+            var (mean, inv) = MeanInverse<TV, TF>(x + at, cols, eps);
+            if (_stats != null)
+            {
+                _stats[r] = mean;
+                _stats[rows + r] = inv;
+            }
+
+            var map = new StoredLayerMap<TG, TB>(x + at, gamma, beta, _y + at, mean, inv);
+            RowMap<TV, TF, StoredLayerMap<TG, TB>>(ref map, cols);
+        }
+
+        public void Redirect(ref Scratch scratch)
+        {
+            _y = scratch.Take((long)rows * cols);
+            _stats = _stats == null ? null : scratch.Take(2L * rows);
+        }
+    }
+
+    private readonly struct StoredLayerMap<TG, TB>(float* x, TG gamma, TB beta, float* y, float mean, float inv) : IRowMap
+        where TG : struct, IVectorRead where TB : struct, IVectorRead
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Step<TV, TF>(nint i) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            var normalized = TF.Mul(TF.Sub(TF.Load(x + i), TF.All(mean)), TF.All(inv));
+            TF.Store(y + i, TF.Fma(normalized, gamma.At<TV, TF>(i), beta.At<TV, TF>(i)));
         }
     }
 
@@ -996,6 +1082,11 @@ internal sealed unsafe partial class CpuBackend
             return;
         }
 
+        if (StoredOperand(v) && StoredRowVector(a, v, c, rows, cols, gelu))
+        {
+            return;
+        }
+
         fixed (float* wa = D(a), wv = D(v), pc = V(c))
         {
             string name = gelu ? "BiasGelu" : "AddRowVector";
@@ -1007,6 +1098,64 @@ internal sealed unsafe partial class CpuBackend
                 int e = Math.Min(rows, r + step);
                 Rows(name, new RowVectorRows(ta.Range((long)r * cols, (long)(e - r) * cols), pv, pc, cols, rows, gelu), e, cols, gelu ? 24 : 1, r);
             }
+        }
+    }
+
+    // A row's vector kept as stored (a bias) in a type the CPU reads a value at a time in registers (WithVector): each
+    // value made float32 where the step adds it (StoredVectorMap, RowVectorMap's operations: the same bits), never read
+    // into a buffer. False where its type is not read so (TypedInput then).
+    private static bool StoredRowVector(Storage a, Storage v, Storage c, int rows, int cols, bool gelu)
+    {
+        fixed (float* wv = D(v))
+        {
+            var user = new RowVectorUser(a, c, rows, cols, gelu);
+            return WithVector(v, (byte*)wv, ref user);
+        }
+    }
+
+    private readonly struct RowVectorUser(Storage a, Storage c, int rows, int cols, bool gelu) : IVectorUser
+    {
+        public bool Run<TG>(TG v) where TG : struct, IVectorRead
+        {
+            fixed (float* wa = D(a), pc = V(c))
+            {
+                string name = gelu ? "BiasGelu" : "AddRowVector";
+                int step = RowStep(rows, cols, !NativeFloats(a));
+                var ta = new TypedInput(a, wa, 0, (long)step * cols, name);
+                for (int r = 0; r < rows; r += step)
+                {
+                    int e = Math.Min(rows, r + step);
+                    Rows(name, new StoredVectorRows<TG>(ta.Range((long)r * cols, (long)(e - r) * cols), v, pc, cols, rows, gelu), e, cols, gelu ? 24 : 1, r);
+                }
+            }
+
+            return true;
+        }
+    }
+
+    // RowVectorRows over a vector read through TG.
+    private struct StoredVectorRows<TG>(float* a, TG v, float* c, int cols, int rows, bool gelu) : IRowKernel where TG : struct, IVectorRead
+    {
+        private float* _c = c;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            long at = (long)r * cols;
+            var map = new StoredVectorMap<TG>(a + at, v, _c + at, gelu);
+            RowMap<TV, TF, StoredVectorMap<TG>>(ref map, cols);
+        }
+
+        public void Redirect(ref Scratch scratch) => _c = scratch.Take((long)rows * cols);
+    }
+
+    private readonly struct StoredVectorMap<TG>(float* a, TG v, float* c, bool gelu) : IRowMap where TG : struct, IVectorRead
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Step<TV, TF>(nint i) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            var sum = TF.Add(TF.Load(a + i), v.At<TV, TF>(i));
+            TF.Store(c + i, gelu ? Fn<TV, TF>.Gelu(sum) : sum);
         }
     }
 

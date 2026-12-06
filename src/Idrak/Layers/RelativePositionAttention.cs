@@ -21,6 +21,11 @@ public sealed class RelativePositionAttention : Module
     private readonly Tensor? _relKParameter, _relVParameter, _zeroRow;          // training: the relative embeddings [2w + 1, d] as parameters, and a zero row [1, d]
     private readonly ConcurrentDictionary<int, (float[] RelK, float[] RelV, int[] Offsets)> _byLength = new();
 
+    // Speaking from embeddings kept as their checkpoint stores them (a type of one value a block): the keys' and values'
+    // stored bytes [2w + 1, d] (StoredRelative), read by the products of stored weights through their type, never widened.
+    private readonly IElementType? _storedType;
+    private readonly byte[]? _storedK, _storedV;
+
     /// <summary>
     /// Over the projections (each hidden → hidden), <paramref name="heads"/> heads, and the relative embeddings of
     /// <paramref name="window"/> (0: none): the keys' and values' [2 · window + 1, hidden / heads] as host values when the
@@ -64,6 +69,20 @@ public sealed class RelativePositionAttention : Module
         _zeroRow = _relKParameter is null ? null : Tensor.PersistentZeros([1, d], _relKParameter.Device);
     }
 
+    // Over the projections and the relative keys and values kept as stored (`type`'s bytes [2w + 1, d] each), to speak.
+    private RelativePositionAttention(Linear q, Linear k, Linear v, Linear output, int heads, int window, IElementType type, byte[] keys, byte[] values)
+        : this(q, k, v, output, heads, 0, null, null)
+    {
+        int span = 2 * window + 1, d = q.OutFeatures / heads;
+        if (keys.Length != type.ByteCount((long)span * d) || values.Length != keys.Length)
+        {
+            throw new ArgumentException($"A window of {window} takes relative keys and values of [{span}, {d}] each.", nameof(keys));
+        }
+
+        _window = window;
+        (_storedType, _storedK, _storedV) = (type, keys, values);
+    }
+
     /// <summary>The heads.</summary>
     public int Heads => _heads;
 
@@ -104,8 +123,16 @@ public sealed class RelativePositionAttention : Module
             throw new InvalidDataException($"'{prefix}.emb_rel_k' is {Tensor.FormatShape(shape)}, the configuration says [1, {span}, {d}].");
         }
 
-        var relK = stored.Read($"{prefix}.emb_rel_k");
-        var relV = stored.Read($"{prefix}.emb_rel_v");
+        // Speaking from embeddings kept as stored (StoredLayers.KeptAsStored, a type of one value a block): their stored bytes.
+        string keys = $"{prefix}.emb_rel_k", values = $"{prefix}.emb_rel_v";
+        if (stored.KeptAsStored(keys) && stored.TypeOf(keys) is var type && Equals(type.Description, stored.TypeOf(values).Description) && type.Description.UnitValues == 1
+            && type.ByteCount(2) == 2 * type.ByteCount(1))
+        {
+            return new RelativePositionAttention(q, k, v, o, heads, window, type, stored.ReadStored(keys), stored.ReadStored(values));
+        }
+
+        var relK = stored.Read(keys);
+        var relV = stored.Read(values);
         if (!stored.Trainable)
         {
             return new RelativePositionAttention(q, k, v, o, heads, window, relK, relV);
@@ -136,6 +163,11 @@ public sealed class RelativePositionAttention : Module
         var k = Heads(_k.Forward(x));
         var v = Heads(_v.Forward(x));
         var scores = q.MatMul(k, transposeB: true);                             // [B·h, T, T]
+        if (_storedType is not null)
+        {
+            return StoredRelative(q, v, scores, batch, t, mask);
+        }
+
         var tables = _relK is null ? default : _byLength.GetOrAdd(t, BuildTables);
         if (_relK is not null)
         {
@@ -156,6 +188,45 @@ public sealed class RelativePositionAttention : Module
             output = output + AbsoluteToRelative(probs, bh, t, x.Device).MatMul(RelativeTable(_relVParameter, tables.RelV, tables.Offsets, t, d, x.Device));
         }
 
+        return _out.Forward(output.Reshape(batch, h, t, d).Permute(0, 2, 1, 3).Reshape(batch * t, c));
+    }
+
+    // The rest of Forward over relative embeddings kept as stored: the tables for T queries as stored bytes (the keys'
+    // [2T - 1, d] by offset, the values' transposed [d, 2T - 1], a stored zero where an offset falls outside the window),
+    // multiplied by the products of stored weights (x · Wᵀ, the type read in registers): never widened.
+    private Tensor StoredRelative(Tensor q, Tensor v, Tensor scores, int batch, int t, PaddedSequences? mask)
+    {
+        int h = _heads, c = Hidden, d = c / h, bh = batch * h, w = _window, offsets = 2 * t - 1;
+        var type = _storedType!;
+        int size = (int)type.ByteCount(1);
+        var zero = new byte[size];
+        type.Write([0f], zero);
+        var keys = new byte[(long)offsets * d * size];
+        var values = new byte[keys.Length];
+        for (int r = 0; r < offsets; r++)
+        {
+            int offset = r - (t - 1);
+            bool inside = Math.Abs(offset) <= w;
+            for (int j = 0; j < d; j++)
+            {
+                var key = inside ? _storedK.AsSpan(((offset + w) * d + j) * size, size) : zero;
+                var value = inside ? _storedV.AsSpan(((offset + w) * d + j) * size, size) : zero;
+                key.CopyTo(keys.AsSpan((r * d + j) * size, size));
+                value.CopyTo(values.AsSpan((j * offsets + r) * size, size));
+            }
+        }
+
+        using var relK = Tensor.Stored(type, keys, [offsets, d], q.Device);
+        using var relVT = Tensor.Stored(type, values, [d, offsets], q.Device);
+        var relative = Linear.StoredProduct(q, relK);                            // [B·h, T, 2T - 1]: query i against offset r - (T - 1)
+        scores = scores + RelativeToAbsolute(relative, bh, t, q.Device);
+        if (mask is not null)
+        {
+            scores = scores + mask.Keys(h);
+        }
+
+        var probs = scores.Softmax();
+        var output = probs.MatMul(v) + Linear.StoredProduct(AbsoluteToRelative(probs, bh, t, q.Device), relVT);
         return _out.Forward(output.Reshape(batch, h, t, d).Permute(0, 2, 1, 3).Reshape(batch * t, c));
     }
 

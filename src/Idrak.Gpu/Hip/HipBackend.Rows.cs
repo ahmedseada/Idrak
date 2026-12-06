@@ -99,7 +99,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
-        if (RowKernel("layernorm_fused_f32", cols) is not { } f)
+        if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel("layernorm_fused_f32", cols) is not { } f)
         {
             base.LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
             return;
@@ -110,7 +110,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
     {
-        if (RowKernel("layernorm_train_f32", cols) is not { } f)
+        if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel("layernorm_train_f32", cols) is not { } f)
         {
             base.LayerNormTrainKernel(x, gamma, beta, y, stats, rows, cols, eps);
             return;

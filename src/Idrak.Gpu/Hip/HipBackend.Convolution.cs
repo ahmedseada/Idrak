@@ -512,6 +512,15 @@ internal sealed unsafe partial class HipBackend
 
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
+        // Filters or a bias kept as stored: the host's convolution, which reads them through their type in registers (the
+        // operands moved as stored, never widened; its own stored read is a later phase's).
+        if (StoredOperand(weight) || StoredOperand(bias))
+        {
+            using var h = new HostCall(this, nameof(Convolution));
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
+            return;
+        }
+
         if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_f32") is not { } f)
         {
             var geometry = g;
@@ -541,6 +550,14 @@ internal sealed unsafe partial class HipBackend
 
     public override void ConvolutionBackwardInputKernel(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
     {
+        if (StoredOperand(weight))
+        {
+            // Filters kept as stored: the host's, which reads them through their type in registers (never widened).
+            using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
+            return;
+        }
+
         if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_bwd_input_f32") is not { } f)
         {
             var geometry = g;

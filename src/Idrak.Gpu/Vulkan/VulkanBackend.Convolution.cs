@@ -38,6 +38,15 @@ internal sealed partial class VulkanBackend
 
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
+        // Filters or a bias kept as stored: the host's convolution, which reads them through their type in registers (the
+        // operands moved as stored, never widened; its own stored read is the next phase's).
+        if (StoredOperand(weight) || StoredOperand(bias))
+        {
+            using var h = new HostCall(this, nameof(Convolution));
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
+            return;
+        }
+
         if (!ConvFits(in g, filters, groups) || !Fit(x, weight, bias ?? weight, y))
         {
             base.ConvolutionKernel(x, weight, bias, y, in g, filters, groups, activation);
@@ -59,6 +68,14 @@ internal sealed partial class VulkanBackend
 
     public override void ConvolutionBackwardInputKernel(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
     {
+        if (StoredOperand(weight))
+        {
+            // Filters kept as stored: the host's, which reads them through their type in registers (never widened).
+            using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
+            return;
+        }
+
         if (!ConvFits(in g, filters, groups) || !Fit(dy, weight, dx))
         {
             base.ConvolutionBackwardInputKernel(dy, weight, dx, in g, filters, groups);

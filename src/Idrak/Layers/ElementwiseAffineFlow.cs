@@ -75,14 +75,18 @@ public sealed class ElementwiseAffineFlow : Module
             throw new ArgumentException($"{latents.Length} values for [{channels}, {t}].", nameof(latents));
         }
 
-        float[] logScale = LogScale.ToArray(), translate = Translate.ToArray();
+        // Each channel's log scale and shift read through their type as they are used (a checkpoint's kept as stored, never
+        // widened whole; float32's as they are).
+        var logScale = new StoredValues(LogScale.Type, LogScale.ToBytes(), "log_scale");
+        var translate = new StoredValues(Translate.Type, Translate.ToBytes(), "translate");
         for (int c = 0; c < channels; c++)
         {
             double scale = PortableMath.Exp(-logScale[c]);
+            float shift = translate[c];
             var row = latents.Slice(c * t, t);
             for (int n = 0; n < t; n++)
             {
-                row[n] = (float)((row[n] - translate[c]) * scale);
+                row[n] = (float)((row[n] - shift) * scale);
             }
         }
     }

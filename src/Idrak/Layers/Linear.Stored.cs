@@ -36,7 +36,7 @@ public sealed partial class Linear
     internal static bool PlainStored(Linear layer) => layer._stored is not null && layer.Bias is null && layer.Adapter is null && layer._softcap is null && layer._tiedTo is null;
 
     // x · Wᵀ for a stored W [n, k] (a layer's own, or a tied table of another type): x as [m, k] rows, y [.., n].
-    private static Tensor StoredProduct(Tensor input, Tensor stored)
+    internal static Tensor StoredProduct(Tensor input, Tensor stored)
     {
         int n = stored.Shape[0], k = stored.Shape[1];
         if (input.Shape[^1] != k)
@@ -147,6 +147,6 @@ public sealed partial class Linear
         static bool Plain(Linear layer) => layer.Bias is null && layer.Adapter is null && layer._softcap is null && layer._tiedTo is null;
     }
 
-    // Whether a tied table is stored in a type of its own (the product then reads it as stored).
+    // Whether a tensor is stored in a type of its own (a tied table, a bias kept as stored): its operations read it as stored.
     private static bool StoredTable(Tensor table) => table.Storage.Typed && table.Type.Native != NativeKind.Float32;
 }

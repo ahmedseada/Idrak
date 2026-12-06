@@ -72,12 +72,16 @@ public sealed class ParameterSet(string name, IReadOnlyList<StoredParameter> par
 }
 
 /// <summary>
-/// Reads a checkpoint's tensors into the library's layers on one device, by their stored names: linear layers (the
-/// [out, in] weight read transposed to the library's [in, out]), layer norms, convolutions over time and 2-D ones (a
-/// weight-normed one folded at load, g · v / ‖v‖, once), transposed convolutions, 1 × 1 convolutions as linear layers.
-/// Loaded to be trained (<see cref="Trainable"/>), every tensor read becomes a parameter that takes gradients, a weight
-/// norm stays its gains and directions (<see cref="WeightNorm"/>: made per pass, or bound once a step), and each is listed
-/// in <see cref="Trained"/> under its stored name, so the model saves back to the checkpoint's own layout.
+/// Reads a checkpoint's tensors into the library's layers on one device, by their stored names: linear layers, layer
+/// norms, convolutions over time and 2-D ones (a weight-normed one folded at load, g · v / ‖v‖, once), transposed
+/// convolutions, 1 × 1 convolutions as linear layers. Loaded to speak, a tensor stored in a type of its own (a bfloat16 or
+/// float16 checkpoint's) is kept as stored (<see cref="KeptAsStored"/>), never widened: a linear layer's weight [out, in]
+/// as its product of stored weights reads it (<see cref="Layers.Linear.FromStored"/>), its bias, a layer norm's gain and
+/// shift, a convolution's filters and bias read through their type where the operations use them; a float32 tensor is
+/// read as values (the linear weight transposed to the library's [in, out]). Loaded to be trained (<see cref="Trainable"/>),
+/// every tensor read becomes a float32 parameter that takes gradients, a weight norm stays its gains and directions
+/// (<see cref="WeightNorm"/>: made per pass, or bound once a step), and each is listed in <see cref="Trained"/> under its
+/// stored name, so the model saves back to the checkpoint's own layout.
 /// </summary>
 public sealed class StoredLayers(ITensorStore store, Device device, bool trainable = false)
 {
@@ -102,10 +106,88 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
     /// <summary>Whether the store holds <paramref name="name"/>.</summary>
     public bool Contains(string name) => store.Contains(name);
 
-    /// <summary>The values of <paramref name="name"/>.</summary>
+    /// <summary>
+    /// Whether the tensor <paramref name="name"/> is kept as its checkpoint stores it (its stored type, never widened): a
+    /// tensor of a type of its own (not float32, the device's own, which is read as values) loaded to speak.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
+    public bool KeptAsStored(string name) => !Trainable && (store.Contains(name) ? store.TypeOf(name) : throw Missing(name)).Native != NativeKind.Float32;
+
+    /// <summary>
+    /// The float32 values of <paramref name="name"/> (as the store reads them through its type): a float32 tensor's values,
+    /// or a training load's master copy (<see cref="KeptAsStored"/>). A tensor kept as stored is read through
+    /// <see cref="Values"/> where the host computes from it.
+    /// </summary>
     /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
     public float[] Read(string name) =>
-        store.Contains(name) ? store.Read(name) : throw new InvalidDataException($"The checkpoint has no tensor '{name}'.");
+        store.Contains(name) ? store.Read(name) : throw Missing(name);
+
+    /// <summary>
+    /// The values of <paramref name="name"/> read one at a time where the host computes from them (a vocoder's mean and
+    /// scale, a weight norm's gains and directions folded at load): its bytes as stored, each value made float32 by its type
+    /// as it is read (<see cref="StoredValues"/>), never all widened at once.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
+    /// <exception cref="NotSupportedException">Its type's blocks hold more than one value, or its format added an offset to its values.</exception>
+    public StoredValues Values(string name)
+    {
+        if (!store.Contains(name))
+        {
+            throw Missing(name);
+        }
+
+        NoOffset(name);
+        return new StoredValues(store.TypeOf(name), store.ReadStored(name), name);
+    }
+
+    /// <summary>The type <paramref name="name"/> is stored in.</summary>
+    /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
+    public IElementType TypeOf(string name) => store.Contains(name) ? store.TypeOf(name) : throw Missing(name);
+
+    /// <summary>The bytes of <paramref name="name"/> as its type stores them (never widened), for a layer that arranges them itself (a relative attention's tables).</summary>
+    /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
+    /// <exception cref="NotSupportedException">Its format added an offset to its values.</exception>
+    public byte[] ReadStored(string name)
+    {
+        if (!store.Contains(name))
+        {
+            throw Missing(name);
+        }
+
+        NoOffset(name);
+        return store.ReadStored(name);
+    }
+
+    private static InvalidDataException Missing(string name) => new($"The checkpoint has no tensor '{name}'.");
+
+    // A tensor kept as stored holds its stored values: one its format stored with an offset added (a converter's 1 + gain)
+    // would need the layer to apply it, which these layers do not.
+    private void NoOffset(string name)
+    {
+        if (store.AddedOffset(name) is var added && added != 0f)
+        {
+            throw new NotSupportedException($"'{name}' is stored with {added} added to every value, which these layers do not apply where they read it as stored.");
+        }
+    }
+
+    // The tensor `name` of `shape` (the stored shape, or one of the same values and outermost dimension) as its checkpoint
+    // stores it: its bytes read straight into the tensor's memory a piece of rows at a time (whole, once, where the store
+    // reads no part of a tensor's bytes), never widened.
+    private Tensor KeptTensor(string name, int[] shape)
+    {
+        NoOffset(name);
+        byte[]? whole = null;
+        return Abstraction.Tensor.Stored(store.TypeOf(name), shape, (first, count, destination) =>
+        {
+            if (whole is null && store.ReadStoredRows(name, first, count, destination))
+            {
+                return;
+            }
+
+            whole ??= store.ReadStored(name);
+            whole.AsSpan(checked((int)(first * (destination.Length / Math.Max(1L, count)))), destination.Length).CopyTo(destination);
+        }, Device);
+    }
 
     /// <summary>The shape of <paramref name="name"/>.</summary>
     /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
@@ -125,7 +207,7 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{name}' is {Abstraction.Tensor.FormatShape(shape)}, the configuration says {Abstraction.Tensor.FormatShape(expected)}.");
         }
 
-        return Parameter(name, Read(name), shape, shape);
+        return KeptAsStored(name) ? KeptTensor(name, shape) : Parameter(name, Read(name), shape, shape);
     }
 
     /// <summary>A tensor of <paramref name="shape"/> holding the values stored as <paramref name="name"/> (of <paramref name="stored"/> shape), a parameter when trainable.</summary>
@@ -149,8 +231,14 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{prefix}.weight' is {Abstraction.Tensor.FormatShape(shape)}, the configuration says [{outFeatures}, {inFeatures}].");
         }
 
+        var bias = store.Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null;
+        if (KeptAsStored(prefix + ".weight"))
+        {
+            return Layers.Linear.FromStored(KeptTensor(prefix + ".weight", shape), bias);   // [out, in] as stored, its product's
+        }
+
         var weight = Parameter(prefix + ".weight", store.ReadTransposed(prefix + ".weight"), [inFeatures, outFeatures], shape, transposed: true);
-        return Layers.Linear.FromWeights(weight, store.Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null);
+        return Layers.Linear.FromWeights(weight, bias);
     }
 
     /// <summary>A 1 × 1 convolution <c>{prefix}.weight</c> [out, in, 1] read as a linear layer [in, out], with <c>{prefix}.bias</c> when present.</summary>
@@ -162,8 +250,14 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
             throw new InvalidDataException($"'{prefix}.weight' is {Abstraction.Tensor.FormatShape(shape)}, the configuration says [{outFeatures}, {inFeatures}, 1].");
         }
 
+        var bias = Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null;
+        if (KeptAsStored(prefix + ".weight"))
+        {
+            return Layers.Linear.FromStored(KeptTensor(prefix + ".weight", [outFeatures, inFeatures]), bias);   // the same bytes, [out, in]
+        }
+
         var weight = Parameter(prefix + ".weight", HostParallel.Transpose(Read(prefix + ".weight"), outFeatures, inFeatures), [inFeatures, outFeatures], shape, transposed: true);
-        return Layers.Linear.FromWeights(weight, Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null);
+        return Layers.Linear.FromWeights(weight, bias);
     }
 
     /// <summary>A layer norm from <c>{prefix}.weight</c> and <c>{prefix}.bias</c>.</summary>
@@ -199,6 +293,17 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
         return new ConvTranspose1d(conv, Register(gain, conv.Weight));
     }
 
+    /// <summary>
+    /// The weight g · v / ‖v‖ of a weight norm's <paramref name="gains"/> and <paramref name="directions"/> (of stored
+    /// <paramref name="shape"/>), folded once on the host to speak (<see cref="StoredWeights.FoldWeightNorm(ReadOnlySpan{float}, ReadOnlySpan{float}, ReadOnlySpan{int})"/>):
+    /// float32 tensors from their values, tensors kept as stored from their values read one at a time as the fold uses them
+    /// (<see cref="Values"/>), the same arithmetic on the same values. The folded weight is the fold's own float32 result.
+    /// </summary>
+    public float[] FoldedWeightNorm(string gains, string directions, ReadOnlySpan<int> shape) =>
+        KeptAsStored(gains) || KeptAsStored(directions)
+            ? StoredWeights.FoldWeightNorm(Values(gains), Values(directions), shape)
+            : StoredWeights.FoldWeightNorm(Read(gains), Read(directions), shape);
+
     private WeightNorm? Register(Tensor? gain, Tensor direction)
     {
         if (gain is null)
@@ -225,12 +330,13 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
 
         if (names is not { } norm)
         {
-            return (Parameter(name, Read(name), [rows, columns], shape), null);
+            // Kept as stored: the same bytes as [rows, columns], read through their type by the convolution.
+            return (KeptAsStored(name) ? KeptTensor(name, [rows, columns]) : Parameter(name, Read(name), [rows, columns], shape), null);
         }
 
         if (!Trainable)
         {
-            return (Abstraction.Tensor.Persistent(StoredWeights.FoldWeightNorm(Read(norm.Gains), Read(norm.Directions), shape), [rows, columns], Device), null);
+            return (Abstraction.Tensor.Persistent(FoldedWeightNorm(norm.Gains, norm.Directions, shape), [rows, columns], Device), null);
         }
 
         var gains = Read(norm.Gains);

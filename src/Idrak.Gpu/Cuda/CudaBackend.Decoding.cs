@@ -12,11 +12,37 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         LaunchRows(K("scale_mask_softmax_f32"), rows, P(x), mask is null ? P(x) : P(mask), P(y),
             U(cols), U(Math.Max(maskRows, 1)), F(scale), U(mask is null ? 0 : 1), U(rows));
 
-    public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps) =>
-        LaunchRows(K("layernorm_fused_f32"), rows, P(x), P(gamma), P(beta), P(y), U(cols), F(eps), U(rows));
+    public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
+    {
+        // A gain or shift kept as stored: the stored operands' kernel of its type (each read through its type, or float32's
+        // words where the other is float32), else the host's.
+        if (StoredPair(gamma, beta) is { } stored)
+        {
+            if (stored.Loaded)
+            {
+                LaunchRows(stored.LayerNorm, rows, P(x), P(gamma), P(beta), P(y), U(cols), F(eps), U(StoredFlags(gamma, beta)), U(rows));
+            }
+            else
+            {
+                base.LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
+            }
 
-    public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps) =>
+            return;
+        }
+
+        LaunchRows(K("layernorm_fused_f32"), rows, P(x), P(gamma), P(beta), P(y), U(cols), F(eps), U(rows));
+    }
+
+    public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
+    {
+        if (StoredPair(gamma, beta) is not null)
+        {
+            base.LayerNormTrainKernel(x, gamma, beta, y, stats, rows, cols, eps);   // kept as stored: the host's reads it through its type
+            return;
+        }
+
         LaunchRows(K("layernorm_train_f32"), rows, P(x), P(gamma), P(beta), P(y), P(stats), U(cols), F(eps), U(rows));
+    }
 
     public override void LayerNormBackwardKernel(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
     {
@@ -55,8 +81,15 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         }
     }
 
-    public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols) =>
+    public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
+    {
+        if (StoredRowVector(x, bias, y, n / Math.Max(1, cols), cols, gelu: true))
+        {
+            return;                                                         // a bias kept as stored, read through its type
+        }
+
         Launch1D(K("bias_gelu_f32"), n, P(x), P(bias), P(y), U(cols), U(n));
+    }
 
     public override void DecoderMaskKernel(Storage position, Storage mask, int rows, int capacity)
     {
