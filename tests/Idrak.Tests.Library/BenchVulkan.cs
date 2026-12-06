@@ -251,18 +251,19 @@ internal abstract partial class Tests
             if (device.Backend.SupportsHalfKeyValues(Dim))
             {
                 using var half = new KeyValueCache(Heads, Capacity, Dim, device, KeyValueFormat.Float16);
-                bool coop = backend.HalfCoopOffered(Dim);
-                foreach (var (name, lane, splits) in new (string, bool?, int?)[]
+                bool coop = backend.HalfCoopOffered(Dim), coop2 = backend.HalfCoop2Offered(Dim);
+                foreach (var (name, lane, lane2, splits) in new (string, bool?, bool?, int?)[]
                          {
-                             ("simt", false, null), ("coop 1", true, 1), ("coop 4", true, 4), ("coop 16", true, 16), ("coop 32", true, 32), ("measured", null, null),
+                             ("simt", false, false, null), ("coop 1", true, null, 1), ("coop 4", true, null, 4), ("coop 16", true, null, 16), ("coop 32", true, null, 32),
+                             ("coop2 1", null, true, 1), ("coop2 4", null, true, 4), ("coop2 16", null, true, 16), ("coop2 32", null, true, 32), ("measured", null, null, null),
                          })
                 {
-                    if (lane == true && !coop)
+                    if (lane == true && !coop || lane2 == true && !coop2)
                     {
                         continue;
                     }
 
-                    VulkanBackend.HalfCoopLane = lane;
+                    (VulkanBackend.HalfCoopLane, VulkanBackend.HalfCoop2Lane) = (lane, lane2);
                     VulkanBackend.AttentionSplits = splits;
                     try
                     {
@@ -278,7 +279,7 @@ internal abstract partial class Tests
                     }
                     finally
                     {
-                        (VulkanBackend.HalfCoopLane, VulkanBackend.AttentionSplits) = (null, null);
+                        (VulkanBackend.HalfCoopLane, VulkanBackend.HalfCoop2Lane, VulkanBackend.AttentionSplits) = (null, null, null);
                     }
                 }
 
@@ -312,15 +313,18 @@ internal abstract partial class Tests
                     }
                 }
 
-                foreach (var (name, tiled, lane) in new (string, bool?, bool?)[] { ("decoding kernel", false, false), ("tiled", true, false), ("coop", null, true), ("measured", null, null) })
+                foreach (var (name, tiled, lane, lane2) in new (string, bool?, bool?, bool?)[]
+                         {
+                             ("decoding kernel", false, false, false), ("tiled", true, false, false), ("coop", null, true, null), ("coop2", null, null, true),
+                             ("measured", null, null, null),
+                         })
                 {
-                    if (lane == true && !coop)
+                    if (lane == true && !coop || lane2 == true && !coop2)
                     {
                         continue;
                     }
 
-                    VulkanBackend.TiledAttentionKernel = tiled;
-                    VulkanBackend.HalfCoopLane = lane;
+                    (VulkanBackend.TiledAttentionKernel, VulkanBackend.HalfCoopLane, VulkanBackend.HalfCoop2Lane) = (tiled, lane, lane2);
                     try
                     {
                         double us = Micros(() => Tensor.AttentionTiledHalf(prompt, half, start, Steps, 0.088f)!.Dispose(), 5);
@@ -328,7 +332,7 @@ internal abstract partial class Tests
                     }
                     finally
                     {
-                        (VulkanBackend.TiledAttentionKernel, VulkanBackend.HalfCoopLane) = (null, null);
+                        (VulkanBackend.TiledAttentionKernel, VulkanBackend.HalfCoopLane, VulkanBackend.HalfCoop2Lane) = (null, null, null);
                     }
                 }
             }

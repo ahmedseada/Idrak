@@ -241,7 +241,8 @@ internal abstract partial class Tests
         lines.Add(coop.ToString());
 
         // The float16 key/value cache's kernels, each form at the widest width, and its cooperative lane in the common
-        // 16 × 16 × 16 shape at each head-size class, and the float32 cache's bfloat16 prompt lane likewise.
+        // 16 × 16 × 16 shape at each head-size class, the float32 cache's bfloat16 prompt lane likewise, and
+        // the cooperative_matrix2 lane at 128 invocations.
         for (int form = 0; form < VulkanKernels.HalfForms; form++)
         {
             var half = VulkanKernels.Half((VulkanKernels.HalfForm)form, VulkanKernels.MaxWidth);
@@ -259,6 +260,13 @@ internal abstract partial class Tests
         foreach (int dim in VulkanKernels.FloatCoopDims)
         {
             var half = VulkanKernels.FloatCoop(new VulkanKernels.CoopShape(16, 16, 16), dim, 64);
+            WriteSpirv(Path.Combine(folder, half.Name + ".spv"), half.Words);
+            lines.Add(half.ToString());
+        }
+
+        foreach (int dim in VulkanKernels.HalfCoopDims)
+        {
+            var half = VulkanKernels.HalfCoop2(dim, 128);
             WriteSpirv(Path.Combine(folder, half.Name + ".spv"), half.Words);
             lines.Add(half.ToString());
         }

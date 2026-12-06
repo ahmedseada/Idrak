@@ -15,8 +15,9 @@ internal sealed partial class VulkanBackend
     internal static bool? TiledAttentionKernel { get; set; }
 
     // The choices' own part (WithWidth adds the width): the decoding kernel, the tiled kernel, the cooperative lane (over
-    // a float16 cache, or the float32 cache's bfloat16 one: VulkanBackend.Half.cs).
-    private const int TiledDecode = 1, TiledKernel = 2, TiledCoop = 3;
+    // a float16 cache, or the float32 cache's bfloat16 one: VulkanBackend.Half.cs), the cooperative_matrix2 lane over a
+    // float16 cache.
+    private const int TiledDecode = 1, TiledKernel = 2, TiledCoop = 3, TiledCoop2 = 4;
     // ------------------------------------------------------------------ attention over many rows
 
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
@@ -52,6 +53,13 @@ internal sealed partial class VulkanBackend
             return;
         }
 
+        if (half && HalfCoop2Lane == true)
+        {
+            var coop2 = HalfCoop2Kernel(dim) ?? throw new NotSupportedException($"The cooperative_matrix2 lane over a float16 cache of head size {dim} is not offered on {Name}.");
+            RunCoopAttention(coop2, VulkanKernels.HalfCoop2Tile, 1, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (!half && !lse && FloatCoopLane == true)
         {
             var coop = FloatCoopKernel(dim) ?? throw new NotSupportedException($"The cooperative prompt lane over a float32 cache of head size {dim} is not offered on {Name}.");
@@ -68,10 +76,11 @@ internal sealed partial class VulkanBackend
         else
         {
             // A window shorter than the capacity under a key of its own (variants 2 and 3, the window last; a float16
-            // cache's 4 and 5); a float32 cache's with the cooperative lane among its candidates under 16 more (measured
-            // again with it).
+            // cache's 4 and 5). The cooperative lanes among the candidates move the key (the float32 cache's bfloat16 lane
+            // or a float16 cache's KHR one 16 more, cooperative_matrix2's 32 more), so a choice measured without them is
+            // measured again.
             bool windowed = variant.Window > 0 && variant.Window < capacity;
-            int lane = !half && !lse && FloatCoopOffers(dim) ? 16 : 0;
+            int lane = half ? (HalfCoopOffers(dim) ? 16 : 0) + (HalfCoop2Offers(dim) ? 32 : 0) : !lse && FloatCoopOffers(dim) ? 16 : 0;
             var key = windowed
                 ? new VulkanTuneKey(VulkanTuneOp.TiledAttention, (half ? HalfTiledVariant + 1 : lse ? 3 : 2) + lane, rows, rowsPerHead, steps, capacity, dim, variant.Window)
                 : new VulkanTuneKey(VulkanTuneOp.TiledAttention, (half ? HalfTiledVariant : lse ? 1 : 0) + lane, rows, rowsPerHead, steps, capacity, dim);
@@ -95,12 +104,15 @@ internal sealed partial class VulkanBackend
         TiledKernel => Array.IndexOf(CandidateWidths, WidthOf(choice)) >= 0,
         TiledDecode => !lse,
         TiledCoop => half ? HalfCoopOffers(dim) : !lse && FloatCoopOffers(dim),
+        TiledCoop2 => half && HalfCoop2Offers(dim),
         _ => false,
     };
 
     // Whether the cooperative lane over a float16 cache, or the float32 cache's (prompts without a log-sum-exp), is a
     // candidate for head size `dim` (offered, not refused).
     private bool HalfCoopOffers(int dim) => HalfCoopLane != false && HalfCoopKernel(dim) is not null;
+
+    private bool HalfCoop2Offers(int dim) => HalfCoop2Lane != false && HalfCoop2Kernel(dim) is not null;
 
     private bool FloatCoopOffers(int dim) => FloatCoopLane != false && FloatCoopKernel(dim) is not null;
 
@@ -121,6 +133,11 @@ internal sealed partial class VulkanBackend
         if (half ? HalfCoopOffers(dim) : !lse && FloatCoopOffers(dim))
         {
             candidates.Add(WithWidth(Width, TiledCoop));
+        }
+
+        if (half && HalfCoop2Offers(dim))
+        {
+            candidates.Add(WithWidth(Width, TiledCoop2));
         }
 
         int chosen = fallback;
@@ -149,6 +166,12 @@ internal sealed partial class VulkanBackend
     private void RunTiledAttention(bool half, int choice, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
         AttentionVariant variant)
     {
+        if ((choice & Rest) == TiledCoop2)
+        {
+            RunCoopAttention(HalfCoop2Kernel(dim)!, VulkanKernels.HalfCoop2Tile, 1, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if ((choice & Rest) == TiledCoop)
         {
             if (half)

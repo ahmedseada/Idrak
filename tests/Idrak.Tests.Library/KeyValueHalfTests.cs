@@ -21,15 +21,16 @@ internal abstract partial class Tests
     private static readonly int[] HalfDecodeLanes = [128 + 1, 128 + 2, 128 + 4, 128 + 8, 256 + 2, 256 + 3, 256 + 16, 384 + 1, 384 + 4];
 
     // Vulkan's (lane · 128 + splits): 0 the SIMT decoding kernel at its split counts (merged by attention_combine past
-    // one), 1 the cooperative lane over a float16 cache at its split counts.
+    // one), over a float16 cache 1 the KHR cooperative lane and 2 the cooperative_matrix2 lane at their split counts.
     private static readonly int[] VulkanDecodeSplits = [1, 4, 16];
-    private static readonly int[] VulkanHalfDecodeLanes = [1, 4, 16, 128 + 1, 128 + 4, 128 + 16];
+    private static readonly int[] VulkanHalfDecodeLanes = [1, 4, 16, 128 + 1, 128 + 4, 128 + 16, 256 + 1, 256 + 4, 256 + 16];
 
     private static bool OnVulkan(Device device) => device.Backend is VulkanBackend;
 
     // Whether Vulkan offers a forced lane for head size `dim` (the cooperative lane only where the device has float16
     // cooperative matrices and its kernel builds).
-    private static bool VulkanOffers(Device device, int lane, int dim) => lane < 128 || ((VulkanBackend)device.Backend).HalfCoopOffered(dim);
+    private static bool VulkanOffers(Device device, int lane, int dim) =>
+        lane < 128 || (lane < 256 ? ((VulkanBackend)device.Backend).HalfCoopOffered(dim) : ((VulkanBackend)device.Backend).HalfCoop2Offered(dim));
 
     // Forces the device's decoding lane (null: the measured one again).
     private static void ForceDecodeLane(Device device, int? lane)
@@ -37,7 +38,8 @@ internal abstract partial class Tests
         if (OnVulkan(device))
         {
             VulkanBackend.AttentionSplits = lane % 128;
-            VulkanBackend.HalfCoopLane = lane is int forced ? forced >= 128 : null;
+            VulkanBackend.HalfCoopLane = lane is int forced ? forced is >= 128 and < 256 : null;
+            VulkanBackend.HalfCoop2Lane = lane is int forced2 ? forced2 >= 256 : null;
         }
         else
         {
@@ -46,7 +48,8 @@ internal abstract partial class Tests
     }
 
     // Forces the device's prompt lane (Vulkan: 0 the decoding kernel, 1 the tiled kernel, 2 the cooperative lane: over a
-    // float16 cache its float16 one, over a float32 cache its bfloat16 one; null: the measured one again).
+    // float16 cache its float16 one, over a float32 cache its bfloat16 one; 3 the cooperative_matrix2 lane over a float16
+    // cache; null: the measured one again).
     private static void ForcePromptLane(Device device, int? lane)
     {
         if (OnVulkan(device))
@@ -54,6 +57,7 @@ internal abstract partial class Tests
             VulkanBackend.TiledAttentionKernel = lane is int forced && forced < 2 ? forced == 1 : null;
             VulkanBackend.HalfCoopLane = lane is int coop ? coop == 2 : null;
             VulkanBackend.FloatCoopLane = lane is int floats ? floats == 2 : null;
+            VulkanBackend.HalfCoop2Lane = lane is int coop2 ? coop2 == 3 : null;
         }
         else
         {
@@ -136,7 +140,7 @@ internal abstract partial class Tests
                     using var cache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(format));
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, filled - steps, dim, scale, window, cap);
-                    foreach (int lane in OnVulkan(device) ? half ? new[] { 1, 4, 128 + 1, 128 + 4 } : new[] { 1, 4 } : half ? new[] { 384 + 1, 384 + 4 } : new[] { 0, 384 + 1, 384 + 4 })
+                    foreach (int lane in OnVulkan(device) ? half ? new[] { 1, 4, 128 + 1, 128 + 4, 256 + 1, 256 + 4 } : new[] { 1, 4 } : half ? new[] { 384 + 1, 384 + 4 } : new[] { 0, 384 + 1, 384 + 4 })
                     {
                         if (OnVulkan(device) && !VulkanOffers(device, lane, dim))
                         {
@@ -178,9 +182,10 @@ internal abstract partial class Tests
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, before, dim, scale);
                     double[] given = Reference(q, k, v, heads, rowsPerHead, steps, before, dim, scale);
-                    foreach (int lane in OnVulkan(device) ? new[] { 0, 1, 2 } : half ? new[] { 1 } : new[] { 0, 1 })
+                    foreach (int lane in OnVulkan(device) ? half ? new[] { 0, 1, 2, 3 } : new[] { 0, 1, 2 } : half ? new[] { 1 } : new[] { 0, 1 })
                     {
-                        if (OnVulkan(device) && lane == 2 && !(half ? VulkanOffers(device, 128, dim) : ((VulkanBackend)device.Backend).FloatCoopOffered(dim)))
+                        if (OnVulkan(device) && (lane == 2 && !(half ? VulkanOffers(device, 128, dim) : ((VulkanBackend)device.Backend).FloatCoopOffered(dim))
+                            || lane == 3 && !VulkanOffers(device, 256, dim)))
                         {
                             lines.Add($"prompt {format} dim {dim} lane {lane}: not offered here");
                             continue;

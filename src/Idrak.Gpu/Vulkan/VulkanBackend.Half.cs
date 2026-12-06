@@ -45,8 +45,9 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
     private readonly Lock _halfLock = new();
 
     // Decoding attention's tuning format over a float16 cache (Attend: 23 with a window), the tiled pass's variants (5
-    // with a window), the span pass's, and the choice between the SIMT decoding kernel and the cooperative lane (27 with
-    // a window).
+    // with a window; 16 more with the KHR lane among the candidates, 32 more with cooperative_matrix2's), the span pass's,
+    // and the choice between the SIMT decoding kernel and the cooperative lanes (27 with a window; 8 more with the KHR
+    // lane, 16 more with cooperative_matrix2's).
     private const int HalfDecodeFormat = 20, HalfTiledVariant = 4, HalfSpansVariant = 2, HalfDecodeLaneFormat = 24;
 
     /// <summary>Tests and benchmarks: the cooperative lane over a float16 cache forced (true; its decoding splits from AttentionSplits), refused (false), or measured (null).</summary>
@@ -89,8 +90,9 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         return best;
     }
 
-    // A coop lane choice (lane · 128 + splits): 0 the SIMT kernels' own, 128 + s the cooperative lane over s splits.
-    private const int CoopChoice = 128;
+    // A decoding lane choice (lane · 128 + splits): 0 the SIMT kernels' own, 128 + s the KHR cooperative lane over s
+    // splits, 256 + s the cooperative_matrix2 lane.
+    private const int CoopChoice = 128, Coop2Choice = 256;
 
     /// <summary>Whether the cooperative lane runs here for head size <paramref name="dim"/> (tests).</summary>
     internal bool HalfCoopOffered(int dim) => HalfCoopKernel(dim) is not null;
@@ -113,12 +115,74 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
                 _halfCoopChecked[cls] = true;
                 int d = VulkanKernels.HalfCoopDims[cls];
                 _halfCoop[cls] = HalfMatrixShape() is { } shape
-                    ? CoopAttention(VulkanKernels.HalfCoopTiles(d), $"attention_coop_h_d{d}", width => VulkanKernels.HalfCoop(shape, d, width))
+                    ? CoopAttention(CoopTileWidth(VulkanKernels.HalfCoopTiles(d)), 0, $"attention_coop_h_d{d}", width => VulkanKernels.HalfCoop(shape, d, width))
                     : null;
             }
 
             return _halfCoop[cls];
         }
+    }
+
+    /// <summary>Tests and benchmarks: the cooperative_matrix2 lane over a float16 cache forced (true; its decoding splits from AttentionSplits), refused (false), or measured (null).</summary>
+    internal static bool? HalfCoop2Lane { get; set; }
+
+    // The cooperative_matrix2 lane's kernels (VulkanKernels.HalfCoop2.cs), a slot per head-size class, each checked once.
+    private readonly VulkanKernel?[] _halfCoop2 = new VulkanKernel?[VulkanKernels.HalfCoopDims.Length];
+    private readonly bool[] _halfCoop2Checked = new bool[VulkanKernels.HalfCoopDims.Length];
+
+    /// <summary>Whether the cooperative_matrix2 lane runs here for head size <paramref name="dim"/> (tests).</summary>
+    internal bool HalfCoop2Offered(int dim) => HalfCoop2Kernel(dim) is not null;
+
+    // The cooperative_matrix2 lane's kernel for head size `dim`, built and its pipeline made the first time; null without
+    // cooperative_matrix2's workgroup scope, flexible dimensions, reductions, conversions and per-element operations
+    // (IDRAK_VULKAN_HIDE=coop2 or coop hides them), without a flexible shape it tiles, or as CoopAttention refuses it.
+    private VulkanKernel? HalfCoop2Kernel(int dim)
+    {
+        int cls = VulkanKernels.HalfCoopClass(dim);
+        if (cls < 0 || KernelsOff)
+        {
+            return null;
+        }
+
+        lock (_halfLock)
+        {
+            if (!_halfCoop2Checked[cls])
+            {
+                _halfCoop2Checked[cls] = true;
+                int d = VulkanKernels.HalfCoopDims[cls];
+                _halfCoop2[cls] = CoopAttention(HalfCoop2Width(), (int)_features.Coop2Limits.ReservedShared, $"attention_coop2_h_d{d}",
+                    width => VulkanKernels.HalfCoop2(d, width));
+            }
+
+            return _halfCoop2[cls];
+        }
+    }
+
+    // The cooperative_matrix2 lane's workgroup: of the device's flexible shapes with float16 operands, float32 sums and
+    // workgroup scope whose granularities divide the lane's 32 × 32 tiles, the most invocations up to 256 the device
+    // takes; 0 where cooperative_matrix2 or one of the parts the lane uses is not enabled, or no shape qualifies.
+    private int HalfCoop2Width()
+    {
+        const uint WorkgroupScope = 2, Parts = 0x1F;                         // workgroup scope, flexible dimensions, reductions, conversions, per-element
+        if (!_features.Has(VulkanFeatures.Coop2 | VulkanFeatures.Float16) || (_features.Coop2Parts & Parts) != Parts)
+        {
+            return 0;
+        }
+
+        int best = 0, tile = VulkanKernels.HalfCoop2Tile;
+        foreach (var f in _features.FlexibleShapes)
+        {
+            int w = (int)f.WorkgroupInvocations;
+            if (f.AType == VulkanDriver.ComponentFloat16 && f.BType == VulkanDriver.ComponentFloat16 && f.CType == VulkanDriver.ComponentFloat32
+                && f.ResultType == VulkanDriver.ComponentFloat32 && f.Scope == WorkgroupScope && f.MGranularity > 0 && f.NGranularity > 0
+                && f.KGranularity > 0 && tile % f.MGranularity == 0 && tile % f.NGranularity == 0 && tile % f.KGranularity == 0
+                && w > best && w <= 256 && w <= _features.Coop2Limits.MaxWorkgroup)
+            {
+                best = w;
+            }
+        }
+
+        return best;
     }
 
     /// <summary>Tests and benchmarks: the float32 cache's cooperative prompt lane forced (true), refused (false), or measured (null).</summary>
@@ -148,7 +212,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
                 _floatCoopChecked[cls] = true;
                 int d = VulkanKernels.FloatCoopDims[cls];
                 _floatCoop[cls] = _matrix is { Emulated: 0 } support
-                    ? CoopAttention(VulkanKernels.FloatCoopTiles(d), $"attention_coop_bf16x3_d{d}", width => VulkanKernels.FloatCoop(support.Shape, d, width))
+                    ? CoopAttention(CoopTileWidth(VulkanKernels.FloatCoopTiles(d)), 0, $"attention_coop_bf16x3_d{d}", width => VulkanKernels.FloatCoop(support.Shape, d, width))
                     : null;
             }
 
@@ -156,26 +220,29 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         }
     }
 
-    // A cooperative attention kernel of `tiles` subgroups' tiles: built at the width that gives each tile a subgroup of the
-    // device's default size, its pipeline made; null where the width or workgroup memory exceeds the device's or the
-    // driver refuses it (a path line says which).
-    private VulkanKernel? CoopAttention(int tiles, string name, Func<int, SpirvKernel> build)
+    // The width that gives each of `tiles` tiles a subgroup of the device's default size (at least MinWidth).
+    private int CoopTileWidth(int tiles) => (int)Math.Max(VulkanKernels.MinWidth, BitOperations.RoundUpToPowerOf2((uint)(tiles * Math.Max(1, Limits.SubgroupSize))));
+
+    // A cooperative attention kernel built for workgroups of `width` (0: none here), its pipeline made; null where the
+    // width or its workgroup memory (with `reserved` bytes the matrices keep) exceeds the device's or the driver refuses
+    // it (a path line says which).
+    private VulkanKernel? CoopAttention(int width, int reserved, string name, Func<int, SpirvKernel> build)
     {
-        int width = (int)Math.Max(VulkanKernels.MinWidth, BitOperations.RoundUpToPowerOf2((uint)(tiles * Math.Max(1, Limits.SubgroupSize))));
-        if (width > VulkanKernels.MaxWidth || width > Limits.MaxInvocations || width > Limits.MaxSizeX)
+        if (width <= 0 || width > VulkanKernels.MaxWidth || width > Limits.MaxInvocations || width > Limits.MaxSizeX)
         {
-            KeepPath($"{name}: not built, a workgroup of {width} exceeds the device's");
+            KeepPath($"{name}: not built, no workgroup of {width} invocations here");
             return null;
         }
 
         var built = build(width);
-        if (built.SharedBytes > Limits.SharedBytes)
+        if (built.SharedBytes + reserved > Limits.SharedBytes)
         {
-            KeepPath($"{built.Name}: not built, {built.SharedBytes} bytes of workgroup memory exceed the device's {Limits.SharedBytes}");
+            KeepPath($"{built.Name}: not built, {built.SharedBytes} + {reserved} bytes of workgroup memory exceed the device's {Limits.SharedBytes}");
             return null;
         }
 
-        // Its subgroups take its tiles one each at the device's default size (the width gives every tile one).
+        // Its subgroups at the device's default size (the KHR lanes' width gives every tile one; a workgroup-scope
+        // matrix spans them all).
         var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
         try
         {
@@ -202,11 +269,16 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
             new Push(b).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).F(scale).I(variant.Window).F(variant.Softcap).Bytes);
     }
 
-    // Runs the cooperative lane over `splits` splits of the keys (a power of two; past one, merged by attention_combine).
+    // Runs the KHR cooperative lane over `splits` splits of the keys (a power of two; past one, merged by attention_combine).
     private void RunHalfCoop(VulkanKernel kernel, int splits, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim,
-        float scale, AttentionVariant variant)
+        float scale, AttentionVariant variant) =>
+        RunCoopAttention(kernel, HalfMatrixShape()!.Value.M * VulkanKernels.HalfCoopTiles(VulkanKernels.HalfCoopDims[VulkanKernels.HalfCoopClass(dim)]), splits,
+            storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+
+    // Runs a cooperative attention kernel of `rows` query rows a workgroup over `splits` splits of the keys.
+    private void RunCoopAttention(VulkanKernel kernel, int rows, int splits, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity,
+        int dim, float scale, AttentionVariant variant)
     {
-        int cls = VulkanKernels.HalfCoopClass(dim), rows = HalfMatrixShape()!.Value.M * VulkanKernels.HalfCoopTiles(VulkanKernels.HalfCoopDims[cls]);
         long blocks = (long)heads * ((rowsPerHead + rows - 1) / rows);
         Span<byte> b = stackalloc byte[32];
         var push = new Push(b).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).F(scale).I(variant.Window).F(variant.Softcap).Bytes;
@@ -329,14 +401,15 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         HalfFits(dim, q, keys, values, position, y);
         Span<Storage> storages = [q, keys, values, position, y];
         int rows = heads * rowsPerHead;
-        var coop = HalfCoopLane == false || rows <= 0 ? null : HalfCoopKernel(dim);
-        if (coop is null)
+        var coop = HalfCoopLane == false || HalfCoop2Lane == true || rows <= 0 ? null : HalfCoopKernel(dim);
+        var coop2 = HalfCoop2Lane == false || HalfCoopLane == true || rows <= 0 ? null : HalfCoop2Kernel(dim);
+        if (rows > 0 && (HalfCoopLane == true && coop is null || HalfCoop2Lane == true && coop2 is null))
         {
-            if (HalfCoopLane == true && rows > 0)
-            {
-                throw new NotSupportedException($"The cooperative lane over a float16 cache of head size {dim} is not offered on {Name}.");
-            }
+            throw new NotSupportedException($"The forced cooperative lane over a float16 cache of head size {dim} is not offered on {Name}.");
+        }
 
+        if (coop is null && coop2 is null)
+        {
             Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
             return;
         }
@@ -345,55 +418,63 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         int span = windowed ? variant.Window : capacity;
         int[] splits = HalfCoopSplits(rows, span, dim);
         int choice;
-        if (HalfCoopLane == true)
+        if (HalfCoopLane == true || HalfCoop2Lane == true)
         {
             // As the SIMT kernel's forced splits: at most the shape's largest count.
-            choice = CoopChoice + LargestPowerOfTwo(Math.Min(Math.Max(1, AttentionSplits ?? 1), splits[^1]));
+            choice = (HalfCoop2Lane == true ? Coop2Choice : CoopChoice) + LargestPowerOfTwo(Math.Min(Math.Max(1, AttentionSplits ?? 1), splits[^1]));
         }
         else
         {
-            var key = new VulkanTuneKey(VulkanTuneOp.Attention, HalfDecodeLaneFormat + (windowed ? 3 : 0), TuneSizes.Class(rows), TuneSizes.Class(rowsPerHead),
-                TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
-            int[] candidates = [0, .. splits.Select(s => CoopChoice + s)];
+            // The lanes offered are in the key (8 · bits: 1 KHR, 2 cooperative_matrix2), so a choice measured without one is not kept.
+            int offered = (coop is null ? 0 : 1) | (coop2 is null ? 0 : 2);
+            var key = new VulkanTuneKey(VulkanTuneOp.Attention, HalfDecodeLaneFormat + (windowed ? 3 : 0) + 8 * offered, TuneSizes.Class(rows),
+                TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
+            int[] candidates = [0, .. coop is null ? Enumerable.Empty<int>() : splits.Select(s => CoopChoice + s),
+                .. coop2 is null ? Enumerable.Empty<int>() : splits.Select(s => Coop2Choice + s)];
             if (!TryTuned(key, out choice) || Array.IndexOf(candidates, choice) < 0)
             {
                 choice = 0;
                 if (CanTune && AttentionSplits is null)
                 {
-                    choice = MeasureHalfDecodeLanes(key, candidates, coop, storages.ToArray(), heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                    choice = MeasureHalfDecodeLanes(key, candidates, coop, coop2, storages.ToArray(), heads, rowsPerHead, steps, capacity, dim, scale, variant);
                 }
             }
         }
 
-        RunHalfDecodeLane(choice, coop, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        RunHalfDecodeLane(choice, coop, coop2, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
     // Measures the SIMT kernel (its own choice settled first, untimed) against the cooperative lane's splits over a full
     // cache (the position read from a scratch storage holding capacity - 1), the outputs written to a scratch storage.
-    private int MeasureHalfDecodeLanes(VulkanTuneKey key, int[] candidates, VulkanKernel coop, Storage[] storages, int heads, int rowsPerHead, int steps,
-        int capacity, int dim, float scale, AttentionVariant variant)
+    private int MeasureHalfDecodeLanes(VulkanTuneKey key, int[] candidates, VulkanKernel? coop, VulkanKernel? coop2, Storage[] storages, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         int chosen = 0;
         WithScratch([0, 0, 0, 1, storages[4].Length], scratch =>
         {
             Fill(scratch[3], 1, capacity - 1);
             Storage[] bound = [storages[0], storages[1], storages[2], scratch[3], scratch[4]];
-            RunHalfDecodeLane(0, coop, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
-            chosen = Tune(key, candidates, 0, c => RunHalfDecodeLane(c, coop, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
+            RunHalfDecodeLane(0, coop, coop2, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            chosen = Tune(key, candidates, 0, c => RunHalfDecodeLane(c, coop, coop2, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
         });
         return chosen;
     }
 
-    private void RunHalfDecodeLane(int choice, VulkanKernel coop, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim,
-        float scale, AttentionVariant variant)
+    // Runs decoding lane `choice`: 0 the SIMT kernel, 128 + s the KHR lane over s splits, 256 + s the cooperative_matrix2 lane.
+    private void RunHalfDecodeLane(int choice, VulkanKernel? coop, VulkanKernel? coop2, Span<Storage> storages, int heads, int rowsPerHead, int steps,
+        int capacity, int dim, float scale, AttentionVariant variant)
     {
         if (choice < CoopChoice)
         {
             Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
+        else if (choice < Coop2Choice)
+        {
+            RunHalfCoop(coop!, choice - CoopChoice, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        }
         else
         {
-            RunHalfCoop(coop, choice - CoopChoice, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            RunCoopAttention(coop2!, VulkanKernels.HalfCoop2Tile, choice - Coop2Choice, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
     }
 
