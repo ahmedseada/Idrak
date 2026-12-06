@@ -160,17 +160,18 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         Rows("LstmCell", new LstmRows(projected, recurrent, cell, hidden, output, gates, cells, step, steps, h, batch, reads), batch, h, CellWork);
 
     // The step kernel: the previous step's hidden rows (output[n, previous]) through U [H, 4H] into `recurrent` [batch,
-    // 4H], then the cell (no product at the first step: the zero initial state).
+    // 4H], then the cell (no product at the first step: the zero initial state). U kept as stored in a type read a value at
+    // a time: each value made float32 in registers where the product's step uses it (StoredRowsProduct: the same sums).
     private static void LstmStepRun(float* projected, float* weights, float* cell, float* output, float* gates, float* cells, int step, int previous, int steps,
         int batch, int h, float* recurrent, IElementType? wType = null, RecurrentReads reads = default)
     {
-        if (previous >= 0)
-        {
-            Product(output + (long)previous * h, weights, null, recurrent, 1, batch, 4 * h, h, false, false, 0f, (long)steps * h, bType: wType);
-        }
-        else
+        if (previous < 0)
         {
             new Span<float>(recurrent, batch * 4 * h).Clear();
+        }
+        else if (wType is null || !StoredRowsProduct(wType, weights, output + (long)previous * h, (long)steps * h, recurrent, batch, 4 * h, h))
+        {
+            Product(output + (long)previous * h, weights, null, recurrent, 1, batch, 4 * h, h, false, false, 0f, (long)steps * h, bType: wType);
         }
 
         LstmForward(projected, recurrent, cell, null, output, gates, cells, step, steps, batch, h, reads);
@@ -371,8 +372,8 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
             fixed (float* pp = D(projected), pq = D(recurrent), wb = hiddenBias is null ? null : D(hiddenBias), ph = D(hidden), po = V(output),
                 pg = gates is null ? null : V(gates))
             {
-                float* pb = hiddenBias is null ? null : new TypedInput(hiddenBias, wb, 3, hiddenSize, "GruCell").Range(0, hiddenSize);
-                GruForward(pp, pq, pb, ph, hiddenSize, ph, po, pg, step, steps, batch, hiddenSize, RecurrentReads.Of(projected, recurrent, hidden, hiddenSize, "GruCell"));
+                var run = new GruCellRun(pp, pq, ph, po, pg, step, steps, batch, hiddenSize, RecurrentReads.Of(projected, recurrent, hidden, hiddenSize, "GruCell"));
+                WithGruBias(hiddenBias, wb, hiddenSize, "GruCell", ref run);
             }
         }
 
@@ -390,9 +391,9 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
                 fixed (float* pp = D(projected), pu = D(weights), wb = hiddenBias is null ? null : D(hiddenBias), po = V(output), pg = gates is null ? null : V(gates),
                     pr = buffer)
                 {
-                    float* pb = hiddenBias is null ? null : new TypedInput(hiddenBias, wb, 3, hiddenSize, "GruStep").Range(0, hiddenSize);
-                    GruStepRun(pp, pu, pb, po, pg, step, previous, steps, batch, hiddenSize, pr, WeightsType(weights, "GruStep"),
+                    var run = new GruStepsRun(pp, pu, po, pg, step, previous, 1, false, steps, batch, hiddenSize, pr, WeightsType(weights, "GruStep"),
                         RecurrentReads.Of(projected, null, null, hiddenSize, "GruStep"));
+                    WithGruBias(hiddenBias, wb, hiddenSize, "GruStep", ref run);
                 }
             }
             finally
@@ -415,13 +416,9 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
                 fixed (float* pp = D(projected), pu = D(weights), wb = hiddenBias is null ? null : D(hiddenBias), po = V(output), pg = gates is null ? null : V(gates),
                     pr = buffer)
                 {
-                    float* pb = hiddenBias is null ? null : new TypedInput(hiddenBias, wb, 3, hiddenSize, "GruSequence").Range(0, hiddenSize);
-                    var reads = RecurrentReads.Of(projected, null, null, hiddenSize, "GruSequence");
-                    for (int i = 0; i < steps; i++)
-                    {
-                        GruStepRun(pp, pu, pb, po, pg, Taken(i, steps, reverse), i == 0 ? -1 : Taken(i - 1, steps, reverse), steps, batch, hiddenSize, pr,
-                            WeightsType(weights, "GruSequence"), reads);
-                    }
+                    var run = new GruStepsRun(pp, pu, po, pg, -1, -1, steps, reverse, steps, batch, hiddenSize, pr, WeightsType(weights, "GruSequence"),
+                        RecurrentReads.Of(projected, null, null, hiddenSize, "GruSequence"));
+                    WithGruBias(hiddenBias, wb, hiddenSize, "GruSequence", ref run);
                 }
             }
             finally
@@ -484,27 +481,96 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
 
     // A GRU step from the recurrent product in `recurrent` [batch, 3H]: the previous state read from `hiddenIn` (`stride`
     // floats a row; null: 0), the new one written to `hiddenOut` [batch, H] (or null) and output[n, step].
-    private static void GruForward(float* projected, float* recurrent, float* bias, float* hiddenIn, long stride, float* hiddenOut, float* output, float* gates,
-        int step, int steps, int batch, int h, RecurrentReads reads = default) =>
-        Rows("GruCell", new GruRows(projected, recurrent, bias, hiddenIn, stride, hiddenOut, output, gates, step, steps, h, batch, reads), batch, h, CellWork);
+    private static void GruForward<TB>(float* projected, float* recurrent, TB bias, bool biased, float* hiddenIn, long stride, float* hiddenOut, float* output,
+        float* gates, int step, int steps, int batch, int h, RecurrentReads reads = default) where TB : struct, IVectorRead =>
+        Rows("GruCell", new GruRows<TB>(projected, recurrent, bias, biased, hiddenIn, stride, hiddenOut, output, gates, step, steps, h, batch, reads), batch, h, CellWork);
 
     // The step kernel: the previous step's rows (output[n, previous]) through U [H, 3H] into `recurrent` [batch, 3H], then
-    // the cell reading them as the previous state (none at the first step).
-    private static void GruStepRun(float* projected, float* weights, float* bias, float* output, float* gates, int step, int previous, int steps, int batch, int h,
-        float* recurrent, IElementType? wType = null, RecurrentReads reads = default)
+    // the cell reading them as the previous state (none at the first step). U kept as stored in a type read a value at a
+    // time: each value made float32 in registers where the product's step uses it (StoredRowsProduct: the same sums).
+    private static void GruStepRun<TB>(float* projected, float* weights, TB bias, bool biased, float* output, float* gates, int step, int previous, int steps,
+        int batch, int h, float* recurrent, IElementType? wType = null, RecurrentReads reads = default) where TB : struct, IVectorRead
     {
         float* before = null;
         if (previous >= 0)
         {
             before = output + (long)previous * h;
-            Product(before, weights, null, recurrent, 1, batch, 3 * h, h, false, false, 0f, (long)steps * h, bType: wType);
+            if (wType is null || !StoredRowsProduct(wType, weights, before, (long)steps * h, recurrent, batch, 3 * h, h))
+            {
+                Product(before, weights, null, recurrent, 1, batch, 3 * h, h, false, false, 0f, (long)steps * h, bType: wType);
+            }
         }
         else
         {
             new Span<float>(recurrent, batch * 3 * h).Clear();
         }
 
-        GruForward(projected, recurrent, bias, before, (long)steps * h, null, output, gates, step, steps, batch, h, reads);
+        GruForward(projected, recurrent, bias, biased, before, (long)steps * h, null, output, gates, step, steps, batch, h, reads);
+    }
+
+    // A GRU kernel's run over its candidate bias's read (TB; `biased` false: none).
+    private interface IGruRun
+    {
+        void Run<TB>(TB bias, bool biased) where TB : struct, IVectorRead;
+    }
+
+    // The GRU kernels' candidate bias read where the step uses it: none, float32's own words, a bias kept as stored made
+    // float32 in registers by its element read (WithVector), never read into a buffer; a type not read so through TypedInput.
+    private static void WithGruBias<TU>(Storage? hiddenBias, float* words, int hiddenSize, string operation, ref TU run) where TU : struct, IGruRun
+    {
+        if (hiddenBias is null)
+        {
+            run.Run(new FloatVector(null), false);
+            return;
+        }
+
+        if (StoredOperand(hiddenBias))
+        {
+            var bridge = new GruBias<TU>(run);
+            if (WithVector(hiddenBias, (byte*)words, ref bridge))
+            {
+                return;
+            }
+        }
+
+        run.Run(new FloatVector(new TypedInput(hiddenBias, words, 3, hiddenSize, operation).Range(0, hiddenSize)), true);
+    }
+
+    private readonly struct GruBias<TU>(TU run) : IVectorUser where TU : struct, IGruRun
+    {
+        public bool Run<TG>(TG vector) where TG : struct, IVectorRead
+        {
+            run.Run(vector, true);
+            return true;
+        }
+    }
+
+    // GruCell's run: the cell from the recurrent product.
+    private readonly struct GruCellRun(float* projected, float* recurrent, float* hidden, float* output, float* gates, int step, int steps, int batch, int h,
+        RecurrentReads reads) : IGruRun
+    {
+        public void Run<TB>(TB bias, bool biased) where TB : struct, IVectorRead =>
+            GruForward(projected, recurrent, bias, biased, hidden, h, hidden, output, gates, step, steps, batch, h, reads);
+    }
+
+    // GruStep's run (one step: `step`, `previous`) or GruSequence's (`count` steps from the first, or the last when `reverse`).
+    private readonly struct GruStepsRun(float* projected, float* weights, float* output, float* gates, int step, int previous, int count, bool reverse, int steps,
+        int batch, int h, float* recurrent, IElementType? wType, RecurrentReads reads) : IGruRun
+    {
+        public void Run<TB>(TB bias, bool biased) where TB : struct, IVectorRead
+        {
+            if (step >= 0)
+            {
+                GruStepRun(projected, weights, bias, biased, output, gates, step, previous, steps, batch, h, recurrent, wType, reads);
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                GruStepRun(projected, weights, bias, biased, output, gates, Taken(i, steps, reverse), i == 0 ? -1 : Taken(i - 1, steps, reverse), steps, batch, h,
+                    recurrent, wType, reads);
+            }
+        }
     }
 
     private static void GruBackward(float* gates, float* output, float* dOutput, float* dHidden, float* dGates, float* dRecurrent, float* dStep, int step, int previous,
@@ -525,8 +591,8 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
     }
 
     // Row n: r = σ(p_0 + q_0), u = σ(p_1 + q_1), a = q_2 + bias, c = tanh(p_2 + r · a) (fused), h = (1 − u) · c + u · h_prev.
-    private struct GruRows(float* projected, float* recurrent, float* bias, float* hiddenIn, long stride, float* hiddenOut, float* output, float* gates, int step,
-        int steps, int h, int batch, RecurrentReads reads = default) : IRowKernel
+    private struct GruRows<TB>(float* projected, float* recurrent, TB bias, bool biased, float* hiddenIn, long stride, float* hiddenOut, float* output, float* gates,
+        int step, int steps, int h, int batch, RecurrentReads reads = default) : IRowKernel where TB : struct, IVectorRead
     {
         private float* _hidden = hiddenOut, _output = output, _gates = gates;
         private bool _measured;
@@ -539,8 +605,8 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
             float* before = hiddenIn == null ? null : reads.State.At(hiddenIn, n * stride, h) + n * stride;
             bool typedState = reads.StateType is not null && _hidden != null && !_measured;
             float* after = _hidden == null ? null : typedState ? WorkRow(0, h) : _hidden + (long)n * h;
-            var map = new GruMap(p, q, bias, before, after, _output + row * h, _gates == null ? null : _gates + row * 4 * h, h);
-            RowMap<TV, TF, GruMap>(ref map, h);
+            var map = new GruMap<TB>(p, q, bias, biased, before, after, _output + row * h, _gates == null ? null : _gates + row * 4 * h, h);
+            RowMap<TV, TF, GruMap<TB>>(ref map, h);
             if (typedState)
             {
                 reads.Store(_hidden, n, h, after);
@@ -556,14 +622,16 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         }
     }
 
-    private struct GruMap(float* p, float* q, float* bias, float* hiddenIn, float* hiddenOut, float* output, float* gates, int h) : IRowMap
+    // The candidate bias read through TB (`biased`; float32's words where they lie, or kept as stored in registers).
+    private struct GruMap<TB>(float* p, float* q, TB bias, bool biased, float* hiddenIn, float* hiddenOut, float* output, float* gates, int h) : IRowMap
+        where TB : struct, IVectorRead
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly void Step<TV, TF>(nint j) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             var reset = Fn<TV, TF>.Sigmoid(TF.Add(TF.Load(p + j), TF.Load(q + j)));
             var update = Fn<TV, TF>.Sigmoid(TF.Add(TF.Load(p + h + j), TF.Load(q + h + j)));
-            var term = bias == null ? TF.Load(q + 2 * h + j) : TF.Add(TF.Load(q + 2 * h + j), TF.Load(bias + j));
+            var term = !biased ? TF.Load(q + 2 * h + j) : TF.Add(TF.Load(q + 2 * h + j), bias.At<TV, TF>(j));
             var candidate = Fn<TV, TF>.Tanh(TF.Fma(reset, term, TF.Load(p + 2 * h + j)));
             var before = hiddenIn == null ? TF.All(0f) : TF.Load(hiddenIn + j);
             var state = TF.Fma(update, before, TF.Mul(TF.Sub(TF.All(1f), update), candidate));

@@ -42,7 +42,7 @@ internal sealed unsafe partial class CpuBackend
         {
             if (!transposed)
             {
-                var input = new FilterInput(pa, pc, groups, m, n, k);
+                var input = new FilterInput(pa, k, pc, groups, m, n, k);
                 WithVector(weight, (byte*)ww, ref input);
                 return;
             }
@@ -178,18 +178,40 @@ internal sealed unsafe partial class CpuBackend
         public void Redirect(ref Scratch scratch) => _c = scratch.Take((long)groups * m * n);
     }
 
-    // The input gradient's products: c [g, i, j] = Σ_f a [g, i, f] · W [g·k + f, j].
-    private readonly struct FilterInput(float* a, float* c, int groups, int m, int n, int k) : IVectorUser
+    /// <summary>
+    /// c [m, n] = a · W of a stored W [k, n] (a recurrent layer's weights), a's rows <paramref name="lda"/> floats apart:
+    /// each W value made float32 by its element read where the step multiplies by it, each output's sum over the k terms
+    /// in order from 0 (the float32 product's order: its bits). False where W's type is not read so.
+    /// </summary>
+    internal static bool StoredRowsProduct(IElementType type, float* words, float* a, long lda, float* c, int m, int n, int k)
+    {
+        if (m <= 0 || n <= 0)
+        {
+            return true;
+        }
+
+        var input = new FilterInput(a, lda, c, 1, m, n, k);
+        return WithVector(type, (byte*)words, ref input);
+    }
+
+    // The input gradient's products: c [g, i, j] = Σ_f a [g, i, f] · W [g·k + f, j], a's rows `lda` floats apart.
+    private readonly struct FilterInput(float* a, long lda, float* c, int groups, int m, int n, int k) : IVectorUser
     {
         public bool Run<TG>(TG filters) where TG : struct, IVectorRead
         {
-            Rows("FilterProductsInput", new FilterInputRows<TG>(a, filters, c, groups, m, n, k), groups * m, n, Math.Max(1, Math.Min(k, 1 << 16)));
+            if (k <= 0)
+            {
+                new Span<float>(c, groups * m * n).Clear();
+                return true;
+            }
+
+            Rows("FilterProductsInput", new FilterInputRows<TG>(a, lda, filters, c, groups, m, n, k), groups * m, n, Math.Max(1, Math.Min(k, 1 << 16)));
             return true;
         }
     }
 
     // Row (g, i): its n outputs, a step's vector of them at a time, each term's filter values made float32 by their read.
-    private struct FilterInputRows<TG>(float* a, TG filters, float* c, int groups, int m, int n, int k) : IRowKernel where TG : struct, IVectorRead
+    private struct FilterInputRows<TG>(float* a, long lda, TG filters, float* c, int groups, int m, int n, int k) : IRowKernel where TG : struct, IVectorRead
     {
         private float* _c = c;
 
@@ -197,7 +219,7 @@ internal sealed unsafe partial class CpuBackend
         public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int g = r / m;
-            float* row = a + (long)r * k, outputs = _c + (long)r * n;
+            float* row = a + (long)r * lda, outputs = _c + (long)r * n;
             long first = (long)g * k * n;
             int j = 0;
             if (TF.Count > 1)

@@ -29,6 +29,15 @@ internal sealed unsafe partial class CpuBackend
             return;
         }
 
+        // A B kept as stored in a type read a value at a time (a recurrent layer's weights, a convolution's filters): each
+        // value made float32 in registers where the step multiplies by it, each output's sum in this product's order from 0
+        // (CpuBackend.StoredFilters.cs: the same bits), never packed wider.
+        if (!NativeFloats(b) && NativeFloats(a) && NativeFloats(c) && !transA && beta == 0f && ElementReadable(b))
+        {
+            HostFilterProducts(a, b, c, batch, m, n, k, transB);
+            return;
+        }
+
         fixed (float* wa = D(a), wb = D(b), pc = V(c))
         {
             // A typed B is read through its type as it is packed (BType); a typed A a block of its rows at a time.

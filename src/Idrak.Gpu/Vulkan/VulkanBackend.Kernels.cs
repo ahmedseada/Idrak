@@ -820,7 +820,8 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
-        if (!Fit(a, b, c))
+        // A B kept as stored (a recurrent layer's weights): the host's product, which reads it in registers (never widened).
+        if (!Fit(a, b, c) || StoredOperand(b))
         {
             base.BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);
             return;

@@ -29,14 +29,18 @@ internal sealed unsafe partial class CudaBackend
 
         public IntPtr GroupScale => Functions[3];
 
+        public IntPtr GruCell => Functions[4];
+
+        public IntPtr MatMul => Functions[5];
+
         public bool Filters => Functions.Length > PtxKernels.StoredVectorKernels;
 
-        public IntPtr Depthwise => Functions[4];
+        public IntPtr Depthwise => Functions[6];
 
-        public IntPtr DepthwiseInput => Functions[5];
+        public IntPtr DepthwiseInput => Functions[7];
 
         // The implicit products: the forward pass's and the input gradient's, blocked or tiled.
-        public IntPtr Product(int pass, bool blocked) => Functions[pass == ConvolutionShapes.Forward ? (blocked ? 6 : 7) : (blocked ? 8 : 9)];
+        public IntPtr Product(int pass, bool blocked) => Functions[pass == ConvolutionShapes.Forward ? (blocked ? 8 : 9) : (blocked ? 10 : 11)];
     }
 
     // The stored operands' kernels of `s`'s type: null for float32's own words (the module's own kernels read them), else
@@ -129,6 +133,27 @@ internal sealed unsafe partial class CudaBackend
     private static int StoredFlags(Storage? first, Storage? second) =>
         (first is not null && first.Typed && first.Type.Native != NativeKind.Float32 ? PtxKernels.StoredFirst : 0)
         | (second is not null && second.Typed && second.Type.Native != NativeKind.Float32 ? PtxKernels.StoredSecond : 0);
+
+    // c = a · B (or a · Bᵀ) over a B kept as stored (a recurrent layer's weights): its type's kernel, a thread an output,
+    // else the host's (whose product reads it in registers). False where B is float32's own words.
+    private bool StoredProduct(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
+    {
+        if (StoredOperands(b) is not { } stored)
+        {
+            return false;
+        }
+
+        long outputs = (long)batch * m * n;
+        if (!stored.Loaded || transA || beta != 0f || outputs > int.MaxValue || (long)batch * k * Math.Max(m, n) > int.MaxValue)
+        {
+            using var h = new HostCall(this, nameof(BatchedMatMul));
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.BatchedMatMul(h[a], h[b], h[c], batch, m, n, k, transA, transB, beta);
+            return true;
+        }
+
+        Launch1D(stored.MatMul, (int)outputs, P(a), P(b), P(c), U(m), U(n), U(k), U(transB ? 1 : 0), U((int)outputs));
+        return true;
+    }
 
     // y = x + v a row (or gelu of it) over a bias kept as stored: its type's kernel, else the host's. False where v is
     // float32's own words (the module's kernel runs).

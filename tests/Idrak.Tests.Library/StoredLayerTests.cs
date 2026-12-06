@@ -20,7 +20,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] StoredLayerGroup =
     [
-        ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, and a convolution's and a transposed convolution's filters and bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path), on every device", StoredOperandsInLayers),
+        ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
         ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit, VITS and OpenVoice through their stored products", StoredModelsSpeak),
     ];
 
@@ -176,6 +176,57 @@ internal abstract partial class Tests
                             CudaBackend.ConvolutionPath = null;
                         }
                     }
+                }
+
+                // A GRU's weights and candidate bias kept as stored (a reference encoder's), against the same values as float32
+                // loaded by LoadGateWeights: the CPU's bits; a device's within float32's sums (its fused sequence kernels sum
+                // the recurrent product in slices, the stored weights' products a term at a time).
+                {
+                    const int Inputs = 12, Hidden = 8, Size = 3 * Hidden;
+                    float[] TypeValues(float[] v)
+                    {
+                        var bytes = new byte[type.ByteCount(v.Length)];
+                        type.Write(v, bytes);
+                        type.Read(bytes, v);
+                        return v;
+                    }
+
+                    byte[] Bytes(float[] v)
+                    {
+                        var bytes = new byte[type.ByteCount(v.Length)];
+                        type.Write(v, bytes);
+                        return bytes;
+                    }
+
+                    float[] Transposed(float[] v, int rows, int columns)
+                    {
+                        var t = new float[v.Length];
+                        for (int r = 0; r < rows; r++)
+                        {
+                            for (int c = 0; c < columns; c++)
+                            {
+                                t[c * rows + r] = v[r * columns + c];
+                            }
+                        }
+
+                        return t;
+                    }
+
+                    float[] ih = TypeValues(Draw(Inputs * Size, -0.5, 0.5)), hh = TypeValues(Draw(Hidden * Size, -0.5, 0.5));   // [inputs, size], [hidden, size]
+                    float[] biasIh = TypeValues(Draw(Size, -0.5, 0.5)), biasHh = TypeValues(Draw(Size, -0.5, 0.5));
+                    using var keptGru = new Idrak.Layers.GRU(Inputs, Hidden, true, false, 1, candidateBias: true, device);
+                    using var plainGru = new Idrak.Layers.GRU(Inputs, Hidden, true, false, 1, candidateBias: true, device);
+                    keptGru.KeepGateWeights(0, false, Tensor.Stored(type, ih, [Inputs, Size], device), Tensor.Stored(type, hh, [Hidden, Size], device),
+                        new StoredValues(type, Bytes(biasIh), "bias_ih"), new StoredValues(type, Bytes(biasHh), "bias_hh"), Tensor.Stored(type, biasHh.AsSpan(2 * Hidden), [Hidden], device));
+                    plainGru.LoadGateWeights(0, false, Transposed(ih, Inputs, Size), Transposed(hh, Hidden, Size), biasIh, biasHh);
+                    var xs = Draw(2 * 5 * Inputs, -1, 1);
+                    var gx = On(Tensor.From(xs, [2, 5, Inputs], device));
+                    long before = device.Backend.HostCalls;
+                    var got = On(keptGru.Forward(gx));
+                    hostCalls += device.Backend.HostCalls - before;
+                    var expected = On(plainGru.Forward(gx));
+                    float apart = Relative(expected.ToArray(), got.ToArray());
+                    Check(SameBits(got, expected) || device.Type != DeviceType.Cpu && apart <= 1e-5f, $"{type.Name}: a GRU over stored weights: {apart:E3} of the peak from the float32 weights'");
                 }
 
                 Check(!deviceReads || hostCalls == 0, $"{type.Name}: {hostCalls} host calls over stored operands the device reads");
@@ -350,6 +401,16 @@ internal abstract partial class Tests
             {
                 (converter as IDisposable)?.Dispose();
             }
+        }
+
+        using (var tensors = SafeTensorsReader.Open(typed))
+        {
+            // The reference encoder's GRU reads its weights and candidate bias kept as stored (OpenVoiceReferenceEncoder: all
+            // three kept as stored), through OpenVoice's names, which give the stored types.
+            var layers = new StoredLayers(OpenVoiceTensors.Over(tensors), device);
+            Check(layers.KeptAsStored("ref_enc.gru.weight_ih_l0") && layers.KeptAsStored("ref_enc.gru.weight_hh_l0") && layers.KeptAsStored("ref_enc.gru.bias_hh_l0")
+                && layers.KeptTransposed("ref_enc.gru.weight_hh_l0") is var hh && hh.Type == type && hh.Shape[0] == layers.Shape("ref_enc.gru.weight_hh_l0")[1],
+                $"{dtype}: OpenVoice's GRU weights kept as stored");
         }
 
         var (gotEmbedding, got) = Convert(typed);

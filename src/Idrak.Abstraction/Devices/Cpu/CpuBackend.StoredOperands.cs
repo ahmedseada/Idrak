@@ -16,7 +16,7 @@ namespace Idrak.Abstraction.Devices.Cpu;
 // each through its own. Decided from the description alone.
 internal sealed unsafe partial class CpuBackend
 {
-    /// <summary>An operation run with a stored operand's element read (Run's TR): <see cref="WithElementRead"/>.</summary>
+    /// <summary>An operation run with a stored operand's element read (Run's TR): <see cref="WithElementRead{TU}(Storage, ref TU)"/>.</summary>
     private interface IElementUser
     {
         bool Run<TR>(TR read) where TR : struct, ISingleRead;
@@ -27,14 +27,13 @@ internal sealed unsafe partial class CpuBackend
     /// SingleRead); false, nothing run, where its type is not read so (its values need float64, or its blocks are not one
     /// value of 1, 2 or 4 bytes the described lane's float read reads).
     /// </summary>
-    private static bool WithElementRead<TU>(Storage s, ref TU user) where TU : struct, IElementUser
-    {
-        if (NativeFloats(s))
-        {
-            return user.Run(new SingleRead());
-        }
+    private static bool WithElementRead<TU>(Storage s, ref TU user) where TU : struct, IElementUser =>
+        NativeFloats(s) ? user.Run(new SingleRead()) : WithElementRead(s.Type, ref user);
 
-        if (WideValues(s.Type) || s.Type.Description is not { Values: 1, Group: 1 } d || d.Scales is { Count: > 0 } || d.Mins is { Count: > 0 }
+    /// <summary><see cref="WithElementRead{TU}(Storage, ref TU)"/> for values of <paramref name="type"/> (not float32's own words).</summary>
+    private static bool WithElementRead<TU>(IElementType type, ref TU user) where TU : struct, IElementUser
+    {
+        if (WideValues(type) || type.Description is not { Values: 1, Group: 1 } d || d.Scales is { Count: > 0 } || d.Mins is { Count: > 0 }
             || d.CpuPlan is not { Mode: DescribedMode.Single } plan)
         {
             return false;
@@ -56,7 +55,7 @@ internal sealed unsafe partial class CpuBackend
             code == 0f ? user.Run(read) : user.Run(new SingleOffset<TR>(read, code));
     }
 
-    /// <summary>Whether the CPU reads <paramref name="s"/>'s values a value at a time in registers (<see cref="WithElementRead"/>).</summary>
+    /// <summary>Whether the CPU reads <paramref name="s"/>'s values a value at a time in registers (<see cref="WithElementRead{TU}(Storage, ref TU)"/>).</summary>
     internal static bool ElementReadable(Storage s)
     {
         var probe = new ElementProbe();
@@ -128,6 +127,15 @@ internal sealed unsafe partial class CpuBackend
     {
         var bridge = new VectorBridge<TU>(values, user);
         bool ran = WithElementRead(s, ref bridge);
+        user = bridge.User;
+        return ran;
+    }
+
+    /// <summary><see cref="WithVector{TU}(Storage, byte*, ref TU)"/> for values of <paramref name="type"/> (not float32's own words).</summary>
+    private static bool WithVector<TU>(IElementType type, byte* values, ref TU user) where TU : struct, IVectorUser
+    {
+        var bridge = new VectorBridge<TU>(values, user);
+        bool ran = WithElementRead(type, ref bridge);
         user = bridge.User;
         return ran;
     }

@@ -59,6 +59,12 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
+        if (StoredOperand(b))
+        {
+            base.BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);   // a B kept as stored: the host's reads it in registers
+            return;
+        }
+
         if (!FloatProduct(a, b, c, batch, m, n, k, transA, transB, beta, null))
         {
             base.BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);

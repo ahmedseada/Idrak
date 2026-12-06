@@ -109,7 +109,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
             return true;
         }
 
-        if (CellKernel("gru_cell_f32", batch, steps, hiddenSize, 4) is not { } f)
+        if (StoredOperand(hiddenBias) || CellKernel("gru_cell_f32", batch, steps, hiddenSize, 4) is not { } f)
         {
             return false;
         }
@@ -142,7 +142,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.LstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step,
         int previous, int steps, int batch, int hiddenSize)
     {
-        if (StepKernel("lstm_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        if (StoredOperand(weights) || StepKernel("lstm_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -180,7 +180,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.GruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous,
         int steps, int batch, int hiddenSize)
     {
-        if (StepKernel("gru_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        if (StoredOperand(weights) || StoredOperand(hiddenBias) || StepKernel("gru_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -246,7 +246,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.LstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps,
         int batch, int hiddenSize, bool reverse)
     {
-        if (SequenceKernel("lstm_seq_f32", batch, steps, hiddenSize) is not { } f)
+        if (StoredOperand(weights) || SequenceKernel("lstm_seq_f32", batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -284,7 +284,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.GruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
         int hiddenSize, bool reverse)
     {
-        if (SequenceKernel("gru_seq_f32", batch, steps, hiddenSize) is not { } f)
+        if (StoredOperand(weights) || StoredOperand(hiddenBias) || SequenceKernel("gru_seq_f32", batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }

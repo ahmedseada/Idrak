@@ -28,6 +28,17 @@ public sealed class RecurrentWeights
 
     internal IEnumerable<Tensor> Parameters() => HiddenBias is null ? [InputWeight, HiddenWeight, Bias] : [InputWeight, HiddenWeight, Bias, HiddenBias];
 
+    // Replaces the weights (each old tensor disposed): a speaking load's, kept as stored (RecurrentModule.KeepGateWeights).
+    internal void Keep(Tensor inputWeight, Tensor hiddenWeight, Tensor bias, Tensor? hiddenBias)
+    {
+        foreach (var old in Parameters().ToArray())
+        {
+            old.Dispose();
+        }
+
+        (InputWeight, HiddenWeight, Bias, HiddenBias) = (inputWeight, hiddenWeight, bias, hiddenBias);
+    }
+
     internal void MoveTo(Func<Tensor, Tensor> move)
     {
         InputWeight = move(InputWeight);
@@ -306,6 +317,59 @@ public abstract class RecurrentModule : Module
         weights.HiddenWeight.Load(Transposed(hiddenWeights, size, h));
         weights.Bias.Load(bias);
         weights.HiddenBias?.Load(apart);
+    }
+
+    /// <summary>
+    /// Loads one layer and direction to speak from weights kept as their checkpoint stores them (PyTorch's layout as
+    /// <see cref="LoadGateWeights"/> takes it, in a type of its own): <paramref name="inputWeights"/> [inputs, gates ·
+    /// hidden] and <paramref name="hiddenWeights"/> [hidden, gates · hidden] as stored tensors of PyTorch's
+    /// <c>weight_ih</c> and <c>weight_hh</c> transposed as stored values (never widened), read through their type by the
+    /// products; the biases <paramref name="inputBias"/> and <paramref name="hiddenBias"/> [gates · hidden] read a value at a
+    /// time and added as <see cref="LoadGateWeights"/> adds them (the sum, float32, is the layer's own), but the last
+    /// gate's recurrent bias the layer keeps apart: <paramref name="candidateBias"/>, that gate's part of
+    /// <c>bias_hh</c> kept as stored. The layer takes ownership of the tensors; nothing takes gradients.
+    /// </summary>
+    /// <exception cref="ArgumentException">A tensor or bias is not of the layer's shape.</exception>
+    /// <exception cref="NotSupportedException">The last gate's recurrent bias is not zero where the layer keeps none apart.</exception>
+    public void KeepGateWeights(int layer, bool reverse, Tensor inputWeights, Tensor hiddenWeights, Models.StoredValues inputBias, Models.StoredValues hiddenBias,
+        Tensor? candidateBias)
+    {
+        ArgumentNullException.ThrowIfNull(inputWeights);
+        ArgumentNullException.ThrowIfNull(hiddenWeights);
+        if ((uint)layer >= (uint)Layers || reverse && !Bidirectional)
+        {
+            throw new ArgumentOutOfRangeException(nameof(layer), $"The layer has {Layers} layer(s){(Bidirectional ? " in two directions" : " in one direction")}; asked for layer {layer}{(reverse ? " reversed" : "")}.");
+        }
+
+        var weights = _weights[layer * Directions + (reverse ? 1 : 0)];
+        int h = HiddenSize, size = Gates * h, inputs = weights.InputWeight.Shape[0];
+        bool apart = weights.HiddenBias is not null || ScalesLastHiddenBias;
+        if (!inputWeights.Shape.SequenceEqual([inputs, size]) || !hiddenWeights.Shape.SequenceEqual([h, size]) || inputBias.Count != size || hiddenBias.Count != size
+            || (candidateBias is not null) != (weights.HiddenBias is not null) || candidateBias is not null && !candidateBias.Shape.SequenceEqual([h]))
+        {
+            throw new ArgumentException($"Layer {layer} takes weights [{inputs}, {size}] and [{h}, {size}], biases [{size}] and a candidate bias [{h}] where it keeps one.");
+        }
+
+        var bias = new float[size];
+        for (int i = 0; i < size; i++)
+        {
+            float recurrent = hiddenBias[i];
+            bias[i] = inputBias[i];
+            if (i >= size - h && apart)
+            {
+                if (weights.HiddenBias is null && recurrent != 0f)
+                {
+                    throw new NotSupportedException($"{GetType().Name} scales the last gate's recurrent bias, which this layer does not keep apart: create it with that bias "
+                        + "(GRU: candidateBias: true) to load these weights.");
+                }
+            }
+            else
+            {
+                bias[i] += recurrent;
+            }
+        }
+
+        weights.Keep(inputWeights, hiddenWeights, Tensor.Persistent(bias, [size], weights.Bias.Device), candidateBias);
     }
 
     /// <summary>

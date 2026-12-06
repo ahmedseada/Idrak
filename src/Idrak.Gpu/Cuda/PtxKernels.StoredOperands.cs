@@ -23,12 +23,12 @@ internal static partial class PtxKernels
     /// <summary>The kernels in <see cref="StoredOperands"/>' module, with their parameter counts, in the order made (the conv kernels' only where <see cref="StoredFilters"/>).</summary>
     internal static readonly (string Name, int Parameters)[] StoredOperandKernels =
     [
-        ("add_rowvec_f32", 5), ("bias_gelu_f32", 5), ("layernorm_fused_f32", 8), ("group_scale_shift_f32", 8),
+        ("add_rowvec_f32", 5), ("bias_gelu_f32", 5), ("layernorm_fused_f32", 8), ("group_scale_shift_f32", 8), ("gru_cell_f32", 11), ("matmul_stored_f32", 8),
         ("conv_dw_f32", 23), ("conv_dw_bwd_input_f32", 22), ("conv_fwd_f32", 22), ("conv_fwd_tile_f32", 22), ("conv_bwd_input_f32", 21), ("conv_bwd_input_tile_f32", 21),
     ];
 
     /// <summary>Kernels of <see cref="StoredOperandKernels"/> before the convolutions'.</summary>
-    internal const int StoredVectorKernels = 4;
+    internal const int StoredVectorKernels = 6;
 
     // The stored operands' flags: bit 1 (a layer norm's gain, a group's scale) and bit 2 (its shift) read as stored, else
     // float32's words; a convolution's bias read as stored (its flags' bit 8, past the activation's bits).
@@ -122,6 +122,47 @@ internal static partial class PtxKernels
                 @%p3 add.u64 %rd3, %b_shift, %rd5;
                 {StoredElement(read, "[%rd3]", "%f3", "@%p3 ")}
                 """)));
+
+        // A GRU cell over its candidate bias kept as stored (a reference encoder's recurrent layer, its weights' products by
+        // matmul_stored_f32).
+        sb.Append(Edited(Kernel(main, "gru_cell_f32"), StoredRegisters,
+            ("mul.wide.u32 %rd7, %r2, 4;", $"mul.wide.u32 %rd7, %r2, {bytes};"), ("@%p1 ld.global.f32 %f9, [%rd7];", StoredElement(read, "[%rd7]", "%f9", "@%p1 "))));
+
+        // c [batch, rows, cols] = a [batch, rows, depth] · B, B [batch, depth, cols] (flags 1: [batch, cols, depth], used
+        // transposed) kept as stored: a thread an output, its sum over the depth's terms in order from 0, one fused
+        // multiply-add a term, each B value made float32 by its element read where the term uses it.
+        Elementwise(sb, "matmul_stored_f32", ["a", "b", "c"], [("u32", "rows"), ("u32", "cols"), ("u32", "depth"), ("u32", "flags")], $"""
+            rem.u32 %r5, %i, %s_cols;
+            div.u32 %r6, %i, %s_cols;
+            div.u32 %r8, %r6, %s_rows;
+            mul.lo.u32 %r9, %r6, %s_depth;
+            mul.wide.u32 %rd1, %r9, 4;
+            add.u64 %rd1, %b_a, %rd1;
+            mul.lo.u32 %r10, %s_depth, %s_cols;
+            mul.lo.u32 %r10, %r10, %r8;
+            and.b32 %r11, %s_flags, 1;
+            setp.ne.u32 %p1, %r11, 0;
+            @%p1 mad.lo.u32 %r12, %r5, %s_depth, %r10;
+            @%p1 mov.u32 %r13, 1;
+            @!%p1 add.u32 %r12, %r10, %r5;
+            @!%p1 mov.u32 %r13, %s_cols;
+            mov.f32 %f1, {Zero};
+            mov.u32 %r14, 0;
+            MM_TERM:
+            setp.ge.u32 %p2, %r14, %s_depth;
+            @%p2 bra MM_END;
+            ld.global.f32 %f2, [%rd1];
+            add.u64 %rd1, %rd1, 4;
+            mul.wide.u32 %rd2, %r12, {bytes};
+            add.u64 %rd2, %b_b, %rd2;
+            {StoredElement(read, "[%rd2]", "%f3")}
+            fma.rn.f32 %f1, %f2, %f3, %f1;
+            add.u32 %r12, %r12, %r13;
+            add.u32 %r14, %r14, 1;
+            bra MM_TERM;
+            MM_END:
+            st.global.f32 [%a_c], %f1;
+            """, StoredRegisters);
 
         if (StoredFilters(read))
         {

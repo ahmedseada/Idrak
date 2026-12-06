@@ -1378,6 +1378,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return;
         }
 
+        if (StoredProduct(a, b, c, batch, m, n, k, transA, transB, beta))
+        {
+            return;                                                         // a B kept as stored, read through its type
+        }
+
         const int T = PtxKernels.Tile;
         int maxGridZ = _limits.MaxGridZ > 0 ? _limits.MaxGridZ : 65535;           // as reported (65535 on every CUDA GPU so far)
 

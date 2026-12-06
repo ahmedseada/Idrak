@@ -55,8 +55,18 @@ internal sealed class OpenVoiceReferenceEncoder : IDisposable
         }
 
         _gru = new GRU(inputs, hidden, returnSequences: false, bidirectional: false, layers: 1, candidateBias: true, weights.Device);
-        _gru.LoadGateWeights(0, false, weights.Read("ref_enc.gru.weight_ih_l0"), weights.Read("ref_enc.gru.weight_hh_l0"),
-            weights.Read("ref_enc.gru.bias_ih_l0"), weights.Read("ref_enc.gru.bias_hh_l0"));
+        if (weights.KeptAsStored("ref_enc.gru.weight_ih_l0") && weights.KeptAsStored("ref_enc.gru.weight_hh_l0") && weights.KeptAsStored("ref_enc.gru.bias_hh_l0"))
+        {
+            // Kept as stored: the weights transposed as stored values, the candidate gate's recurrent bias as stored, the
+            // other biases added a value at a time (the layer's float32 sum).
+            _gru.KeepGateWeights(0, false, weights.KeptTransposed("ref_enc.gru.weight_ih_l0"), weights.KeptTransposed("ref_enc.gru.weight_hh_l0"),
+                weights.Values("ref_enc.gru.bias_ih_l0"), weights.Values("ref_enc.gru.bias_hh_l0"), weights.KeptSlice("ref_enc.gru.bias_hh_l0", 2 * hidden, hidden));
+        }
+        else
+        {
+            _gru.LoadGateWeights(0, false, weights.Read("ref_enc.gru.weight_ih_l0"), weights.Read("ref_enc.gru.weight_hh_l0"),
+                weights.Read("ref_enc.gru.bias_ih_l0"), weights.Read("ref_enc.gru.bias_hh_l0"));
+        }
         _proj = weights.Linear("ref_enc.proj", hidden, config.GinChannels);
     }
 

@@ -51,6 +51,19 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         }
 
         int flags = (hiddenBias is null ? 0 : 1) | (gates is null ? 0 : 2);
+        if (hiddenBias is not null && StoredOperands(hiddenBias) is { } stored)
+        {
+            // A candidate bias kept as stored: its type's cell kernel, which reads it through its type; else the composed steps.
+            if (!stored.Loaded)
+            {
+                return false;
+            }
+
+            Launch1D(stored.GruCell, batch * hiddenSize, P(projected), P(recurrent), P(hiddenBias), P(hidden), P(output), P(gates ?? output),
+                U(step), U(steps), U(hiddenSize), U(flags), U(batch * hiddenSize));
+            return true;
+        }
+
         Launch1D(K("gru_cell_f32"), batch * hiddenSize, P(projected), P(recurrent), P(hiddenBias ?? recurrent), P(hidden), P(output), P(gates ?? output),
             U(step), U(steps), U(hiddenSize), U(flags), U(batch * hiddenSize));
         return true;
@@ -73,9 +86,9 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
     bool IRecurrentKernels.LstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step,
         int previous, int steps, int batch, int hiddenSize)
     {
-        if (!StepRuns(batch, steps, hiddenSize, 4))
+        if (!StepRuns(batch, steps, hiddenSize, 4) || StoredOperands(weights) is not null)
         {
-            return false;
+            return false;                                                   // weights kept as stored: the cell kernels after the product
         }
 
         int flags = (gates is null ? 0 : 1) | (cells is null ? 0 : 2) | (previous >= 0 ? 4 : 0);
@@ -101,7 +114,8 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
     bool IRecurrentKernels.GruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous,
         int steps, int batch, int hiddenSize)
     {
-        if (!StepRuns(batch, steps, hiddenSize, 4))
+        // Weights or a candidate bias kept as stored: the cell kernels after the product (which reads them through their type).
+        if (!StepRuns(batch, steps, hiddenSize, 4) || StoredOperands(weights) is not null || hiddenBias is not null && StoredOperands(hiddenBias) is not null)
         {
             return false;
         }
@@ -129,7 +143,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
     bool IRecurrentKernels.LstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps,
         int batch, int hiddenSize, bool reverse)
     {
-        if (!SequenceRuns("lstm_seq_f32", batch, steps, hiddenSize))
+        if (!SequenceRuns("lstm_seq_f32", batch, steps, hiddenSize) || StoredOperands(weights) is not null)
         {
             return false;
         }
@@ -157,7 +171,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
     bool IRecurrentKernels.GruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
         int hiddenSize, bool reverse)
     {
-        if (!SequenceRuns("gru_seq_f32", batch, steps, hiddenSize))
+        if (!SequenceRuns("gru_seq_f32", batch, steps, hiddenSize) || StoredOperands(weights) is not null || hiddenBias is not null && StoredOperands(hiddenBias) is not null)
         {
             return false;
         }

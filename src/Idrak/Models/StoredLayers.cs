@@ -161,6 +161,56 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
         return store.ReadStored(name);
     }
 
+    /// <summary>
+    /// The 2-D tensor <paramref name="name"/> [rows, columns] transposed to [columns, rows] as its stored values (each
+    /// value's bytes moved as they are, never widened), on the device: a recurrent layer's weights in its own layout. For a
+    /// type of one value a block.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The store has no such tensor, or it is not 2-D.</exception>
+    /// <exception cref="NotSupportedException">Its type's blocks hold more than one value, or its format added an offset.</exception>
+    public Tensor KeptTransposed(string name)
+    {
+        var shape = Shape(name);
+        var type = TypeOf(name);
+        int size = (int)type.ByteCount(1);
+        if (shape is not [var rows, var columns])
+        {
+            throw new InvalidDataException($"'{name}' is {Abstraction.Tensor.FormatShape(shape)}, not a matrix.");
+        }
+
+        if (type.Description.UnitValues != 1 || type.ByteCount(2) != 2 * size)
+        {
+            throw new NotSupportedException($"'{name}' is stored as {type.Name}, whose blocks hold {type.Description.UnitValues} values: it is transposed a value at a time from types of one value a block.");
+        }
+
+        var stored = ReadStored(name);
+        var transposed = new byte[stored.Length];
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < columns; c++)
+            {
+                stored.AsSpan((int)(((long)r * columns + c) * size), size).CopyTo(transposed.AsSpan((int)(((long)c * rows + r) * size), size));
+            }
+        }
+
+        return Abstraction.Tensor.Stored(type, transposed, [columns, rows], Device);
+    }
+
+    /// <summary>Values [<paramref name="first"/>, + <paramref name="count"/>) of the tensor <paramref name="name"/> as stored (never widened), a vector on the device. For a type of one value a block.</summary>
+    /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
+    /// <exception cref="NotSupportedException">Its type's blocks hold more than one value, or its format added an offset.</exception>
+    public Tensor KeptSlice(string name, int first, int count)
+    {
+        var type = TypeOf(name);
+        int size = (int)type.ByteCount(1);
+        if (type.Description.UnitValues != 1 || type.ByteCount(2) != 2 * size)
+        {
+            throw new NotSupportedException($"'{name}' is stored as {type.Name}, whose blocks hold {type.Description.UnitValues} values: a part of it is kept from types of one value a block.");
+        }
+
+        return Abstraction.Tensor.Stored(type, ReadStored(name).AsSpan(first * size, count * size), [count], Device);
+    }
+
     private static InvalidDataException Missing(string name) => new($"The checkpoint has no tensor '{name}'.");
 
     // A tensor kept as stored holds its stored values: one its format stored with an offset added (a converter's 1 + gain)

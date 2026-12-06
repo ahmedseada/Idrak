@@ -49,20 +49,23 @@ internal static class RecurrentSequence
         bool record = Autograd.IsEnabled && (projected.RequiresGrad || u.RequiresGrad || candidateBias?.RequiresGrad == true);
 
         // With batch 0 the kernels only say whether the device has them: the sequence kernels first, then the step
-        // kernels, then the cell kernels. The sequence kernels need the step kernels' buffers (`stepped`).
+        // kernels, then the cell kernels. The sequence kernels need the step kernels' buffers (`stepped`). The weights and
+        // the candidate bias are the layer's own, so a device whose kernels do not read them as stored says so here.
         var any = projected.Storage;
+        var hiddenWeights = u.Storage;
+        var hiddenBias = candidateBias?.Storage;
         bool sequenced = gru
-            ? backend.GruSequence(any, any, null, any, null, steps, 0, h, reverse)
+            ? backend.GruSequence(any, hiddenWeights, hiddenBias, any, null, steps, 0, h, reverse)
               && (!record || backend.GruSequenceBackward(any, any, null, any, any, any, any, steps, 0, h, reverse))
-            : backend.LstmSequence(any, any, any, any, null, null, steps, 0, h, reverse)
+            : backend.LstmSequence(any, hiddenWeights, any, any, null, null, steps, 0, h, reverse)
               && (!record || backend.LstmSequenceBackward(any, any, null, any, any, any, steps, 0, h, reverse));
         bool stepped = sequenced || (gru
-            ? backend.GruStep(any, any, null, any, null, 0, -1, steps, 0, h)
+            ? backend.GruStep(any, hiddenWeights, hiddenBias, any, null, 0, -1, steps, 0, h)
               && (!record || backend.GruStepBackward(any, any, null, any, any, any, any, 0, -1, -1, steps, 0, h))
-            : backend.LstmStep(any, any, any, any, null, null, 0, -1, steps, 0, h)
+            : backend.LstmStep(any, hiddenWeights, any, any, null, null, 0, -1, steps, 0, h)
               && (!record || backend.LstmStepBackward(any, any, null, any, any, any, 0, -1, -1, steps, 0, h)));
         bool fused = stepped || (gru
-            ? backend.GruCell(any, any, null, any, any, null, 0, steps, 0, h)
+            ? backend.GruCell(any, any, hiddenBias, any, any, null, 0, steps, 0, h)
               && (!record || backend.GruCellBackward(any, any, null, any, any, any, any, 0, -1, steps, 0, h))
             : backend.LstmCell(any, any, any, any, any, null, null, 0, steps, 0, h)
               && (!record || backend.LstmCellBackward(any, any, null, any, any, any, any, 0, -1, steps, 0, h)));
