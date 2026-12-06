@@ -96,7 +96,7 @@ internal sealed partial class VulkanBackend
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
-        if (!Fit(x, gain, cos, sin, positions, y))
+        if (!Fit(x, gain, cos, sin, positions, y) || StoredOperand(gain))
         {
             base.RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
             return;
@@ -111,7 +111,7 @@ internal sealed partial class VulkanBackend
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
     {
-        if (!Fit(x, gain, y, x2, gain2, y2, cos, sin, positions))
+        if (!Fit(x, gain, y, x2, gain2, y2, cos, sin, positions) || StoredOperand(gain) || StoredOperand(gain2))
         {
             base.RmsNormRopePairKernel(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
             return;

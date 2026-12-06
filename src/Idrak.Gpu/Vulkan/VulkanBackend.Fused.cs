@@ -29,7 +29,7 @@ internal sealed partial class VulkanBackend
     {
         int rot = cos is null ? 0 : half;
         if (FusedOff || cols <= 0 || cols > VulkanKernels.NormRopeMaxCols || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0
-            || (gainQ is null) != (gainK is null) || (cos is null) != (sin is null) || cos is not null && positions is null
+            || (gainQ is null) != (gainK is null) || StoredOperand(gainQ) || StoredOperand(gainK) || (cos is null) != (sin is null) || cos is not null && positions is null
             || rot < 0 || 2 * rot > cols || (long)batch * steps * (heads + 2L * kvHeads) > int.MaxValue)
         {
             return false;

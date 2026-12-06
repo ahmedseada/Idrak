@@ -289,12 +289,83 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
+        var stored = StoredGainNorms(gain);
+        bool whole = Whole(cols, x, gain, y);
         MarkRepeatable([P(y)], [P(x), P(gain)]);
-        if (!LaunchNorm(K(Whole(cols, x, gain, y) ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
+        if (stored is { Loaded: false }
+            || !LaunchNorm(stored is { } own ? whole ? own.Rms4 : own.Rms : K(whole ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
             t_repeatable = false;
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
         }
+    }
+
+    // The RMS norms' kernels over a gain kept as stored in a type of its own (not float32's words): those of its type's
+    // per-element read (PtxKernels.StoredGainNorms, the gain read through its description in registers), loaded once a type
+    // and device and held by the type's plan; Loaded false where the type is not read so (the host's norm reads it through
+    // its type) or the module did not load. Null for a float32 gain (the module's own kernels).
+    private StoredGainFunctions? StoredGainNorms(Storage gain)
+    {
+        if (!gain.Typed || gain.Type.Native == NativeKind.Float32)
+        {
+            return null;
+        }
+
+        var kept = Kept(CudaTypePlan.Of(gain.Description!));
+        return kept.NormsLoaded ? (StoredGainFunctions)kept.Norms! : LoadStoredGainNorms(gain.Description!, kept);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private StoredGainFunctions LoadStoredGainNorms(TypeDescription description, CudaTypePlan.OnDevice kept)
+    {
+        lock (_typedLock)
+        {
+            if (kept.NormsLoaded)
+            {
+                return (StoredGainFunctions)kept.Norms!;
+            }
+
+            var functions = StoredGainFunctions.None;
+            if (DescribedPlan.ElementRead(description) is { } read)
+            {
+                string moduleName = PtxKernels.StoredGainNormsName(description);
+                if (LoadModuleText(moduleName, PtxKernels.StoredGainNorms(read), out string? reason) is { } loaded)
+                {
+                    using var quiet = DeviceException.Handled();
+                    try
+                    {
+                        var made = new IntPtr[PtxKernels.StoredGainNormKernels.Length];
+                        for (int i = 0; i < made.Length; i++)
+                        {
+                            var (name, parameters) = PtxKernels.StoredGainNormKernels[i];
+                            made[i] = loaded.Function(name, parameters, 0, -1);
+                        }
+
+                        loaded.Publish();
+                        functions = new StoredGainFunctions(true, made[0], made[1], made[2], made[3], made[4], made[5]);
+                    }
+                    catch (CudaException e)
+                    {
+                        reason = $"{moduleName}: {e.Message}";
+                    }
+                }
+
+                if (!functions.Loaded)
+                {
+                    KeepFailure($"{moduleName}: the stored gain's norms did not load: {reason}");
+                }
+            }
+
+            kept.KeepNorms(functions);
+            return functions;
+        }
+    }
+
+    // A stored gain's RMS norm kernels (StoredGainNorms): rms_norm_affine, add_rms_norm_affine (each for any row and for
+    // rows of whole fours) and the residual norm's rounding writers of one and two digits; Loaded false: none.
+    private sealed record StoredGainFunctions(bool Loaded, IntPtr Rms, IntPtr Rms4, IntPtr Add, IntPtr Add4, IntPtr Quant, IntPtr Quant2)
+    {
+        public static readonly StoredGainFunctions None = new(false, 0, 0, 0, 0, 0, 0);
     }
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
@@ -415,14 +486,16 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (Whole(cols, a, b, sum, gain, y) && (rows > PtxKernels.TypedGemvRows[^1] ? RoundingAhead(cols) : RoundingAheadFew(cols)) is { } layout
-            && AddRmsNormRounded(a, b, sum, gain, y, rows, cols, eps, offset, layout))
+        var stored = StoredGainNorms(gain);
+        bool whole = Whole(cols, a, b, sum, gain, y);
+        if (stored is not { Loaded: false } && whole && (rows > PtxKernels.TypedGemvRows[^1] ? RoundingAhead(cols) : RoundingAheadFew(cols)) is { } layout
+            && AddRmsNormRounded(a, b, sum, gain, y, rows, cols, eps, offset, layout, stored))
         {
             return;
         }
 
         MarkRepeatable([P(sum), P(y)], [P(a), P(b), P(gain)]);
-        if (!LaunchNorm(K(Whole(cols, a, b, sum, gain, y) ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols,
+        if (stored is { Loaded: false } || !LaunchNorm(stored is { } own ? whole ? own.Add4 : own.Add : K(whole ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols,
             P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
             t_repeatable = false;
@@ -470,21 +543,45 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     }
 
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
-        float eps, float offset, int heads, int steps, int half, bool interleaved) =>
+        float eps, float offset, int heads, int steps, int half, bool interleaved)
+    {
+        if (StoredGainNorms(gain) is not null)
+        {
+            // A gain kept as stored in a type of its own: its RMS norm reads it through its type, then the rotation in place.
+            RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
+            RopeKernel(y, y, cos, sin, positions, rows, heads, steps, cols, half, interleaved, 1f);
+            return;
+        }
+
         LaunchRows(K("rms_norm_rope_f32"), rows, P(x), P(gain), P(cos), P(sin), P(positions), P(y),
             U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows));
+    }
 
     public override void RmsNormRopePairKernel(Storage x, Storage gain, Storage y, int rows1, float eps, float offset, int heads,
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
-        Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved) =>
+        Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
+    {
+        if (StoredGainNorms(gain) is not null || StoredGainNorms(gain2) is not null)
+        {
+            RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows1, cols, eps, offset, heads, steps, half, interleaved);
+            RmsNormRopeKernel(x2, gain2, cos, sin, positions, y2, rows2, cols, eps2, offset2, heads2, steps, half, interleaved);
+            return;
+        }
+
         LaunchRows(K("rms_norm_rope2_f32"), rows1 + rows2, P(x), P(gain), P(cos), P(sin), P(positions), P(y), P(x2), P(gain2), P(y2),
             U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows1), F(eps2), F(offset2), U(heads2),
             U(rows1 + rows2));
+    }
 
     public override bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,
         Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions,
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
     {
+        if (gainQ is not null && StoredGainNorms(gainQ) is not null || gainK is not null && StoredGainNorms(gainK) is not null)
+        {
+            return false;                                                  // gains kept as stored: their norms read them (RmsNormRopePair)
+        }
+
         int rows1 = batch * steps * heads, rows2 = batch * steps * kvHeads;
         // A cache row of `stride` four-byte elements for `cols` values: two 16-bit floats an element where stride · 2 = cols
         // (KeyValueFormat.Float16), each key and value rounded once as it is written (8).

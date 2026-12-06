@@ -641,6 +641,57 @@ internal static partial class PtxKernels
     /// <summary>Columns of one chunk of <see cref="RegisterNorm"/>'s sum of squares: a warp's 32 lanes of NormValues.</summary>
     public const int NormChunk = 32 * NormValues;
 
+    /// <summary>
+    /// How a gain kept as stored in a per-element type reads (<see cref="DescribedPlan.ElementRead"/>): the bytes a value
+    /// takes, how its bits make a number, and the code offset added to it.
+    /// </summary>
+    /// <param name="Bytes">Bytes a value takes.</param>
+    /// <param name="Read">How its bits make a number.</param>
+    /// <param name="Offset">The code offset added to it.</param>
+    /// <param name="Table">A code's float32 number by the code (a code of at most 8 bits through its table), else null.</param>
+    internal readonly record struct ElementGain(int Bytes, DescribedPlan.Read Read, double Offset, float[]? Table = null);
+
+    /// <summary>The module of <see cref="StoredGainNorms"/> for the type of <paramref name="description"/>: named by the description's key number.</summary>
+    internal static string StoredGainNormsName(TypeDescription description) =>
+        string.Create(CultureInfo.InvariantCulture, $"stored_gain_norms_{description.KeyNumber}");
+
+    /// <summary>The RMS norms' kernels in <see cref="StoredGainNorms"/>' module, with their parameter counts, in the order made.</summary>
+    internal static readonly (string Name, int Parameters)[] StoredGainNormKernels =
+    [
+        ("rms_norm_affine_f32", 7), ("rms_norm_affine_f32_v4", 7), ("add_rms_norm_affine_f32", 9), ("add_rms_norm_affine_f32_v4", 9),
+        ("add_rms_norm_affine_quant_f32_v4", 14), ("add_rms_norm_affine_quant2_f32_v4", 14),
+    ];
+
+    /// <summary>
+    /// The RMS norms over a gain kept as stored in a per-element type (<paramref name="read"/>): the float32 gain's kernels
+    /// (the same names, parameters, blocks and sums: RegisterNorm), each gain value read from its own bytes as stored and
+    /// made float32 in registers where the norm reads it, never staged; a module of its own (PTX 6.0, sm_50).
+    /// </summary>
+    internal static string StoredGainNorms(ElementGain read)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(".version 6.0");
+        sb.AppendLine(".target sm_50");
+        sb.AppendLine(".address_size 64");
+        sb.AppendLine();
+        sb.AppendLine(".extern .shared .align 4 .b8 norm_chunks[];");
+        if (read.Table is { } table)
+        {
+            // A code's number by the code: the type's constant, the module's own (never a copy of the stored values).
+            sb.Append(CultureInfo.InvariantCulture, $".global .align 4 .b32 stored_gain_table[{table.Length}] = {{");
+            sb.AppendJoin(", ", table.Select(v => string.Create(CultureInfo.InvariantCulture, $"0x{BitConverter.SingleToUInt32Bits(v):X8}")));
+            sb.AppendLine("};");
+        }
+
+        RegisterNorm(sb, "rms_norm_affine_f32", residual: false, stored: read);
+        RegisterNorm(sb, "rms_norm_affine_f32", residual: false, vector: true, stored: read);
+        RegisterNorm(sb, "add_rms_norm_affine_f32", residual: true, stored: read);
+        RegisterNorm(sb, "add_rms_norm_affine_f32", residual: true, vector: true, stored: read);
+        RegisterNorm(sb, "add_rms_norm_affine_quant_f32", residual: true, vector: true, quant: true, stored: read);
+        RegisterNorm(sb, "add_rms_norm_affine_quant2_f32", residual: true, vector: true, quant: true, digits: 2, stored: read);
+        return sb.ToString();
+    }
+
     // A row's RMS norm with gain (with `residual`, of the residual sum a + b, which it stores) holding the row in
     // registers: one block a row of any whole number of warps (the launch's: at most 32), its sum of squares in one order
     // whatever the block: the row in chunks of NormChunk columns, chunk c's lane l holding columns c · NormChunk + 4l + u
@@ -658,7 +709,9 @@ internal static partial class PtxKernels
     // values (the caller's: the codes of a row are its values). `digits` (quant): x as that many int8 digits, as
     // DescribedQuant makes them (the first round(v · 127 / most), the next the rest times 254 so rounded; digit d's codes in
     // plane d of p_q, a plane [rows, p_kp]; a chunk's sum d1 + d2 / 254 of the digits' sums).
-    private static void RegisterNorm(StringBuilder sb, string name, bool residual, bool vector = false, bool quant = false, int digits = 1)
+    // `stored` (StoredGainNorms): the gain kept as stored in a per-element type, each of a lane's values read from its own
+    // bytes and made float32 in registers by its description's read (never staged), as the float32 gain's are loaded.
+    private static void RegisterNorm(StringBuilder sb, string name, bool residual, bool vector = false, bool quant = false, int digits = 1, ElementGain? stored = null)
     {
         const int U = NormValues;
         var inv = CultureInfo.InvariantCulture;
@@ -678,6 +731,13 @@ internal static partial class PtxKernels
         sb.AppendLine(inv, $"    .reg .f32 %g<{U}>;");
         sb.AppendLine("    .reg .b64 %rd<16>;");
         sb.AppendLine(inv, $"    .reg .b64 %o<{U}>;");
+        if (stored is not null)
+        {
+            sb.AppendLine(inv, $"    .reg .b32 %gb<{U}>;");
+            sb.AppendLine(inv, $"    .reg .b16 %gh<{U}>;");
+            sb.AppendLine("    .reg .b64 %gw;");
+        }
+
         if (quant)
         {
             sb.AppendLine("    .reg .b32 %qa<12>;");
@@ -750,6 +810,16 @@ internal static partial class PtxKernels
                     b.AppendLine("@%q0 ld.global.v4.f32 {%w0, %w1, %w2, %w3}, [%rd8];");
                 }
 
+                if (stored is { } element)
+                {
+                    for (int u = 0; u < U; u++)
+                    {
+                        StoredGain(element, u);
+                    }
+
+                    return;
+                }
+
                 b.AppendLine("add.u64 %rd8, %rd5, %o0;");
                 b.AppendLine("@%q0 ld.global.nc.v4.f32 {%g0, %g1, %g2, %g3}, [%rd8];");
                 return;
@@ -768,8 +838,62 @@ internal static partial class PtxKernels
                     b.AppendLine(inv, $"@%q{u} ld.global.f32 %w{u}, [%rd8];");
                 }
 
+                if (stored is { } element)
+                {
+                    StoredGain(element, u);
+                    continue;
+                }
+
                 b.AppendLine(inv, $"add.u64 %rd8, %rd5, %o{u};");
                 b.AppendLine(inv, $"@%q{u} ld.global.nc.f32 %g{u}, [%rd8];");
+            }
+        }
+
+        // Gain value u of the chunk (column %c{u}) from its own bytes as stored, made float32 in registers by the element's
+        // read: the bits loaded (sign-extended for a signed integer), as an integer's number, float32's, bfloat16's (float32's
+        // high half) or float16's, its code offset added; 0 bits past the row.
+        void StoredGain(ElementGain element, int u)
+        {
+            string load = element.Bytes switch
+            {
+                1 => element.Read == DescribedPlan.Read.Signed ? "s8" : "u8",
+                2 => element.Read == DescribedPlan.Read.Signed ? "s16" : "u16",
+                _ => "u32",
+            };
+            b.AppendLine(inv, $"mov.b32 %gb{u}, 0;");
+            b.AppendLine(inv, $"mul.wide.u32 %gw, %c{u}, {element.Bytes};");
+            b.AppendLine("add.u64 %gw, %rd5, %gw;");
+            b.AppendLine(inv, $"@%q{u} ld.global.nc.{load} %gb{u}, [%gw];");
+            switch (element.Read)
+            {
+                case DescribedPlan.Read.Table:
+                    b.AppendLine("mov.u64 %gw, stored_gain_table;");
+                    b.AppendLine(inv, $"mul.wide.u32 %rd15, %gb{u}, 4;");
+                    b.AppendLine("add.u64 %gw, %gw, %rd15;");
+                    b.AppendLine(inv, $"ld.global.nc.f32 %g{u}, [%gw];");
+                    break;
+                case DescribedPlan.Read.Signed:
+                    b.AppendLine(inv, $"cvt.rn.f32.s32 %g{u}, %gb{u};");
+                    break;
+                case DescribedPlan.Read.Unsigned:
+                    b.AppendLine(inv, $"cvt.rn.f32.u32 %g{u}, %gb{u};");
+                    break;
+                case DescribedPlan.Read.High:
+                    b.AppendLine(inv, $"shl.b32 %gb{u}, %gb{u}, {32 - 8 * element.Bytes};");
+                    b.AppendLine(inv, $"mov.b32 %g{u}, %gb{u};");
+                    break;
+                case DescribedPlan.Read.Half:
+                    b.AppendLine(inv, $"cvt.u16.u32 %gh{u}, %gb{u};");
+                    b.AppendLine(inv, $"cvt.f32.f16 %g{u}, %gh{u};");
+                    break;
+                default:
+                    b.AppendLine(inv, $"mov.b32 %g{u}, %gb{u};");
+                    break;
+            }
+
+            if (element.Offset != 0)
+            {
+                b.AppendLine(inv, $"add.rn.f32 %g{u}, %g{u}, 0f{BitConverter.SingleToUInt32Bits((float)element.Offset):X8};");
             }
         }
 
@@ -1012,5 +1136,38 @@ internal static partial class PtxKernels
         sb.AppendLine("    ret;");
         sb.AppendLine("}");
         sb.AppendLine();
+    }
+}
+
+// The per-element read of a description, for operations that read a stored operand a value at a time (a norm's gain).
+internal sealed partial class DescribedPlan
+{
+    /// <summary>
+    /// The read of a type whose blocks are one value of 1, 2 or 4 bytes, its code the whole value as one plane of bits,
+    /// with no scale or minimum: the bytes, how the bits make a number (an integer of at most 24 bits, or float32's,
+    /// bfloat16's or float16's bits, or a code of at most 8 bits through its numbers, these with no code offset, an
+    /// integer's a whole one: exact in float32 as the type's own read gives them) and the code offset; null for any other
+    /// description (read otherwise), from the description alone.
+    /// </summary>
+    internal static PtxKernels.ElementGain? ElementRead(TypeDescription d)
+    {
+        if (d is not { Values: 1, Bytes: 1 or 2 or 4, Group: 1 } || d.Planes.Count != 1 || d.Planes[0] is not { Offset: 0, Radix: 0, Places: null } plane
+            || plane.Bits != 8 * d.Bytes || d.Scales is { Count: > 0 } || d.Mins is { Count: > 0 } || d.Code.Width != 1 || d.Code.Bits != 8 * d.Bytes
+            || ReadOf(d.Code, out var numbers) is not { } read)
+        {
+            return null;
+        }
+
+        if (read == Read.Table)
+        {
+            // A code of at most 8 bits through its numbers, each exact in float32 (an 8-bit float's), no code offset.
+            float[]? table = d.Code.Bits <= 8 && d.CodeOffset == 0 && numbers is not null && numbers.All(v => (double)(float)v == v || double.IsNaN(v))
+                ? [.. numbers.Select(v => (float)v)] : null;
+            return table is null ? null : new PtxKernels.ElementGain(d.Bytes, read, 0, table);
+        }
+
+        bool wholeOffset = d.CodeOffset == Math.Round(d.CodeOffset) && Math.Abs(d.CodeOffset) < 1 << 23;     // n + offset exact in float32
+        return read is Read.Signed or Read.Unsigned && wholeOffset || read is Read.High or Read.Half or Read.Float32 && d.CodeOffset == 0
+            ? new PtxKernels.ElementGain(d.Bytes, read, d.CodeOffset) : null;
     }
 }

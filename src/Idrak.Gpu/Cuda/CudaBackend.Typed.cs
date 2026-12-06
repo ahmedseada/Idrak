@@ -1020,7 +1020,7 @@ internal sealed unsafe partial class CudaBackend
         float eps, float offset, int split, PtxKernels.RowsSizes? sizes = null)
     {
         var description = weight.Description!;
-        if (m is <= 0 or > 8 || n <= 0 || k <= 0 || DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out int rowBytes, out int align)
+        if (m is <= 0 or > 8 || n <= 0 || k <= 0 || StoredGainNorms(gain) is not null || DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out int rowBytes, out int align)
             || (long)m * k > int.MaxValue / 2 || Described(plan, align, k % 2 == 0) is not { } functions || functions.RowsAddNorm[DescribedFewVariant(m)] == 0)
         {
             return false;
@@ -1363,7 +1363,9 @@ internal sealed unsafe partial class CudaBackend
     // residual + y and its RMS norm, its outputs also rounded to int8 in `layout` (add_rms_norm_affine_quant_f32_v4: the codes
     // DescribedQuant makes of them), kept for the products after it (_rounded). False where the layout's rows are not the
     // norm's columns (padded codes) or the norm does not take the row.
-    private bool AddRmsNormRounded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, Rounding layout)
+    // `stored`: a gain kept as stored in a type of its own, its norms' writers those reading it through its type (null: float32's).
+    private bool AddRmsNormRounded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, Rounding layout,
+        StoredGainFunctions? stored = null)
     {
         if (layout.Kp != cols || layout.Digits is < 1 or > 2 || cols % 32 != 0 || (long)rows * cols > int.MaxValue / 4)
         {
@@ -1373,7 +1375,9 @@ internal sealed unsafe partial class CudaBackend
         int ms = (rows + 3) & ~3, codes = layout.Digits * rows * cols / 4;
         var quant = _describedQuant.Get(this, codes + cols / 32 * ms + (layout.Sums ? cols / layout.Chunk * ms : 0));
         ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = layout.Sums ? s + (ulong)(cols / 32 * ms) * sizeof(float) : 0UL;
-        if (!LaunchNorm(K(layout.Digits == 1 ? "add_rms_norm_affine_quant_f32_v4" : "add_rms_norm_affine_quant2_f32_v4"), rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt,
+        var writer = stored is { } own ? layout.Digits == 1 ? own.Quant : own.Quant2
+            : K(layout.Digits == 1 ? "add_rms_norm_affine_quant_f32_v4" : "add_rms_norm_affine_quant2_f32_v4");
+        if (!LaunchNorm(writer, rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt,
             U(cols), F(eps), F(offset), U(cols),
             U(layout.Sums ? layout.Chunk / 4 : 0), U(rows)))
         {

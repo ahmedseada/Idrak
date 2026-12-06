@@ -11,6 +11,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TypedOperandGroup =
     [
+        ("typed operands: an RMS norm's gain kept as stored in every built-in type is read through its type where the norm reads it (alone, after a residual addition, with an offset): its float32 values' bits, on every device", StoredGainsInNorms),
         ("typed operands: the element-wise and row operations, the sums, Copy2D, ArgMax and the float32 product read an input of every built-in type through its type a chunk at a time (rows across its units, past two chunks): the same bits as on its values as float32", TypedInputsReadThroughTheirTypes),
         ("typed operands: values float32 cannot hold (float64, int64, int32, uint32, uint64) are computed in float64 by unary, binary, affine, the sums and the product, never narrowed (the float64 result rounded once); an operation without a float64 lane refuses them, naming itself", WideInputsInFloat64),
         ("typed operands: the 16-bit floats' native lane (bfloat16, float16 by their bits) reads every one of the 65,536 codes as the type's own read does, bit for bit, and Gather gives the same rows by either read", NativeKindLaneReads),
@@ -22,6 +23,64 @@ internal abstract partial class Tests
         ("typed operands: an operation computed in float64 (an input of float64 or int64: sums, scaling, absolute values, the sum, the product) gives a float64 result, never rounded to float32", WideResultsStayWide),
         ("typed operands: the described lane multiplies codes under a level shared over a group of one-value blocks (int8 in groups of 32, 64, 96, 128 and 2048, a float32 scale after them; int8 and int16 rows under a float32 scale first) as their values read: within the int8 activations' rounding", SharedLevelProducts),
     ];
+
+    // Every built-in type a gain can be written as (its values within float32's): an RMS norm over a gain kept as that type
+    // gives bit for bit the norm over the same values as float32, alone and after a residual addition (each with an offset
+    // added to the gain), for rows of whole fours and not, few rows and many.
+    internal static void StoredGainsInNorms(Device device)
+    {
+        var random = new Random(31);
+        int checkedTypes = 0;
+        foreach (var type in BuiltInTypes.All.Types.Where(t => t.Unwritable is null && !CpuBackend.WideValues(t) && t.Native != NativeKind.Float32))
+        {
+            foreach (int cols in new[] { 512, 72 })
+            {
+                if (type.ByteCount(2L * cols) != 2 * type.ByteCount(cols) || type.Description.Values > cols || cols % type.Description.Values != 0)
+                {
+                    continue;
+                }
+
+                var values = Enumerable.Range(0, cols).Select(_ => (float)(random.NextDouble() * 2 - 0.5)).ToArray();
+                using var stored = Tensor.Stored(type, values, [cols], device);
+                var exact = stored.ToArray();
+                using var gain = Tensor.From(exact, [cols], device);
+                foreach (int rows in new[] { 1, 5 })
+                {
+                    var xs = Enumerable.Range(0, rows * cols).Select(_ => (float)(random.NextDouble() * 4 - 2)).ToArray();
+                    var bs = Enumerable.Range(0, rows * cols).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+                    using var noGrad = Autograd.NoGrad();
+                    using var x = Tensor.From(xs, [rows, cols], device);
+                    using var b = Tensor.From(bs, [rows, cols], device);
+                    // The float32 gain's bits on the device, or on the host where the device reads the type through the host.
+                    using var hx = Tensor.From(xs, [rows, cols], Device.Cpu);
+                    using var hb = Tensor.From(bs, [rows, cols], Device.Cpu);
+                    using var hgain = Tensor.From(exact, [cols], Device.Cpu);
+                    static bool Same(Tensor a, Tensor b) => a.ToArray().AsSpan().SequenceEqual(b.ToArray());
+                    foreach (float offset in new[] { 0f, 1f })
+                    {
+                        using var got = x.RmsNormAffine(stored, 1e-6f, offset);
+                        using var expected = x.RmsNormAffine(gain, 1e-6f, offset);
+                        using var host = hx.RmsNormAffine(hgain, 1e-6f, offset);
+                        Check(Same(got, expected) || device.Type != DeviceType.Cpu && Same(got, host), $"{type.Name}: [{rows}, {cols}] RMS norm, offset {offset}: the float32 gain's bits");
+                        var (sum, normed) = Tensor.AddRmsNormAffine(x, b, stored, 1e-6f, offset);
+                        var (sum2, normed2) = Tensor.AddRmsNormAffine(x, b, gain, 1e-6f, offset);
+                        var (sum3, normed3) = Tensor.AddRmsNormAffine(hx, hb, hgain, 1e-6f, offset);
+                        Check(Same(sum, sum2) && (Same(normed, normed2) || device.Type != DeviceType.Cpu && Same(normed, normed3)),
+                            $"{type.Name}: [{rows}, {cols}] residual and RMS norm, offset {offset}: the float32 gain's bits");
+                        foreach (var t in new[] { sum, normed, sum2, normed2, sum3, normed3 })
+                        {
+                            t.Dispose();
+                        }
+                    }
+                }
+
+                checkedTypes++;
+            }
+        }
+
+        Check(checkedTypes > 10, $"only {checkedTypes} type and width pairs checked");
+        Console.WriteLine($"  {checkedTypes} stored gains: the float32 gain's bits");
+    }
 
     // int8 codes in groups of `group` one-value blocks, a float32 scale over the group after its codes (a shared level).
     private static TypeDescription GroupedInt8(int group) => new(1, 1, NumberType.Integer(8, signed: true), [new CodePlane(0, 8, 1)],

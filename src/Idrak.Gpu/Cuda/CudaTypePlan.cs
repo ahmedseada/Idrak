@@ -148,6 +148,24 @@ internal sealed class CudaTypePlan
             Volatile.Write(ref _float4Loaded, true);
         }
 
+        // The RMS norms' kernels over a gain kept as stored in the type (CudaBackend.Inference.cs: one module a type and
+        // device), once loaded.
+        private object? _norms;
+        private bool _normsLoaded;
+
+        /// <summary>Whether the stored gain's norm kernels were loaded (<see cref="Norms"/>: what, null where the type has none or they could not load).</summary>
+        public bool NormsLoaded => Volatile.Read(ref _normsLoaded);
+
+        /// <summary>The stored gain's norm kernels, or null (not loaded, the type not read so, or they could not load).</summary>
+        public object? Norms => Volatile.Read(ref _norms);
+
+        /// <summary>Keeps the stored gain's norm kernels (the caller holds its load lock).</summary>
+        public void KeepNorms(object? functions)
+        {
+            Volatile.Write(ref _norms, functions);
+            Volatile.Write(ref _normsLoaded, true);
+        }
+
         // Kernels in sizes other than the module's (measured candidates and choices), each a module of its own, by name; 0
         // where one did not load. Few entries, walked.
         private (string Name, IntPtr Function)[] _variants = [];

@@ -63,6 +63,10 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     string? IKernelAvailability.KernelsUnavailable() => KernelsOff ? "turned off by IDRAK_VULKAN_KERNELS=0" : null;
 
     /// <summary>Whether the kernels are on and every storage fits in one binding (maxStorageBufferRange).</summary>
+    // Whether an operand holds values kept as stored in a type of their own (not float32's words): the rows kernels here
+    // read float32 words, so a norm's gain so kept is read by the host's norm through its type (never a wider copy made).
+    private static bool StoredOperand(Storage? s) => s is { Typed: true } && s.Type.Native != NativeKind.Float32;
+
     private bool Fit(params ReadOnlySpan<Storage> storages)
     {
         if (KernelsOff)
@@ -630,7 +634,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (!Fit(x, gain, y))
+        if (!Fit(x, gain, y) || StoredOperand(gain))
         {
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
             return;
@@ -642,7 +646,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (!Fit(a, b, sum, gain, y))
+        if (!Fit(a, b, sum, gain, y) || StoredOperand(gain))
         {
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
             return;
@@ -654,7 +658,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
-        if (!Fit(x, gamma, beta, y))
+        if (!Fit(x, gamma, beta, y) || StoredOperand(gamma) || StoredOperand(beta))
         {
             base.LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
             return;

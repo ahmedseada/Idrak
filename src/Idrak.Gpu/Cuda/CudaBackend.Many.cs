@@ -581,9 +581,9 @@ internal sealed unsafe partial class CudaBackend
     public override bool StoredMatMulAddRmsNormKernel(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
         Storage normalized, float eps, float offset)
     {
-        if (m <= 0 || m > PtxKernels.TypedGemvRows[^1] || k <= 0 || n <= 0 || weight.Description is not { } description)
+        if (m <= 0 || m > PtxKernels.TypedGemvRows[^1] || k <= 0 || n <= 0 || weight.Description is not { } description || StoredGainNorms(gain) is not null)
         {
-            return false;
+            return false;                                                  // (a gain kept as stored: the caller composes, its norm reading it)
         }
 
         Span<int> candidates = stackalloc int[8];
