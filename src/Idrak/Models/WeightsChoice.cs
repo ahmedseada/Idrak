@@ -50,10 +50,13 @@ public static class AutoWeights
     /// With the checkpoint (<paramref name="stored"/>) the weights are counted as they are stored: each stored type of the
     /// layers' matrices (a tensor of two dimensions or more, none the vocabulary) with its bytes in one layer
     /// (<see cref="WeightPlacementRequest.Stored"/>), a layer's bytes their sum and its vectors' float32 values, the fixed
-    /// weights the tensors of the vocabulary as stored.
+    /// weights the tensors of the vocabulary as stored. With <paramref name="writes"/> (<see cref="PretrainedOptions.Weights"/>)
+    /// each matrix is counted as the type it is held as: that type as it gives itself for the matrix's rows where they are
+    /// whole groups of its blocks (as the load writes it), else its stored type; so the device is asked about the types its
+    /// layers hold.
     /// </remarks>
     public static WeightPlacementRequest PlacementRequest(DecoderSpec spec, int context, Device device, long? available, int? deviceLayers,
-        double headroom = DefaultHeadroom, ITensorStore? stored = null)
+        double headroom = DefaultHeadroom, ITensorStore? stored = null, IElementType? writes = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(device);
@@ -64,7 +67,7 @@ public static class AutoWeights
         long fixedBytes = Math.Max(0, weights - layerBytes * spec.Layers);
         long layerCache = 2L * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
         IReadOnlyList<StoredLayerWeights>? types = null;
-        if (stored is not null && Counted(spec, stored) is { } counted)
+        if (stored is not null && Counted(spec, stored, writes) is { } counted)
         {
             (types, layerBytes, fixedBytes, weights) = counted;
         }
@@ -76,7 +79,8 @@ public static class AutoWeights
     // The checkpoint's weights as stored: each type of the layers' matrices with its bytes a layer (the types walked, no
     // table by type), a layer's bytes (with its vectors as float32), the fixed weights (the vocabulary's tensors and the
     // other vectors), all of it; null when the checkpoint names no tensor.
-    private static (IReadOnlyList<StoredLayerWeights> Types, long LayerBytes, long FixedBytes, long Weights)? Counted(DecoderSpec spec, ITensorStore stored)
+    private static (IReadOnlyList<StoredLayerWeights> Types, long LayerBytes, long FixedBytes, long Weights)? Counted(DecoderSpec spec, ITensorStore stored,
+        IElementType? writes)
     {
         var types = new List<(IElementType Type, long Bytes)>();
         long vectors = 0, fixedBytes = 0;
@@ -85,6 +89,12 @@ public static class AutoWeights
             int[] shape = stored.ShapeOf(name);
             long values = shape.Aggregate(1L, (a, d) => a * d);
             var type = stored.TypeOf(name);
+            int columns = shape.Length > 0 ? shape[^1] : 1;
+            if (shape.Length >= 2 && writes?.ForRow(columns) is { } asked && asked.ByteCount(2L * columns) == 2 * asked.ByteCount(columns))
+            {
+                type = asked;                                               // held as the type the weights are written as
+            }
+
             if (shape.Contains(spec.Vocabulary))
             {
                 fixedBytes += type.ByteCount(values);                       // the token table and the head, as stored

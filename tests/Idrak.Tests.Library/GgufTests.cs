@@ -285,9 +285,12 @@ internal abstract partial class Tests
                     bool exact = Enumerable.Range(0, taken.Length).All(i => taken[i] + 1f == words[i]);
                     var random = new Random(kept + 5);
                     var xs = Enumerable.Range(0, 3 * norm.Features).Select(_ => (float)(random.NextDouble() * 4 - 2)).ToArray();
+                    // Where the norm's layer computes (a device that does not read the file's projections where they lie
+                    // leaves its layers to the CPU, as stored).
+                    var on = norm.Gain.Device;
                     using var noGrad = Autograd.NoGrad();
-                    using var x = Tensor.From(xs, [3, norm.Features], device);
-                    using var before = RMSNorm.FromWeights(Tensor.Persistent(taken, [norm.Features], device), norm.Epsilon, 1f);
+                    using var x = Tensor.From(xs, [3, norm.Features], on);
+                    using var before = RMSNorm.FromWeights(Tensor.Persistent(taken, [norm.Features], on), norm.Epsilon, 1f);
                     using var y = norm.Forward(x);
                     using var expected = before.Forward(x);
                     Check(!exact || y.ToArray().AsSpan().SequenceEqual(expected.ToArray()), $"{name}: {stored.Name}'s outputs are the norm's over the gain with the 1 taken off");
