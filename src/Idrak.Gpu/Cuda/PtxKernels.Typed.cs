@@ -1683,6 +1683,9 @@ internal static partial class PtxKernels
 
         public void Mark(string label) => _s.Append(label).AppendLine(":");
 
+        // Instructions and labels as their generator wrote them (GatedActivationText with this kernel's registers), as they are.
+        public void Block(string text) => _s.AppendLine(text);
+
         public string Declarations() => string.Create(CultureInfo.InvariantCulture,
             $"    .reg .b32 {_e}<{Math.Max(1, _b)}>;\n    .reg .f32 {_f32}<{Math.Max(1, _f)}>;\n    .reg .b64 {_w64}<{Math.Max(1, _w)}>;\n    .reg .f64 {_g64}<{Math.Max(1, _g)}>;\n    .reg .pred {_q}<{Math.Max(1, _p)}>;\n    .reg .b16 {_s16}<{Math.Max(1, _h)}>;\n")
             + (_c > 0 ? string.Create(CultureInfo.InvariantCulture, $"    .reg .b8 {_c8}<{_c}>;\n") : "");

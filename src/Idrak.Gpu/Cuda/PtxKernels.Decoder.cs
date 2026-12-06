@@ -242,12 +242,17 @@ internal static partial class PtxKernels
     // gain's is loaded, nothing else changed.
     private static void NormRopeKernels(StringBuilder sb, string rowStart, ElementGain? stored = null)
     {
-        string Gain(string text) => stored is { } read ? StoredGainLoads(text, read) : text;
+        // A gain value's load into `target` at byte `offset` of a float32 gain (`when`: its predicate, or ""): the float32
+        // load, or the element read of the gain kept as stored (StoredGainLoad).
+        string GainLoad(string offset, string target, string when = "") => stored is { } read ? StoredGainLoad(offset, target, when, read) : $"""
+            add.u64 %rd7, {offset}, %b_gain;
+            {when}ld.global.f32 {target}, [%rd7];
+            """;
         string? Registers(string? own) => stored is null ? own : own is null ? StoredGainRegisters : own + "\n" + StoredGainRegisters;
         void Block(string name, string[] pointers, (string Type, string Name)[] scalars, string text, string? registers = null) =>
-            RowBlock(sb, name, pointers, scalars, Gain(text), registers: Registers(registers));
+            RowBlock(sb, name, pointers, scalars, text, registers: Registers(registers));
         void Warps(string name, string[] pointers, (string Type, string Name)[] scalars, string text, string? registers = null) =>
-            RowWarps(sb, name, pointers, scalars, Gain(text), Registers(registers));
+            RowWarps(sb, name, pointers, scalars, text, Registers(registers));
 
         // RMS normalization with gain of each head's vector, then the rotary embedding (as rope_f32) in one pass: rows
         // are batch·steps·heads vectors of cols values; the row's position is positions[(row / heads) % steps].
@@ -259,7 +264,7 @@ internal static partial class PtxKernels
             cvt.rn.f32.u32 %f10, %s_cols;
             mov.f32 %f1, {Zero};
             """ + "\n" + StridedLoop("RS", "%rd2", "%s_cols", "fma.rn.f32 %f1, %f2, %f2, %f1;") + "\n"
-            + BlockReduce("RSUM", "%f1", "add", Zero) + "\n" + """
+            + BlockReduce("RSUM", "%f1", "add", Zero) + "\n" + $"""
             div.rn.f32 %f1, %f1, %f10;
             add.f32 %f1, %f1, %s_eps;
             sqrt.rn.f32 %f1, %f1;
@@ -287,11 +292,9 @@ internal static partial class PtxKernels
             ld.global.f32 %f2, [%rd7];
             add.u64 %rd7, %rd6, %rd2;
             ld.global.f32 %f3, [%rd7];
-            add.u64 %rd7, %rd5, %b_gain;
-            ld.global.f32 %f5, [%rd7];
+            {GainLoad("%rd5", "%f5")}
             add.f32 %f5, %f5, %s_offset;
-            add.u64 %rd7, %rd6, %b_gain;
-            ld.global.f32 %f6, [%rd7];
+            {GainLoad("%rd6", "%f6")}
             add.f32 %f6, %f6, %s_offset;
             mul.f32 %f2, %f2, %f1;
             mul.f32 %f2, %f2, %f5;
@@ -323,8 +326,7 @@ internal static partial class PtxKernels
             mul.wide.u32 %rd5, %r9, 4;
             add.u64 %rd7, %rd5, %rd2;
             ld.global.f32 %f2, [%rd7];
-            add.u64 %rd7, %rd5, %b_gain;
-            ld.global.f32 %f5, [%rd7];
+            {GainLoad("%rd5", "%f5")}
             add.f32 %f5, %f5, %s_offset;
             mul.f32 %f2, %f2, %f1;
             mul.f32 %f2, %f2, %f5;
@@ -354,7 +356,7 @@ internal static partial class PtxKernels
             cvt.rn.f32.u32 %f10, %s_cols;
             mov.f32 %f1, {Zero};
             """ + "\n" + StridedLoop("RS", "%rd2", "%s_cols", "fma.rn.f32 %f1, %f2, %f2, %f1;") + "\n"
-            + BlockReduce("RSUM", "%f1", "add", Zero) + "\n" + """
+            + BlockReduce("RSUM", "%f1", "add", Zero) + "\n" + $"""
             div.rn.f32 %f1, %f1, %f10;
             add.f32 %f1, %f1, %s_eps;
             sqrt.rn.f32 %f1, %f1;
@@ -382,11 +384,9 @@ internal static partial class PtxKernels
             ld.global.f32 %f2, [%rd7];
             add.u64 %rd7, %rd6, %rd2;
             ld.global.f32 %f3, [%rd7];
-            add.u64 %rd7, %rd5, %b_gain;
-            ld.global.f32 %f5, [%rd7];
+            {GainLoad("%rd5", "%f5")}
             add.f32 %f5, %f5, %s_offset;
-            add.u64 %rd7, %rd6, %b_gain;
-            ld.global.f32 %f6, [%rd7];
+            {GainLoad("%rd6", "%f6")}
             add.f32 %f6, %f6, %s_offset;
             mul.f32 %f2, %f2, %f1;
             mul.f32 %f2, %f2, %f5;
@@ -418,8 +418,7 @@ internal static partial class PtxKernels
             mul.wide.u32 %rd5, %r9, 4;
             add.u64 %rd7, %rd5, %rd2;
             ld.global.f32 %f2, [%rd7];
-            add.u64 %rd7, %rd5, %b_gain;
-            ld.global.f32 %f5, [%rd7];
+            {GainLoad("%rd5", "%f5")}
             add.f32 %f5, %f5, %s_offset;
             mul.f32 %f2, %f2, %f1;
             mul.f32 %f2, %f2, %f5;
@@ -505,7 +504,7 @@ internal static partial class PtxKernels
                 cvt.rn.f32.u32 %f10, %s_cols;
                 mov.f32 %f1, {Zero};
                 """ + "\n" + StridedLoop("RS", "%rd2", "%s_cols", "fma.rn.f32 %f1, %f2, %f2, %f1;") + "\n"
-                + reduce + "\n" + """
+                + reduce + "\n" + $"""
                 div.rn.f32 %f1, %f1, %f10;
                 add.f32 %f1, %f1, %s_eps;
                 sqrt.rn.f32 %f1, %f1;
@@ -536,11 +535,9 @@ internal static partial class PtxKernels
                 ld.global.f32 %f3, [%rd7];
                 mov.f32 %f5, 0f3F800000;
                 mov.f32 %f6, 0f3F800000;
-                add.u64 %rd7, %rd5, %b_gain;
-                @%p11 ld.global.f32 %f5, [%rd7];
+                {GainLoad("%rd5", "%f5", "@%p11 ")}
                 @%p11 add.f32 %f5, %f5, %s_offset;
-                add.u64 %rd7, %rd6, %b_gain;
-                @%p11 ld.global.f32 %f6, [%rd7];
+                {GainLoad("%rd6", "%f6", "@%p11 ")}
                 @%p11 add.f32 %f6, %f6, %s_offset;
                 mul.f32 %f2, %f2, %f1;
                 mul.f32 %f2, %f2, %f5;
@@ -557,7 +554,7 @@ internal static partial class PtxKernels
                 fma.rn.f32 %f11, %f2, %f7, %f9;
                 mul.f32 %f12, %f2, %f8;
                 fma.rn.f32 %f13, %f3, %f7, %f12;
-                """ + "\n" + string.Format(Store, "%f11", "%r13", "SA") + "\n" + string.Format(Store, "%f13", "%r14", "SB") + "\n" + """
+                """ + "\n" + string.Format(Store, "%f11", "%r13", "SA") + "\n" + string.Format(Store, "%f13", "%r14", "SB") + "\n" + $"""
                 add.u32 %r9, %r9, %nt;
                 bra RP;
                 RP_END:
@@ -570,8 +567,7 @@ internal static partial class PtxKernels
                 add.u64 %rd7, %rd5, %rd2;
                 ld.global.f32 %f2, [%rd7];
                 mov.f32 %f5, 0f3F800000;
-                add.u64 %rd7, %rd5, %b_gain;
-                @%p11 ld.global.f32 %f5, [%rd7];
+                {GainLoad("%rd5", "%f5", "@%p11 ")}
                 @%p11 add.f32 %f5, %f5, %s_offset;
                 mul.f32 %f2, %f2, %f1;
                 mul.f32 %f2, %f2, %f5;
@@ -742,7 +738,7 @@ internal static partial class PtxKernels
     // load of %rd7 into a float register, predicated or not) replaced by the element's read of the same column: its own
     // bytes (the column · the element's bytes past the gain) loaded and made float32 in registers as RegisterNorm's
     // StoredGain makes them, under the load's predicate (a register the predicate leaves keeps its value).
-    private static string StoredGainLoads(string body, ElementGain read)
+    private static string StoredGainLoad(string offset, string target, string when, ElementGain read)
     {
         var inv = CultureInfo.InvariantCulture;
         string load = read.Bytes switch
@@ -751,53 +747,45 @@ internal static partial class PtxKernels
             2 => read.Read == DescribedPlan.Read.Signed ? "s16" : "u16",
             _ => "u32",
         };
-        int replaced = 0;
-        string text = System.Text.RegularExpressions.Regex.Replace(body.Replace("\r\n", "\n", StringComparison.Ordinal),
-            @"add\.u64 %rd7, (%rd\d+), %b_gain;\n(@%p\d+ )?ld\.global\.f32 (%f\d+), \[%rd7\];", match =>
-            {
-                replaced++;
-                string offset = match.Groups[1].Value, when = match.Groups[2].Value, target = match.Groups[3].Value;
-                var s = new StringBuilder();
-                s.Append(inv, $"shr.u64 %gsw, {offset}, 2;\n");
-                s.Append(inv, $"mul.lo.u64 %gsw, %gsw, {read.Bytes};\n");
-                s.Append("add.u64 %gsw, %gsw, %b_gain;\n");
-                s.Append("mov.b32 %gsb, 0;\n");
-                s.Append(inv, $"{when}ld.global.nc.{load} %gsb, [%gsw];\n");
-                switch (read.Read)
-                {
-                    case DescribedPlan.Read.Table:
-                        s.Append("mov.u64 %gst, stored_gain_table;\n");
-                        s.Append("mul.wide.u32 %gsx, %gsb, 4;\n");
-                        s.Append("add.u64 %gst, %gst, %gsx;\n");
-                        s.Append(inv, $"{when}ld.global.nc.f32 {target}, [%gst];");
-                        break;
-                    case DescribedPlan.Read.Signed:
-                        s.Append(inv, $"{when}cvt.rn.f32.s32 {target}, %gsb;");
-                        break;
-                    case DescribedPlan.Read.Unsigned:
-                        s.Append(inv, $"{when}cvt.rn.f32.u32 {target}, %gsb;");
-                        break;
-                    case DescribedPlan.Read.High:
-                        s.Append(inv, $"shl.b32 %gsb, %gsb, {32 - 8 * read.Bytes};\n");
-                        s.Append(inv, $"{when}mov.b32 {target}, %gsb;");
-                        break;
-                    case DescribedPlan.Read.Half:
-                        s.Append("cvt.u16.u32 %gsh, %gsb;\n");
-                        s.Append(inv, $"{when}cvt.f32.f16 {target}, %gsh;");
-                        break;
-                    default:
-                        s.Append(inv, $"{when}mov.b32 {target}, %gsb;");
-                        break;
-                }
+        var s = new StringBuilder();
+        s.Append(inv, $"shr.u64 %gsw, {offset}, 2;\n");
+        s.Append(inv, $"mul.lo.u64 %gsw, %gsw, {read.Bytes};\n");
+        s.Append("add.u64 %gsw, %gsw, %b_gain;\n");
+        s.Append("mov.b32 %gsb, 0;\n");
+        s.Append(inv, $"{when}ld.global.nc.{load} %gsb, [%gsw];\n");
+        switch (read.Read)
+        {
+            case DescribedPlan.Read.Table:
+                s.Append("mov.u64 %gst, stored_gain_table;\n");
+                s.Append("mul.wide.u32 %gsx, %gsb, 4;\n");
+                s.Append("add.u64 %gst, %gst, %gsx;\n");
+                s.Append(inv, $"{when}ld.global.nc.f32 {target}, [%gst];");
+                break;
+            case DescribedPlan.Read.Signed:
+                s.Append(inv, $"{when}cvt.rn.f32.s32 {target}, %gsb;");
+                break;
+            case DescribedPlan.Read.Unsigned:
+                s.Append(inv, $"{when}cvt.rn.f32.u32 {target}, %gsb;");
+                break;
+            case DescribedPlan.Read.High:
+                s.Append(inv, $"shl.b32 %gsb, %gsb, {32 - 8 * read.Bytes};\n");
+                s.Append(inv, $"{when}mov.b32 {target}, %gsb;");
+                break;
+            case DescribedPlan.Read.Half:
+                s.Append("cvt.u16.u32 %gsh, %gsb;\n");
+                s.Append(inv, $"{when}cvt.f32.f16 {target}, %gsh;");
+                break;
+            default:
+                s.Append(inv, $"{when}mov.b32 {target}, %gsb;");
+                break;
+        }
 
-                if (read.Offset != 0)
-                {
-                    s.Append(inv, $"\n{when}add.rn.f32 {target}, {target}, 0f{BitConverter.SingleToUInt32Bits((float)read.Offset):X8};");
-                }
+        if (read.Offset != 0)
+        {
+            s.Append(inv, $"\n{when}add.rn.f32 {target}, {target}, 0f{BitConverter.SingleToUInt32Bits((float)read.Offset):X8};");
+        }
 
-                return s.ToString();
-            });
-        return replaced > 0 ? text : throw new InvalidOperationException("A norm's kernel body loads no float32 gain to read as stored.");
+        return s.ToString();
     }
 
     // A row's RMS norm with gain (with `residual`, of the residual sum a + b, which it stores) holding the row in

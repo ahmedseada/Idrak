@@ -225,21 +225,7 @@ internal static partial class PtxKernels
                 y[i] = e.F();
                 e.L($"mov.f32 %af1, {gate[i]};");
                 e.L($"mov.f32 %af2, {up[i]};");
-                foreach (string line in GatedActivationText("%af", "%ap", string.Create(CultureInfo.InvariantCulture, $"ACT{activations}")).Split('\n'))
-                {
-                    if (line.Trim() is { Length: > 0 } text)
-                    {
-                        if (text.EndsWith(':'))
-                        {
-                            e.Mark(text[..^1]);
-                        }
-                        else
-                        {
-                            e.L($"{text}");
-                        }
-                    }
-                }
-
+                e.Block(GatedActivationText("%af", "%ap", string.Create(CultureInfo.InvariantCulture, $"ACT{activations}")));
                 activations++;
                 e.L($"mul.f32 {y[i]}, %af5, %af19;");
             }
