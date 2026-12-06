@@ -153,6 +153,109 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
+    // Experts kept as stored (Backend.Experts.cs): each expert's rows by the product of stored weights (StoredMatMul's
+    // described lane, its lane for the rows' shape measured as for any product), then the gated activation over them, so
+    // each expert's rows hold what its own layers give over just those rows, bit for bit.
+    public override void ExpertStoredGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden,
+        int rows, int most, int k, int n, int activation)
+    {
+        int step = ExpertStep(x, rows, k);
+        var gated = ArrayPool<float>.Shared.Rent(Math.Max(1, Math.Min(step, Math.Max(1, rows)) * n));
+        try
+        {
+            fixed (float* px = D(x), po = D(offsets), ph = V(hidden), pg = gated)
+            {
+                var bounds = IndicesOf(offsets, po);
+                var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertStoredGatedPair");
+                for (int e = 0; e < experts.Length; e++)
+                {
+                    var (first, count) = ExpertRows(bounds, e, rows);
+                    var (gate, up) = experts[e];
+                    for (int r = first; r < first + count; r += step)
+                    {
+                        int taken = Math.Min(step, first + count - r);
+                        float* xRows = tx.Range((long)r * k, (long)taken * k) + (long)r * k, into = ph + (long)r * n;
+                        StoredRows(xRows, gate, pg, taken, n, k);
+                        StoredRows(xRows, up, into, taken, n, k);
+                        Gated(pg, into, into, (long)taken * n, activation);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(gated);
+        }
+    }
+
+    public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
+    {
+        fixed (float* px = D(x), po = D(offsets), py = V(y))
+        {
+            var bounds = IndicesOf(offsets, po);
+            int step = ExpertStep(x, rows, k);
+            var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertStoredMatMul");
+            for (int e = 0; e < experts.Length; e++)
+            {
+                var (first, count) = ExpertRows(bounds, e, rows);
+                for (int r = first; r < first + count; r += step)
+                {
+                    int taken = Math.Min(step, first + count - r);
+                    StoredRows(tx.Range((long)r * k, (long)taken * k) + (long)r * k, experts[e], py + (long)r * n, taken, n, k);
+                }
+            }
+        }
+    }
+
+    // c [rows, n] = a [rows, k] · Wᵀ for a weight kept as stored (W [n, k] of its type), as StoredMatMul computes it: the
+    // described lane (rows of x and of y in arrays of their own, the lane's operands), else the product reading W through its
+    // type as it packs it.
+    private static void StoredRows(float* a, Storage w, float* c, int rows, int n, int k)
+    {
+        if (rows == 0 || n == 0)
+        {
+            return;
+        }
+
+        if (k == 0)
+        {
+            new Span<float>(c, rows * n).Clear();
+            return;
+        }
+
+        if (w.Description is { } description && w is not MappedStorage)
+        {
+            var xs = ArrayPool<float>.Shared.Rent(rows * k);
+            var ys = ArrayPool<float>.Shared.Rent(rows * n);
+            try
+            {
+                new ReadOnlySpan<float>(a, rows * k).CopyTo(xs);
+                var lane = new StoredLane(D(w), w.Length, k, RowBytesOf(description, k));
+                if (DescribedProduct(description, lane, xs, ys, rows, n, k) || RowScaleProduct(description, w, xs, ys, rows, n, k))
+                {
+                    s_describedMultiplied = true;
+                    ys.AsSpan(0, rows * n).CopyTo(new Span<float>(c, rows * n));
+                    return;
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(xs);
+                ArrayPool<float>.Shared.Return(ys);
+            }
+        }
+
+        if (w is MappedStorage)
+        {
+            throw new NotSupportedException($"The CPU's described lane does not read this weight: rows of {k} values of its description, read from a file's mapping.");
+        }
+
+        fixed (float* pw = D(w))
+        {
+            Product(a, pw, null, c, 1, rows, n, k, false, true, 0f, bType: NativeFloats(w) ? null : TypedB(w, "the experts' product"));
+        }
+    }
+
     // The rows of x an expert's product takes at a time: all where x is float32's own, else a chunk's worth (whole tiles).
     private static int ExpertStep(Storage x, int rows, int k) =>
         NativeFloats(x) ? Math.Max(1, rows) : Math.Max(TileRows, ChunkValues / Math.Max(1, k) / TileRows * TileRows);

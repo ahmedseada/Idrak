@@ -32,6 +32,9 @@ public sealed partial class Linear
     /// <summary>The weight as its checkpoint stores it ([out, in] of its type: <see cref="FromStored"/>), or null for a float32 weight [in, out].</summary>
     public Tensor? Stored => _stored;
 
+    /// <summary>A weight kept as stored of its own, no bias, adapter, cap or tie: the layer is x · Wᵀ, which fused operations over stored weights may compute themselves.</summary>
+    internal static bool PlainStored(Linear layer) => layer._stored is not null && layer.Bias is null && layer.Adapter is null && layer._softcap is null && layer._tiedTo is null;
+
     // x · Wᵀ for a stored W [n, k] (a layer's own, or a tied table of another type): x as [m, k] rows, y [.., n].
     private static Tensor StoredProduct(Tensor input, Tensor stored)
     {

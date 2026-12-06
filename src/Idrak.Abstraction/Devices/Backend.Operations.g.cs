@@ -7922,6 +7922,156 @@ public abstract partial class Backend
         }
     }
 
+    /// <summary>
+    /// The gate and up projections of a mixture's experts kept as stored, over rows grouped by expert, and their gated
+    /// activation: for each expert e, rows offsets[e] to offsets[e + 1] of x [rows, k] (the offsets as
+    /// <see cref="RouteTopK"/> writes them, read where they are; no expert has more than <paramref name="most"/> rows) give
+    /// those rows of hidden [rows, n] = act(x·gate_eᵀ) · (x·up_eᵀ), gate_e and up_e stored as their checkpoint stores them
+    /// ([n, k] of their type, every gate of one description and every up of one), act as <see cref="GatedActivation"/>'s
+    /// <paramref name="activation"/>. Each expert's rows hold what the device's product of stored weights
+    /// (<see cref="StoredMatMul"/>) by one of its lanes over just those rows, then <see cref="GatedActivation"/>, give.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.ExpertStoredGatedPair"/>: <c>ExpertStoredGatedPairKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ExpertStoredGatedPair(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            ExpertStoredGatedPairKernel(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            ExpertStoredGatedPairGuarded(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+        else
+        {
+            ExpertStoredGatedPairScoped(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredGatedPairScoped(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ExpertStoredGatedPair);
+        if (Refused(OperationIndex.ExpertStoredGatedPair))
+        {
+            ExpertStoredGatedPairOnHost(x, offsets, experts, hidden, rows, most, k, n, activation);
+            return;
+        }
+
+        if (RefusedKernelsFallBack)
+        {
+            ExpertStoredGatedPairGuarded(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+        else
+        {
+            ExpertStoredGatedPairKernel(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+    }
+
+    // ExpertStoredGatedPair on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredGatedPairGuarded(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation)
+    {
+        try
+        {
+            ExpertStoredGatedPairKernel(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExpertStoredGatedPair))
+        {
+            FellBack(Ops.ExpertStoredGatedPair.Name, refused, "the host");
+            ExpertStoredGatedPairOnHost(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+    }
+
+    // The host fallback of ExpertStoredGatedPair (the default body of ExpertStoredGatedPairKernel), for a refused kernel (BuildsKernelsWhenUsed).
+    private void ExpertStoredGatedPairOnHost(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation)
+    {
+        using var h = new HostCall(this, nameof(ExpertStoredGatedPair));
+        var onExperts = new (Storage Gate, Storage Up)[experts.Length];
+        for (int i = 0; i < experts.Length; i++)
+        {
+            onExperts[i] = (h[experts[i].Gate], h[experts[i].Up]);
+        }
+
+        Cpu.CpuBackend.Instance.ExpertStoredGatedPair(h[x], h[offsets], onExperts, h[hidden], rows, most, k, n, activation);
+    }
+
+    /// <summary>
+    /// The products of a mixture's experts kept as stored, over rows grouped by expert: for each expert e, rows offsets[e]
+    /// to offsets[e + 1] of x [rows, k] (the offsets as <see cref="RouteTopK"/> writes them, read where they are; no expert
+    /// has more than <paramref name="most"/> rows) give those rows of y [rows, n] = x·weight_eᵀ, weight_e stored as its
+    /// checkpoint stores it ([n, k] of its type, every expert's of one description). Each expert's rows hold what the
+    /// device's product of stored weights (<see cref="StoredMatMul"/>) by one of its lanes over just those rows gives.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.ExpertStoredMatMul"/>: <c>ExpertStoredMatMulKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ExpertStoredMatMul(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, most, k, n);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            ExpertStoredMatMulGuarded(x, offsets, experts, y, rows, most, k, n);
+        }
+        else
+        {
+            ExpertStoredMatMulScoped(x, offsets, experts, y, rows, most, k, n);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulScoped(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ExpertStoredMatMul);
+        if (Refused(OperationIndex.ExpertStoredMatMul))
+        {
+            ExpertStoredMatMulOnHost(x, offsets, experts, y, rows, most, k, n);
+            return;
+        }
+
+        if (RefusedKernelsFallBack)
+        {
+            ExpertStoredMatMulGuarded(x, offsets, experts, y, rows, most, k, n);
+        }
+        else
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, most, k, n);
+        }
+    }
+
+    // ExpertStoredMatMul on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulGuarded(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
+    {
+        try
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, most, k, n);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExpertStoredMatMul))
+        {
+            FellBack(Ops.ExpertStoredMatMul.Name, refused, "the host");
+            ExpertStoredMatMulOnHost(x, offsets, experts, y, rows, most, k, n);
+        }
+    }
+
+    // The host fallback of ExpertStoredMatMul (the default body of ExpertStoredMatMulKernel), for a refused kernel (BuildsKernelsWhenUsed).
+    private void ExpertStoredMatMulOnHost(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
+    {
+        using var h = new HostCall(this, nameof(ExpertStoredMatMul));
+        var onExperts = new Storage[experts.Length];
+        for (int i = 0; i < experts.Length; i++)
+        {
+            onExperts[i] = h[experts[i]];
+        }
+
+        Cpu.CpuBackend.Instance.ExpertStoredMatMul(h[x], h[offsets], onExperts, h[y], rows, most, k, n);
+    }
+
     private delegate void MaxPoolBackwardOwn(Storage dy, Storage argmax, Storage dx, int count);
 
     private delegate void MaxPoolBackward2Own(Storage dy, Storage argmax, Storage dx, in ConvGeometry g);
@@ -8059,6 +8209,8 @@ public abstract partial class Backend
         own[OperationIndex.StoredMatMulMany] = Overrides(b.StoredMatMulManyKernel);
         own[OperationIndex.StoredMatMulGatedPair] = Overrides(b.StoredMatMulGatedPairKernel);
         own[OperationIndex.StoredMatMulAddRmsNorm] = Overrides(b.StoredMatMulAddRmsNormKernel);
+        own[OperationIndex.ExpertStoredGatedPair] = Overrides(b.ExpertStoredGatedPairKernel);
+        own[OperationIndex.ExpertStoredMatMul] = Overrides(b.ExpertStoredMatMulKernel);
         return own;
     }
 }

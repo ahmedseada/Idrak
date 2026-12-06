@@ -142,9 +142,11 @@ internal static class OperationIndex
     public const int StoredMatMulMany = 126;
     public const int StoredMatMulGatedPair = 127;
     public const int StoredMatMulAddRmsNorm = 128;
+    public const int ExpertStoredGatedPair = 129;
+    public const int ExpertStoredMatMul = 130;
 
     /// <summary>The number of operations.</summary>
-    public const int Count = 129;
+    public const int Count = 131;
 }
 
 /// <summary>
@@ -1155,6 +1157,28 @@ public static class OperationKernels
     /// where the device has no such pass.
     /// </summary>
     public delegate bool StoredMatMulAddRmsNorm(Backend backend, Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain, Storage normalized, float eps, float offset);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.ExpertStoredGatedPair"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// The gate and up projections of a mixture's experts kept as stored, over rows grouped by expert, and their gated
+    /// activation: for each expert e, rows offsets[e] to offsets[e + 1] of x [rows, k] (the offsets as
+    /// <see cref="Backend.RouteTopK"/> writes them, read where they are; no expert has more than <paramref name="most"/> rows) give
+    /// those rows of hidden [rows, n] = act(x·gate_eᵀ) · (x·up_eᵀ), gate_e and up_e stored as their checkpoint stores them
+    /// ([n, k] of their type, every gate of one description and every up of one), act as <see cref="Backend.GatedActivation"/>'s
+    /// <paramref name="activation"/>. Each expert's rows hold what the device's product of stored weights
+    /// (<see cref="Backend.StoredMatMul"/>) by one of its lanes over just those rows, then <see cref="Backend.GatedActivation"/>, give.
+    /// </summary>
+    public delegate void ExpertStoredGatedPair(Backend backend, Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.ExpertStoredMatMul"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// The products of a mixture's experts kept as stored, over rows grouped by expert: for each expert e, rows offsets[e]
+    /// to offsets[e + 1] of x [rows, k] (the offsets as <see cref="Backend.RouteTopK"/> writes them, read where they are; no expert
+    /// has more than <paramref name="most"/> rows) give those rows of y [rows, n] = x·weight_eᵀ, weight_e stored as its
+    /// checkpoint stores it ([n, k] of its type, every expert's of one description). Each expert's rows hold what the
+    /// device's product of stored weights (<see cref="Backend.StoredMatMul"/>) by one of its lanes over just those rows gives.
+    /// </summary>
+    public delegate void ExpertStoredMatMul(Backend backend, Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n);
 }
 
 /// <summary>
@@ -2037,6 +2061,26 @@ public static partial class Ops
     /// </summary>
     public static readonly Operation<OperationKernels.StoredMatMulAddRmsNorm> StoredMatMulAddRmsNorm = new("StoredMatMulAddRmsNorm", OperationIndex.StoredMatMulAddRmsNorm, KernelSource.None);
 
+    /// <summary>
+    /// The gate and up projections of a mixture's experts kept as stored, over rows grouped by expert, and their gated
+    /// activation: for each expert e, rows offsets[e] to offsets[e + 1] of x [rows, k] (the offsets as
+    /// <see cref="Backend.RouteTopK"/> writes them, read where they are; no expert has more than <c>most</c> rows) give
+    /// those rows of hidden [rows, n] = act(x·gate_eᵀ) · (x·up_eᵀ), gate_e and up_e stored as their checkpoint stores them
+    /// ([n, k] of their type, every gate of one description and every up of one), act as <see cref="Backend.GatedActivation"/>'s
+    /// <c>activation</c>. Each expert's rows hold what the device's product of stored weights
+    /// (<see cref="Backend.StoredMatMul"/>) by one of its lanes over just those rows, then <see cref="Backend.GatedActivation"/>, give.
+    /// </summary>
+    public static readonly Operation<OperationKernels.ExpertStoredGatedPair> ExpertStoredGatedPair = new("ExpertStoredGatedPair", OperationIndex.ExpertStoredGatedPair, KernelSource.Host);
+
+    /// <summary>
+    /// The products of a mixture's experts kept as stored, over rows grouped by expert: for each expert e, rows offsets[e]
+    /// to offsets[e + 1] of x [rows, k] (the offsets as <see cref="Backend.RouteTopK"/> writes them, read where they are; no expert
+    /// has more than <c>most</c> rows) give those rows of y [rows, n] = x·weight_eᵀ, weight_e stored as its
+    /// checkpoint stores it ([n, k] of its type, every expert's of one description). Each expert's rows hold what the
+    /// device's product of stored weights (<see cref="Backend.StoredMatMul"/>) by one of its lanes over just those rows gives.
+    /// </summary>
+    public static readonly Operation<OperationKernels.ExpertStoredMatMul> ExpertStoredMatMul = new("ExpertStoredMatMul", OperationIndex.ExpertStoredMatMul, KernelSource.Host);
+
     /// <summary>Every operation, by <see cref="Operation.Index"/>.</summary>
     public static IReadOnlyList<Operation> All { get; } =
     [
@@ -2169,5 +2213,7 @@ public static partial class Ops
         StoredMatMulMany,
         StoredMatMulGatedPair,
         StoredMatMulAddRmsNorm,
+        ExpertStoredGatedPair,
+        ExpertStoredMatMul,
     ];
 }

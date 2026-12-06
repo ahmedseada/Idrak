@@ -16,10 +16,14 @@ namespace Idrak.Layers;
 /// is added, scaled by sigmoid of a gate ("shared_gate", [dim, 1]) when there is one (Qwen2-MoE).
 /// <para>
 /// At inference (no gradients recorded), on a device that runs the routing operations itself (<see cref="Backend.RoutesExperts"/>:
-/// the CPU and Vulkan, plan 37 R0), with float32 gated experts and no forward hooks, the routing stays where it is:
+/// the CPU, CUDA and Vulkan, plan 37 R0), with float32 gated experts and no forward hooks, the routing stays where it is:
 /// <see cref="Backend.RouteTopK"/> writes each token's weights and the rows grouped by expert, and
 /// <see cref="Backend.ExpertGatedPair"/> and <see cref="Backend.ExpertMatMul"/> run every expert over its rows as their
-/// offsets say (nothing is read back to the host, so a decoding step through it is recorded and replayed). With
+/// offsets say (nothing is read back to the host, so a decoding step through it is recorded and replayed). Gated experts
+/// whose layers are kept as stored (a checkpoint's stack of experts of a type of its own, every expert's gate of one
+/// description, its up of one and its down of one, no bias) do the same on a device that runs the operations over stored
+/// weights (<see cref="Backend.RoutesStoredExperts"/>: the CPU and CUDA): <see cref="Backend.ExpertStoredGatedPair"/> and
+/// <see cref="Backend.ExpertStoredMatMul"/> read each expert's weights as stored, never widened. With
 /// <see cref="RoutesOnDevice"/> off on such a device, the routing is read back and computed on the host, then uploaded and
 /// run through the same expert operations, so both give the same values bit for bit. Otherwise (training, packed or
 /// adapted experts, or a device without those kernels) the routing is read back to the host on every call (a few values
@@ -238,8 +242,11 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         // Experts placed apart (R1) route on the device only once every one is resident: until then the host's routing says
         // which to copy in.
         bool allResident = cache is null || cache.HoldsAll;
-        bool kernels = backend.RoutesExperts;
-        bool expertKernels = allResident && kernels && !Autograd.IsEnabled && ExpertsOnDevice(input);   // the experts run through the device's operations
+        // Whether the device runs the routing and these experts' operations (float32 layers: RoutesExperts; layers kept as
+        // stored: RoutesStoredExperts).
+        bool kernels = StoredExperts() ? backend.RoutesStoredExperts : backend.RoutesExperts;
+        var form = allResident && kernels && !Autograd.IsEnabled ? ExpertsOnDevice(backend, device) : ExpertForm.None;   // the experts run through the device's operations
+        bool expertKernels = form != ExpertForm.None;
         bool onDevice = expertKernels && RoutesOnDevice;
         if (!onDevice && ComputeGraph.IsCapturing)
         {
@@ -250,7 +257,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         var probabilities = Router.Forward(x).Softmax();                             // [tokens, experts]
         if (onDevice)
         {
-            return RouteThroughKernels(input, x, probabilities, null);
+            return RouteThroughKernels(input, x, probabilities, null, form);
         }
 
         if (!kernels)
@@ -277,14 +284,16 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
                     cache.OnHost(choices[0]);                                         // one expert read, so the experts' format is known
                 }
 
-                expertKernels = kernels && !Autograd.IsEnabled && ExpertsOnDevice(input);
+                kernels = StoredExperts() ? backend.RoutesStoredExperts : backend.RoutesExperts;
+                form = kernels && !Autograd.IsEnabled ? ExpertsOnDevice(backend, device) : ExpertForm.None;
+                expertKernels = form != ExpertForm.None;
             }
         }
 
         if (expertKernels)
         {
             // The host's routing, uploaded and run through the same expert operations as the device's (plan 37, R0).
-            return RouteThroughKernels(input, x, probabilities, (choices, weights));
+            return RouteThroughKernels(input, x, probabilities, (choices, weights), form);
         }
 
         // The rows routed to each expert, expert by expert (each token's experts are distinct, so an expert given every token
@@ -357,18 +366,22 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         return output.Reshape(input.Shape);
     }
 
-    // Whether every expert is a gated block of float32 layers of its own (no adapter, tie or soft-cap) of one hidden width on
-    // the input's device, with nothing listening to the forward passes (a sharded run's gathers): what ExpertGatedPair and
-    // ExpertMatMul compute as the experts' own layers do. A plain loop: it runs on every forward.
+    // Whether the experts run through the input's device's expert operations, and which: every expert a gated block of one
+    // hidden width on the input's device, with nothing listening to the forward passes (a sharded run's gathers), its
+    // layers either all float32 of their own (no adapter, tie or soft-cap: ExpertGatedPair and ExpertMatMul, on a device
+    // that RoutesExperts) or all kept as stored with no bias (ExpertStoredGatedPair and ExpertStoredMatMul, on a device
+    // that RoutesStoredExperts: every expert's gate of one description, its up of one and its down of one, as one stored
+    // stack of each gives them). What those operations compute as the experts' own layers do. A plain loop: it runs on every
+    // forward.
     // Offloading is refused only where it is on (TensorOffloading.Active: ComputeResources.OffloadToHostMemory, or anything
     // offloaded already). Then the experts' weights may live in system memory or move between steps: their own layers
     // stage them, and a recorded graph could not follow them. A device that merely can offload (IOffloadingBackend, as
     // CUDA always does) routes on the device while it is off.
-    private bool ExpertsOnDevice(Tensor input)
+    private ExpertForm ExpertsOnDevice(Backend backend, Device device)
     {
-        if (ForwardHooks.Listening || input.Backend.Offload is { } offload && TensorOffloading.Active(offload))
+        if (ForwardHooks.Listening || backend.Offload is { } offload && TensorOffloading.Active(offload))
         {
-            return false;
+            return ExpertForm.None;
         }
 
         // Experts placed apart (R1): the cache makes them resident before the operations read them, so only their formats
@@ -376,6 +389,8 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         var cache = Cache;
         int hidden = Experts[0].Up.OutFeatures;
         var activation = Experts[0].Activation;
+        var form = ExpertForm.None;
+        FeedForward? model = null;
         for (int e = 0; e < _experts.Length; e++)
         {
             var expert = _experts[e];
@@ -384,21 +399,48 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
                 continue;
             }
 
-            if (expert.Gate is not { } gate || expert.Activation != activation || !Linear.PlainFloat(gate) || !Linear.PlainFloat(expert.Up) || !Linear.PlainFloat(expert.Down)
-                || gate.OutFeatures != hidden || expert.Up.OutFeatures != hidden || expert.Down.InFeatures != hidden)
+            if (expert.Gate is not { } gate || expert.Activation != activation || gate.OutFeatures != hidden || expert.Up.OutFeatures != hidden
+                || expert.Down.InFeatures != hidden)
             {
-                return false;
+                return ExpertForm.None;
             }
 
-            if (cache is null && (gate.Weight.Device != input.Device || expert.Up.Weight.Device != input.Device || expert.Down.Weight.Device != input.Device
-                || gate.Bias is { } gb && gb.Device != input.Device || expert.Up.Bias is { } ub && ub.Device != input.Device
-                || expert.Down.Bias is { } db && db.Device != input.Device))
+            var own = Linear.PlainFloat(gate) && Linear.PlainFloat(expert.Up) && Linear.PlainFloat(expert.Down) ? ExpertForm.Float
+                : Linear.PlainStored(gate) && Linear.PlainStored(expert.Up) && Linear.PlainStored(expert.Down) ? ExpertForm.Stored : ExpertForm.None;
+            if (own == ExpertForm.None || model is not null && own != form
+                || own == ExpertForm.Stored && model is not null && !(SameStored(gate, model.Gate!) && SameStored(expert.Up, model.Up) && SameStored(expert.Down, model.Down)))
             {
-                return false;
+                return ExpertForm.None;
+            }
+
+            (form, model) = (own, model ?? expert);
+            if (cache is null && (gate.Device != device || expert.Up.Device != device || expert.Down.Device != device
+                || gate.Bias is { } gb && gb.Device != device || expert.Up.Bias is { } ub && ub.Device != device
+                || expert.Down.Bias is { } db && db.Device != device))
+            {
+                return ExpertForm.None;
             }
         }
 
-        return true;
+        return form switch
+        {
+            ExpertForm.Float when backend.RoutesExperts => form,
+            ExpertForm.Stored when backend.RoutesStoredExperts => form,
+            _ => ExpertForm.None,
+        };
+
+        // Two projections kept as stored the expert operations read alike: one description, one shape.
+        static bool SameStored(Linear a, Linear b) =>
+            Equals(a.Stored!.Storage.Description, b.Stored!.Storage.Description) && a.Stored.Shape[0] == b.Stored.Shape[0] && a.Stored.Shape[1] == b.Stored.Shape[1];
+    }
+
+    // How the experts run through the device's expert operations (ExpertsOnDevice): not at all (each expert's own layers),
+    // as float32 layers, or as layers kept as stored.
+    private enum ExpertForm
+    {
+        None,
+        Float,
+        Stored,
     }
 
     // The experts through the device's operations (inference): the routing where the tensors are (RouteTopK writes the
@@ -407,7 +449,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     // rows (ExpertGatedPair), then its down projection (ExpertMatMul), each reading its rows from the offsets where they
     // are; the outputs go back to slot order and are weighted. Both routings give the same values bit for bit: the same
     // weights and rows (RouteTopK's are Route's), then the same operations.
-    private Tensor RouteThroughKernels(Tensor input, Tensor x, Tensor probabilities, (int[] Choices, float[] Weights)? routed)
+    private Tensor RouteThroughKernels(Tensor input, Tensor x, Tensor probabilities, (int[] Choices, float[] Weights)? routed, ExpertForm form)
     {
         int dim = Router.InFeatures, tokens = x.Shape[0], experts = Experts.Count, k = ExpertsPerToken, slots = tokens * k;
         int hidden = Experts[0].Up.OutFeatures;
@@ -447,11 +489,11 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             outputs = Tensor.Empty([slots, dim], device, track: false);
             if (Cache is { } cache && routed is not null)
             {
-                CachedExpertOperations(cache, rows, gated, outputs, Grouped(routed.Value.Choices, experts, k).Offsets, offsets);
+                CachedExpertOperations(cache, rows, gated, outputs, Grouped(routed.Value.Choices, experts, k).Offsets, offsets, form);
             }
             else
             {
-                ExpertOperations(backend, rows, offsets, gated, outputs, Enumerable.Range(0, experts).ToArray());
+                ExpertOperations(backend, rows, offsets, gated, outputs, Enumerable.Range(0, experts).ToArray(), form);
             }
 
             slotOrder = outputs.EmbeddingLookup(slotRow);                             // [slots, dim], token by token
@@ -481,9 +523,33 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
 
     // The experts' gated pairs and down projections over their rows of `rows` (grouped by expert as `offsets` says) into
     // `gated` and `outputs`: each expert e takes the weights of experts[e], an expert whose rows are none any resident one's.
-    private void ExpertOperations(Backend backend, Tensor rows, Tensor offsets, Tensor gated, Tensor outputs, int[] weightsOf)
+    // Experts kept as stored (`form`) go through the operations over stored weights, which read each as stored; an expert
+    // has at most a row a token (each token's experts are distinct).
+    private void ExpertOperations(Backend backend, Tensor rows, Tensor offsets, Tensor gated, Tensor outputs, int[] weightsOf, ExpertForm form)
     {
         int dim = Router.InFeatures, slots = rows.Shape[0], hidden = Experts[0].Up.OutFeatures;
+        if (form == ExpertForm.Stored)
+        {
+            var stored = new (Storage Gate, Storage Up)[weightsOf.Length];
+            var storedDowns = new Storage[weightsOf.Length];
+            for (int e = 0; e < weightsOf.Length; e++)
+            {
+                var expert = _experts[weightsOf[e]];
+                stored[e] = (expert.Gate!.Stored!.Storage, expert.Up.Stored!.Storage);
+                storedDowns[e] = expert.Down.Stored!.Storage;
+            }
+
+            int most = slots / ExpertsPerToken;
+            long began = Telemetry.Start(TelemetryLevel.Operations);
+            backend.ExpertStoredGatedPair(rows.Storage, offsets.Storage, stored, gated.Storage, slots, most, dim, hidden, (int)Experts[0].Activation);
+            Tensor.Traced("expert_gated_pair_stored", gated, began);
+
+            began = Telemetry.Start(TelemetryLevel.Operations);
+            backend.ExpertStoredMatMul(gated.Storage, offsets.Storage, storedDowns, outputs.Storage, slots, most, hidden, dim);
+            Tensor.Traced("expert_matmul_stored", outputs, began);
+            return;
+        }
+
         var pairs = new (Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)[weightsOf.Length];
         var downs = new (Storage Weight, Storage? Bias)[weightsOf.Length];
         for (int e = 0; e < weightsOf.Length; e++)
@@ -507,7 +573,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     // so every other expert has no rows. With the cache's ColdOnCpu, a cold expert breaks the waves and its rows are
     // computed on the host, written into `outputs` at their place. Every row is computed by the same operations on the same
     // weights as with every expert resident, so the results are those bit for bit.
-    private void CachedExpertOperations(ExpertCache cache, Tensor rows, Tensor gated, Tensor outputs, int[] offsetValues, Tensor offsets)
+    private void CachedExpertOperations(ExpertCache cache, Tensor rows, Tensor gated, Tensor outputs, int[] offsetValues, Tensor offsets, ExpertForm form)
     {
         int experts = _experts.Length, dim = Router.InFeatures;
         var backend = rows.Backend;
@@ -562,7 +628,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
                     weightsOf[e] = w.Contains(e) ? e : w[0];                          // no rows in this wave: any resident expert's weights
                 }
 
-                ExpertOperations(backend, rows, waveOffsets, gated, outputs, weightsOf);
+                ExpertOperations(backend, rows, waveOffsets, gated, outputs, weightsOf, form);
             }
             finally
             {
@@ -635,14 +701,30 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
 
     /// <summary>
     /// Whether an inference pass on <paramref name="backend"/> reads the routing back to the host: not where the device
-    /// runs the routing operations (<see cref="Backend.RoutesExperts"/>) on these experts and <see cref="RoutesOnDevice"/>
-    /// is on (plan 37, R0), so a decoding step through it is recorded and replayed there.
+    /// runs the routing operations on these experts (<see cref="Backend.RoutesExperts"/> for float32 experts,
+    /// <see cref="Backend.RoutesStoredExperts"/> for experts kept as stored) and <see cref="RoutesOnDevice"/> is on (plan 37,
+    /// R0), so a decoding step through it is recorded and replayed there.
     /// </summary>
     public bool RoundTrips(Backend backend)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        var weight = Experts[0].Up.Weight;
-        return !(RoutesOnDevice && backend.RoutesExperts && (Cache is null || Cache.HoldsAll) && ReferenceEquals(weight.Backend, backend) && ExpertsOnDevice(weight));
+        var device = Experts[0].Up.Device;
+        return !(RoutesOnDevice && (Cache is null || Cache.HoldsAll) && ReferenceEquals(device.Backend, backend) && ExpertsOnDevice(backend, device) != ExpertForm.None);
+    }
+
+    // Whether the experts are kept as stored: the first one read so far (a lazy load's placeholders stand for experts not
+    // read yet; the experts of one mixture are read alike).
+    private bool StoredExperts()
+    {
+        for (int e = 0; e < _experts.Length; e++)
+        {
+            if (Cache is not { } cache || cache.IsBuilt(e))
+            {
+                return _experts[e].Up.Stored is not null;
+            }
+        }
+
+        return false;
     }
 
     // The chosen experts' probabilities as [tokens, 1, k], with gradients to the router: gathered from the softmax and,

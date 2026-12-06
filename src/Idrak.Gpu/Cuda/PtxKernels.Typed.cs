@@ -2740,13 +2740,25 @@ internal static partial class PtxKernels
     // the blocks' scales and p_xsum the chunks' code sums, [block or chunk][m rounded up to 4], as DescribedQuant lays them
     // out): each digit's dp4a sums, joined d₁ + d₂ / 254, times the chunk's scale (and its minimum times the chunk's sum
     // of x, by lane t = 0 alone), times x's block scale, into the row's sum.
+    // `experts` (ExpertRowsModule; the plain product and the Gated epilogue): a mixture's experts kept as stored, each its
+    // own weights (slot j of the launch's ExpertsPerStoredLaunch: p_w{j}, and the up's p_u{j} for Gated) over its own rows
+    // of x, grouped by expert as p_off says (offsets[p_first + j] to offsets[p_first + j + 1]: RouteTopK's): the grid's z
+    // the launch's expert j, its y the chunks of the expert's rows (a block whose chunk starts past them ends at once),
+    // its x the weight rows. The expert's rows are read after the wait for the kernels before (they write the offsets);
+    // then the block is the product's over those rows, x and y from the expert's first row, the same instructions and so
+    // the same bits as the product over just those rows.
     private static void DescribedRows(StringBuilder sb, DescribedPlan p, int align, bool pairs, int rows, int tableWords, bool many = false, Epilogue epilogue = Epilogue.None,
-        bool direct = false, RowsSizes? rowsSizes = null, RowsForm form = RowsForm.Float, bool convert = false)
+        bool direct = false, RowsSizes? rowsSizes = null, RowsForm form = RowsForm.Float, bool convert = false, bool experts = false)
     {
         bool dot = form == RowsForm.Dot;
         if (form != RowsForm.Float && (many || epilogue != Epilogue.None || p.Wide))
         {
             throw new ArgumentException("The generation forms are of the plain product of a plan read in float32.", nameof(form));
+        }
+
+        if (experts && (form != RowsForm.Float || many || epilogue == Epilogue.AddNorm))
+        {
+            throw new ArgumentException("The experts' rows product is the plain product's or the gated pair's.", nameof(experts));
         }
 
         var e = new DescribedEmit();
@@ -2769,7 +2781,65 @@ internal static partial class PtxKernels
         string xs = "", xsum = "", kp = "";
         string[] ws;
         string act = "", residual = "", sumOut = "", gain = "", normOut = "", partials = "", counter = "", eps = "", offset0 = "";
-        if (epilogue == Epilogue.Gated)
+        if (experts)
+        {
+            bool gated = epilogue == Epilogue.Gated;
+            var (pointers, values) = DescribedParameters(e, ["p_x", "p_off", gated ? "p_h" : "p_y"],
+                gated ? ["p_n", "p_k", "p_rb", "p_split", "p_first", "p_act"] : ["p_n", "p_k", "p_rb", "p_split", "p_first"]);
+            (x, y, n, k, rb) = (pointers[0], pointers[2], values[0], values[1], values[2]);
+            if (gated)
+            {
+                act = values[5];
+            }
+
+            e.L($"mov.u32 {split}, {values[3]};");
+            e.L($"mov.u32 {row0}, %ctaid.x;");
+
+            // The launch's expert j: its rows (read once the kernels before have written them), none in this block's chunk
+            // the block's end; x and y from its first row; its weights from its slot.
+            string j = e.B(), expert = e.B(), firstRow = e.B(), endRow = e.B(), chunk = e.B(), none = e.P();
+            string offAt = e.W(), xFrom = e.W(), yFrom = e.W();
+            e.L($"{WaitMark}");
+            e.L($"mov.u32 {j}, %ctaid.z;");
+            e.L($"add.u32 {expert}, {values[4]}, {j};");
+            e.L($"mul.wide.u32 {offAt}, {expert}, 4;");
+            e.L($"add.u64 {offAt}, {offAt}, {pointers[1]};");
+            e.L($"ld.global.u32 {firstRow}, [{offAt}];");
+            e.L($"ld.global.u32 {endRow}, [{offAt}+4];");
+            m = e.B();
+            e.L($"sub.u32 {m}, {endRow}, {firstRow};");
+            e.L($"mov.u32 {chunk}, %ctaid.y;");
+            e.L($"mul.lo.u32 {chunk}, {chunk}, {rows};");
+            e.L($"setp.ge.u32 {none}, {chunk}, {m};");
+            e.L($"@{none} ret;");
+            e.L($"mul.wide.u32 {xFrom}, {firstRow}, {k};");
+            e.L($"mul.lo.u64 {xFrom}, {xFrom}, {eb};");
+            e.L($"add.u64 {x}, {x}, {xFrom};");
+            e.L($"mul.wide.u32 {yFrom}, {firstRow}, {n};");
+            e.L($"shl.b64 {yFrom}, {yFrom}, 2;");
+            e.L($"add.u64 {y}, {y}, {yFrom};");
+            string pick = e.P();
+            w = e.W();
+            string up = gated ? e.W() : "";
+            for (int slot = 0; slot < ExpertsPerStoredLaunch; slot++)
+            {
+                e.L($"setp.eq.u32 {pick}, {j}, {slot};");
+                e.L($"@{pick} ld.param.u64 {w}, [p_w{slot}];");
+                if (gated)
+                {
+                    e.L($"@{pick} ld.param.u64 {up}, [p_u{slot}];");
+                }
+            }
+
+            e.L($"cvta.to.global.u64 {w}, {w};");
+            if (gated)
+            {
+                e.L($"cvta.to.global.u64 {up}, {up};");
+            }
+
+            ws = gated ? [w, up] : [w];
+        }
+        else if (epilogue == Epilogue.Gated)
         {
             var (pointers, values) = DescribedParameters(e, ["p_x", "p_w", "p_h", "p_w1"], ["p_m", "p_n", "p_k", "p_rb", "p_split", "p_act"]);
             (x, w, y) = (pointers[0], pointers[1], pointers[2]);
@@ -3692,7 +3762,7 @@ internal static partial class PtxKernels
 
         e.L($"ret;");
 
-        string parameters = epilogue switch
+        string parameters = experts ? ExpertRowsParameters(epilogue == Epilogue.Gated) : epilogue switch
         {
             Epilogue.Gated => ".param .u64 p_w, .param .u64 p_h, .param .u64 p_w1,\n    .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_rb, .param .u32 p_split, .param .u32 p_act",
             Epilogue.AddNorm => ".param .u64 p_w, .param .u64 p_r, .param .u64 p_sum, .param .u64 p_gain, .param .u64 p_out, .param .u64 p_part, .param .u64 p_count,\n    .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_rb, .param .u32 p_split, .param .f32 p_eps, .param .f32 p_offset",
@@ -3701,7 +3771,7 @@ internal static partial class PtxKernels
             _ => ".param .u64 p_w, .param .u64 p_y,\n    .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_rb, .param .u32 p_split",
         };
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{DescribedRowsName(p, align, pairs, rows)}}{{(many ? "_many" : EpilogueSuffix(epilogue))}}{{FormSuffix(form)}}{{(direct ? "_direct" : "")}}{{sizes.Suffix(p)}}(
+            .visible .entry {{DescribedRowsName(p, align, pairs, rows)}}{{(many ? "_many" : EpilogueSuffix(epilogue))}}{{FormSuffix(form)}}{{(direct ? "_direct" : "")}}{{(experts ? ExpertsSuffix : "")}}{{sizes.Suffix(p)}}(
                 .param .u64 p_x, {{parameters}}
             )
             .maxntid {{threads}}, 1, 1

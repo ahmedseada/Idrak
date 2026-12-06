@@ -25,7 +25,260 @@ internal abstract partial class Tests
         ("mixture of experts: routing where the tensors are (RouteTopK, ExpertGatedPair, ExpertMatMul) gives the host routing's values bit for bit (biases, odd widths, experts with many rows and few, every activation, a shared expert); RouteTopK matches the layer's host routing; a device without the kernels routes on the host, counted as a host fallback of RouteTopK; IDRAK_MOE_ROUTING=host turns it off", ExpertRoutingOnDevice),
         ("mixture of experts: CUDA's routing and expert kernels (PtxKernels.Routing.cs), read on the host: each declares the parameters its launch passes and only the registers it declares, every branch reaches a label of its own kernel, indices are read as int32, the weights divided by div.rn, each product one fma.rn chain from zero with its bias added by add.rn, the gated pair's activation is gated_act_f32's, and an expert launch walks its experts' slots grid-stride", ExpertPtx),
         ("mixture of experts: gradients of router, experts, shared expert and input match finite differences; load-balancing loss; LoRA on attention fine-tunes a model with experts", ExpertTraining),
+        ("mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts; a stored router): the routing where the tensors are (RouteTopK, ExpertStoredGatedPair, ExpertStoredMatMul) on the CPU and CUDA, nothing read back for a decoding step; the CPU's the host routing's values bit for bit, a device's within the products' rounding", ExpertsStoredRouting),
+        ("mixture of experts kept as stored, CUDA: the experts' rows product of every lane (rows a block, staged and direct, split) gives each expert's rows the bits of the rows product over just those rows, plain and gate/up pairs", ExpertsStoredLanes),
     ];
+
+    // A projection kept as stored in `type`: W [n, k] of `values`, written as the type writes them.
+    private static Linear StoredLinear(IElementType type, float[] values, int n, int k, Device device)
+    {
+        var bytes = new byte[type.ByteCount((long)n * k)];
+        type.Write(values, bytes);
+        return Linear.FromStored(Tensor.Stored(type, bytes, [n, k], device));
+    }
+
+    // A mixture of `experts` gated experts kept as stored in `type` (dim -> hidden -> dim), its router kept as stored too.
+    private static MixtureOfExperts StoredMixture(IElementType type, int dim, int hidden, int experts, int k, FeedForwardActivation activation, Device device, Random random)
+    {
+        float[] Values(int count, float bound) => [.. Enumerable.Range(0, count).Select(_ => (random.NextSingle() * 2 - 1) * bound)];
+        var list = new FeedForward[experts];
+        for (int e = 0; e < experts; e++)
+        {
+            list[e] = new FeedForward(StoredLinear(type, Values(hidden * dim, 0.3f), hidden, dim, device), StoredLinear(type, Values(hidden * dim, 0.3f), hidden, dim, device),
+                StoredLinear(type, Values(dim * hidden, 0.3f), dim, hidden, device), activation);
+        }
+
+        return new MixtureOfExperts(StoredLinear(type, Values(experts * dim, 1f), experts, dim, device), list, k, normalizeTopK: true);
+    }
+
+    internal static void ExpertsStoredRouting(Device device)
+    {
+        var backend = device.Backend;
+        bool own = backend.RoutesStoredExperts;
+        bool expected = device.Type == DeviceType.Cpu || device.Kind is "cuda";
+        Check(own == expected, $"{backend.Name}: RoutesStoredExperts {own}, expected {expected} (the CPU and CUDA run the experts kept as stored)");
+        var random = new Random(23);
+        bool before = MixtureOfExperts.RoutesOnDevice;
+        try
+        {
+            foreach (var type in new IElementType[] { Idrak.Types.Q8_0.Type, Idrak.Types.Q4_0.Type, Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.BF16.Type })
+            {
+                // Every few rows' count with the first type (a decoding step, a block of an expert's rows, chunks of them,
+                // a prompt's many); a step and a prompt with the others (each shape's ways measured once, cold).
+                var shapes = type == Idrak.Types.Q8_0.Type
+                    ? new[] { (1, FeedForwardActivation.Silu), (3, FeedForwardActivation.Gelu), (11, FeedForwardActivation.Relu), (40, FeedForwardActivation.Silu) }
+                    : new[] { (1, FeedForwardActivation.Silu), (40, FeedForwardActivation.Gelu) };
+                foreach (var (tokens, activation) in shapes)
+                {
+                    const int Dim = 64, Hidden = 96, Experts = 6, K = 2;
+                    using var moe = StoredMixture(type, Dim, Hidden, Experts, K, activation, device, random);
+                    MixtureOfExperts.RoutesOnDevice = true;
+                    Check(moe.RoundTrips(backend) == !own, $"{type.Name}: a decoding step reads the routing back: {moe.RoundTrips(backend)}");
+                    using var input = Tensor.From([.. Enumerable.Range(0, tokens * Dim).Select(_ => random.NextSingle() * 2 - 1)], [1, tokens, Dim], device);
+                    float[] Run(bool onDevice, out long routeCalls, out long pairCalls, out long hostFallbacks)
+                    {
+                        MixtureOfExperts.RoutesOnDevice = onDevice;
+                        using var trace = Kernels.Trace(backend);
+                        using var scope = new TensorScope();
+                        using (Autograd.NoGrad())
+                        {
+                            var output = moe.Forward(input).ToArray();
+                            routeCalls = trace.Calls(Ops.RouteTopK);
+                            pairCalls = trace.Calls(Ops.ExpertStoredGatedPair);
+                            hostFallbacks = trace.HostCallsByOperation.GetValueOrDefault(nameof(Ops.RouteTopK));
+                            return output;
+                        }
+                    }
+
+                    var onDevice = Run(true, out long deviceRoutes, out long devicePairs, out long deviceFallbacks);
+                    var onHost = Run(false, out long hostRoutes, out long hostPairs, out long hostFallbacks);
+                    string what = $"{type.Name}, {tokens} tokens, {activation}";
+                    // Both routings run the experts through the same operations (where the device has none, each expert's own
+                    // layers): the same values bit for bit.
+                    Check(onDevice.Zip(onHost).All(p => BitConverter.SingleToInt32Bits(p.First) == BitConverter.SingleToInt32Bits(p.Second)),
+                        $"{what}: the device routing gives the host routing's values bit for bit (largest difference {onDevice.Zip(onHost, (a, b) => MathF.Abs(a - b)).Max()})");
+                    Check(own ? deviceRoutes == 1 && devicePairs == 1 && hostPairs == 1 && deviceFallbacks == 0 && hostRoutes == 0 && hostFallbacks == 0
+                        : deviceRoutes == 0 && devicePairs == 0 && hostPairs == 0 && deviceFallbacks == 1 && hostFallbacks == 1,
+                        $"{what} on {backend.Name}: RouteTopK {deviceRoutes} and {hostRoutes} times, ExpertStoredGatedPair {devicePairs} and {hostPairs} times, host fallbacks of RouteTopK {deviceFallbacks} and {hostFallbacks}");
+
+                    // Each token's experts by their own layers (each product by the lane measured at its shape), weighted: the
+                    // operations' rows are each expert's products over just its rows, by the lanes measured for them (on the
+                    // CPU the same lanes: bit for bit; on a GPU the experts' rows product and a dense product's lane may sum in
+                    // other orders, each within its type's precision gate).
+                    var reference = new float[onDevice.Length];
+                    using (Autograd.NoGrad())
+                    using (new TensorScope())
+                    {
+                        var probabilities = moe.Router.Forward(input.Reshape(tokens, Dim)).Softmax().ToArray();
+                        var (choices, weights) = MixtureOfExperts.Route(probabilities, tokens, Experts, K, moe.NormalizeTopK);
+                        var xs = input.ToArray();
+                        for (int t = 0; t < tokens; t++)
+                        {
+                            using var row = Tensor.From(xs.AsSpan(t * Dim, Dim), [1, Dim], device);
+                            for (int s = 0; s < K; s++)
+                            {
+                                var y = moe.Experts[choices[t * K + s]].Forward(row).ToArray();
+                                for (int i = 0; i < Dim; i++)
+                                {
+                                    reference[t * Dim + i] += weights[t * K + s] * y[i];
+                                }
+                            }
+                        }
+                    }
+
+                    float scale = reference.Max(MathF.Abs), most = onDevice.Zip(reference, (a, b) => MathF.Abs(a - b)).Max();
+                    Check(most <= 1e-2f * Math.Max(scale, 1f), $"{what}: each token's experts by their own layers, largest difference {most} (values to {scale})");
+                    Console.WriteLine($"  {what}: the experts' operations against each expert's own layers, largest difference {most} (values to {scale})");
+                }
+            }
+        }
+        finally
+        {
+            MixtureOfExperts.RoutesOnDevice = before;
+        }
+    }
+
+    internal static void ExpertsStoredLanes(Device device)
+    {
+        if (device.Backend is not Idrak.Gpu.Cuda.CudaBackend cuda)
+        {
+            Console.WriteLine($"  {device.Backend.Name}: CUDA's experts' rows product only");
+            return;
+        }
+
+        var random = new Random(29);
+        int lanes = 0;
+        foreach (var type in new IElementType[] { Idrak.Types.Q8_0.Type, Idrak.Types.Q4_0.Type, Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.BF16.Type, Idrak.Abstraction.Types.F32.Type })
+        {
+            const int Dim = 64, Hidden = 96, Experts = 5;
+            foreach (int tokens in new[] { 1, 5, 11 })
+            {
+                // A routing of `tokens` rows: expert e takes tokens' rows where (row + e) % 3 != 0 (each up to every token).
+                var counts = new int[Experts];
+                for (int e = 0; e < Experts; e++)
+                {
+                    counts[e] = Enumerable.Range(0, tokens).Count(r => (r + e) % 3 != 0);
+                }
+
+                int rows = counts.Sum(), most = counts.Max();
+                var offsets = new int[Experts + 1];
+                for (int e = 0; e < Experts; e++)
+                {
+                    offsets[e + 1] = offsets[e] + counts[e];
+                }
+
+                float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
+                Linear[] Stack(int n, int k) => [.. Enumerable.Range(0, Experts).Select(_ => StoredLinear(type, Values(n * k), n, k, device))];
+                var gates = Stack(Hidden, Dim);
+                var ups = Stack(Hidden, Dim);
+                var downs = Stack(Dim, Hidden);
+                var xs = Values(rows * Dim);
+                var hs = Values(rows * Hidden);
+                using var offsetTensor = Tensor.Indices(offsets, device);
+                using var x = Tensor.From(xs, [rows, Dim], device);
+                using var h = Tensor.From(hs, [rows, Hidden], device);
+                Storage[] Of(Linear[] layers) => [.. layers.Select(l => l.Stored!.Storage)];
+                try
+                {
+                    for (int variant = 0; variant < 4; variant++)
+                    {
+                        foreach (bool direct in new[] { false, true })
+                        {
+                            for (int split = 0; split < 4; split++)
+                            {
+                                using var y = Tensor.Empty([rows, Dim], device, track: false);
+                                using var hidden = Tensor.Empty([rows, Hidden], device, track: false);
+                                bool plain = cuda.ExpertRowsLane(variant, direct, split, h.Storage, offsetTensor.Storage, Of(downs), null, y.Storage, rows, most, Hidden, Dim);
+                                bool pair = !direct && cuda.ExpertRowsLane(variant, false, split, x.Storage, offsetTensor.Storage, Of(gates), Of(ups), hidden.Storage, rows, most, Dim,
+                                    Hidden, (int)FeedForwardActivation.Silu);
+                                if (!plain)
+                                {
+                                    continue;
+                                }
+
+                                var got = y.ToArray();
+                                var gotPair = pair ? hidden.ToArray() : [];
+                                for (int e = 0; e < Experts; e++)
+                                {
+                                    if (counts[e] == 0)
+                                    {
+                                        continue;
+                                    }
+
+                                    using var hRows = Tensor.From(hs.AsSpan(offsets[e] * Hidden, counts[e] * Hidden), [counts[e], Hidden], device);
+                                    using var yRows = Tensor.Empty([counts[e], Dim], device, track: false);
+                                    Check(cuda.StoredRowsLane(split, direct, hRows.Storage, downs[e].Stored!.Storage, yRows.Storage, counts[e], Dim, Hidden),
+                                        $"{type.Name}: the rows product at split {split}{(direct ? ", direct" : "")} runs");
+                                    Check(yRows.ToArray().Select(BitConverter.SingleToInt32Bits).SequenceEqual(got.AsSpan(offsets[e] * Dim, counts[e] * Dim).ToArray().Select(BitConverter.SingleToInt32Bits)),
+                                        $"{type.Name}, {tokens} tokens, a block {1 << variant} rows, split {split}{(direct ? ", direct" : "")}: expert {e}'s rows are the rows product's over them, bit for bit");
+                                    if (!pair)
+                                    {
+                                        continue;
+                                    }
+
+                                    using var xRows = Tensor.From(xs.AsSpan(offsets[e] * Dim, counts[e] * Dim), [counts[e], Dim], device);
+                                    using var g = Tensor.Empty([counts[e], Hidden], device, track: false);
+                                    using var u = Tensor.Empty([counts[e], Hidden], device, track: false);
+                                    using var act = Tensor.Empty([counts[e], Hidden], device, track: false);
+                                    Check(cuda.StoredRowsLane(split, false, xRows.Storage, gates[e].Stored!.Storage, g.Storage, counts[e], Hidden, Dim)
+                                          && cuda.StoredRowsLane(split, false, xRows.Storage, ups[e].Stored!.Storage, u.Storage, counts[e], Hidden, Dim), $"{type.Name}: the gate and up products run");
+                                    device.Backend.GatedActivation(g.Storage, u.Storage, act.Storage, counts[e] * Hidden, (int)FeedForwardActivation.Silu);
+                                    Check(act.ToArray().Select(BitConverter.SingleToInt32Bits).SequenceEqual(gotPair.AsSpan(offsets[e] * Hidden, counts[e] * Hidden).ToArray().Select(BitConverter.SingleToInt32Bits)),
+                                        $"{type.Name}, {tokens} tokens, a block {1 << variant} rows, split {split}: expert {e}'s gate/up rows are the products' and the gated activation's, bit for bit");
+                                }
+
+                                lanes++;
+                            }
+                        }
+                    }
+
+                    // The experts apart (a prompt's way): each expert's rows the product of stored weights over just those rows
+                    // (StoredMatMul, its lane measured at the shape), bit for bit; the gate/up pairs those products' and the
+                    // gated activation's, or the fused pair's where measured faster (within its rounding).
+                    using var apart = Tensor.Empty([rows, Dim], device, track: false);
+                    using var apartPair = Tensor.Empty([rows, Hidden], device, track: false);
+                    Check(cuda.ExpertsApartWay(h.Storage, offsetTensor.Storage, Of(downs), null, apart.Storage, rows, Hidden, Dim)
+                          && cuda.ExpertsApartWay(x.Storage, offsetTensor.Storage, Of(gates), Of(ups), apartPair.Storage, rows, Dim, Hidden, (int)FeedForwardActivation.Silu),
+                        $"{type.Name}: the experts apart run");
+                    var apartValues = apart.ToArray();
+                    var apartPairValues = apartPair.ToArray();
+                    for (int e = 0; e < Experts; e++)
+                    {
+                        if (counts[e] == 0)
+                        {
+                            continue;
+                        }
+
+                        using var hRows = Tensor.From(hs.AsSpan(offsets[e] * Hidden, counts[e] * Hidden), [counts[e], Hidden], device);
+                        using var yRows = Tensor.Empty([counts[e], Dim], device, track: false);
+                        device.Backend.StoredMatMul(hRows.Storage, downs[e].Stored!.Storage, yRows.Storage, counts[e], Dim, Hidden);
+                        Check(yRows.ToArray().Select(BitConverter.SingleToInt32Bits).SequenceEqual(apartValues.AsSpan(offsets[e] * Dim, counts[e] * Dim).ToArray().Select(BitConverter.SingleToInt32Bits)),
+                            $"{type.Name}, {tokens} tokens: expert {e}'s rows apart are StoredMatMul's over them, bit for bit");
+                        using var xRows = Tensor.From(xs.AsSpan(offsets[e] * Dim, counts[e] * Dim), [counts[e], Dim], device);
+                        using var g = Tensor.Empty([counts[e], Hidden], device, track: false);
+                        using var u = Tensor.Empty([counts[e], Hidden], device, track: false);
+                        using var act = Tensor.Empty([counts[e], Hidden], device, track: false);
+                        device.Backend.StoredMatMul(xRows.Storage, gates[e].Stored!.Storage, g.Storage, counts[e], Hidden, Dim);
+                        device.Backend.StoredMatMul(xRows.Storage, ups[e].Stored!.Storage, u.Storage, counts[e], Hidden, Dim);
+                        device.Backend.GatedActivation(g.Storage, u.Storage, act.Storage, counts[e] * Hidden, (int)FeedForwardActivation.Silu);
+                        var expectedPair = act.ToArray();
+                        float pairApart = expectedPair.Zip(apartPairValues.AsSpan(offsets[e] * Hidden, counts[e] * Hidden).ToArray(), (p, r) => MathF.Abs(p - r)).Max();
+                        Check(pairApart <= 1e-3f * Math.Max(1f, expectedPair.Max(MathF.Abs)), $"{type.Name}, {tokens} tokens: expert {e}'s gate/up rows apart, {pairApart} from the products' and the gated activation's");
+                    }
+                }
+                finally
+                {
+                    foreach (var layer in gates.Concat(ups).Concat(downs))
+                    {
+                        layer.Dispose();
+                    }
+                }
+            }
+        }
+
+        Check(lanes > 0, "no experts' rows lane ran");
+        Console.WriteLine($"  {lanes} lanes of the experts' rows product, each expert's rows the rows product's bits");
+    }
 
     // SmallSpec with experts, shaped like each family.
     internal static (string Name, DecoderSpec Spec)[] ExpertSpecs =>

@@ -236,6 +236,18 @@ internal sealed unsafe partial class CudaBackend
         }
 
         private bool _generationTried;
+
+        // The experts' module's kernels (ExpertsOf, CudaBackend.Experts.cs: loaded the first time a mixture of experts kept
+        // as stored asks), null where none loads; ExpertsTried once it was asked (written after Experts).
+        public ExpertFunctions? Experts { get; set; }
+
+        public bool ExpertsTried
+        {
+            get => Volatile.Read(ref _expertsTried);
+            set => Volatile.Write(ref _expertsTried, value);
+        }
+
+        private bool _expertsTried;
     }
 
     // A plan's generation module (PtxKernels.DescribedGenerationModule) for rows of one alignment: the rows product's dp4a

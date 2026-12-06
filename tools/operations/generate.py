@@ -32,7 +32,8 @@ BACKEND = ROOT / "src/Idrak.Abstraction/Devices/Backend.cs"
 # (a new group of operations goes in a file of its own, appended here, so the slots of the earlier ones do not move).
 SOURCES = [BACKEND, ROOT / "src/Idrak.Abstraction/Devices/Backend.Routing.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Layout.cs",
            ROOT / "src/Idrak.Abstraction/Devices/Backend.Elements.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Stored.cs",
-           ROOT / "src/Idrak.Abstraction/Devices/Backend.Views.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Routes.cs"]
+           ROOT / "src/Idrak.Abstraction/Devices/Backend.Views.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Routes.cs",
+           ROOT / "src/Idrak.Abstraction/Devices/Backend.Experts.cs"]
 OPERATIONS = ROOT / "src/Idrak.Abstraction/Operations/Operations.g.cs"
 DISPATCH = ROOT / "src/Idrak.Abstraction/Devices/Backend.Operations.g.cs"
 
