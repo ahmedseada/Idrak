@@ -1589,6 +1589,7 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedHalfLane and < DescribedHalfLane + 16 => PtxKernels.MmaRounding(true),
         >= DescribedMmaLane and < DescribedMmaLane + 16 => PtxKernels.MmaRounding(false),
         _ when IsNarrowLane(lane) => new XRounding(XForm.Int8Blocks, Math.Max(1, plan.XDigits)),
+        _ when IsFloat4Lane(lane) => Float4Rounding(plan),
         >= DescribedIntLane and < DescribedIntLane + 4 => PtxKernels.IntRounding,
         _ => XRounding.Exact,
     };
@@ -1624,6 +1625,11 @@ internal sealed unsafe partial class CudaBackend
         bool few = m <= PtxKernels.TypedGemvRows[^1];
         Span<int> candidates = stackalloc int[64];
         int count = AddDescribed(plan, description, m, k, candidates);
+        if (!Float4Reads(weight))
+        {
+            count = WithoutFloat4(candidates, count);                     // (scales the float4 kind's UE4M3 does not hold)
+        }
+
         if (count == 0)
         {
             return null;
@@ -1678,7 +1684,9 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The described lane's candidates: for prompts a whole-byte integer code's integer product by its k
-    // splits and the integer product over narrow codes by its k splits, then the rows product.
+    // splits and the integer product over narrow codes by its k splits, the block-scaled float4 product by its k splits
+    // (offered by the plan and the device; a weight whose scales its kind does not hold leaves it: RoutedLane), then the
+    // rows product.
     private int AddDescribed(DescribedPlan plan, TypeDescription description, int m, int k, Span<int> into)
     {
         int count = 0;
@@ -1754,6 +1762,8 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
+        count = AddFloat4(plan, description, m, k, into, count);                    // (CudaBackend.Float4.cs)
+
         if (RowsRow(plan, description, k, out _, out _))
         {
             for (int split = 3; split >= 0; split--)
@@ -1799,6 +1809,7 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
         _ when IsNarrowLane(lane) => RunNarrowLane(lane, plan!, x, weight, y, m, n, k),
         _ when lane >= DescribedTileLane && lane < TileLaneEnd => RunDescribedTile(plan!, (lane - DescribedTileLane) / 4, DescribedSplits[(lane - DescribedTileLane) % 4], x, weight, y, m, n, k),
+        _ when IsFloat4Lane(lane) => RunFloat4(lane, plan!, x, weight, y, m, n, k),
         _ => false,
     };
 
@@ -1817,6 +1828,7 @@ internal sealed unsafe partial class CudaBackend
         _ when IsNarrowLane(lane) => NarrowName(lane),
         _ when lane >= DescribedTileLane && lane < TileLaneEnd => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, float32 tile (x as it is, the stored values widened in registers; {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Rows} x {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Columns} tiles, sums a block of {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Block}){((lane - DescribedTileLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedTileLane) % 4]}")}"),
+        _ when IsFloat4Lane(lane) => Float4Name(lane),
         _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"lane {lane}"),
     };
 

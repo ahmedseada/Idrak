@@ -1371,7 +1371,8 @@ internal static class ProofCases
     // x as `rounding` takes it, each row of k values (ProductPrecision's forms, as the kernels compute them in float32):
     // int8 digits a block of 32 (scale = largest / 127, q = x · (127 / largest), each digit rint of the rest, within ±127, the
     // rest times 254); float16 terms in each row's power-of-two scale (the one bringing its largest into [2^14, 2^15));
-    // bfloat16 terms (each the rest rounded to nearest even); E4M3 terms a block of 32 in its power-of-two scale.
+    // bfloat16 terms (each the rest rounded to nearest even); E2M1 digits a block of 16 under the row's power of two
+    // (RoundedE2M1Blocks16).
     private static double[] Rounded(float[] xs, int m, int k, XRounding rounding)
     {
         var taken = new double[xs.Length];
@@ -1459,12 +1460,80 @@ internal static class ProofCases
                     }
 
                     break;
+                case XForm.E2M1Blocks16:
+                    RoundedE2M1Blocks16(row, rounding.Terms, taken.AsSpan(r * k, k));
+                    break;
                 default:
                     throw new NotSupportedException($"The proof has no emulation of {rounding}.");
             }
         }
 
         return taken;
+    }
+
+    // x as E2M1 digits a block of 16 values (XForm.E2M1Blocks16), as the block-scaled float4 kernels compute them in
+    // float32: the row's power of two G = 2^p, p the least with G · 6 · 448 at or above its largest magnitude M (from M's
+    // bits: its exponent less 138, plus 1 where its fraction passes 0.3125; at least −126; 0 for a row of zeros); each block
+    // of 32 values two groups (values 0 .. 7 with 16 .. 23, and 8 .. 15 with 24 .. 31); each digit of a group: the UE4M3 v
+    // at or above (its rest's largest magnitude / 6) · 2^-p (rounded up to 3 fraction bits, a subnormal's to 2^-9 steps,
+    // at most 448), s = v · G, each value's code the rest times 1 / s (rounded to float32)
+    // rounded to E2M1 (to nearest, ties to even, saturated at 6; 0 where s is 0), the rest less the code's number · s.
+    private static void RoundedE2M1Blocks16(ReadOnlySpan<float> row, int terms, Span<double> taken)
+    {
+        float most = 0f;
+        foreach (float v in row)
+        {
+            most = MathF.Max(most, MathF.Abs(v));
+        }
+
+        uint bits = BitConverter.SingleToUInt32Bits(most);
+        int p = bits == 0 ? 0 : Math.Max((int)(bits >> 23) - 138 + ((bits & 0x7FFFFFu) > 0x280000u ? 1 : 0), -126);
+        float g = BitConverter.UInt32BitsToSingle((uint)(p + 127) << 23), inverse = BitConverter.UInt32BitsToSingle((uint)(127 - p) << 23);
+        var rest = new float[16];
+        var at = new int[16];
+        for (int b = 0; b + 32 <= row.Length; b += 32)
+        {
+            for (int group = 0; group < 2; group++)
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    (at[i], at[8 + i]) = (b + 8 * group + i, b + 16 + 8 * group + i);
+                }
+
+                for (int i = 0; i < 16; i++)
+                {
+                    rest[i] = row[at[i]];
+                    taken[at[i]] = 0;
+                }
+
+                for (int d = 0; d < terms; d++)
+                {
+                    float largest = 0f;
+                    foreach (float v in rest)
+                    {
+                        largest = MathF.Max(largest, MathF.Abs(v));
+                    }
+
+                    float t = largest / 6f * inverse;
+                    float scale = (t >= 1f / 64 ? MathF.Min(BitConverter.UInt32BitsToSingle((BitConverter.SingleToUInt32Bits(t) + 0xFFFFFu) & 0xFFF00000u), 448f)
+                        : MathF.Ceiling(t * 512f) * (1f / 512)) * g;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        float code = scale == 0f ? 0f : E2M1Nearest(rest[i] * (1f / scale)), part = code * scale;
+                        taken[at[i]] += part;
+                        rest[i] -= part;
+                    }
+                }
+            }
+        }
+    }
+
+    // The E2M1 number nearest y (0, 0.5, 1, 1.5, 2, 3, 4, 6 and their negatives), ties to the even code, past 6 saturated.
+    private static float E2M1Nearest(float y)
+    {
+        float a = MathF.Abs(y);
+        float q = a <= 0.25f ? 0f : a < 0.75f ? 0.5f : a <= 1.25f ? 1f : a < 1.75f ? 1.5f : a <= 2.5f ? 2f : a < 3.5f ? 3f : a <= 5f ? 4f : 6f;
+        return y < 0 ? -q : q;
     }
 
     public static readonly ProofCase StoredMatMul = new("StoredMatMul", Ops.StoredMatMul, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>

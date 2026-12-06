@@ -33,7 +33,11 @@ public enum XForm : byte
     /// <summary>
     /// E2M1 digits a block of 16 values, each digit's scale an unsigned E4M3 (UE4M3, rounded up) at or above its block's
     /// largest magnitude / 6 under the row's power of two: the first digit x rounded to E2M1 at that scale, each next digit
-    /// the rest so (kind::mxf4nvf4's x).
+    /// the rest so (kind::mxf4nvf4's x). The row's power of two is the least G with G · 6 · 448 (UE4M3's largest) at or
+    /// above the row's largest magnitude; the blocks of 16 are, of each 32 values, values 0 .. 7 with 16 .. 23 and 8 .. 15
+    /// with 24 .. 31 (the kind's k order over codes stored a value and the value 16 on in a byte); each code the rest times
+    /// its scale's reciprocal (rounded to float32: within 2⁻²⁴ of the quotient, which the bound's half step does not see)
+    /// rounded to nearest, ties to even, saturated at 6.
     /// </summary>
     E2M1Blocks16,
 }

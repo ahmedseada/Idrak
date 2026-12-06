@@ -420,7 +420,8 @@ internal enum CudaFeatures
 
     /// <summary>
     /// mma.sync of float4 operands (e2m1, kind::f8f6f4 and the block-scaled kinds: compute 12.x and PTX 8.7, in a module
-    /// declaring <see cref="CudaDeviceLimits.SpecificTarget"/>, so only where one loads); no kernel uses it yet.
+    /// declaring <see cref="CudaDeviceLimits.SpecificTarget"/>, so only where one loads): the stored products' block-scaled
+    /// float4 lane (kind::mxf4nvf4, CudaBackend.Float4.cs).
     /// </summary>
     MmaFloat4 = 256,
 

@@ -15,9 +15,10 @@ internal sealed unsafe partial class CudaBackend
 
     // A prompt's group (more than a few rows): each product by its own measured lane (RoutedLane, as its own launch takes
     // it), x rounded to int8 once where every product takes the integer lane over narrow codes (the products of one type
-    // round x alike: the codes, scales and sums each product's own launch would make), then each lane's launch on that
-    // rounding: two of q/k/v's three roundings and one of gate/up's two not launched. False where a product takes another
-    // lane (the caller runs each on its own).
+    // round x alike: the codes, scales and sums each product's own launch would make), or to its E2M1 digits once where
+    // every one takes the float4 lane (CudaBackend.Float4.cs), then each lane's launch on that rounding: two of q/k/v's
+    // three roundings and one of gate/up's two not launched. False where a product takes another lane, or the products
+    // take both (the caller runs each on its own).
     private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
         if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description || DescribedOf(description) is not { } plan
@@ -27,17 +28,49 @@ internal sealed unsafe partial class CudaBackend
         }
 
         Span<int> lanes = stackalloc int[3], carveouts = stackalloc int[3];
+        bool float4 = false;
         for (int i = 0; i < products.Length; i++)
         {
             // One rounding and one plan for the group: every product of the first's description (a group of mixed types,
-            // as a model's values stored wider than its queries, is refused: the caller runs each on its own).
+            // as a model's values stored wider than its queries, is refused: the caller runs each on its own). Every lane
+            // the integer lane over narrow codes, or every one the float4 lane (x rounded once to its E2M1 digits).
             if (!Equals(products[i].Values.Description, description)
-                || RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k, out carveouts[i]) is not { } lane || !IsNarrowLane(lane))
+                || RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k, out carveouts[i]) is not { } lane
+                || !(i == 0 ? IsNarrowLane(lane) || IsFloat4Lane(lane) : float4 ? IsFloat4Lane(lane) : IsNarrowLane(lane)))
             {
                 return false;
             }
 
+            float4 |= i == 0 && IsFloat4Lane(lane);
             lanes[i] = lane;
+        }
+
+        if (float4)
+        {
+            if (Float4Module(plan) is not { } float4Functions)
+            {
+                return false;
+            }
+
+            var digits = Float4Quantize(plan, float4Functions, x, m, k);
+            int before = t_laneCarveout;
+            try
+            {
+                for (int i = 0; i < products.Length; i++)
+                {
+                    t_laneCarveout = carveouts[i];                         // each lane's own split at its shape
+                    if (!RunFloat4(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, digits))
+                    {
+                        throw new InvalidOperationException($"The float4 lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
+                    }
+                }
+            }
+            finally
+            {
+                t_laneCarveout = before;
+            }
+
+            return true;
         }
 
         var rounded = DescribedQuantize(plan, functions, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));

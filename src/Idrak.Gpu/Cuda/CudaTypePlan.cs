@@ -131,6 +131,23 @@ internal sealed class CudaTypePlan
         /// <summary>Keeps the kernels loaded for (<paramref name="align"/>, <paramref name="pairs"/>) (the caller holds its load lock).</summary>
         public void Keep(int align, bool pairs, object? functions) => Volatile.Write(ref _functions, [.. _functions, (align, pairs, functions)]);
 
+        // The block-scaled float4 lane's kernels (CudaBackend.Float4.cs: one module a type and device), once loaded.
+        private object? _float4;
+        private bool _float4Loaded;
+
+        /// <summary>Whether the float4 lane's kernels were loaded (<see cref="Float4"/>: what, null where they could not be).</summary>
+        public bool Float4Loaded => Volatile.Read(ref _float4Loaded);
+
+        /// <summary>The float4 lane's kernels, or null (not loaded, or they could not be).</summary>
+        public object? Float4 => Volatile.Read(ref _float4);
+
+        /// <summary>Keeps the float4 lane's kernels (the caller holds its load lock).</summary>
+        public void KeepFloat4(object? functions)
+        {
+            Volatile.Write(ref _float4, functions);
+            Volatile.Write(ref _float4Loaded, true);
+        }
+
         // Kernels in sizes other than the module's (measured candidates and choices), each a module of its own, by name; 0
         // where one did not load. Few entries, walked.
         private (string Name, IntPtr Function)[] _variants = [];

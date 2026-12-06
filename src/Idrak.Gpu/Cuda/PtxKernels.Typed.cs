@@ -74,7 +74,7 @@ internal static partial class PtxKernels
 /// number by its kind (an integer, a float by its bits, a table's entry); a 64-bit code (or an integer of more than 24
 /// bits) in float64, never narrowed. Null, with the reason, where the description does not read so.
 /// </summary>
-internal sealed class DescribedPlan
+internal sealed partial class DescribedPlan
 {
     /// <summary>The type's CUDA plan holding this plan (<see cref="CudaTypePlan"/>): its key number and what each device keeps of it; set once, by it.</summary>
     internal CudaTypePlan? Owner { get; set; }
@@ -390,6 +390,7 @@ internal sealed class DescribedPlan
         plan.MakeBook();
         plan.MakeExact();
         plan.NarrowReason = plan.Narrow(groupOf);
+        plan.Float4Reason = plan.Float4();
         if (digits)
         {
             plan.RowsReason = "a plane of a radix's digits is read only by the integer lanes over narrow codes (a byte's digits at once through its table)";
@@ -1297,7 +1298,8 @@ internal static partial class PtxKernels
     /// <summary>What a kernel of a described module is to the lanes (CudaBackend's DescribedFunctions: one slot each).</summary>
     internal enum DescribedRole : byte
     {
-        Rows, RowsDirect, RowsMany, RowsManyDirect, RowsGated, RowsAddNorm, Mma, Pack, HalfMma, HalfPack, Widen, Gather, Quant, Int, Narrow, Tile,
+        Rows, RowsDirect, RowsMany, RowsManyDirect, RowsGated, RowsAddNorm, Mma, Pack, HalfMma, HalfPack, Widen, Gather, Quant, Int, Narrow, Tile, Float4Quant,
+        Float4Mma,
     }
 
     /// <summary>

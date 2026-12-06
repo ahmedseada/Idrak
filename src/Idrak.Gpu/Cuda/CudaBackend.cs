@@ -26,6 +26,13 @@ internal sealed class CudaStorage(CudaBackend backend, ulong pointer, int length
     /// <summary>Floats in the device block (at least <see cref="Storage.Length"/>: a cached block a little larger may be reused).</summary>
     public int Capacity = capacity;
 
+    /// <summary>
+    /// Where the words hold stored values the block-scaled float4 lane reads (CudaBackend.Float4.cs): the base scale code
+    /// checked when they were uploaded whole (their scales within the kind's UE4M3 below it), else −1 (not checked, a part
+    /// written since, or scales the kind does not hold).
+    /// </summary>
+    public int Float4Base = -1;
+
     public CudaStorage(CudaBackend backend, ulong pointer, int length) : this(backend, pointer, length, length)
     {
     }
@@ -1093,6 +1100,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     public override void Upload(ReadOnlySpan<float> source, Storage destination)
     {
+        NoteFloat4(source, destination);                                   // the float4 lane's check of stored weights (CudaBackend.Float4.cs)
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         MakeCurrent();
         using var use = UseStream();
@@ -1120,6 +1128,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         if (source.IsEmpty)
         {
             return;
+        }
+
+        if (destination is CudaStorage written)
+        {
+            written.Float4Base = -1;                                       // (a part written: the float4 lane's check no longer holds)
         }
 
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
@@ -1154,6 +1167,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     public override void Copy(Storage x, Storage y, int n)
     {
         long bytes = CopiedBytes(x, y, n);                                 // n values: a typed storage's stored bytes
+        CopiedFloat4(x, y, n);                                             // the float4 lane's check goes with a whole copy
         if (bytes < 0)
         {
             base.Copy(x, y, n);                                            // one type's values written in another's: the host's
