@@ -21,7 +21,7 @@ internal abstract partial class Tests
         ("gguf: a Llama file's interleaved query and key rows put back on their stored bytes: every projection kept as stored, the bytes and logits of the float32 file written as that type", GgufLlamaRowsAsStored),
         ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
         ("gguf: experts stored together read one expert's rows where they lie, as stored: every expert kept as stored, the bytes and logits of the float32 file written as that type", GgufExpertsAsStored),
-        ("gguf: a mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts and router) routes where the tensors are on the CPU and CUDA: its logits and greedy text against a float32 copy of the same values, and against the CPU's", GgufExpertsRouted),
+        ("gguf: a mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts and router) routes where the tensors are on the CPU, CUDA and Vulkan: its logits and greedy text against a float32 copy of the same values, and against the CPU's", GgufExpertsRouted),
     ];
 
     // tiny-llama.gguf made a mixture of three experts a layer (as GgufExpertsAsStored makes it), every matrix (the experts'

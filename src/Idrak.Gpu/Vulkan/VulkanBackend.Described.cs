@@ -265,9 +265,11 @@ internal sealed unsafe partial class VulkanBackend
         return [.. candidates];
     }
 
+    // A product of more than 8 rows by the prompt lanes (VulkanBackend.Described.Prompt.cs: the tiles, this rows lane in
+    // passes of 8 among them), of at most 8 by the lanes here.
     public override void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
-        if (!StoredProduct(x, weight, y, m, n, k))
+        if (!(m > 8 ? PromptProduct(x, weight, y, m, n, k) : StoredProduct(x, weight, y, m, n, k)))
         {
             base.StoredMatMulKernel(x, weight, y, m, n, k);
         }
@@ -392,6 +394,11 @@ internal sealed unsafe partial class VulkanBackend
     public override int StoredProductWays(TypeDescription description, int m, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
+        if (m > 8)
+        {
+            return PromptWays(description, k);
+        }
+
         return ReaderOf(description) is { } reader && k > 0 && k % reader.PatternValues == 0 ? ProductCandidates(reader, k / reader.PatternValues).Length : 0;
     }
 
@@ -400,6 +407,11 @@ internal sealed unsafe partial class VulkanBackend
     {
         ArgumentNullException.ThrowIfNull(weight);
         using var operation = EnterOperation();
+        if (m > 8)
+        {
+            return PromptWay(way, x, weight, y, m, n, k);
+        }
+
         if (way < 0 || !ProductShape(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks))
         {
             return null;
@@ -423,6 +435,11 @@ internal sealed unsafe partial class VulkanBackend
     public override XRounding? StoredProductRounding(int way, TypeDescription description, int m, int n, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
+        if (m > 8)
+        {
+            return PromptRounding(way, description, m, n, k);
+        }
+
         if (ReaderOf(description) is not { } reader || k <= 0 || k % reader.PatternValues != 0)
         {
             return null;

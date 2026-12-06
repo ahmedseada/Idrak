@@ -1,0 +1,342 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using Idrak.Gpu.Cuda;
+using static Idrak.Gpu.Vulkan.VulkanDriver;
+
+namespace Idrak.Gpu.Vulkan;
+
+// The stored products' prompt lanes (more than 8 rows of x: VulkanBackend.Described.cs's StoredMatMulKernel sends them
+// here; VulkanKernels.DescribedTile.cs, VulkanKernels.DescribedCoop.cs), each over a weight where it lives. A weight whose description reads as a plain float (float16, bfloat16, float32 as stored:
+// VulkanKernels.PlainFloatOf): the float32 tile (x exact: the default and the fallback of its lanes) in each of its shapes,
+// and the term lane on the device's matrix units where the device reports the matrices' kind (float16 matrices for float16
+// codes: IDRAK_VULKAN_HIDE coop.f16; bfloat16 for bfloat16 and float32 codes: coop.bf16), x in the terms the type's gate
+// asks for. Any other type the reader reads (VulkanReader: ReaderOf): the decode tile (x exact, the values decoded in
+// registers by the reader) in each of its shapes, k a whole number of its pattern blocks. The rows lane of the few-row
+// products (VulkanBackend.Described.cs) in passes of 8 rows, x exact, is the last candidate (a fallback). The lanes are
+// candidates in that order (the exact lanes first), measured once a shape on the real operands (VulkanTuneOp.ProductRoute
+// 6000, keyed by the rows' class, n, k, the candidates' count and the description's key number), the measured choice kept. Each type's kernels are made at once, the first time a backend of
+// the device reads the type, and held in the type's plan for the device (VulkanTypePlan, VulkanForm.Prompt): no kernel
+// looked up by name.
+internal sealed unsafe partial class VulkanBackend
+{
+    /// <summary>
+    /// A type's prompt kernels on a device (its plan's <see cref="VulkanForm.Prompt"/> slot): a plain float's float tile
+    /// shapes and term lane, or another type's decode tile shapes.
+    /// </summary>
+    internal sealed class PromptKernels(PlainFloat kind, VulkanKernel?[] tiles, VulkanKernel? terms, TermLaneForm? termForm, VulkanReader? reader = null,
+        VulkanKernel?[]? decodeTiles = null, TermSpec? termSpec = null)
+    {
+        /// <summary>The term lane's kernel's spec (its grouped variant is made from it), or null.</summary>
+        public TermSpec? TermSpec => termSpec;
+
+        /// <summary>How the plain lanes read the type's values (None: not a plain float).</summary>
+        public PlainFloat Kind => kind;
+
+        /// <summary>The reader of a type the decode tile reads, or null.</summary>
+        public VulkanReader? Reader => reader;
+
+        /// <summary>The decode tile in each shape of <see cref="VulkanKernels.DecodeTileRows"/> (null where its workgroup memory passes the device's).</summary>
+        public VulkanKernel?[] DecodeTiles => decodeTiles ?? [];
+
+        /// <summary>Whether any lane reads the type here.</summary>
+        public bool Any => tiles.Any(t => t is not null) || terms is not null || DecodeTiles.Any(t => t is not null);
+
+        /// <summary>The float tile in each shape of <see cref="VulkanKernels.PromptTiles"/> (null where its workgroup memory passes the device's).</summary>
+        public VulkanKernel?[] Tiles => tiles;
+
+        /// <summary>The term lane (null where the device reports no matrix shape of its kind, or no count of x's terms passes the gate).</summary>
+        public VulkanKernel? Terms => terms;
+
+        /// <summary>How the term lane takes the weight and x.</summary>
+        public TermLaneForm? TermForm => termForm;
+    }
+
+    // The prompt lanes' numbers (apart from the few-row lanes' choices, below 64): the float tile's shapes, the decode
+    // tile's, the term lane, and the few-row rows lane in passes of 8 at its formula's group.
+    private const int PromptTileLane = 100, DecodeTileLane = 108, PromptTermLane = 116, PromptRowsLane = 124, PromptLanesMost = 32;
+
+    // The type's prompt kernels on this device, made the first time; null where the reader does not read the description
+    // here (ReaderOf: its needs, or this device's proof refused it) or the described lane has no plan of it.
+    private PromptKernels? PromptOf(TypeDescription description)
+    {
+        var typePlan = VulkanTypePlan.Of(description);
+        if (ReaderOf(description) is not { } reader || typePlan.Plan is not { } plan)
+        {
+            return null;
+        }
+
+        return Kept(typePlan).Form(VulkanForm.Prompt, () => MakePromptKernels(plan, reader));
+    }
+
+    // Every prompt kernel of a plan, generated at once from the device's reported features (each lane then runs only where
+    // this backend enables its feature): the float tile's shapes whose workgroup memory fits, and the term lane in the
+    // matrix shape the device reports for its kind, at the deepest staging that fits.
+    private PromptKernels MakePromptKernels(DescribedPlan plan, VulkanReader reader)
+    {
+        var kind = VulkanKernels.PlainFloatOf(plan);
+        if (kind == PlainFloat.None)
+        {
+            var decodeTiles = new VulkanKernel?[VulkanKernels.DecodeTileRows.Length];
+            for (int shape = 0; shape < decodeTiles.Length; shape++)
+            {
+                decodeTiles[shape] = VulkanKernels.DecodeTileShared(reader, shape) <= Limits.SharedBytes ? Kernel(VulkanKernels.DecodeTile(reader, shape), defaultSubgroupSize: false) : null;
+            }
+
+            return new PromptKernels(kind, [], null, null, reader, decodeTiles);
+        }
+
+        var tiles = new VulkanKernel?[VulkanKernels.PromptTiles.Length];
+        for (int shape = 0; shape < tiles.Length; shape++)
+        {
+            var spirv = VulkanKernels.PromptTile(kind, shape);
+            tiles[shape] = spirv.SharedBytes <= Limits.SharedBytes ? Kernel(spirv, defaultSubgroupSize: false) : null;
+        }
+
+        VulkanKernel? terms = null;
+        TermSpec? termSpec = null;
+        var form = VulkanKernels.TermFormOf(plan);
+        if (form is { } f && ChooseMatrixShape(Probe.Value.Devices[_ordinal].Features.Shapes, f.Half ? ComponentFloat16 : ComponentBFloat16) is { } shape2)
+        {
+            foreach (int depth in VulkanKernels.CoopDepths)
+            {
+                if (depth % shape2.K == 0 && VulkanKernels.TermSharedBytes(f, depth) <= Limits.SharedBytes)
+                {
+                    termSpec = new TermSpec(f, shape2, CoopWidth, depth);
+                    terms = Kernel(VulkanKernels.PromptTerms(termSpec.Value), defaultSubgroupSize: true);
+                    break;
+                }
+            }
+        }
+
+        return new PromptKernels(kind, tiles, terms, form, reader, null, termSpec);
+    }
+
+    // A generated kernel as dispatched here (the cooperative ones keep the device's default subgroup size: their subgroups
+    // take the blocks in turns, whatever their size).
+    private static VulkanKernel Kernel(SpirvKernel spirv, bool defaultSubgroupSize) =>
+        new(spirv.Words, spirv.Bindings, spirv.PushBytes, spirv.Name, spirv.Writes) { DefaultSubgroupSize = defaultSubgroupSize };
+
+    // The prompt lanes taking a shape, in order: the float tile's shapes or the decode tile's (k a whole number of the
+    // reader's pattern blocks) (exact), the term lane where this backend enables its matrices' kind, then (`rows`) the
+    // few-row rows lane in passes of 8 (k a whole number of pattern blocks).
+    private int AddPrompt(PromptKernels kernels, int k, Span<int> into, bool rows = true)
+    {
+        int count = 0;
+        for (int shape = 0; shape < kernels.Tiles.Length; shape++)
+        {
+            if (kernels.Tiles[shape] is not null)
+            {
+                into[count++] = PromptTileLane + shape;
+            }
+        }
+
+        for (int shape = 0; shape < kernels.DecodeTiles.Length; shape++)
+        {
+            if (kernels.DecodeTiles[shape] is not null && kernels.Reader is { } reader && k % reader.PatternValues == 0)
+            {
+                into[count++] = DecodeTileLane + shape;
+            }
+        }
+
+        if (kernels is { Terms: not null, TermForm: { } form } && Has(form.Half ? VulkanFeatures.CoopF16 : VulkanFeatures.CoopBF16)
+            && Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic))
+        {
+            into[count++] = PromptTermLane;
+        }
+
+        if (rows && kernels.Reader is { } read && k > 0 && k % read.PatternValues == 0)
+        {
+            into[count++] = PromptRowsLane;
+        }
+
+        return count;
+    }
+
+    // The stored product by the measured prompt lane; false where no lane reads the weight here (the host's then).
+    private bool PromptProduct(Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        if (weight.Description is not { } description || PromptOf(description) is not { Any: true } kernels || !Fit(x, weight, y))
+        {
+            return false;
+        }
+
+        if (m <= 0 || n <= 0)
+        {
+            return true;
+        }
+
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        int count = AddPrompt(kernels, k, candidates);
+        if (count == 0)
+        {
+            return false;
+        }
+
+        int lane = candidates[0];
+        if (count > 1)
+        {
+            var key = PromptKey(description, m, n, k, count);
+            if (!TryTuned(key, out lane) || candidates[..count].IndexOf(lane) < 0)
+            {
+                lane = candidates[0];
+                if (CanTune)
+                {
+                    lane = MeasurePrompt(key, candidates[..count].ToArray(), kernels, x, weight, y, m, n, k);
+                    ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
+                        $"described ({description.Values} values in {description.Bytes} bytes) {m}x{k}->{n}"), $"{PromptName(lane, kernels)} (of {count} lanes)");
+                }
+            }
+        }
+
+        return RunPrompt(lane, kernels, x, weight, y, m, n, k);
+    }
+
+    // The measured choice's key: the shape (a prompt's rows by class), the lanes' count, the description's number.
+    private static VulkanTuneKey PromptKey(TypeDescription description, int m, int n, int k, int count) =>
+        new(VulkanTuneOp.ProductRoute, 6000, m <= 8 ? m : TuneSizes.Class(m), n, k, count, 0, VulkanTypePlan.Of(description).KeyNumber);
+
+    // Measures the lanes on the real operands, y replaced by scratch. Kept apart so the product's usual calls make no closure.
+    private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
+        TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k));
+
+    // One prompt lane's product; false where its grid passes the device's workgroup counts.
+    private bool RunPrompt(int lane, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        if (lane == PromptRowsLane)
+        {
+            return ProductShape(x, weight, y, m, n, k, out var shaped, out long rowBytes, out int blocks)
+                && RunProduct(ProductCandidates(shaped, blocks)[0], shaped, x, weight, y, m, n, k, rowBytes, blocks);
+        }
+
+        Span<byte> bytes = stackalloc byte[16];
+        var push = new Push(bytes).I(m).I(n).I(k);
+        VulkanKernel? kernel;
+        int rows, columns;
+        if (lane == PromptTermLane)
+        {
+            (kernel, rows, columns) = (kernels.Terms, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock);
+        }
+        else if ((uint)(lane - DecodeTileLane) < (uint)kernels.DecodeTiles.Length && kernels.Reader is { } reader && k % reader.PatternValues == 0)
+        {
+            int shape = lane - DecodeTileLane;
+            (kernel, rows, columns) = (kernels.DecodeTiles[shape], 4 * VulkanKernels.DecodeTileRows[shape], VulkanKernels.DecodeTileColumns);
+            push = push.U((uint)((long)k / reader.Description.UnitValues * reader.Description.UnitBytes));
+        }
+        else if ((uint)(lane - PromptTileLane) < (uint)kernels.Tiles.Length)
+        {
+            int shape = lane - PromptTileLane;
+            (kernel, rows, columns) = (kernels.Tiles[shape], VulkanKernels.PromptTiles[shape].Rows, VulkanKernels.PromptTiles[shape].Columns);
+        }
+        else
+        {
+            return false;
+        }
+
+        long groupsX = (n + (long)columns - 1) / columns, groupsY = (m + (long)rows - 1) / rows;
+        if (kernel is null || groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY)
+        {
+            return false;
+        }
+
+        DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [x, weight, y], push.Bytes);
+        return true;
+    }
+
+    // A lane's name, for the proof and the route listing.
+    private static string PromptName(int lane, PromptKernels kernels)
+    {
+        if (lane == PromptRowsLane)
+        {
+            return "described lane, rows lane in passes of 8 rows (x as it is, the stored values decoded in registers; the formula's group)";
+        }
+
+        if (lane == PromptTermLane && kernels.TermForm is { } form)
+        {
+            string kind = form.Half ? "float16" : "bfloat16";
+            return string.Create(CultureInfo.InvariantCulture,
+                $"described lane, {kind} matrices (W {(form.WTerms == 1 ? "as stored" : $"as {form.WTerms} exact {kind} terms")}, x as {form.XTerms} {kind} terms{(form.Half ? " in its row's power-of-two scale" : "")}; block sums)");
+        }
+
+        if (lane >= DecodeTileLane)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"described lane, decode tile (x as it is, the stored values decoded in registers by the reader; {4 * VulkanKernels.DecodeTileRows[lane - DecodeTileLane]} x {VulkanKernels.DecodeTileColumns} tiles, sums a chunk)");
+        }
+
+        var (rows, columns) = VulkanKernels.PromptTiles[lane - PromptTileLane];
+        return string.Create(CultureInfo.InvariantCulture,
+            $"described lane, float32 tile (x as it is, the stored values widened in registers; {rows} x {columns} tiles, sums a step of {VulkanKernels.PromptTileDepth})");
+    }
+
+    // How a lane takes x.
+    private static XRounding PromptRounding(int lane, PromptKernels kernels) =>
+        lane == PromptTermLane && kernels.TermForm is { } form ? form.Rounding : XRounding.Exact;
+
+    // The prompt lanes that take the shape (its measured choice's candidates), for a proof to run each.
+    private int PromptWays(TypeDescription description, int k)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        return PromptOf(description) is { Any: true } kernels ? AddPrompt(kernels, k, candidates) : 0;
+    }
+
+    // Runs prompt lane `way` of the shape's candidates: its name, or null where none.
+    private string? PromptWay(int way, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        if (weight.Description is not { } description || PromptOf(description) is not { Any: true } kernels || way < 0
+            || way >= AddPrompt(kernels, k, candidates) || !Fit(x, weight, y))
+        {
+            return null;
+        }
+
+        return RunPrompt(candidates[way], kernels, x, weight, y, m, n, k) ? PromptName(candidates[way], kernels) : null;
+    }
+
+    // How prompt lane `way` takes x, or the choice the product takes at the shape (way −1: the measured one, the first lane
+    // where nothing is measured): a proof holds it to the type's gate.
+    private XRounding? PromptRounding(int way, TypeDescription description, int m, int n, int k)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        if (PromptOf(description) is not { Any: true } kernels)
+        {
+            return null;
+        }
+
+        int count = AddPrompt(kernels, k, candidates);
+        if (count == 0)
+        {
+            return null;
+        }
+
+        if (way >= 0)
+        {
+            return way < count ? PromptRounding(candidates[way], kernels) : null;
+        }
+
+        int lane = count > 1 && TryTuned(PromptKey(description, m, n, k, count), out int tuned) && candidates[..count].IndexOf(tuned) >= 0 ? tuned : candidates[0];
+        return PromptRounding(lane, kernels);
+    }
+
+    /// <summary>
+    /// The shape of <paramref name="component"/> operands the products use among those a device reports: float32 sums,
+    /// subgroup scope, one the kernels tile; of those the most multiply-adds per operation, ties to the first reported.
+    /// </summary>
+    internal static VulkanKernels.CoopShape? ChooseMatrixShape(IReadOnlyList<VkCooperativeMatrixProperties> reported, uint component)
+    {
+        VulkanKernels.CoopShape? best = null;
+        foreach (var p in reported)
+        {
+            var shape = new VulkanKernels.CoopShape((int)Math.Min(p.MSize, 1024), (int)Math.Min(p.NSize, 1024), (int)Math.Min(p.KSize, 1024));
+            if (p.AType == component && p.BType == component && p.CType == ComponentFloat32 && p.ResultType == ComponentFloat32
+                && p.Scope == ScopeSubgroup && VulkanKernels.CoopShapeUsable(shape)
+                && (best is not { } b || shape.M * shape.N * shape.K > b.M * b.N * b.K))
+            {
+                best = shape;
+            }
+        }
+
+        return best;
+    }
+}

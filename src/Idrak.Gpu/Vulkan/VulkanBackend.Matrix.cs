@@ -107,22 +107,7 @@ internal sealed unsafe partial class VulkanBackend
     /// scope, one the kernels tile; of those the most multiply-adds per operation (M · N · K), ties to the first reported.
     /// Null when none qualifies.
     /// </summary>
-    internal static VulkanKernels.CoopShape? ChooseMatrixShape(IReadOnlyList<VkCooperativeMatrixProperties> reported)
-    {
-        VulkanKernels.CoopShape? best = null;
-        foreach (var p in reported)
-        {
-            var shape = new VulkanKernels.CoopShape((int)Math.Min(p.MSize, 1024), (int)Math.Min(p.NSize, 1024), (int)Math.Min(p.KSize, 1024));
-            if (p.AType == ComponentBFloat16 && p.BType == ComponentBFloat16 && p.CType == ComponentFloat32 && p.ResultType == ComponentFloat32
-                && p.Scope == ScopeSubgroup && VulkanKernels.CoopShapeUsable(shape)
-                && (best is not { } b || shape.M * shape.N * shape.K > b.M * b.N * b.K))
-            {
-                best = shape;
-            }
-        }
-
-        return best;
-    }
+    internal static VulkanKernels.CoopShape? ChooseMatrixShape(IReadOnlyList<VkCooperativeMatrixProperties> reported) => ChooseMatrixShape(reported, ComponentBFloat16);
 
     // The cooperative-matrix product for this device, built and its pipeline created on first use (at the deepest staging
     // step that fits); null without cooperative matrices, where its workgroup memory or width exceeds the device's, or

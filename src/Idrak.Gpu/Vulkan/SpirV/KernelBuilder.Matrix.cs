@@ -98,11 +98,12 @@ internal sealed partial class KernelBuilder
     /// <summary>
     /// Loads a matrix of <paramref name="type"/> from the words of <paramref name="source"/>, row-major: row r starts at
     /// word <paramref name="offset"/> + r · <paramref name="stride"/> and holds the components packed as stored in the words
-    /// (two 16-bit components a word, four 8-bit ones, the first in the low bits). The offset and the stride are whole
-    /// 16-byte steps. Every invocation of the subgroup must take part.
+    /// (two 16-bit components a word, four 8-bit ones, the first in the low bits); <paramref name="columnMajor"/>: column c
+    /// starts there instead (a B whose columns are rows of the stored matrix). The offset and the stride are whole 16-byte
+    /// steps. Every invocation of the subgroup must take part.
     /// </summary>
-    public uint MatrixLoad(uint type, SharedWords source, Val offset, int stride) =>
-        _m.Value(SpirvOp.CooperativeMatrixLoadKHR, type, source.Pointer(offset), _m.ConstantUInt(0), _m.ConstantUInt((uint)stride));   // layout 0: RowMajorKHR
+    public uint MatrixLoad(uint type, SharedWords source, Val offset, int stride, bool columnMajor = false) =>
+        _m.Value(SpirvOp.CooperativeMatrixLoadKHR, type, source.Pointer(offset), _m.ConstantUInt(columnMajor ? 1u : 0u), _m.ConstantUInt((uint)stride));   // 0 RowMajorKHR, 1 ColumnMajorKHR
 
     /// <summary>total = total + part (both locals of the accumulator type <paramref name="type"/>; int32 components where <paramref name="integer"/>).</summary>
     public void MatrixAdd(uint total, uint type, uint part, bool integer = false)

@@ -25,7 +25,7 @@ internal abstract partial class Tests
         ("mixture of experts: routing where the tensors are (RouteTopK, ExpertGatedPair, ExpertMatMul) gives the host routing's values bit for bit (biases, odd widths, experts with many rows and few, every activation, a shared expert); RouteTopK matches the layer's host routing; a device without the kernels routes on the host, counted as a host fallback of RouteTopK; IDRAK_MOE_ROUTING=host turns it off", ExpertRoutingOnDevice),
         ("mixture of experts: CUDA's routing and expert kernels (PtxKernels.Routing.cs), read on the host: each declares the parameters its launch passes and only the registers it declares, every branch reaches a label of its own kernel, indices are read as int32, the weights divided by div.rn, each product one fma.rn chain from zero with its bias added by add.rn, the gated pair's activation is gated_act_f32's, and an expert launch walks its experts' slots grid-stride", ExpertPtx),
         ("mixture of experts: gradients of router, experts, shared expert and input match finite differences; load-balancing loss; LoRA on attention fine-tunes a model with experts", ExpertTraining),
-        ("mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts; a stored router): the routing where the tensors are (RouteTopK, ExpertStoredGatedPair, ExpertStoredMatMul) on the CPU and CUDA, nothing read back for a decoding step; the CPU's the host routing's values bit for bit, a device's within the products' rounding", ExpertsStoredRouting),
+        ("mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts; a stored router): the routing where the tensors are (RouteTopK, ExpertStoredGatedPair, ExpertStoredMatMul) on the CPU, CUDA and Vulkan, nothing read back for a decoding step; the CPU's the host routing's values bit for bit, a device's within the products' rounding", ExpertsStoredRouting),
         ("mixture of experts kept as stored, CUDA: the experts' rows product of every lane (rows a block, staged and direct, split) gives each expert's rows the bits of the rows product over just those rows, plain and gate/up pairs", ExpertsStoredLanes),
     ];
 
@@ -55,8 +55,8 @@ internal abstract partial class Tests
     {
         var backend = device.Backend;
         bool own = backend.RoutesStoredExperts;
-        bool expected = device.Type == DeviceType.Cpu || device.Kind is "cuda";
-        Check(own == expected, $"{backend.Name}: RoutesStoredExperts {own}, expected {expected} (the CPU and CUDA run the experts kept as stored)");
+        bool expected = device.Type == DeviceType.Cpu || device.Kind is "cuda" or "vulkan";
+        Check(own == expected, $"{backend.Name}: RoutesStoredExperts {own}, expected {expected} (the CPU, CUDA and Vulkan run the experts kept as stored)");
         var random = new Random(23);
         bool before = MixtureOfExperts.RoutesOnDevice;
         try
