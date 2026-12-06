@@ -205,9 +205,12 @@ public static class DecoderBuilder
                     Projection($"{name}.down", hidden, spec.Dim, spec.FeedForwardBias),
                     spec.Activation);
 
-                // The router and the shared expert's gate stay float32 in every build: they are small.
-                Linear Float(string name, int outputs) => Linear.FromWeights(Tensor($"{name}.weight", [spec.Dim, outputs],
-                    () => Initial(spec.Dim * outputs, MathF.Sqrt(6f / (spec.Dim + outputs)))));
+                // The router and the shared expert's gate: kept as their checkpoint stores them where that is a type of its own
+                // ([out, in] of it, never widened, the product of stored weights reading it), and never written as the type the
+                // weights are written as (they are small, and every token's routing reads them); else float32 values.
+                Linear Float(string name, int outputs) => weights?.ReadAsStored($"{name}.weight", [outputs, spec.Dim], device) is { } kept
+                    ? Linear.FromStored(kept)
+                    : Linear.FromWeights(Tensor($"{name}.weight", [spec.Dim, outputs], () => Initial(spec.Dim * outputs, MathF.Sqrt(6f / (spec.Dim + outputs)))));
 
                 // A mixture's experts (plan 37, R1): where the layer is, or (an expert placement that offloads) made on the host
                 // with a cache on the device; with a lazy build, placeholders each read the first time the router picks it.

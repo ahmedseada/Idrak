@@ -21,7 +21,141 @@ internal abstract partial class Tests
         ("gguf: a Llama file's interleaved query and key rows put back on their stored bytes: every projection kept as stored, the bytes and logits of the float32 file written as that type", GgufLlamaRowsAsStored),
         ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
         ("gguf: experts stored together read one expert's rows where they lie, as stored: every expert kept as stored, the bytes and logits of the float32 file written as that type", GgufExpertsAsStored),
+        ("gguf: a mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts and router) routes where the tensors are on the CPU and CUDA: its logits and greedy text against a float32 copy of the same values, and against the CPU's", GgufExpertsRouted),
     ];
+
+    // tiny-llama.gguf made a mixture of three experts a layer (as GgufExpertsAsStored makes it), every matrix (the experts'
+    // stacks and the router among them) written as each type; and a float32 copy whose values are that file's (each matrix's
+    // values written as the type and read back). The typed file loads with every expert and the router kept as stored; on a
+    // device that runs the experts kept as stored, a decoding step routes there (nothing read back); its logits and greedy
+    // text against the float32 copy's (the old widened reading: the same values, the float32 products' rounding) and, on a
+    // GPU, against the CPU's.
+    internal static void GgufExpertsRouted(Device device)
+    {
+        string cache = TempFolder();
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string source = Path.Combine(DataFolder(), "gguf", "tiny-llama.gguf");
+            const int Experts = 3;
+            (string, uint)[] keys = [("llama.expert_count", Experts), ("llama.expert_used_count", 2)];
+            static IEnumerable<(string, ulong[], float[])>? Stack(string name, ulong[] dims, float[] values)
+            {
+                if (name.Split('.') is not ["blk", var layer, var part and ("ffn_gate" or "ffn_up" or "ffn_down"), "weight"])
+                {
+                    return null;
+                }
+
+                var stacked = new float[values.Length * Experts];
+                for (int j = 0; j < Experts; j++)
+                {
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        stacked[j * values.Length + i] = values[i] * (1f + 0.25f * j);
+                    }
+                }
+
+                var parts = new List<(string, ulong[], float[])> { ($"blk.{layer}.{part}_exps.weight", [dims[0], dims[1], Experts], stacked) };
+                if (part == "ffn_gate")
+                {
+                    int dim = (int)dims[0];
+                    var router = new float[dim * Experts];
+                    for (int j = 0; j < Experts; j++)
+                    {
+                        for (int c = 0; c < dim; c++)
+                        {
+                            router[j * dim + c] = MathF.Sin(j * 7 + c * 0.3f) * 0.5f;
+                        }
+                    }
+
+                    parts.Add(($"blk.{layer}.ffn_gate_inp.weight", [dims[0], Experts], router));
+                }
+
+                return parts;
+            }
+
+            var options = new Idrak.Abstraction.Generation.GenerationOptions { TopK = 1, NumPredict = 12, Seed = 1 };
+            var cpu = Device.Cpu;
+            foreach (var (type, id) in new (IElementType, uint)[] { (Idrak.Types.Q8_0.Type, 8), (Idrak.Types.Q4_0.Type, 2), (Idrak.Abstraction.Types.F16.Type, 1), (Idrak.Abstraction.Types.BF16.Type, 30) })
+            {
+                string typed = Path.Combine(cache, $"moe-{type.Name}.gguf"), copy = Path.Combine(cache, $"moe-{type.Name}-f32.gguf");
+                RewriteGguf(source, typed, type, id, keys, Stack);
+                IEnumerable<(string, ulong[], float[])> Rounded(string name, ulong[] dims, float[] values)
+                {
+                    foreach (var (part, partDims, partValues) in Stack(name, dims, values) ?? [(name, dims, values)])
+                    {
+                        if (partDims.Length < 2 || type.ByteCount(2 * (long)partDims[0]) != 2 * type.ByteCount((long)partDims[0]))
+                        {
+                            yield return (part, partDims, partValues);
+                            continue;
+                        }
+
+                        var bytes = new byte[type.ByteCount(partValues.Length)];
+                        type.Write(partValues, bytes);
+                        var read = new float[partValues.Length];
+                        type.Read(bytes, read);
+                        yield return (part, partDims, read);
+                    }
+                }
+
+                RewriteGguf(source, copy, type, id, keys, Rounded, _ => false);
+                string typedFolder = GgufModel.Prepare(typed, cache, families), copyFolder = GgufModel.Prepare(copy, cache, families);
+                using var model = PretrainedModel.Load(typedFolder, new PretrainedOptions { Device = device, Families = families });
+                using var floats = PretrainedModel.Load(copyFolder, new PretrainedOptions { Device = device, Families = families });
+                var mixtures = model.Network.Descendants().OfType<MixtureOfExperts>().ToList();
+                Check(mixtures.Count == 2 && mixtures.All(m => m.Experts.All(e => e.Gate!.Stored?.Type == type && e.Up.Stored?.Type == type && e.Down.Stored?.Type == type)),
+                    $"{type.Name}: every expert kept as stored");
+                Check(mixtures.All(m => m.Router.Stored?.Type == type), $"{type.Name}: the router kept as stored: {string.Join(", ", mixtures.Select(m => m.Router.Stored?.Type.Name ?? "float32"))}");
+                bool routes = device.Backend.RoutesStoredExperts;
+                Check(mixtures.All(m => m.RoundTrips(device.Backend) == !routes), $"{type.Name} on {device.Backend.Name}: a decoding step reads the routing back: {!routes}");
+
+                float[] Logits(PretrainedModel m, Device on)
+                {
+                    using var noGrad = Autograd.NoGrad();
+                    m.Network.Eval();
+                    using var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], on);
+                    using var logits = m.Network.Forward(input);
+                    return logits.ToArray();
+                }
+
+                static float Largest(float[] a, float[] b) => a.Zip(b, (x, y) => MathF.Abs(x - y)).Max();
+                string Text(PretrainedModel m) => new TextGenerator(m.Network, m.Tokenizer!, 64).Generate("hello", options).Text;
+
+                var logits = Logits(model, device);
+                var copied = Logits(floats, device);
+                float scale = copied.Max(MathF.Abs), apart = Largest(logits, copied);
+                string text;
+                using (var trace = Idrak.Abstraction.Operations.Kernels.Trace(device.Backend))
+                {
+                    text = Text(model);
+                    long fallbacks = trace.HostCallsByOperation.GetValueOrDefault(nameof(Idrak.Abstraction.Operations.Ops.RouteTopK));
+                    long calls = trace.Calls(Idrak.Abstraction.Operations.Ops.RouteTopK);
+                    Check(!routes || calls > 0 && fallbacks == 0, $"{type.Name} on {device.Backend.Name}: generating, RouteTopK on the device {calls} times, the routing read back to the host {fallbacks} times");
+                }
+
+                string copyText = Text(floats);
+                Console.WriteLine($"  {type.Name} on {device.Backend.Name}: logits against the float32 copy's, largest difference {apart} (logits to {scale}); greedy text {(text == copyText ? "the same" : $"'{text}' against '{copyText}'")}");
+                // The same values: the products' rounding apart (a lane that rounds x to int8 digits, as the CPU's integer
+                // arithmetic and the int8 lanes do, moves the logits most; a 16-bit type's lanes take x as it is).
+                bool roundsX = Idrak.Abstraction.Devices.Cpu.CpuBackend.DescribedArithmetic(type.Description, 64) == "integer";
+                Check(apart <= (roundsX ? 5e-2f : 1e-3f) * Math.Max(scale, 1f), $"{type.Name}: the logits against the float32 copy's of the same values, largest difference {apart} (logits to {scale})");
+                Check(text == copyText, $"{type.Name}: the greedy text '{text}' against the float32 copy's '{copyText}'");
+                if (device.Type != DeviceType.Cpu)
+                {
+                    using var onCpu = PretrainedModel.Load(typedFolder, new PretrainedOptions { Device = cpu, Families = families });
+                    var cpuLogits = Logits(onCpu, cpu);
+                    float fromCpu = Largest(logits, cpuLogits);
+                    string cpuText = Text(onCpu);
+                    Console.WriteLine($"  {type.Name}: {device.Backend.Name}'s logits against the CPU's, largest difference {fromCpu}; greedy text {(text == cpuText ? "the same" : $"'{text}' against '{cpuText}'")}");
+                    Check(fromCpu <= (roundsX ? 5e-2f : 1e-3f) * Math.Max(scale, 1f) && text == cpuText, $"{type.Name}: {device.Backend.Name} against the CPU: logits {fromCpu} apart, text '{text}' against '{cpuText}'");
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
 
     // tiny-llama.gguf made a mixture of experts (each layer's feed-forward block as three experts stored together, the dense
     // weights times 1, 1.25 and 1.5, and a float32 router), once in float32 and once with every matrix and stack of them as
