@@ -1140,6 +1140,14 @@ public sealed class PretrainedModel : IDisposable
                 throw new InvalidDataException($"A deferred load reads '{name}' for a tensor of {count} values, which the checkpoint does not hold as such; load the model whole.");
             }
 
+            // Its placeholders are float32 values read where they are placed: a tensor stored in another type, or with an
+            // offset its layer applies at use, is refused, never widened or folded.
+            if (store.TypeOf(name).Native != NativeKind.Float32 || store.AddedOffset(name) != 0)
+            {
+                throw new InvalidDataException($"A deferred load places float32 values; '{name}' is stored as {store.TypeOf(name).Name}"
+                    + $"{(store.AddedOffset(name) != 0 ? $" with {store.AddedOffset(name)} added" : "")}, which it never widens or folds in: load the model whole.");
+            }
+
             DeferredTensors.SetSource(stored.Tensor, name, values => (transposed ? store.ReadTransposed(name) : store.Read(name)).AsSpan(0, values.Length).CopyTo(values));
         }
 
