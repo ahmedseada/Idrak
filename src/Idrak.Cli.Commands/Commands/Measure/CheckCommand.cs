@@ -67,8 +67,9 @@ internal sealed class CheckCommand : Command
         var tokenizer = model.Tokenizer ?? throw new InvalidOperationException($"{choice.Model} has no tokenizer.");
         string TokenOf(int id) => tokenizer is IPretrainedTokenizer pretrained ? pretrained.TokenOf(id) : id.ToString(CultureInfo.InvariantCulture);
         int failures = 0;
-        // --kv. The reference is float32: a cache held in another format matches it only to its top token.
-        var cache = ModelChoices.CacheLayout(choice);
+        // --kv (auto: the precision gate's choice, as generation makes it). The reference is float32: a cache held in
+        // another format matches it only to its top token.
+        var cache = ModelChoices.CreateGenerator(model, choice).ChosenCacheLayout;
         bool approximate = KeyValueLayouts.FormatOf(cache) != KeyValueFormat.Float32;
 
         // 1. Tokenizer: the same ids, and decoding gives the text back.

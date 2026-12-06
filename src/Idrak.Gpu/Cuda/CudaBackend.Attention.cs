@@ -72,6 +72,13 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             Load(text, tensor, lanes.Tensor, $"the tensor-core attention lanes of head size {dim}", refusable: _limits.PlainOnly);
         }
 
+        // The clusters in a module of their own: one the driver refuses leaves the lanes above (its slots stay empty).
+        var clustered = new List<PtxKernels.AttentionKernel>();
+        if (PtxKernels.AttentionClustered(dim, _limits.Features, clustered) is { } clusters)
+        {
+            Load(clusters, clustered, lanes.Tensor, $"the clustered attention lanes of head size {dim}", refusable: _limits.PlainOnly);
+        }
+
         // `refusable`: a text the device runs as one that loads only plain texts (IDRAK_CUDA_HIDE=plain) may refuse.
         void Load(string source, List<PtxKernels.AttentionKernel> kernels, IntPtr[] slots, string what, bool refusable)
         {
@@ -98,7 +105,11 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             }
             catch (CudaException e)
             {
-                Array.Clear(slots);
+                foreach (var kernel in kernels)
+                {
+                    slots[kernel.Slot] = 0;                         // this module's kernels only
+                }
+
                 KeepFailure($"{what}: {e.Message}");
             }
         }

@@ -82,15 +82,15 @@ internal static partial class PtxKernels
 
     /// <summary>
     /// The tensor-core module of head size <paramref name="dim"/>, with the kernels <paramref name="features"/> allow
-    /// (mma f16 and movmatrix: the float16 cache's decoding and prompts; mma bf16: prompts over a float32 cache; clusters:
-    /// the decoding combine in distributed shared memory), or null where none is (or the head size is past the tensor-core
-    /// kernels'). It declares PTX 7.8 and sm_80, sm_90 with clusters.
+    /// (mma f16 and movmatrix: the float16 cache's decoding in one block or in splits and its prompts; mma bf16: prompts
+    /// over a float32 cache), or null where none is (or the head size is past the tensor-core kernels'). It declares PTX
+    /// 7.8 and sm_80. The decoding combine in a cluster is a module of its own (<see cref="AttentionClustered"/>), so a
+    /// driver or device that refuses it leaves these.
     /// </summary>
     public static string? AttentionTensor(int dim, CudaFeatures features, List<AttentionKernel> kernels)
     {
         bool moves = (features & CudaFeatures.MoveMatrix) != 0;
         bool half = moves && (features & CudaFeatures.MmaHalf) != 0, brain = moves && (features & CudaFeatures.MmaBFloat16) != 0;
-        bool clusters = half && (features & CudaFeatures.Clusters) != 0;
         if (dim % 32 != 0 || dim > AttentionMmaMaxDim || !(half || brain))
         {
             return null;
@@ -98,22 +98,14 @@ internal static partial class PtxKernels
 
         var sb = new StringBuilder();
         sb.AppendLine(".version 7.8");
-        sb.AppendLine(clusters ? ".target sm_90" : ".target sm_80");
+        sb.AppendLine(".target sm_80");
         sb.AppendLine(".address_size 64");
         if (half)
         {
             kernels.Add(MmaDecode(sb, dim, 0, -1, MmaPartSlot));
-            for (int c = 0; c < AttentionClusters.Length; c++)
+            for (int digits = 0; digits < 3; digits++)
             {
-                if (AttentionClusters[c] > 1 && !clusters)
-                {
-                    continue;
-                }
-
-                for (int digits = 0; digits < 3; digits++)
-                {
-                    kernels.Add(MmaDecode(sb, dim, AttentionClusters[c], digits, MmaCluster(c, digits)));
-                }
+                kernels.Add(MmaDecode(sb, dim, AttentionClusters[0], digits, MmaCluster(0, digits)));
             }
 
             kernels.Add(Prompt(sb, dim, half: true));
@@ -122,6 +114,35 @@ internal static partial class PtxKernels
         if (brain)
         {
             kernels.Add(Prompt(sb, dim, half: false));
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The float16 cache's decoding on the tensor cores with its splits combined in a cluster of 2, 4 or 8 through
+    /// distributed shared memory, head size <paramref name="dim"/>, where <paramref name="features"/> have mma f16,
+    /// movmatrix and clusters (<see cref="CudaFeatures.Clusters"/>: barrier.cluster's release and acquire, PTX 8.0), else
+    /// null. It declares PTX 8.0 and sm_90.
+    /// </summary>
+    public static string? AttentionClustered(int dim, CudaFeatures features, List<AttentionKernel> kernels)
+    {
+        const CudaFeatures needs = CudaFeatures.MoveMatrix | CudaFeatures.MmaHalf | CudaFeatures.Clusters;
+        if (dim % 32 != 0 || dim > AttentionMmaMaxDim || (features & needs) != needs)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine(".version 8.0");
+        sb.AppendLine(".target sm_90");
+        sb.AppendLine(".address_size 64");
+        for (int c = 1; c < AttentionClusters.Length; c++)
+        {
+            for (int digits = 0; digits < 3; digits++)
+            {
+                kernels.Add(MmaDecode(sb, dim, AttentionClusters[c], digits, MmaCluster(c, digits)));
+            }
         }
 
         return sb.ToString();

@@ -113,6 +113,14 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     private (IKeyValueLayout Layout, Device Device)? _layout;
 
     /// <summary>
+    /// The layout this generator's key/value caches are made with: <see cref="CacheLayout"/>, else the layout of
+    /// <see cref="CacheFormat"/>, <see cref="KeyValueFormat.Auto"/> chosen by the precision gate over the model's attention
+    /// layers (<see cref="KeyValueLayouts.Chosen"/>) once for the device they are on and kept: what a cache, a memory
+    /// estimate or a score over the cache takes.
+    /// </summary>
+    public IKeyValueLayout ChosenCacheLayout => Layout;
+
+    /// <summary>
     /// Creates the sampler each generation chooses tokens with (default <see cref="TokenSampler.Create"/>: the built-in
     /// <see cref="TokenSampler"/> with temperature, top-k, top-p, min-p and penalties on the device). Set it to plug in
     /// another <see cref="ITokenSampler"/> for this generator

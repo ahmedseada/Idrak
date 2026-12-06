@@ -122,7 +122,8 @@ internal sealed record CudaDeviceLimits
     /// pragma "mma_throughput" in a kernel that issues mma.sync (compute 8.0); dp4a compute 6.1 and PTX 5.0; the float4
     /// pairs' conversion to bfloat16 pairs (cvt.rn.bf16x2.e2m1x2) compute 10.0 and PTX 9.2, in an architecture-specific
     /// module (so only where one loads); movmatrix sm_75 and 7.8; thread block clusters (.reqnctapercluster, mapa,
-    /// ld.shared::cluster, barrier.cluster) sm_90 and 7.8.
+    /// ld.shared::cluster: sm_90 and 7.8; barrier.cluster's .release and .acquire, which the combine takes: 8.0) sm_90 and
+    /// 8.0.
     /// </summary>
     public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
         (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
@@ -138,7 +139,7 @@ internal sealed record CudaDeviceLimits
         | (capability >= 61 && ptx >= 50 ? CudaFeatures.Dot4 : 0)
         | (capability >= 100 && ptx >= 92 ? CudaFeatures.ConvertFloat4 : 0)
         | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
-        | (capability >= 90 && ptx >= 78 ? CudaFeatures.Clusters : 0);
+        | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0);
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -478,7 +479,7 @@ internal enum CudaFeatures
     MoveMatrix = 32768,
 
     /// <summary>
-    /// Thread block clusters (compute 9.0, PTX 7.8): a kernel's blocks launched together a cluster at a time, each reading
+    /// Thread block clusters (compute 9.0, PTX 8.0, barrier.cluster's release and acquire): a kernel's blocks launched together a cluster at a time, each reading
     /// the others' shared memory (the decoding attention's splits combined in one kernel); at most 8 a cluster, the
     /// portable size.
     /// </summary>

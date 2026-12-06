@@ -23,10 +23,12 @@ internal sealed class PerplexityCommand : Command
 
     public override string Usage =>
         "MODEL FILE [options]\n\n" +
-        "The text is tokenized and read in windows of --window tokens (each window starts afresh); every token after\n" +
-        "the first of a window is scored (from the --score-from'th). Lower is better; compare runs on the same text,\n" +
-        "window and scored tokens.\n\n" +
+        "The text is tokenized and read in windows of --window tokens (each window starts afresh, a prompt pass through\n" +
+        "the key/value cache generation takes); every token after the first of a window is scored (from the\n" +
+        "--score-from'th). Lower is better; compare runs on the same text, window, scored tokens and cache.\n\n" +
         "Options:\n" +
+        "  -k, --kv FORMAT       the key/value cache the windows are read through: float16, float32 or auto (default\n" +
+        "                        IDRAK_KV_CACHE_TYPE, else auto: the precision gate's choice, as generation's)\n" +
         "      --context N       the model's context length; --adapter DIR: merge an adapter first\n" +
         ModelChoices.WeightsHelp + "\n" +
         "      --window N        tokens per window (default the context, at most 1024)\n" +
@@ -38,9 +40,9 @@ internal sealed class PerplexityCommand : Command
         "  idrak score org/model wiki.txt\n" +
         "  idrak score org/model wiki.txt -j";
 
-    public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions.Where(o => o != "--kv"), ModelChoices.WeightsOption, "--window", "--max-tokens", "--score-from"];   // scored without a KV cache
+    public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions, ModelChoices.WeightsOption, "--window", "--max-tokens", "--score-from"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ModelChoices.ShortForms.Where(p => p.Key != "-k").Append(KeyValuePair.Create("-w", ModelChoices.WeightsOption)).ToDictionary();
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ModelChoices.ShortForms.Append(KeyValuePair.Create("-w", ModelChoices.WeightsOption)).ToDictionary();
 
     public override int Run(CommandContext context)
     {
@@ -54,11 +56,6 @@ internal sealed class PerplexityCommand : Command
         if (!File.Exists(file))
         {
             throw new UsageException($"No file {file}: give a text file to score.");
-        }
-
-        if (context.Option("--kv") is not null)
-        {
-            throw new UsageException("--kv does not apply: score reads whole windows without a key/value cache.");
         }
 
         var choice = ModelChoices.Choose(context, modelName);
@@ -93,8 +90,12 @@ internal sealed class PerplexityCommand : Command
             throw new InvalidOperationException($"{file} has {ids.Count} token(s); perplexity needs at least 2.");
         }
 
-        var result = Measure(model, ids, window, context.Device, (done, total) => context.Detail($"  {done} of {total} tokens"), from);
-        context.Write(string.Create(CultureInfo.InvariantCulture, $"{choice.Model} on {context.Device}: perplexity {result.Perplexity:F3}"));
+        // The cache generation takes for this model and choice (--kv, IDRAK_KV_CACHE_TYPE, else the gate's), so the score
+        // carries what the cache's format costs.
+        var cache = ModelChoices.CreateGenerator(model, choice).ChosenCacheLayout;
+        string kv = KeyValueLayouts.FormatOf(cache).ToString().ToLowerInvariant();
+        var result = Measure(model, ids, window, context.Device, (done, total) => context.Detail($"  {done} of {total} tokens"), from, cache);
+        context.Write(string.Create(CultureInfo.InvariantCulture, $"{choice.Model} on {context.Device}, KV cache {kv}: perplexity {result.Perplexity:F3}"));
         context.Write(string.Create(CultureInfo.InvariantCulture, $"{result.Scored} tokens scored in {result.Windows} window(s) of up to {window} · mean negative log-likelihood {result.MeanNll:F4} · {result.Seconds:F1} s"));
         context.WriteJson(new JsonObject
         {
@@ -107,6 +108,7 @@ internal sealed class PerplexityCommand : Command
             ["scored_tokens"] = result.Scored,
             ["window"] = window,
             ["score_from"] = from,
+            ["kv"] = kv,
             ["windows"] = result.Windows,
             ["seconds"] = result.Seconds,
         });
@@ -118,9 +120,12 @@ internal sealed class PerplexityCommand : Command
 
     /// <summary>
     /// Scores <paramref name="ids"/> in windows: every position predicts the next token from the window so far, the
-    /// tokens from each window's <paramref name="from"/>th on scored (1: every token after the first).
+    /// tokens from each window's <paramref name="from"/>th on scored (1: every token after the first); each window a
+    /// prompt pass through a key/value cache of <paramref name="cache"/>'s layout, or, without one, the whole window at
+    /// once without a cache.
     /// </summary>
-    internal static Result Measure(PretrainedModel model, IReadOnlyList<int> ids, int window, Device device, Action<int, int>? progress = null, int from = 1)
+    internal static Result Measure(PretrainedModel model, IReadOnlyList<int> ids, int window, Device device, Action<int, int>? progress = null, int from = 1,
+        IKeyValueLayout? cache = null)
     {
         var watch = Stopwatch.StartNew();
         var network = model.Network;
@@ -138,7 +143,8 @@ internal sealed class PerplexityCommand : Command
 
             using var scope = new TensorScope();
             var input = Tensor.From([.. ids.Skip(start).Take(length).Select(i => (float)i)], [1, length], device);
-            var hidden = network.ForwardFirst(input, network.Count - 1);
+            using var decoding = cache is null ? null : new DecodingContext(device, 1, length, cache);
+            var hidden = decoding is null ? network.ForwardFirst(input, network.Count - 1) : network.ForwardCached(input, decoding, network.Count - 1);
             var flat = hidden.Reshape(length, hidden.Shape[^1]);
             int[] rows = [.. Enumerable.Range(from - 1, length - from)];
             int[] targets = [.. ids.Skip(start + from).Take(length - from)];

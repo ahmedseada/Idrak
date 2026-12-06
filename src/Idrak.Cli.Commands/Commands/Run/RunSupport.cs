@@ -172,7 +172,7 @@ internal sealed class LoadedChat(PretrainedModel model, ModelChoices.ModelChoice
     {
         var generator = Chat.Generator;
         var parts = Idrak.Diagnostics.ModelMemory.Generation(Model.Network, Model.Spec, Context,
-            generator.CacheLayout ?? KeyValueLayouts.For(generator.CacheFormat), Images?.Encoder).ToList();
+            generator.ChosenCacheLayout, Images?.Encoder).ToList();
         var usage = ComputeResources.GetMemoryUsage(Model.Device);
         parts.Add(Idrak.Diagnostics.ModelMemory.Activations(parts, usage));
         return (parts, usage);
