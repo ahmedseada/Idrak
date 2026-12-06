@@ -4,8 +4,11 @@ obj/
 .vs/
 .idea/
 
-# Trained models and sample outputs
-models/
+# Trained models and sample outputs: the models folder a sample or app writes beside itself, or at the repository's
+# root; anchored, so a source folder named Models (src/Idrak/Models, matched without case) is never ignored
+/models/
+/samples/**/models/
+/apps/**/models/
 output/
 *.weights
 __pycache__/
