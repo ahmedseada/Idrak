@@ -27,7 +27,7 @@ internal sealed partial class VulkanBackend
 
     /// <summary>What this backend's measured choices apply to: its device and driver, and its kernels' reductions, cooperative-matrix shape and version.</summary>
     internal string ChoicesIdentity =>
-        $"vulkan/{TuningKey()}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop{shape}" : "none")}/v{TuningVersion}";
+        $"vulkan/{TuningKey()}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop-bf16x3-{shape}" : "none")}/v{TuningVersion}";
 
     /// <summary>The backend whose choices this one runs (a cluster rank following rank 0), or null.</summary>
     internal VulkanBackend? Leader => _leader;

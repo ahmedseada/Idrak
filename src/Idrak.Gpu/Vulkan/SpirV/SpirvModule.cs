@@ -104,6 +104,20 @@ internal sealed class SpirvModule
         return _double;
     }
 
+    // The bfloat16 type (SPV_KHR_bfloat16: a 16-bit float of float32's exponent), made the first time a kernel uses it.
+    private uint _bfloat16;
+
+    /// <summary>The bfloat16 type (OpTypeFloat 16 with the BFloat16KHR encoding; capability BFloat16TypeKHR, declared by the caller).</summary>
+    public uint TypeBFloat16()
+    {
+        if (_bfloat16 == 0)
+        {
+            _bfloat16 = Emit(_globals, SpirvOp.TypeFloat, Id(), 16, 0);   // FP encoding 0: BFloat16KHR
+        }
+
+        return _bfloat16;
+    }
+
     // An integer type of `bits` (OpTypeInt bits signedness) in `field`, made with `capability` the first time.
     private uint Width(ref uint field, uint bits, uint signedness, uint capability)
     {

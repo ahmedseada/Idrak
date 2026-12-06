@@ -405,7 +405,7 @@ internal sealed unsafe partial class VulkanBackend
     // lowered backend runs with (IDRAK_VULKAN_HIDE: its choices are its own, never a full device's) and version of the
     // kernels' variants.
     private string KernelTuningPrefix() =>
-        $"kernels/{TuningKey()}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop{shape}/" : "")}"
+        $"kernels/{TuningKey()}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop-bf16x3-{shape}/" : "")}"
         + $"{(_features.Lowered is null ? "" : string.Create(CultureInfo.InvariantCulture, $"f{(uint)_features.Features:x}a{_features.ApiVersion >> 12:x}/"))}v{TuningVersion}/";
 
     // Reads the stored kernel choices ("prefix op variant a b c d e f", tab, value, tab, device name); `keepKnown`: only

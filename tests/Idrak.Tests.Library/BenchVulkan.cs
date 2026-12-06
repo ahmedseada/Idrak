@@ -65,7 +65,7 @@ internal abstract partial class Tests
         static string Row(string name, string value) => $"  {name,-52} {value}";
 
         // The kernels one run of `run` dispatched (its measured choice already settled): "cooperative matrices
-        // (coop_f32_…)" when a cooperative-matrix kernel ran, else the float32 kernels' names.
+        // (coop_bf16x3_…)" when a cooperative-matrix kernel ran, else the float32 kernels' names.
         string MatrixPath(Action run)
         {
             var kernels = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();

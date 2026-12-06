@@ -61,6 +61,7 @@ internal enum SpirvOp : ushort
     UMod = 137,
     SRem = 138,
     FRem = 140,
+    MatrixTimesScalar = 143,
     IsNan = 156,
     IsInf = 157,
     LogicalEqual = 164,

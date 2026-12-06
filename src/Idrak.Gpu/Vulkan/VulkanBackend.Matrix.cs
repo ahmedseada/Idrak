@@ -6,13 +6,15 @@ using static Idrak.Gpu.Vulkan.VulkanDriver;
 namespace Idrak.Gpu.Vulkan;
 
 // Matrix units (tensor cores, XMX, WMMA) through cooperative matrices (VK_KHR_cooperative_matrix). Where the device
-// reports the extension with its cooperativeMatrix feature for compute shaders, 16-bit floats in shaders (shaderFloat16)
-// and subgroups in compute, and among its matrix shapes one with 16-bit float operands, 32-bit float sums and subgroup
-// scope that the kernels tile (VulkanKernels.CoopShapeUsable), those features are enabled when the device is created and
-// the cooperative-matrix products (VulkanKernels.Coop.cs, as precise as the float32 kernels) join the candidates of the
-// float32 product: measured on the device like every other candidate, used only where faster. Of several such shapes, the one with the most multiply-adds per operation (ties: the device's order). A
-// kernel the driver rejects is dropped. Devices without cooperative matrices, and IDRAK_VULKAN_HIDE=coop.f16 (or coop),
-// keep every product as it was.
+// reports bfloat16 cooperative matrices (VK_KHR_shader_bfloat16's shaderBFloat16CooperativeMatrix) for compute shaders and
+// subgroups in compute, and among its matrix shapes one with bfloat16 operands, 32-bit float sums and subgroup scope that
+// the kernels tile (VulkanKernels.CoopShapeUsable), the cooperative-matrix product (VulkanKernels.Coop.cs: each float32
+// operand split exactly into three bfloat16 terms, as precise as the float32 kernels) joins the candidates of the float32
+// product: measured on the device like every other candidate, used only where faster. Of several such shapes, the one with
+// the most multiply-adds per operation (ties: the device's order). A kernel the driver rejects is dropped. float16
+// cooperative matrices take no part: float16's exponent range does not hold every float32 value, so a float32 operand (a
+// model's weights among them) would be rounded. Devices without bfloat16 cooperative matrices, and
+// IDRAK_VULKAN_HIDE=coop.bf16 (or coop), keep every product on the float32 kernels.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>What a device offers of cooperative matrices, as the products use them.</summary>
@@ -24,7 +26,7 @@ internal sealed unsafe partial class VulkanBackend
     internal static bool? MatrixUnitsOverride { get; set; }
 
     /// <summary>
-    /// Tests only: backends created afterwards on a device without cooperative matrices but with shaderFloat16 run the
+    /// Tests only: backends created afterwards on a device without bfloat16 cooperative matrices run the
     /// cooperative-matrix products emulated in this shape (VulkanKernels.Coop.cs: everything but the matrix operations as
     /// on a device with them), so the kernels can be checked against the CPU there. Null: off.
     /// </summary>
@@ -71,15 +73,16 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // What the device offers as this backend enables it (its features, VulkanBackend.Features.cs), before the device is
-    // created: a float16 shape with float32 sums where float16 cooperative matrices are enabled, else (tests) an emulation.
+    // created: a bfloat16 shape with float32 sums where bfloat16 cooperative matrices are enabled, else (tests) an emulation
+    // (its operands' bfloat16 bits read from words: no 16-bit type needed).
     private static MatrixUnitSupport? ProbeMatrixUnits(PhysicalDevice physical, VulkanFeatureSet features, SubgroupSizeSupport sizeControl)
     {
-        if (MatrixUnitsOverride == false || !physical.Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic) || !features.Has(VulkanFeatures.Float16))
+        if (MatrixUnitsOverride == false || !physical.Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic))
         {
             return null;
         }
 
-        if (!features.Has(VulkanFeatures.CoopF16))
+        if (!features.Has(VulkanFeatures.CoopBF16))
         {
             // Tests: an emulation where the subgroup size divides the shape (else nothing). Its invocations keep elements
             // by subgroup lane, so its subgroups must have exactly that size: a device whose compute subgroups vary (8 to
@@ -100,7 +103,7 @@ internal sealed unsafe partial class VulkanBackend
         || (sizeControl.Enabled && sizeControl.FullSubgroups && facts.MinSubgroupSize <= subgroup && subgroup <= facts.MaxSubgroupSize);
 
     /// <summary>
-    /// The shape the products use among those a device reports: 16-bit float A and B, 32-bit float C and result, subgroup
+    /// The shape the products use among those a device reports: bfloat16 A and B, 32-bit float C and result, subgroup
     /// scope, one the kernels tile; of those the most multiply-adds per operation (M · N · K), ties to the first reported.
     /// Null when none qualifies.
     /// </summary>
@@ -110,7 +113,7 @@ internal sealed unsafe partial class VulkanBackend
         foreach (var p in reported)
         {
             var shape = new VulkanKernels.CoopShape((int)Math.Min(p.MSize, 1024), (int)Math.Min(p.NSize, 1024), (int)Math.Min(p.KSize, 1024));
-            if (p.AType == ComponentFloat16 && p.BType == ComponentFloat16 && p.CType == ComponentFloat32 && p.ResultType == ComponentFloat32
+            if (p.AType == ComponentBFloat16 && p.BType == ComponentBFloat16 && p.CType == ComponentFloat32 && p.ResultType == ComponentFloat32
                 && p.Scope == ScopeSubgroup && VulkanKernels.CoopShapeUsable(shape)
                 && (best is not { } b || shape.M * shape.N * shape.K > b.M * b.N * b.K))
             {
@@ -192,6 +195,6 @@ internal sealed unsafe partial class VulkanBackend
     {
         null => "no cooperative matrices",
         { Emulated: > 0 } m => $"cooperative matrices emulated (tests), {m.Shape}",
-        { } m => $"cooperative matrices {m.Shape} (float16 operands, float32 sums), workgroups of {CoopWidth}",
+        { } m => $"cooperative matrices {m.Shape} (bfloat16 operands: float32 as three exact terms, float32 sums), workgroups of {CoopWidth}",
     };
 }

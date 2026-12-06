@@ -7,37 +7,39 @@ using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Gpu.Vulkan;
 using Idrak.Layers;
 
-// Matrix units on Vulkan (cooperative matrices, VulkanBackend.Matrix.cs): the shape is chosen from what a device reports,
-// a device without them runs exactly the kernels it ran before, and the cooperative-matrix products match the CPU within
-// float32 error, element by element relative to the sum of the magnitudes it adds (so rows and columns of very
-// different sizes are each checked). On a device with cooperative matrices the products run on them; on one without
-// (a CPU driver), they run emulated (everything but the matrix operations as on such a device) in several shapes and
-// subgroup counts, wherever the device has 16-bit floats in shaders.
+// Matrix units on Vulkan (cooperative matrices, VulkanBackend.Matrix.cs): the shape is chosen from what a device reports
+// (bfloat16 operands, float32 sums), a device without them runs exactly the kernels it ran before, and the
+// cooperative-matrix products (each float32 operand as three exact bfloat16 terms) match the CPU within float32 error,
+// element by element relative to the sum of the magnitudes it adds (so rows and columns of very different sizes are each
+// checked). On a device with bfloat16 cooperative matrices the products run on them; on one without (a CPU driver), they
+// run emulated (everything but the matrix operations as on such a device) in several shapes and subgroup counts.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanMatrixGroup =
     [
-        ("vulkan matrix units: the cooperative-matrix shape comes from what the device reports (float16 operands, float32 sums, subgroup scope, a shape the kernels tile; the most multiply-adds per operation)", VulkanMatrixShapeChoice),
+        ("vulkan matrix units: the cooperative-matrix shape comes from what the device reports (bfloat16 operands, float32 sums, subgroup scope, a shape the kernels tile; the most multiply-adds per operation)", VulkanMatrixShapeChoice),
         ("vulkan matrix units: without cooperative matrices nothing changes (no matrix kernel is a candidate or runs; asking for one runs the float32 kernels, matching the CPU)", VulkanMatrixAbsent),
         ("vulkan matrix units: the cooperative-matrix products match the CPU within float32 error (float32 every transpose, batches, beta; partial blocks; rows and columns from 1e-12 to 1e12 and past 65504; the device's matrices, or emulated in several shapes and subgroup counts)", VulkanMatrixProducts),
     ];
 
-    internal static VkCooperativeMatrixProperties MatrixProperties(uint m, uint n, uint k, uint a = 0, uint b = 0, uint c = 1, uint result = 1, uint scope = 3) =>
+    internal static VkCooperativeMatrixProperties MatrixProperties(uint m, uint n, uint k, uint a = VulkanDriver.ComponentBFloat16, uint b = VulkanDriver.ComponentBFloat16,
+        uint c = 1, uint result = 1, uint scope = 3) =>
         new() { MSize = m, NSize = n, KSize = k, AType = a, BType = b, CType = c, ResultType = result, Scope = scope };
 
     internal static void VulkanMatrixShapeChoice(Device device)
     {
         _ = device;
-        // A list of the kind one device reports (16-bit and 8-bit types, several shapes): the float16 → float32 shape with the most work.
+        // A list of the kind one device reports (16-bit and 8-bit types, several shapes): the bfloat16 → float32 shape with the
+        // most work (a float16 one with more takes no part: float16 does not hold every float32 value).
         var chosen = VulkanBackend.ChooseMatrixShape([MatrixProperties(16, 8, 8), MatrixProperties(16, 8, 16), MatrixProperties(16, 16, 16, a: 3, b: 3, c: 5, result: 5),
-            MatrixProperties(16, 16, 16), MatrixProperties(16, 16, 16, c: 0, result: 0)]);
+            MatrixProperties(16, 16, 16), MatrixProperties(16, 16, 16, c: 0, result: 0), MatrixProperties(16, 16, 32, a: 0, b: 0)]);
         Check(chosen == new VulkanKernels.CoopShape(16, 16, 16), $"chose {chosen}");
         // Another kind (one narrow shape): taken as reported.
         Check(VulkanBackend.ChooseMatrixShape([MatrixProperties(8, 16, 16)]) == new VulkanKernels.CoopShape(8, 16, 16), "8 × 16 × 16");
         // Ties go to the first reported.
         Check(VulkanBackend.ChooseMatrixShape([MatrixProperties(16, 8, 16), MatrixProperties(8, 16, 16)]) == new VulkanKernels.CoopShape(16, 8, 16), "tie");
-        // Nothing usable: other scopes, float16 sums only, integers only, shapes the kernels do not tile.
-        Check(VulkanBackend.ChooseMatrixShape([MatrixProperties(16, 16, 16, scope: 2), MatrixProperties(16, 16, 16, c: 0, result: 0),
+        // Nothing usable: other scopes, 16-bit sums only, float16 operands, integers only, shapes the kernels do not tile.
+        Check(VulkanBackend.ChooseMatrixShape([MatrixProperties(16, 16, 16, scope: 2), MatrixProperties(16, 16, 16, c: 0, result: 0), MatrixProperties(16, 16, 16, a: 0, b: 0),
             MatrixProperties(16, 16, 32, a: 3, b: 3, c: 5, result: 5), MatrixProperties(16, 16, 4), MatrixProperties(64, 64, 16)]) is null, "nothing usable");
         Check(VulkanBackend.ChooseMatrixShape([]) is null, "empty list");
     }
@@ -124,14 +126,14 @@ internal abstract partial class Tests
                 {
                     if (backend.MatrixShape is null || !backend.MatrixUnitsEmulated)
                     {
-                        return;                                                // no 16-bit floats, or the subgroup size does not divide the shape
+                        return;                                                // the subgroup size does not divide the shape
                     }
 
                     ran = true;
                     VulkanBackend.MatMulKernel = 3;
-                    // A depth of 32 (K = 32) needs about 36 KiB of workgroup memory: on a device with less, the float32
-                    // kernels run instead (checked too).
-                    bool fits = shape.K <= 16 || backend.Limits.SharedBytes >= 36 << 10;
+                    // A depth of 32 needs 45,568 bytes of workgroup memory, 16 (K at most 16) 32,512: on a device with
+                    // less, the float32 kernels run instead (checked too).
+                    bool fits = backend.Limits.SharedBytes >= (shape.K <= 16 ? 32512 : 45568);
                     MatrixProductCases(backend, $"emulated {shape}, width {backend.CoopWidth}, subgroup {subgroup}{(fits ? "" : ", no room: float32 kernels")}",
                         full: width is null && shape.M == 16 && shape.N == 16, expectMatrix: fits);
                 });
@@ -139,7 +141,7 @@ internal abstract partial class Tests
 
             if (!ran)
             {
-                Console.WriteLine($"    ({device}: no 16-bit floats in shaders, or subgroups of {subgroup}: the emulation cannot run; the kernels are validated by spirv-val only)");
+                Console.WriteLine($"    ({device}: subgroups of {subgroup}: the emulation cannot run; the kernels are validated by spirv-val only)");
             }
         }
         finally

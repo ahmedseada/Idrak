@@ -65,8 +65,8 @@ internal abstract partial class Tests
         foreach (var (spec, kernel) in kernels)
         {
             Check(kernel.Name == spec.Name && kernel.LocalSize == spec.Width, $"{kernel.Name}: local size {kernel.LocalSize}");
-            // At most 36 KiB staging 32 rows of k, 27 KiB staging 16 (the backend takes the deepest the device has room for).
-            Check(kernel.SharedBytes <= (spec.Depth == 32 ? 36 : 27) << 10, $"{kernel.Name}: {kernel.SharedBytes} bytes of workgroup memory");
+            // At most 45 KiB staging 32 rows of k, 32 KiB staging 16 (the backend takes the deepest the device has room for).
+            Check(kernel.SharedBytes <= (spec.Depth == 32 ? 45 : 32) << 10, $"{kernel.Name}: {kernel.SharedBytes} bytes of workgroup memory");
             Check(kernel.PushBytes is > 0 and <= 128 && kernel.Bindings == 3,
                 $"{kernel.Name}: {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes");
             Check(kernel.Writes == 1UL << (kernel.Bindings - 1), $"{kernel.Name}: writes {kernel.Writes:X}");

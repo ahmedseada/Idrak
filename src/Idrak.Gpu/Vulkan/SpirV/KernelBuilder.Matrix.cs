@@ -55,11 +55,68 @@ internal sealed partial class KernelBuilder
         _m.Code(SpirvOp.Store, local, _m.Value(SpirvOp.CooperativeMatrixMulAddKHR, accumulatorType, a, b, c));
     }
 
-    /// <summary>Stores the accumulator <paramref name="local"/> into <paramref name="target"/>, row-major (as <see cref="MatrixLoad"/>).</summary>
+    /// <summary>Stores the accumulator <paramref name="local"/> into <paramref name="target"/>, row-major (as <see cref="MatrixLoad(uint, OperandArray, Val, int)"/>).</summary>
     public void MatrixStore(uint local, uint accumulatorType, SharedArray target, Val offset, int stride)
     {
         uint value = _m.Value(SpirvOp.Load, accumulatorType, local);
         _m.Code(SpirvOp.CooperativeMatrixStoreKHR, target.Pointer(offset), value, _m.ConstantUInt(0), _m.ConstantUInt((uint)stride));
+    }
+
+    /// <summary>
+    /// A cooperative matrix type of <paramref name="rows"/> × <paramref name="columns"/> whose components are
+    /// <paramref name="component"/> (subgroup scope): float16, bfloat16 (SPV_KHR_bfloat16) or int8 operands, float32 or
+    /// int32 accumulators. Declares the extensions and capabilities the kind needs.
+    /// </summary>
+    public uint MatrixType(int rows, int columns, MatrixUse use, MatrixComponent component)
+    {
+        _m.Capability(6022);                                             // CooperativeMatrixKHR
+        _m.Extension("SPV_KHR_cooperative_matrix");
+        uint type = component switch
+        {
+            MatrixComponent.Half => OperandElement(),
+            MatrixComponent.BFloat16 => BFloat16Element(matrix: true),
+            MatrixComponent.SByte => TypeOf(ScalarKind.SByte),
+            MatrixComponent.Int => TypeOf(ScalarKind.Int),
+            _ => TypeOf(ScalarKind.Float),
+        };
+        return _m.TypeCooperativeMatrix(type, (uint)rows, (uint)columns, (uint)use);
+    }
+
+    // The bfloat16 type with its capability and extension (and, in a matrix, the matrix capability).
+    internal uint BFloat16Element(bool matrix)
+    {
+        _m.Capability(5116);                                             // BFloat16TypeKHR
+        if (matrix)
+        {
+            _m.Capability(5118);                                         // BFloat16CooperativeMatrixKHR
+        }
+
+        _m.Extension("SPV_KHR_bfloat16");
+        return _m.TypeBFloat16();
+    }
+
+    /// <summary>
+    /// Loads a matrix of <paramref name="type"/> from the words of <paramref name="source"/>, row-major: row r starts at
+    /// word <paramref name="offset"/> + r · <paramref name="stride"/> and holds the components packed as stored in the words
+    /// (two 16-bit components a word, four 8-bit ones, the first in the low bits). The offset and the stride are whole
+    /// 16-byte steps. Every invocation of the subgroup must take part.
+    /// </summary>
+    public uint MatrixLoad(uint type, SharedWords source, Val offset, int stride) =>
+        _m.Value(SpirvOp.CooperativeMatrixLoadKHR, type, source.Pointer(offset), _m.ConstantUInt(0), _m.ConstantUInt((uint)stride));   // layout 0: RowMajorKHR
+
+    /// <summary>total = total + part (both locals of the accumulator type <paramref name="type"/>; int32 components where <paramref name="integer"/>).</summary>
+    public void MatrixAdd(uint total, uint type, uint part, bool integer = false)
+    {
+        uint a = _m.Value(SpirvOp.Load, type, total), b = _m.Value(SpirvOp.Load, type, part);
+        _m.Code(SpirvOp.Store, total, _m.Value(integer ? SpirvOp.IAdd : SpirvOp.FAdd, type, a, b));
+    }
+
+    /// <summary>local = local · scalar (a float32 accumulator times a float: OpMatrixTimesScalar).</summary>
+    public void MatrixScale(uint local, uint type, Val scalar)
+    {
+        Expect(scalar, ScalarKind.Float);
+        uint a = _m.Value(SpirvOp.Load, type, local);
+        _m.Code(SpirvOp.Store, local, _m.Value(SpirvOp.MatrixTimesScalar, type, a, scalar.Id));
     }
 
     // The 16-bit float type of an operand array's elements, with its capability declared.
@@ -71,6 +128,25 @@ internal sealed partial class KernelBuilder
 
     internal uint OperandPointer(uint variable, Val index) =>
         _m.Value(SpirvOp.AccessChain, _m.TypePointer(StorageClass.Workgroup, OperandElement()), variable, index.Id);
+}
+
+/// <summary>The components of a cooperative matrix.</summary>
+internal enum MatrixComponent
+{
+    /// <summary>float16.</summary>
+    Half,
+
+    /// <summary>bfloat16 (SPV_KHR_bfloat16).</summary>
+    BFloat16,
+
+    /// <summary>Signed 8-bit integers.</summary>
+    SByte,
+
+    /// <summary>float32 (accumulators).</summary>
+    Float,
+
+    /// <summary>Signed 32-bit integers (accumulators).</summary>
+    Int,
 }
 
 /// <summary>What a cooperative matrix is for (the Use operand of OpTypeCooperativeMatrixKHR).</summary>
