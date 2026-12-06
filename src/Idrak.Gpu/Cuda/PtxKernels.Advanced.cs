@@ -661,32 +661,7 @@ internal static partial class PtxKernels
             """);
 
         // flags: 1 = has scale, 2 = has shift, 4 = accumulate into y.
-        Elementwise(sb, "group_scale_shift_f32", ["x", "scale", "shift", "y"], [("u32", "groups"), ("u32", "inner"), ("u32", "flags")],
-            Group + $"""
-            ld.global.f32 %f1, [%a_x];
-            mov.f32 %f2, {One};
-            mov.f32 %f3, {Zero};
-            and.b32 %r6, %s_flags, 1;
-            setp.eq.u32 %p1, %r6, 0;
-            @%p1 bra NOSCALE;
-            add.u64 %rd2, %b_scale, %rd1;
-            ld.global.f32 %f2, [%rd2];
-            NOSCALE:
-            and.b32 %r6, %s_flags, 2;
-            setp.eq.u32 %p1, %r6, 0;
-            @%p1 bra NOSHIFT;
-            add.u64 %rd3, %b_shift, %rd1;
-            ld.global.f32 %f3, [%rd3];
-            NOSHIFT:
-            fma.rn.f32 %f4, %f1, %f2, %f3;
-            and.b32 %r6, %s_flags, 4;
-            setp.eq.u32 %p1, %r6, 0;
-            @%p1 bra STORE;
-            ld.global.f32 %f5, [%a_y];
-            add.f32 %f4, %f4, %f5;
-            STORE:
-            st.global.f32 [%a_y], %f4;
-            """);
+        GroupScaleShift(sb, null);
     }
 
     // ------------------------------------------------------------------ split group reductions
@@ -1601,4 +1576,41 @@ internal static partial class PtxKernels
             st.global.f32 [%a_dx], %f2;
             """);
     }
+
+    // Element i's group (%r5) and its float32 word's byte (%rd1) of a run of `inner` elements a group.
+    private const string GroupIndex = """
+        div.u32 %r5, %i, %s_inner;
+        rem.u32 %r5, %r5, %s_groups;
+        mul.wide.u32 %rd1, %r5, 4;
+        """;
+
+    // y (+)= x · scale[g] + shift[g] (flags: 1 = has scale, 2 = has shift, 4 = accumulate into y); `stored`
+    // (PtxKernels.StoredOperands): the flags' StoredFirst and StoredSecond say which of the scale and shift are kept as stored.
+    private static void GroupScaleShift(StringBuilder sb, ElementGain? stored) =>
+        Elementwise(sb, "group_scale_shift_f32", ["x", "scale", "shift", "y"], [("u32", "groups"), ("u32", "inner"), ("u32", "flags")],
+            GroupIndex + $"""
+            ld.global.f32 %f1, [%a_x];
+            mov.f32 %f2, {One};
+            mov.f32 %f3, {Zero};
+            and.b32 %r6, %s_flags, 1;
+            setp.eq.u32 %p1, %r6, 0;
+            @%p1 bra NOSCALE;
+            add.u64 %rd2, %b_scale, %rd1;
+            {FlaggedLoad(stored, StoredFirst, "%r7", "%p2", "%r5", "%rd4", "%b_scale", "%rd2", "%f2")}
+            NOSCALE:
+            and.b32 %r6, %s_flags, 2;
+            setp.eq.u32 %p1, %r6, 0;
+            @%p1 bra NOSHIFT;
+            add.u64 %rd3, %b_shift, %rd1;
+            {FlaggedLoad(stored, StoredSecond, "%r7", "%p3", "%r5", "%rd5", "%b_shift", "%rd3", "%f3")}
+            NOSHIFT:
+            fma.rn.f32 %f4, %f1, %f2, %f3;
+            and.b32 %r6, %s_flags, 4;
+            setp.eq.u32 %p1, %r6, 0;
+            @%p1 bra STORE;
+            ld.global.f32 %f5, [%a_y];
+            add.f32 %f4, %f4, %f5;
+            STORE:
+            st.global.f32 [%a_y], %f4;
+            """, ValueRegisters(stored));
 }

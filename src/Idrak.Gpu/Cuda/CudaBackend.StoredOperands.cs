@@ -70,18 +70,7 @@ internal sealed unsafe partial class CudaBackend
             if (DescribedPlan.ElementRead(description) is { } read)
             {
                 string moduleName = PtxKernels.StoredOperandsName(description);
-                string? reason = null;
-                string? text = null;
-                try
-                {
-                    text = PtxKernels.StoredOperands(read, _shapes);
-                }
-                catch (InvalidOperationException e)
-                {
-                    reason = e.Message;
-                }
-
-                if (text is not null && LoadModuleText(moduleName, text, out reason) is { } loaded)
+                if (LoadModuleText(moduleName, PtxKernels.StoredOperands(read, _shapes), out string? reason) is { } loaded)
                 {
                     using var quiet = DeviceException.Handled();
                     try

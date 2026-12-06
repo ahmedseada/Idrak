@@ -104,145 +104,9 @@ internal static partial class PtxKernels
             st.global.f32 [%a_dw], %f1;
             """);
 
-        // Depthwise forward: a thread per output (n, f, oh, ow) adds its window, rows then columns, to the bias and applies
-        // the activation; channel c = f / (F / C).
-        Elementwise(sb, "conv_dw_f32", ["x", "w", "bias", "y"], conv, $"""
-            rem.u32 %r5, %i, %s_OW;
-            div.u32 %r6, %i, %s_OW;
-            rem.u32 %r7, %r6, %s_OH;
-            div.u32 %r8, %r6, %s_OH;
-            rem.u32 %r9, %r8, %s_F;
-            div.u32 %r10, %r8, %s_F;
-            div.u32 %r11, %s_F, %s_C;
-            div.u32 %r11, %r9, %r11;
-            mad.lo.u32 %r12, %r10, %s_C, %r11;
-            mul.lo.u32 %r12, %r12, %s_H;
-            mul.lo.u32 %r13, %r9, %s_KH;
-            mov.f32 %f1, {Zero};
-            mov.u32 %r14, 0;
-            DW_KH:
-            setp.ge.u32 %p1, %r14, %s_KH;
-            @%p1 bra DW_END;
-            mul.lo.u32 %r15, %r14, %s_DH;
-            mad.lo.u32 %r15, %r7, %s_SH, %r15;
-            sub.u32 %r15, %r15, %s_PH;
-            setp.ge.u32 %p2, %r15, %s_H;
-            @%p2 bra DW_KH_NEXT;
-            add.u32 %r16, %r12, %r15;
-            mul.lo.u32 %r16, %r16, %s_W;
-            add.u32 %r17, %r13, %r14;
-            mul.lo.u32 %r17, %r17, %s_KW;
-            mov.u32 %r18, 0;
-            DW_KW:
-            setp.ge.u32 %p1, %r18, %s_KW;
-            @%p1 bra DW_KH_NEXT;
-            mul.lo.u32 %r19, %r18, %s_DW;
-            mad.lo.u32 %r19, %r5, %s_SW, %r19;
-            sub.u32 %r19, %r19, %s_PW;
-            setp.ge.u32 %p2, %r19, %s_W;
-            @%p2 bra DW_KW_NEXT;
-            add.u32 %r20, %r16, %r19;
-            mul.wide.u32 %rd1, %r20, 4;
-            add.u64 %rd1, %b_x, %rd1;
-            ld.global.f32 %f2, [%rd1];
-            add.u32 %r21, %r17, %r18;
-            mul.wide.u32 %rd2, %r21, 4;
-            add.u64 %rd2, %b_w, %rd2;
-            ld.global.f32 %f3, [%rd2];
-            fma.rn.f32 %f1, %f3, %f2, %f1;
-            DW_KW_NEXT:
-            add.u32 %r18, %r18, 1;
-            bra DW_KW;
-            DW_KH_NEXT:
-            add.u32 %r14, %r14, 1;
-            bra DW_KH;
-            DW_END:
-            and.b32 %r22, %s_flags, 1;
-            setp.eq.u32 %p3, %r22, 0;
-            @%p3 bra DW_ACT;
-            mul.wide.u32 %rd3, %r9, 4;
-            add.u64 %rd3, %b_bias, %rd3;
-            ld.global.f32 %f4, [%rd3];
-            add.f32 %f1, %f1, %f4;
-            DW_ACT:
-            shr.u32 %r23, %s_flags, 1;
-            {Activation("%f1", "%r23", "DW")}
-            st.global.f32 [%a_y], %f1;
-            """);
+        ConvDepthwise(sb, conv, null);
 
-        // Depthwise input gradient: a thread per input element (n, c, ih, iw) adds, over the channel's filters in order and
-        // the windows covering the element in window order, weight · dy, to dx.
-        Elementwise(sb, "conv_dw_bwd_input_f32", ["dy", "w", "dx"], conv, """
-            rem.u32 %r5, %i, %s_W;
-            div.u32 %r6, %i, %s_W;
-            rem.u32 %r7, %r6, %s_H;
-            div.u32 %r8, %r6, %s_H;
-            rem.u32 %r9, %r8, %s_C;
-            div.u32 %r10, %r8, %s_C;
-            div.u32 %r11, %s_F, %s_C;
-            ld.global.f32 %f1, [%a_dx];
-            mov.u32 %r12, 0;
-            DI_M:
-            setp.ge.u32 %p1, %r12, %r11;
-            @%p1 bra DI_END;
-            mad.lo.u32 %r13, %r9, %r11, %r12;
-            mad.lo.u32 %r14, %r10, %s_F, %r13;
-            mul.lo.u32 %r14, %r14, %s_OH;
-            mov.u32 %r15, 0;
-            DI_KH:
-            setp.ge.u32 %p1, %r15, %s_KH;
-            @%p1 bra DI_M_NEXT;
-            add.u32 %r16, %r7, %s_PH;
-            mul.lo.u32 %r17, %r15, %s_DH;
-            sub.u32 %r16, %r16, %r17;
-            setp.lt.s32 %p2, %r16, 0;
-            @%p2 bra DI_KH_NEXT;
-            rem.u32 %r17, %r16, %s_SH;
-            setp.ne.u32 %p2, %r17, 0;
-            @%p2 bra DI_KH_NEXT;
-            div.u32 %r17, %r16, %s_SH;
-            setp.ge.u32 %p2, %r17, %s_OH;
-            @%p2 bra DI_KH_NEXT;
-            add.u32 %r18, %r14, %r17;
-            mul.lo.u32 %r18, %r18, %s_OW;
-            mad.lo.u32 %r19, %r13, %s_KH, %r15;
-            mul.lo.u32 %r19, %r19, %s_KW;
-            mov.u32 %r20, 0;
-            DI_KW:
-            setp.ge.u32 %p1, %r20, %s_KW;
-            @%p1 bra DI_KH_NEXT;
-            add.u32 %r21, %r5, %s_PW;
-            mul.lo.u32 %r22, %r20, %s_DW;
-            sub.u32 %r21, %r21, %r22;
-            setp.lt.s32 %p2, %r21, 0;
-            @%p2 bra DI_KW_NEXT;
-            rem.u32 %r22, %r21, %s_SW;
-            setp.ne.u32 %p2, %r22, 0;
-            @%p2 bra DI_KW_NEXT;
-            div.u32 %r22, %r21, %s_SW;
-            setp.ge.u32 %p2, %r22, %s_OW;
-            @%p2 bra DI_KW_NEXT;
-            add.u32 %r23, %r18, %r22;
-            mul.wide.u32 %rd1, %r23, 4;
-            add.u64 %rd1, %b_dy, %rd1;
-            ld.global.f32 %f2, [%rd1];
-            add.u32 %r24, %r19, %r20;
-            mul.wide.u32 %rd2, %r24, 4;
-            add.u64 %rd2, %b_w, %rd2;
-            ld.global.f32 %f3, [%rd2];
-            fma.rn.f32 %f1, %f3, %f2, %f1;
-            DI_KW_NEXT:
-            add.u32 %r20, %r20, 1;
-            bra DI_KW;
-            DI_KH_NEXT:
-            add.u32 %r15, %r15, 1;
-            bra DI_KH;
-            DI_M_NEXT:
-            add.u32 %r12, %r12, 1;
-            bra DI_M;
-            DI_END:
-            st.global.f32 [%a_dx], %f1;
-            """);
+        ConvDepthwiseInput(sb, conv, null);
 
         ConvDepthwiseWeight(sb);
 
@@ -1265,4 +1129,149 @@ internal static partial class PtxKernels
             {label}_END:
             """,
     };
+
+    // Depthwise forward: a thread per output (n, f, oh, ow) adds its window, rows then columns, to the bias and applies
+    // the activation; channel c = f / (F / C).
+    // `stored` (PtxKernels.StoredOperands): the filters kept as stored, read by their element read; the bias as stored where
+    // the flags say (StoredBias), else float32's words.
+    private static void ConvDepthwise(StringBuilder sb, (string Type, string Name)[] conv, ElementGain? stored) =>
+        Elementwise(sb, "conv_dw_f32", ["x", "w", "bias", "y"], conv, $"""
+            rem.u32 %r5, %i, %s_OW;
+            div.u32 %r6, %i, %s_OW;
+            rem.u32 %r7, %r6, %s_OH;
+            div.u32 %r8, %r6, %s_OH;
+            rem.u32 %r9, %r8, %s_F;
+            div.u32 %r10, %r8, %s_F;
+            div.u32 %r11, %s_F, %s_C;
+            div.u32 %r11, %r9, %r11;
+            mad.lo.u32 %r12, %r10, %s_C, %r11;
+            mul.lo.u32 %r12, %r12, %s_H;
+            mul.lo.u32 %r13, %r9, %s_KH;
+            mov.f32 %f1, {Zero};
+            mov.u32 %r14, 0;
+            DW_KH:
+            setp.ge.u32 %p1, %r14, %s_KH;
+            @%p1 bra DW_END;
+            mul.lo.u32 %r15, %r14, %s_DH;
+            mad.lo.u32 %r15, %r7, %s_SH, %r15;
+            sub.u32 %r15, %r15, %s_PH;
+            setp.ge.u32 %p2, %r15, %s_H;
+            @%p2 bra DW_KH_NEXT;
+            add.u32 %r16, %r12, %r15;
+            mul.lo.u32 %r16, %r16, %s_W;
+            add.u32 %r17, %r13, %r14;
+            mul.lo.u32 %r17, %r17, %s_KW;
+            mov.u32 %r18, 0;
+            DW_KW:
+            setp.ge.u32 %p1, %r18, %s_KW;
+            @%p1 bra DW_KH_NEXT;
+            mul.lo.u32 %r19, %r18, %s_DW;
+            mad.lo.u32 %r19, %r5, %s_SW, %r19;
+            sub.u32 %r19, %r19, %s_PW;
+            setp.ge.u32 %p2, %r19, %s_W;
+            @%p2 bra DW_KW_NEXT;
+            add.u32 %r20, %r16, %r19;
+            mul.wide.u32 %rd1, %r20, 4;
+            add.u64 %rd1, %b_x, %rd1;
+            ld.global.f32 %f2, [%rd1];
+            add.u32 %r21, %r17, %r18;
+            mul.wide.u32 %rd2, %r21, {ValueBytes(stored)};
+            add.u64 %rd2, %b_w, %rd2;
+            {ValueLoad(stored, "[%rd2]", "%f3")}
+            fma.rn.f32 %f1, %f3, %f2, %f1;
+            DW_KW_NEXT:
+            add.u32 %r18, %r18, 1;
+            bra DW_KW;
+            DW_KH_NEXT:
+            add.u32 %r14, %r14, 1;
+            bra DW_KH;
+            DW_END:
+            and.b32 %r22, %s_flags, 1;
+            setp.eq.u32 %p3, %r22, 0;
+            @%p3 bra DW_ACT;
+            mul.wide.u32 %rd3, %r9, 4;
+            add.u64 %rd3, %b_bias, %rd3;
+            {FlaggedLoad(stored, StoredBias, "%r24", "%p4", "%r9", "%rd3", "%b_bias", "%rd3", "%f4")}
+            add.f32 %f1, %f1, %f4;
+            DW_ACT:
+            {ActivationCode(stored, "%r23")}
+            {Activation("%f1", "%r23", "DW")}
+            st.global.f32 [%a_y], %f1;
+            """, ValueRegisters(stored));
+
+    // Depthwise input gradient: a thread per input element (n, c, ih, iw) adds, over the channel's filters in order and
+    // the windows covering the element in window order, weight · dy, to dx.
+    // `stored` (PtxKernels.StoredOperands): the filters kept as stored, read by their element read, else float32's words.
+    private static void ConvDepthwiseInput(StringBuilder sb, (string Type, string Name)[] conv, ElementGain? stored) =>
+        Elementwise(sb, "conv_dw_bwd_input_f32", ["dy", "w", "dx"], conv, $"""
+            rem.u32 %r5, %i, %s_W;
+            div.u32 %r6, %i, %s_W;
+            rem.u32 %r7, %r6, %s_H;
+            div.u32 %r8, %r6, %s_H;
+            rem.u32 %r9, %r8, %s_C;
+            div.u32 %r10, %r8, %s_C;
+            div.u32 %r11, %s_F, %s_C;
+            ld.global.f32 %f1, [%a_dx];
+            mov.u32 %r12, 0;
+            DI_M:
+            setp.ge.u32 %p1, %r12, %r11;
+            @%p1 bra DI_END;
+            mad.lo.u32 %r13, %r9, %r11, %r12;
+            mad.lo.u32 %r14, %r10, %s_F, %r13;
+            mul.lo.u32 %r14, %r14, %s_OH;
+            mov.u32 %r15, 0;
+            DI_KH:
+            setp.ge.u32 %p1, %r15, %s_KH;
+            @%p1 bra DI_M_NEXT;
+            add.u32 %r16, %r7, %s_PH;
+            mul.lo.u32 %r17, %r15, %s_DH;
+            sub.u32 %r16, %r16, %r17;
+            setp.lt.s32 %p2, %r16, 0;
+            @%p2 bra DI_KH_NEXT;
+            rem.u32 %r17, %r16, %s_SH;
+            setp.ne.u32 %p2, %r17, 0;
+            @%p2 bra DI_KH_NEXT;
+            div.u32 %r17, %r16, %s_SH;
+            setp.ge.u32 %p2, %r17, %s_OH;
+            @%p2 bra DI_KH_NEXT;
+            add.u32 %r18, %r14, %r17;
+            mul.lo.u32 %r18, %r18, %s_OW;
+            mad.lo.u32 %r19, %r13, %s_KH, %r15;
+            mul.lo.u32 %r19, %r19, %s_KW;
+            mov.u32 %r20, 0;
+            DI_KW:
+            setp.ge.u32 %p1, %r20, %s_KW;
+            @%p1 bra DI_KH_NEXT;
+            add.u32 %r21, %r5, %s_PW;
+            mul.lo.u32 %r22, %r20, %s_DW;
+            sub.u32 %r21, %r21, %r22;
+            setp.lt.s32 %p2, %r21, 0;
+            @%p2 bra DI_KW_NEXT;
+            rem.u32 %r22, %r21, %s_SW;
+            setp.ne.u32 %p2, %r22, 0;
+            @%p2 bra DI_KW_NEXT;
+            div.u32 %r22, %r21, %s_SW;
+            setp.ge.u32 %p2, %r22, %s_OW;
+            @%p2 bra DI_KW_NEXT;
+            add.u32 %r23, %r18, %r22;
+            mul.wide.u32 %rd1, %r23, 4;
+            add.u64 %rd1, %b_dy, %rd1;
+            ld.global.f32 %f2, [%rd1];
+            add.u32 %r24, %r19, %r20;
+            mul.wide.u32 %rd2, %r24, {ValueBytes(stored)};
+            add.u64 %rd2, %b_w, %rd2;
+            {ValueLoad(stored, "[%rd2]", "%f3")}
+            fma.rn.f32 %f1, %f3, %f2, %f1;
+            DI_KW_NEXT:
+            add.u32 %r20, %r20, 1;
+            bra DI_KW;
+            DI_KH_NEXT:
+            add.u32 %r15, %r15, 1;
+            bra DI_KH;
+            DI_M_NEXT:
+            add.u32 %r12, %r12, 1;
+            bra DI_M;
+            DI_END:
+            st.global.f32 [%a_dx], %f1;
+            """, ValueRegisters(stored));
 }

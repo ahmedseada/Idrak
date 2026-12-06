@@ -247,62 +247,9 @@ internal static partial class PtxKernels
 
         LayerNormTraining(sb, BlockRowStart);
 
-        // LayerNorm over the last dimension with gamma/beta, one block per row.
-        RowBlock(sb, "layernorm_fused_f32", ["x", "gamma", "beta", "y"], [("u32", "cols"), ("f32", "eps")],
-            BlockRowStart + $"""
-            add.u64 %rd2, %b_x, %rd1;
-            add.u64 %rd3, %b_y, %rd1;
-            sub.u64 %rd6, %rd3, %rd2;
-            cvt.rn.f32.u32 %f10, %s_cols;
-            mov.f32 %f1, {Zero};
-            """ + "\n" + StridedLoop("LS", "%rd2", "%s_cols", "add.f32 %f1, %f1, %f2;") + "\n"
-            + BlockReduce("RMEAN", "%f1", "add", Zero) + "\n" + $"""
-            div.rn.f32 %f3, %f1, %f10;
-            mov.f32 %f4, {Zero};
-            """ + "\n" + StridedLoop("LV", "%rd2", "%s_cols", """
-            sub.f32 %f5, %f2, %f3;
-            fma.rn.f32 %f4, %f5, %f5, %f4;
-            """) + "\n" + BlockReduce("RVAR", "%f4", "add", Zero) + "\n" + """
-            div.rn.f32 %f4, %f4, %f10;
-            add.f32 %f4, %f4, %s_eps;
-            sqrt.rn.f32 %f4, %f4;
-            rcp.rn.f32 %f4, %f4;
-            """ + "\n" + StridedLoop("LW", "%rd2", "%s_cols", """
-            mul.wide.u32 %rd7, %r6, 4;
-            add.u64 %rd8, %b_gamma, %rd7;
-            ld.global.f32 %f6, [%rd8];
-            add.u64 %rd9, %b_beta, %rd7;
-            ld.global.f32 %f7, [%rd9];
-            sub.f32 %f5, %f2, %f3;
-            mul.f32 %f5, %f5, %f4;
-            fma.rn.f32 %f5, %f5, %f6, %f7;
-            add.u64 %rd10, %rd5, %rd6;
-            st.global.f32 [%rd10], %f5;
-            """));
+        LayerNormFused(sb, null);
 
-        // gelu(x + bias[i % cols]).
-        Elementwise(sb, "bias_gelu_f32", ["x", "bias", "y"], [("u32", "cols")],
-            $"""
-            rem.u32 %r5, %i, %s_cols;
-            mul.wide.u32 %rd1, %r5, 4;
-            add.u64 %rd2, %b_bias, %rd1;
-            ld.global.f32 %f1, [%a_x];
-            ld.global.f32 %f2, [%rd2];
-            add.f32 %f1, %f1, %f2;
-            mul.f32 %f2, %f1, %f1;
-            mul.f32 %f3, %f2, %f1;
-            fma.rn.f32 %f4, %f3, {F(0.044715f)}, %f1;
-            mul.f32 %f4, %f4, {F(0.7978845608f)};
-            mul.f32 %f5, %f4, {F(2.8853900817779268f)};
-            ex2.approx.ftz.f32 %f5, %f5;
-            add.f32 %f5, %f5, {One};
-            rcp.rn.f32 %f5, %f5;
-            fma.rn.f32 %f6, %f5, {F(-2f)}, {One};
-            add.f32 %f7, %f6, {One};
-            mul.f32 %f7, %f7, %f1;
-            mul.f32 %f7, %f7, {F(0.5f)};
-            st.global.f32 [%a_y], %f7;
-            """);
+        BiasGelu(sb, null);
 
         // mask[i, j] = j <= pos + i ? 0 : -1e9 with pos read from device memory.
         Elementwise(sb, "decoder_mask_f32", ["pos", "mask"], [("u32", "cap")],
@@ -1120,4 +1067,65 @@ internal static partial class PtxKernels
             st.global.u32 [%rd1], %r6;
             """);
     }
+
+    // gelu(x + bias[i % cols]); `stored`: the bias kept as stored, read by its element read (PtxKernels.StoredOperands),
+    // else float32's words.
+    private static void BiasGelu(StringBuilder sb, ElementGain? stored) =>
+        Elementwise(sb, "bias_gelu_f32", ["x", "bias", "y"], [("u32", "cols")],
+            $"""
+            rem.u32 %r5, %i, %s_cols;
+            mul.wide.u32 %rd1, %r5, {ValueBytes(stored)};
+            add.u64 %rd2, %b_bias, %rd1;
+            ld.global.f32 %f1, [%a_x];
+            {ValueLoad(stored, "[%rd2]", "%f2")}
+            add.f32 %f1, %f1, %f2;
+            mul.f32 %f2, %f1, %f1;
+            mul.f32 %f3, %f2, %f1;
+            fma.rn.f32 %f4, %f3, {F(0.044715f)}, %f1;
+            mul.f32 %f4, %f4, {F(0.7978845608f)};
+            mul.f32 %f5, %f4, {F(2.8853900817779268f)};
+            ex2.approx.ftz.f32 %f5, %f5;
+            add.f32 %f5, %f5, {One};
+            rcp.rn.f32 %f5, %f5;
+            fma.rn.f32 %f6, %f5, {F(-2f)}, {One};
+            add.f32 %f7, %f6, {One};
+            mul.f32 %f7, %f7, %f1;
+            mul.f32 %f7, %f7, {F(0.5f)};
+            st.global.f32 [%a_y], %f7;
+            """, ValueRegisters(stored));
+
+    // LayerNorm over the last dimension with gamma/beta, one block per row; `stored` (PtxKernels.StoredOperands): its flags
+    // say which of the gain (StoredFirst) and shift (StoredSecond) are kept as stored, read by their element read.
+    private static void LayerNormFused(StringBuilder sb, ElementGain? stored) =>
+        RowBlock(sb, "layernorm_fused_f32", ["x", "gamma", "beta", "y"], stored is null ? [("u32", "cols"), ("f32", "eps")] : [("u32", "cols"), ("f32", "eps"), ("u32", "flags")],
+            NormRowStart + $"""
+            add.u64 %rd2, %b_x, %rd1;
+            add.u64 %rd3, %b_y, %rd1;
+            sub.u64 %rd6, %rd3, %rd2;
+            cvt.rn.f32.u32 %f10, %s_cols;
+            mov.f32 %f1, {Zero};
+            """ + "\n" + StridedLoop("LS", "%rd2", "%s_cols", "add.f32 %f1, %f1, %f2;") + "\n"
+            + BlockReduce("RMEAN", "%f1", "add", Zero) + "\n" + $"""
+            div.rn.f32 %f3, %f1, %f10;
+            mov.f32 %f4, {Zero};
+            """ + "\n" + StridedLoop("LV", "%rd2", "%s_cols", """
+            sub.f32 %f5, %f2, %f3;
+            fma.rn.f32 %f4, %f5, %f5, %f4;
+            """) + "\n" + BlockReduce("RVAR", "%f4", "add", Zero) + "\n" + """
+            div.rn.f32 %f4, %f4, %f10;
+            add.f32 %f4, %f4, %s_eps;
+            sqrt.rn.f32 %f4, %f4;
+            rcp.rn.f32 %f4, %f4;
+            """ + "\n" + StridedLoop("LW", "%rd2", "%s_cols", $"""
+            mul.wide.u32 %rd7, %r6, 4;
+            add.u64 %rd8, %b_gamma, %rd7;
+            {FlaggedLoad(stored, StoredFirst, "%r20", "%p10", "%r6", "%rd11", "%b_gamma", "%rd8", "%f6")}
+            add.u64 %rd9, %b_beta, %rd7;
+            {FlaggedLoad(stored, StoredSecond, "%r20", "%p11", "%r6", "%rd12", "%b_beta", "%rd9", "%f7")}
+            sub.f32 %f5, %f2, %f3;
+            mul.f32 %f5, %f5, %f4;
+            fma.rn.f32 %f5, %f5, %f6, %f7;
+            add.u64 %rd10, %rd5, %rd6;
+            st.global.f32 [%rd10], %f5;
+            """), registers: ValueRegisters(stored));
 }

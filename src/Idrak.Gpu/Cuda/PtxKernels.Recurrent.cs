@@ -142,47 +142,7 @@ internal static partial class PtxKernels
             """);
 
         // flags: 1 = the candidate bias given, 2 = save the gates (r, u, c and a, a [batch, steps, 4H] sequence).
-        Elementwise(sb, "gru_cell_f32", ["projected", "recurrent", "hbias", "hidden", "output", "gates"], RecurrentScalars,
-            $"""
-            {RecurrentIndices(3)}
-            mul.wide.u32 %rd1, %r5, 4;
-            add.u64 %rd1, %b_projected, %rd1;
-            mul.wide.u32 %rd2, %r6, 4;
-            add.u64 %rd2, %b_recurrent, %rd2;
-            {GatePairSum("%f1", 0)}
-            {GatePairSum("%f2", 1)}
-            {Sigmoid("%f5", "%f1")}
-            {Sigmoid("%f6", "%f2")}
-            add.u64 %rd7, %rd1, %rd3;
-            add.u64 %rd7, %rd7, %rd3;
-            ld.global.f32 %f3, [%rd7];
-            add.u64 %rd7, %rd2, %rd3;
-            add.u64 %rd7, %rd7, %rd3;
-            ld.global.f32 %f4, [%rd7];
-            and.b32 %r10, %s_flags, 1;
-            setp.ne.u32 %p1, %r10, 0;
-            mul.wide.u32 %rd7, %r2, 4;
-            add.u64 %rd7, %b_hbias, %rd7;
-            @%p1 ld.global.f32 %f9, [%rd7];
-            @%p1 add.rn.f32 %f4, %f4, %f9;
-            mul.rn.f32 %f10, %f5, %f4;
-            add.rn.f32 %f10, %f3, %f10;
-            {Tanh("%f7", "%f10")}
-            ld.global.f32 %f11, [%a_hidden];
-            sub.rn.f32 %f12, {One}, %f6;
-            mul.rn.f32 %f12, %f12, %f7;
-            mul.rn.f32 %f13, %f6, %f11;
-            add.rn.f32 %f12, %f12, %f13;
-            st.global.f32 [%a_hidden], %f12;
-            mul.wide.u32 %rd4, %r7, 4;
-            add.u64 %rd5, %b_output, %rd4;
-            st.global.f32 [%rd5], %f12;
-            and.b32 %r10, %s_flags, 2;
-            setp.eq.u32 %p1, %r10, 0;
-            @%p1 bra DONE;
-            {GateIndex(4, "%r8")}
-            {StoreGates("%b_gates", "%r8", ["%f5", "%f6", "%f7", "%f4"])}
-            """);
+        GruCell(sb, null);
 
         // flags: 1 = dOutput given, 2 = a previous step.
         Elementwise(sb, "gru_cell_bwd_f32", ["gates", "output", "doutput", "dhidden", "dgates", "drecurrent", "dstep"], RecurrentBackwardScalars,
@@ -899,4 +859,49 @@ internal static partial class PtxKernels
 
     // tanh(x) as tanh_f32 computes it (uses %f22-%f25 and %p4).
     private static string Tanh(string target, string x) => TanhOf(target, x, "%f22", "%f23", "%f24", "%f25", "%p4");
+
+    // A GRU cell from its recurrent product (flags: 1 = the candidate bias given, 2 = save the gates); `stored`
+    // (PtxKernels.StoredOperands): the candidate bias kept as stored, read by its element read, else float32's words.
+    private static void GruCell(StringBuilder sb, ElementGain? stored) =>
+        Elementwise(sb, "gru_cell_f32", ["projected", "recurrent", "hbias", "hidden", "output", "gates"], RecurrentScalars,
+            $"""
+            {RecurrentIndices(3)}
+            mul.wide.u32 %rd1, %r5, 4;
+            add.u64 %rd1, %b_projected, %rd1;
+            mul.wide.u32 %rd2, %r6, 4;
+            add.u64 %rd2, %b_recurrent, %rd2;
+            {GatePairSum("%f1", 0)}
+            {GatePairSum("%f2", 1)}
+            {Sigmoid("%f5", "%f1")}
+            {Sigmoid("%f6", "%f2")}
+            add.u64 %rd7, %rd1, %rd3;
+            add.u64 %rd7, %rd7, %rd3;
+            ld.global.f32 %f3, [%rd7];
+            add.u64 %rd7, %rd2, %rd3;
+            add.u64 %rd7, %rd7, %rd3;
+            ld.global.f32 %f4, [%rd7];
+            and.b32 %r10, %s_flags, 1;
+            setp.ne.u32 %p1, %r10, 0;
+            mul.wide.u32 %rd7, %r2, {ValueBytes(stored)};
+            add.u64 %rd7, %b_hbias, %rd7;
+            {ValueLoad(stored, "[%rd7]", "%f9", "@%p1 ")}
+            @%p1 add.rn.f32 %f4, %f4, %f9;
+            mul.rn.f32 %f10, %f5, %f4;
+            add.rn.f32 %f10, %f3, %f10;
+            {Tanh("%f7", "%f10")}
+            ld.global.f32 %f11, [%a_hidden];
+            sub.rn.f32 %f12, {One}, %f6;
+            mul.rn.f32 %f12, %f12, %f7;
+            mul.rn.f32 %f13, %f6, %f11;
+            add.rn.f32 %f12, %f12, %f13;
+            st.global.f32 [%a_hidden], %f12;
+            mul.wide.u32 %rd4, %r7, 4;
+            add.u64 %rd5, %b_output, %rd4;
+            st.global.f32 [%rd5], %f12;
+            and.b32 %r10, %s_flags, 2;
+            setp.eq.u32 %p1, %r10, 0;
+            @%p1 bra DONE;
+            {GateIndex(4, "%r8")}
+            {StoreGates("%b_gates", "%r8", ["%f5", "%f6", "%f7", "%f4"])}
+            """, ValueRegisters(stored));
 }

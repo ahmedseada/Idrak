@@ -8,8 +8,9 @@ namespace Idrak.Gpu.Cuda;
 
 // The kernels over operands kept as stored in a per-element type (DescribedPlan.ElementRead: one value of 1, 2 or 4 bytes a
 // block, no scale or minimum): a bias (add_rowvec, bias_gelu), a layer norm's gain and shift, a group's scale and shift, a
-// convolution's filters and bias (the depthwise kernels and the implicit products). Each is the float32 operand's kernel
-// (the same names, blocks and sums: the same generator), with the stored operand's load replaced by its element read: the
+// convolution's filters and bias (the depthwise kernels and the implicit products), a GRU cell's candidate bias, a product
+// by a stored B. Each is made by the float32 kernel's own generator (the same names, blocks and sums), the stored
+// operand's read passed in as a parameter where the float32 kernel loads a word: its element read, the
 // bits loaded as stored and made float32 in registers where the kernel uses them (an integer's, float32's, bfloat16's or
 // float16's, a byte's code through the type's numbers; the code offset added), never staged wider. The implicit products
 // stage the filters in shared memory as their stored bits and make each float32 where the sum reads it. A module of the
@@ -50,87 +51,60 @@ internal static partial class PtxKernels
         """;
 
     /// <summary>
-    /// The kernels over operands kept as stored in a per-element type (<paramref name="read"/>): the float32 operands'
-    /// kernels of the main module for <paramref name="shapes"/> (their text, so the same operations in the same order) with
-    /// each stored operand's load replaced by its element read (see the file's comment), the implicit products generated
-    /// with the filters staged as stored; a module of its own (PTX 6.0, sm_50).
+    /// The kernels over operands kept as stored in a per-element type (<paramref name="read"/>): each made by its float32
+    /// kernel's own generator (the same operations in the same order) with the stored operand's read passed in (its
+    /// element read where the float32 kernel loads a word), for <paramref name="shapes"/> as the main module is; a module of
+    /// its own (PTX 6.0, sm_50).
     /// </summary>
-    /// <exception cref="InvalidOperationException">A kernel's text is not the one its edits are made for (a generator's change).</exception>
     internal static string StoredOperands(ElementGain read, KernelShapes shapes)
     {
-        var inv = CultureInfo.InvariantCulture;
-        string main = SourceFor(shapes), bytes = read.Bytes.ToString(inv);
-        var sb = new StringBuilder();
-        sb.AppendLine(".version 6.0");
-        sb.AppendLine(".target sm_50");
-        sb.AppendLine(".address_size 64");
-        sb.AppendLine();
-        if (read.Table is { } table)
+        var previous = t_shapes;
+        t_shapes = shapes;
+        try
         {
-            // A code's number by the code: the type's constant, the module's own (never a copy of the stored values).
-            sb.Append(inv, $".global .align 4 .b32 stored_table[{table.Length}] = {{");
-            sb.AppendJoin(", ", table.Select(v => string.Create(inv, $"0x{BitConverter.SingleToUInt32Bits(v):X8}")));
-            sb.AppendLine("};");
+            var inv = CultureInfo.InvariantCulture;
+            var sb = new StringBuilder();
+            sb.AppendLine(".version 6.0");
+            sb.AppendLine(".target sm_50");
+            sb.AppendLine(".address_size 64");
+            sb.AppendLine();
+            if (read.Table is { } table)
+            {
+                // A code's number by the code: the type's constant, the module's own (never a copy of the stored values).
+                sb.Append(inv, $".global .align 4 .b32 stored_table[{table.Length}] = {{");
+                sb.AppendJoin(", ", table.Select(v => string.Create(inv, $"0x{BitConverter.SingleToUInt32Bits(v):X8}")));
+                sb.AppendLine("};");
+            }
+
+            AddRowVector(sb, read);
+            BiasGelu(sb, read);
+            LayerNormFused(sb, read);
+            GroupScaleShift(sb, read);
+            GruCell(sb, read);
+            StoredProduct(sb, read);
+            if (StoredFilters(read))
+            {
+                var conv = ConvScalars.Select(c => ("u32", c)).ToArray();
+                ConvDepthwise(sb, conv, read);
+                ConvDepthwiseInput(sb, conv, read);
+                ConvProduct(sb, "conv_fwd_f32", ConvPass.Forward, blocked: true, read);
+                ConvProduct(sb, "conv_fwd_tile_f32", ConvPass.Forward, blocked: false, read);
+                ConvProduct(sb, "conv_bwd_input_f32", ConvPass.Input, blocked: true, read);
+                ConvProduct(sb, "conv_bwd_input_tile_f32", ConvPass.Input, blocked: false, read);
+            }
+
+            return sb.ToString();
         }
+        finally
+        {
+            t_shapes = previous;
+        }
+    }
 
-        // c[i] = a[i] + v[i % cols], and gelu(x + bias[i % cols]): the vector read as stored.
-        sb.Append(Edited(Kernel(main, "add_rowvec_f32"), StoredRegisters,
-            ("mul.wide.u32 %rd1, %r5, 4;", $"mul.wide.u32 %rd1, %r5, {bytes};"), ("ld.global.f32 %f2, [%rd2];", StoredElement(read, "[%rd2]", "%f2"))));
-        sb.Append(Edited(Kernel(main, "bias_gelu_f32"), StoredRegisters,
-            ("mul.wide.u32 %rd1, %r5, 4;", $"mul.wide.u32 %rd1, %r5, {bytes};"), ("ld.global.f32 %f2, [%rd2];", StoredElement(read, "[%rd2]", "%f2"))));
-
-        // A layer norm with a flags parameter: its gain (StoredFirst) and shift (StoredSecond) each read as stored, else as
-        // float32's words.
-        sb.Append(Edited(Kernel(main, "layernorm_fused_f32"), StoredRegisters + "\n    .reg .u32 %s_flags;",
-            ("    .param .f32 p_eps,\n", "    .param .f32 p_eps,\n    .param .u32 p_flags,\n"),
-            ("ld.param.f32 %s_eps, [p_eps];", $"""
-                ld.param.f32 %s_eps, [p_eps];
-                ld.param.u32 %s_flags, [p_flags];
-                and.b32 %r20, %s_flags, {StoredFirst};
-                setp.ne.u32 %p10, %r20, 0;
-                and.b32 %r20, %s_flags, {StoredSecond};
-                setp.ne.u32 %p11, %r20, 0;
-                """),
-            ("ld.global.f32 %f6, [%rd8];", $"""
-                @!%p10 ld.global.f32 %f6, [%rd8];
-                @%p10 mul.wide.u32 %rd11, %r6, {bytes};
-                @%p10 add.u64 %rd8, %b_gamma, %rd11;
-                {StoredElement(read, "[%rd8]", "%f6", "@%p10 ")}
-                """),
-            ("ld.global.f32 %f7, [%rd9];", $"""
-                @!%p11 ld.global.f32 %f7, [%rd9];
-                @%p11 mul.wide.u32 %rd12, %r6, {bytes};
-                @%p11 add.u64 %rd9, %b_beta, %rd12;
-                {StoredElement(read, "[%rd9]", "%f7", "@%p11 ")}
-                """)));
-
-        // A group's scale (flags' StoredFirst) and shift (StoredSecond) each read as stored, else as float32's words.
-        sb.Append(Edited(Kernel(main, "group_scale_shift_f32"), StoredRegisters,
-            ("ld.global.f32 %f2, [%rd2];", $"""
-                and.b32 %r7, %s_flags, {StoredFirst};
-                setp.ne.u32 %p2, %r7, 0;
-                @!%p2 ld.global.f32 %f2, [%rd2];
-                @%p2 mul.wide.u32 %rd4, %r5, {bytes};
-                @%p2 add.u64 %rd2, %b_scale, %rd4;
-                {StoredElement(read, "[%rd2]", "%f2", "@%p2 ")}
-                """),
-            ("ld.global.f32 %f3, [%rd3];", $"""
-                and.b32 %r7, %s_flags, {StoredSecond};
-                setp.ne.u32 %p3, %r7, 0;
-                @!%p3 ld.global.f32 %f3, [%rd3];
-                @%p3 mul.wide.u32 %rd5, %r5, {bytes};
-                @%p3 add.u64 %rd3, %b_shift, %rd5;
-                {StoredElement(read, "[%rd3]", "%f3", "@%p3 ")}
-                """)));
-
-        // A GRU cell over its candidate bias kept as stored (a reference encoder's recurrent layer, its weights' products by
-        // matmul_stored_f32).
-        sb.Append(Edited(Kernel(main, "gru_cell_f32"), StoredRegisters,
-            ("mul.wide.u32 %rd7, %r2, 4;", $"mul.wide.u32 %rd7, %r2, {bytes};"), ("@%p1 ld.global.f32 %f9, [%rd7];", StoredElement(read, "[%rd7]", "%f9", "@%p1 "))));
-
-        // c [batch, rows, cols] = a [batch, rows, depth] · B, B [batch, depth, cols] (flags 1: [batch, cols, depth], used
-        // transposed) kept as stored: a thread an output, its sum over the depth's terms in order from 0, one fused
-        // multiply-add a term, each B value made float32 by its element read where the term uses it.
+    // c [batch, rows, cols] = a [batch, rows, depth] · B, B [batch, depth, cols] (flags 1: [batch, cols, depth], used
+    // transposed) kept as stored: a thread an output, its sum over the depth's terms in order from 0, one fused multiply-add
+    // a term, each B value made float32 by its element read where the term uses it.
+    private static void StoredProduct(StringBuilder sb, ElementGain read) =>
         Elementwise(sb, "matmul_stored_f32", ["a", "b", "c"], [("u32", "rows"), ("u32", "cols"), ("u32", "depth"), ("u32", "flags")], $"""
             rem.u32 %r5, %i, %s_cols;
             div.u32 %r6, %i, %s_cols;
@@ -153,7 +127,7 @@ internal static partial class PtxKernels
             @%p2 bra MM_END;
             ld.global.f32 %f2, [%rd1];
             add.u64 %rd1, %rd1, 4;
-            mul.wide.u32 %rd2, %r12, {bytes};
+            mul.wide.u32 %rd2, %r12, {read.Bytes};
             add.u64 %rd2, %b_b, %rd2;
             {StoredElement(read, "[%rd2]", "%f3")}
             fma.rn.f32 %f1, %f2, %f3, %f1;
@@ -164,67 +138,48 @@ internal static partial class PtxKernels
             st.global.f32 [%a_c], %f1;
             """, StoredRegisters);
 
-        if (StoredFilters(read))
-        {
-            // The depthwise kernels: the filters read as stored, the bias as stored where the flags say (StoredBias), the
-            // activation's code below it.
-            sb.Append(Edited(Kernel(main, "conv_dw_f32"), StoredRegisters,
-                ("mul.wide.u32 %rd2, %r21, 4;", $"mul.wide.u32 %rd2, %r21, {bytes};"),
-                ("ld.global.f32 %f3, [%rd2];", StoredElement(read, "[%rd2]", "%f3")),
-                ("ld.global.f32 %f4, [%rd3];", $"""
-                    and.b32 %r24, %s_flags, {StoredBias};
-                    setp.ne.u32 %p4, %r24, 0;
-                    @!%p4 ld.global.f32 %f4, [%rd3];
-                    @%p4 mul.wide.u32 %rd3, %r9, {bytes};
-                    @%p4 add.u64 %rd3, %b_bias, %rd3;
-                    {StoredElement(read, "[%rd3]", "%f4", "@%p4 ")}
-                    """),
-                ("shr.u32 %r23, %s_flags, 1;", $"and.b32 %r23, %s_flags, {StoredBias - 1};\nshr.u32 %r23, %r23, 1;")));
-            sb.Append(Edited(Kernel(main, "conv_dw_bwd_input_f32"), StoredRegisters,
-                ("mul.wide.u32 %rd2, %r24, 4;", $"mul.wide.u32 %rd2, %r24, {bytes};"), ("ld.global.f32 %f3, [%rd2];", StoredElement(read, "[%rd2]", "%f3"))));
+    // ------------------------------------------------------------------ an operand's read, passed to the kernels' generators
 
-            // The implicit products, the filters (their left operand) staged as stored.
-            ConvProduct(sb, "conv_fwd_f32", ConvPass.Forward, blocked: true, read);
-            ConvProduct(sb, "conv_fwd_tile_f32", ConvPass.Forward, blocked: false, read);
-            ConvProduct(sb, "conv_bwd_input_f32", ConvPass.Input, blocked: true, read);
-            ConvProduct(sb, "conv_bwd_input_tile_f32", ConvPass.Input, blocked: false, read);
-        }
+    // The bytes a value of an operand takes: float32's 4 (stored null: the float32 kernel), else its stored type's.
+    private static string ValueBytes(ElementGain? stored) => (stored?.Bytes ?? 4).ToString(CultureInfo.InvariantCulture);
 
-        return sb.ToString();
-    }
+    // The registers of an operand's element read (stored), or none (the float32 kernel).
+    private static string? ValueRegisters(ElementGain? stored) => stored is null ? null : StoredRegisters;
 
-    // The text of kernel `name` in the module source `source`: from its entry to its closing brace's line.
-    private static string Kernel(string source, string name)
+    // The load of an operand's value at `address` into float32 register `target`, under `guard`: the float32 kernel's own
+    // word (stored null), or its stored bits made float32 by its element read.
+    private static string ValueLoad(ElementGain? stored, string address, string target, string guard = "") =>
+        stored is { } read ? StoredElement(read, address, target, guard).TrimEnd() : string.Create(CultureInfo.InvariantCulture, $"{guard}ld.global.f32 {target}, {address};");
+
+    // The load of an operand that the stored operands' kernels take stored or as float32's words by the flag `flag` of
+    // %s_flags (a layer norm's gain and shift, a group's scale and shift, a convolution's bias): the float32 kernel's own
+    // word at `address` (a register; stored null); else that load where the flag is clear, and where it is set the address
+    // remade from element `index` at the type's bytes (through `offset`, from `base`) and the element read (`scratch` and
+    // `predicate` the flag's test).
+    private static string FlaggedLoad(ElementGain? stored, int flag, string scratch, string predicate, string index, string offset, string @base, string address,
+        string target)
     {
-        string entry = $".visible .entry {name}(";
-        int start = source.IndexOf(entry, StringComparison.Ordinal);
-        int end = start < 0 ? -1 : source.IndexOf("\n}", start, StringComparison.Ordinal);
-        if (end < 0)
+        var inv = CultureInfo.InvariantCulture;
+        if (stored is not { } read)
         {
-            throw new InvalidOperationException($"The main module has no kernel {name} to read a stored operand in.");
+            return string.Create(inv, $"ld.global.f32 {target}, [{address}];");
         }
 
-        return string.Concat(source.AsSpan(start, end + 2 - start), "\n\n");
+        return string.Create(inv, $"""
+            and.b32 {scratch}, %s_flags, {flag};
+            setp.ne.u32 {predicate}, {scratch}, 0;
+            @!{predicate} ld.global.f32 {target}, [{address}];
+            @{predicate} mul.wide.u32 {offset}, {index}, {read.Bytes};
+            @{predicate} add.u64 {address}, {@base}, {offset};
+
+            """) + StoredElement(read, $"[{address}]", target, $"@{predicate} ").TrimEnd();
     }
 
-    // `kernel` with each edit's old text (there exactly once) replaced by its new, and `registers` declared after its
-    // opening brace.
-    private static string Edited(string kernel, string registers, params (string Old, string New)[] edits)
-    {
-        foreach (var (old, replacement) in edits)
-        {
-            int at = kernel.IndexOf(old, StringComparison.Ordinal);
-            if (at < 0 || kernel.IndexOf(old, at + old.Length, StringComparison.Ordinal) >= 0)
-            {
-                throw new InvalidOperationException($"A stored operand's kernel is made from its float32 kernel's text, which does not hold '{old.Trim()}' once.");
-            }
-
-            kernel = string.Concat(kernel.AsSpan(0, at), replacement, kernel.AsSpan(at + old.Length));
-        }
-
-        int brace = kernel.IndexOf("\n{", StringComparison.Ordinal);
-        return kernel.Insert(brace + 2, "\n" + registers);
-    }
+    // A convolution's activation code from its flags (shift past the bias's bit) into `target`; the stored operands' kernels
+    // first clear their stored bias's bit.
+    private static string ActivationCode(ElementGain? stored, string target) => stored is null
+        ? string.Create(CultureInfo.InvariantCulture, $"shr.u32 {target}, %s_flags, 1;")
+        : string.Create(CultureInfo.InvariantCulture, $"and.b32 {target}, %s_flags, {StoredBias - 1};\nshr.u32 {target}, {target}, 1;");
 
     // The size of an element's load (its bits sign-extended where the read is a signed integer's).
     private static string ElementLoad(ElementGain read) => read.Bytes switch
@@ -278,11 +233,4 @@ internal static partial class PtxKernels
     // `target`: its bits as stored, then its element read; each instruction under `guard`.
     private static string StoredElement(ElementGain read, string address, string target, string guard = "") =>
         string.Create(CultureInfo.InvariantCulture, $"{guard}ld.global.nc.{ElementLoad(read)} %eb, {address};\n") + ElementValue(read, target, guard);
-
-    // Element `index` (a .u32 register) of an operand at `base` (a .u64 register) into float32 `target`, through `scratch` (a
-    // .u64 register): float32's word (stored null, its load `load`), or the stored element's read.
-    private static string OperandElement(ElementGain? stored, string @base, string index, string scratch, string target, string load = "ld.global.f32") =>
-        stored is { } read
-            ? string.Create(CultureInfo.InvariantCulture, $"mul.wide.u32 {scratch}, {index}, {read.Bytes};\nadd.u64 {scratch}, {@base}, {scratch};\n") + StoredElement(read, $"[{scratch}]", target)
-            : string.Create(CultureInfo.InvariantCulture, $"mul.wide.u32 {scratch}, {index}, 4;\nadd.u64 {scratch}, {@base}, {scratch};\n{load} {target}, [{scratch}];\n");
 }

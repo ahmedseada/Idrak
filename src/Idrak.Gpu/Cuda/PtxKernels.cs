@@ -548,17 +548,7 @@ internal static partial class PtxKernels
             st.global.f32 [%a_y], %f3;
             """);
 
-        // c[i] = a[i] + v[i % cols]
-        Elementwise(sb, "add_rowvec_f32", ["a", "v", "c"], [("u32", "cols")],
-            """
-            rem.u32 %r5, %i, %s_cols;
-            mul.wide.u32 %rd1, %r5, 4;
-            add.u64 %rd2, %b_v, %rd1;
-            ld.global.f32 %f1, [%a_a];
-            ld.global.f32 %f2, [%rd2];
-            add.f32 %f3, %f1, %f2;
-            st.global.f32 [%a_c], %f3;
-            """);
+        AddRowVector(sb, null);
 
         // y[i] += scale * s[0]
         Elementwise(sb, "add_scalar_f32", ["s", "y"], [("f32", "scale")],
@@ -1135,4 +1125,18 @@ internal static partial class PtxKernels
             }
             """);
     }
+
+    // c[i] = a[i] + v[i % cols]; `stored`: v kept as stored, read by its element read (PtxKernels.StoredOperands), else
+    // float32's words.
+    private static void AddRowVector(StringBuilder sb, ElementGain? stored) =>
+        Elementwise(sb, "add_rowvec_f32", ["a", "v", "c"], [("u32", "cols")],
+            $"""
+            rem.u32 %r5, %i, %s_cols;
+            mul.wide.u32 %rd1, %r5, {ValueBytes(stored)};
+            add.u64 %rd2, %b_v, %rd1;
+            ld.global.f32 %f1, [%a_a];
+            {ValueLoad(stored, "[%rd2]", "%f2")}
+            add.f32 %f3, %f1, %f2;
+            st.global.f32 [%a_c], %f3;
+            """, ValueRegisters(stored));
 }
