@@ -73,7 +73,7 @@ internal sealed unsafe partial class CudaBackend
             return true;
         }
 
-        var rounded = DescribedQuantize(plan, functions, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
+        var rounded = DescribedQuantize(plan, functions.Quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
         int was = t_laneCarveout;
         try
         {
@@ -98,7 +98,8 @@ internal sealed unsafe partial class CudaBackend
     // split; each output as its own launch by that lane computes it) and the split launches (each product by its own
     // measured lane: 0), the fastest measured once a shape on the real operands as the products are (ProductReplay; the
     // reference is the grouped launch of the first product's own lane, where it has one).
-    private bool FewMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    // `rounded`: x as DescribedQuantize rounded it already for the group's dp4a lanes (a measurement's: FewDotMany).
+    private bool FewMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
     {
         if (products.Length == 0 || products[0].Values.Description is not { } description)
         {
@@ -115,8 +116,9 @@ internal sealed unsafe partial class CudaBackend
             var array = products.ToArray();                                // measured once a shape
             var spacer = Spacer(x, m, k);
             var list = candidates[..count].ToArray();
-            lane = Tune(key, list, list.Contains(reference) ? reference : list[0], c => GroupLane(c, x, m, k, array, sized: true), cold: true, before: spacer,
-                replay: ProductReplay(Weights(array), (c, w) => GroupLane(c, x, m, k, WithWeights(array, w), sized: true), spacer));
+            var pre = rounded ?? GroupRounding(x, m, k, products);
+            lane = Tune(key, list, list.Contains(reference) ? reference : list[0], c => GroupLane(c, x, m, k, array, sized: true, pre), cold: true, before: spacer,
+                replay: ProductReplay(Weights(array), (c, w) => GroupLane(c, x, m, k, WithWeights(array, w), sized: true, pre), spacer));
         }
 
         if (Kept(CudaTypePlan.Of(description)).FirstSaid(1, m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
@@ -134,24 +136,45 @@ internal sealed unsafe partial class CudaBackend
         int carveout = NoCarveout;
         if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
         {
-            // The group's lane's own split at this shape.
+            // The group's lane's own split at this shape (on the x its lanes were measured on).
             var array = products.ToArray();
             int chosen = lane;
+            var pre = rounded ?? GroupRounding(x, m, k, products);
             using var carveFrom = MeasuredFrom();
-            carveout = LaneCarveout(key, carvePlan, chosen, m, () => GroupLane(chosen, x, m, k, array, sized: true),
-                w => GroupLane(chosen, x, m, k, WithWeights(array, w), sized: true), Weights(array), Spacer(x, m, k));
+            carveout = LaneCarveout(key, carvePlan, chosen, m, () => GroupLane(chosen, x, m, k, array, sized: true, pre),
+                w => GroupLane(chosen, x, m, k, WithWeights(array, w), sized: true, pre), Weights(array), Spacer(x, m, k));
         }
 
         int was = t_laneCarveout;
         t_laneCarveout = carveout;
         try
         {
-            return GroupLane(lane, x, m, k, products, sized: true);
+            return GroupLane(lane, x, m, k, products, sized: true, rounded);
         }
         finally
         {
             t_laneCarveout = was;
         }
+    }
+
+    // x rounded once for a group whose products all take a dp4a lane (FewDotMany), for its measurement: in a step the kernel
+    // that writes the group's x (a norm) rounds it as it writes it (DotRounding); null where one takes another lane.
+    private (ulong Codes, ulong Scales, ulong Sums)? GroupRounding(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description || DescribedOf(description) is not { } plan)
+        {
+            return null;
+        }
+
+        foreach (var (values, output, columns) in products)
+        {
+            if (!Equals(values.Description, description) || RoutedLane(x, values, output, m, columns, k) is not { } lane || !IsDotLane(lane))
+            {
+                return null;
+            }
+        }
+
+        return DotRounding(plan, [DescribedDotLane], x, m, k);
     }
 
     // A group's lanes at most: the split launches, then the described lane's one launch by each split, staged and direct.
@@ -224,11 +247,12 @@ internal sealed unsafe partial class CudaBackend
 
     // One lane of a group: 0 each product by its own measured lane, DescribedFusedLane + split the described rows product's
     // one launch; `sized`: in the sizes measured for it at the group's shape (GroupSizes), else the module's own.
-    private bool GroupLane(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, bool sized = false) => lane switch
+    private bool GroupLane(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, bool sized = false,
+        (ulong Codes, ulong Scales, ulong Sums)? rounded = null) => lane switch
     {
         >= DescribedFusedDirectLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedDirectLane, direct: true, sizes: sized ? GroupSizes(lane, x, m, k, products) : null),
         >= DescribedFusedLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedLane, sizes: sized ? GroupSizes(lane, x, m, k, products) : null),
-        _ => EachRouted(x, m, k, products),
+        _ => EachRouted(x, m, k, products, rounded),
     };
 
     // A group's one launch's sizes at its shape (RowsSizesFor, the group's key): known, or measured on the group's operands.
@@ -285,12 +309,17 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Each product of a group by its own measured lane (StoredRouted); false where one is not taken so (the caller runs them all).
-    private bool EachRouted(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    private bool EachRouted(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
     {
         // Few rows whose products all take the integer lane over narrow codes (a plane of digits): x rounded once, as a
         // prompt's group (PromptMany).
         if (m <= PtxKernels.TypedGemvRows[^1] && products.Length > 1 && products[0].Values.Description is { } description
             && DescribedOf(description) is { RowsReason: not null } && PromptMany(x, m, k, products))
+        {
+            return true;
+        }
+
+        if (m <= PtxKernels.TypedGemvRows[^1] && products.Length > 1 && FewDotMany(x, m, k, products, rounded))
         {
             return true;
         }
@@ -301,6 +330,57 @@ internal sealed unsafe partial class CudaBackend
             {
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    // Few rows whose products of one description all take a dp4a lane (the generation lanes): x rounded once for the group
+    // (each product's own launch rounds it alike), then each lane's launch on that rounding. False where one takes another
+    // lane (the caller runs each on its own).
+    private bool FewDotMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
+    {
+        if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description || DescribedOf(description) is not { RowsReason: null } plan
+            || !RowsRow(plan, description, k, out _, out int align) || Described(plan, align, k % 2 == 0) is not { } functions
+            || GenerationOf(plan, align, k % 2 == 0, functions) is not { } generation)
+        {
+            return false;
+        }
+
+        Span<int> lanes = stackalloc int[3], carveouts = stackalloc int[3];
+        for (int i = 0; i < products.Length; i++)
+        {
+            if (!Equals(products[i].Values.Description, description)
+                || RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k, out carveouts[i]) is not { } lane || !IsDotLane(lane))
+            {
+                return false;
+            }
+
+            lanes[i] = lane;
+        }
+
+        IntPtr quant = functions.Quant != IntPtr.Zero ? functions.Quant : generation.Quant;
+        if (quant == IntPtr.Zero && rounded is null)
+        {
+            return false;
+        }
+
+        rounded ??= DescribedQuantize(plan, quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
+        int was = t_laneCarveout;
+        try
+        {
+            for (int i = 0; i < products.Length; i++)
+            {
+                t_laneCarveout = carveouts[i];                             // each lane's own split at its shape
+                if (!RunRouted(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, sized: true, rounded))
+                {
+                    throw new InvalidOperationException($"The dp4a lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
+                }
+            }
+        }
+        finally
+        {
+            t_laneCarveout = was;
         }
 
         return true;
@@ -390,8 +470,9 @@ internal sealed unsafe partial class CudaBackend
             using var from = MeasuredFrom();                               // the pass's neighbour, before anything is measured
             var spacer = Spacer(x, m, k);
             var list = candidates[..count].ToArray();
-            lane = Tune(key, list, 0, c => GatedLane(c, activation, x, m, k, array, hidden, sized: true), cold: true, before: spacer,
-                replay: ProductReplay(Weights(array), (c, w) => GatedLane(c, activation, x, m, k, WithWeights(array, w), hidden, sized: true), spacer));
+            var pre = GroupRounding(x, m, k, array);                       // (the products' dp4a lanes: x as its writer rounds it)
+            lane = Tune(key, list, 0, c => GatedLane(c, activation, x, m, k, array, hidden, sized: true, pre), cold: true, before: spacer,
+                replay: ProductReplay(Weights(array), (c, w) => GatedLane(c, activation, x, m, k, WithWeights(array, w), hidden, sized: true, pre), spacer));
         }
 
         SayEpilogue(key, 0, description, m, n, k, lane, count);
@@ -465,7 +546,7 @@ internal sealed unsafe partial class CudaBackend
     // 0 the grouped products, then act(gate) · up as a pass of its own; DescribedFusedLane + split the described lane's,
     // `sized`: in the sizes measured for it at the shape (else the module's own).
     private bool GatedLane(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden,
-        bool sized = false)
+        bool sized = false, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
     {
         if (lane >= DescribedFusedLane)
         {
@@ -483,7 +564,7 @@ internal sealed unsafe partial class CudaBackend
             return RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane, sizes);
         }
 
-        if (!FewMany(x, m, k, products))
+        if (!FewMany(x, m, k, products, rounded))
         {
             return false;
         }
@@ -518,8 +599,9 @@ internal sealed unsafe partial class CudaBackend
             using var from = MeasuredFrom();                               // the pass's neighbour, before anything is measured
             var spacer = Spacer(x, m, k);
             var list = candidates[..count].ToArray();
-            lane = Tune(key, list, 0, c => AddNormLane(c, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), cold: true,
-                before: spacer, replay: ProductReplay([weight], (c, w) => AddNormLane(c, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), spacer));
+            var pre = RoutedLane(x, weight, y, m, n, k) is { } own && IsDotLane(own) ? DotRounding(DescribedOf(description), [own], x, m, k) : null;
+            lane = Tune(key, list, 0, c => AddNormLane(c, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true, pre), cold: true,
+                before: spacer, replay: ProductReplay([weight], (c, w) => AddNormLane(c, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true, pre), spacer));
         }
 
         SayEpilogue(key, 1, description, m, n, k, lane, count);
@@ -539,7 +621,7 @@ internal sealed unsafe partial class CudaBackend
     // 0 the product (the routed few-row lane), then residual + y and its norm as a pass of its own; DescribedFusedLane +
     // split the described lane's, `sized`: in the sizes measured for it at the shape (else the module's own).
     private bool AddNormLane(int lane, Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
-        Storage normalized, float eps, float offset, bool sized = false)
+        Storage normalized, float eps, float offset, bool sized = false, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
     {
         if (lane >= DescribedFusedLane)
         {
@@ -558,7 +640,7 @@ internal sealed unsafe partial class CudaBackend
             return RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane, sizes);
         }
 
-        if (!StoredRouted(x, weight, y, m, n, k))
+        if (!StoredRouted(x, weight, y, m, n, k, rounded))
         {
             return false;
         }

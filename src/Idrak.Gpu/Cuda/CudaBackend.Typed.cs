@@ -224,6 +224,147 @@ internal sealed unsafe partial class CudaBackend
 
         // Every kernel of the module, in the order resolved.
         public IntPtr[] All { get; }
+
+        // The generation module's kernels (GenerationOf: loaded the first time a few-row product asks), null where none
+        // loads; GenerationTried once it was asked (written after Generation).
+        public GenerationFunctions? Generation { get; set; }
+
+        public bool GenerationTried
+        {
+            get => Volatile.Read(ref _generationTried);
+            set => Volatile.Write(ref _generationTried, value);
+        }
+
+        private bool _generationTried;
+    }
+
+    // A plan's generation module (PtxKernels.DescribedGenerationModule) for rows of one alignment: the rows product's dp4a
+    // and decode forms by the few rows' counts (DescribedRowCounts up to TypedGemvRows' last), staged and reading the
+    // weights where they lie (zero where it has none), and x's rounding where the described module has none; each kernel
+    // resolved in the order made into its role's slot.
+    private sealed class GenerationFunctions
+    {
+        public GenerationFunctions(LoadedModule module, PtxKernels.DescribedKernel[] kernels, int carveout, bool converts)
+        {
+            int few = 0;
+            foreach (int rows in PtxKernels.DescribedRowCounts)
+            {
+                few += rows <= PtxKernels.TypedGemvRows[^1] ? 1 : 0;
+            }
+
+            (Dot, DotDirect, Decode, DecodeDirect) = (new IntPtr[few], new IntPtr[few], new IntPtr[few], new IntPtr[few]);
+            foreach (var kernel in kernels)
+            {
+                IntPtr function = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
+                switch (kernel.Role)
+                {
+                    case PtxKernels.DescribedRole.Dot: Dot[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.DotDirect: DotDirect[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.Decode: Decode[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.DecodeDirect: DecodeDirect[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.Quant: Quant = function; break;
+                    default: throw new CudaException($"{kernel.Name}: a generation kernel of no lane's role ({kernel.Role})");
+                }
+            }
+
+            Converts = converts;
+            All = [.. module.Resolved];
+            module.Publish();                                       // before the first launch
+        }
+
+        public IntPtr[] Dot { get; }
+
+        public IntPtr[] DotDirect { get; }
+
+        public IntPtr[] Decode { get; }
+
+        public IntPtr[] DecodeDirect { get; }
+
+        // x rounded to int8 (DescribedQuant), where the described module has none.
+        public IntPtr Quant { get; }
+
+        // Whether the decode form converts e2m1 pairs (else the table's int8s by byte permutes).
+        public bool Converts { get; }
+
+        public IntPtr[] All { get; }
+    }
+
+    // The generation module of a plan's kernels for rows of `align` (DescribedFunctions.Generation), loaded once: the text
+    // of the device's own features, then (where it does not load) without the float4 conversion, then plain (no feature:
+    // the decode form by byte permutes alone); null where no form reads the plan or none loads. KernelPaths says which.
+    private GenerationFunctions? GenerationOf(DescribedPlan plan, int align, bool pairs, DescribedFunctions functions)
+    {
+        if (functions.GenerationTried)
+        {
+            return functions.Generation;
+        }
+
+        lock (_typedLock)
+        {
+            if (functions.GenerationTried)
+            {
+                return functions.Generation;
+            }
+
+            string name = PtxKernels.DescribedModuleName(plan, align, pairs) + "_generation";
+            string? specific = _limits.SpecificTarget;
+            var features = _limits.Features;
+            GenerationFunctions? loaded = null;
+            string? reason = null;
+            ReadOnlySpan<CudaFeatures> ways = features == CudaFeatures.None ? [features]
+                : (features & CudaFeatures.ConvertFloat4) != 0 ? [features, features & ~CudaFeatures.ConvertFloat4, CudaFeatures.None] : [features, CudaFeatures.None];
+            foreach (var tried in ways)
+            {
+                if (!PtxKernels.DotReads(plan, tried) && !PtxKernels.DecodeReads(plan, tried, specific))
+                {
+                    continue;
+                }
+
+                var (kernels, source) = PtxKernels.DescribedGenerationModule(plan, align, pairs, _limits.SharedPerBlockOptin, tried, specific, functions.Quant == 0);
+                if (kernels.Length == 0)
+                {
+                    continue;
+                }
+
+                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below)
+                {
+                    reason = below;
+                    continue;
+                }
+
+                if (LoadModuleText(name, source, out reason) is { } module)
+                {
+                    using var quiet = DeviceException.Handled();
+                    try
+                    {
+                        loaded = new GenerationFunctions(module, kernels, Carveout(plan), PtxKernels.DecodeConverts(plan, tried, specific));
+                    }
+                    catch (CudaException e)
+                    {
+                        reason = $"{name}: {e.Message}";
+                    }
+                }
+
+                if (loaded is not null)
+                {
+                    if (tried != features)
+                    {
+                        KeepPath($"{name}: {(tried == CudaFeatures.None ? "plain, no feature" : "without the float4 conversion")} (its features' text did not load: {reason})");
+                    }
+
+                    break;
+                }
+
+                if (tried == features)
+                {
+                    KeepFailure($"{name}: its features' text did not load: {reason}");
+                }
+            }
+
+            functions.Generation = loaded;
+            functions.GenerationTried = true;
+            return loaded;
+        }
     }
 
     // A wide plan's x widened to float64 (a call's, in queue order).
@@ -526,7 +667,7 @@ internal sealed unsafe partial class CudaBackend
             IntPtr loaded = IntPtr.Zero;
             if (shared <= _limits.SharedPerBlockOptin)
             {
-                var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features);
+                var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features, _limits.SpecificTarget);
                 if (BelowTarget(PtxKernels.DeclaredTarget(source)) is null && LoadDynamicModule(kernel, [kernel], source, _ => shared, out _, Carveout(plan)) is { } kernels)
                 {
                     loaded = kernels[kernel];
@@ -555,7 +696,7 @@ internal sealed unsafe partial class CudaBackend
             IntPtr function = IntPtr.Zero;
             if (shared <= _limits.SharedPerBlockOptin)
             {
-                var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features);
+                var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features, _limits.SpecificTarget);
                 if (BelowTarget(PtxKernels.DeclaredTarget(source)) is null && LoadDynamicModule(kernel, [kernel], source, _ => shared, out _, Carveout(plan)) is { } kernels)
                 {
                     function = kernels[kernel];
@@ -675,6 +816,7 @@ internal sealed unsafe partial class CudaBackend
     // The split of a rows lane (log2 of the warps a group of rows takes): each kind's lanes count it from their first.
     private static int LaneSplit(int lane) => lane switch
     {
+        _ when IsGenerationLane(lane) => GenerationSplit(lane),
         >= DescribedDirectLane => lane - DescribedDirectLane,
         >= DescribedRowsLane => lane - DescribedRowsLane,
         >= DescribedFusedDirectLane => lane - DescribedFusedDirectLane,
@@ -736,7 +878,7 @@ internal sealed unsafe partial class CudaBackend
     // The measured sizes of a stored product's rows lane at its shape (StoredRouted's key).
     private PtxKernels.RowsSizes? RoutedSizes(int lane, DescribedPlan plan, Storage x, Storage weight, Storage y, int m, int n, int k)
     {
-        bool direct = lane >= DescribedDirectLane;
+        bool generation = IsGenerationLane(lane), direct = generation ? DirectOf(lane) : lane >= DescribedDirectLane;
         if (!RowsRow(plan, weight.Description!, k, out _, out int align))
         {
             return null;
@@ -744,12 +886,17 @@ internal sealed unsafe partial class CudaBackend
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
         var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, 0, 0, plan.Owner!.KeyNumber);
-        RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), direct ? "_direct" : "", PtxKernels.Epilogue.None, direct, (x, m, k),
+        string kind = (generation ? PtxKernels.FormSuffix(FormOf(lane)) : "") + (direct ? "_direct" : "");
+        RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k),
             (Backend: this, plan, x, weight, y, m, n, k, lane),
-            static (st, z, w) => st.Backend.RunDescribedRows(st.plan, st.x, w?[0] ?? st.weight, st.y, st.m, st.n, st.k,
-                st.lane - (st.lane >= DescribedDirectLane ? DescribedDirectLane : DescribedRowsLane), st.lane >= DescribedDirectLane, z), out var sizes, [weight]);
+            static (st, z, w) => st.Backend.RunSized(st.lane, st.plan, st.x, w?[0] ?? st.weight, st.y, st.m, st.n, st.k, z), out var sizes, [weight]);
         return sizes;
     }
+
+    // A rows lane (staged, direct, or a generation lane's) in sizes `z`.
+    private bool RunSized(int lane, DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, PtxKernels.RowsSizes z) =>
+        IsGenerationLane(lane) ? RunDescribedForm(plan, FormOf(lane), x, w, y, m, n, k, GenerationSplit(lane), DirectOf(lane), z)
+            : RunDescribedRows(plan, x, w, y, m, n, k, lane - (lane >= DescribedDirectLane ? DescribedDirectLane : DescribedRowsLane), lane >= DescribedDirectLane, z);
 
     // The described rows product over a group of 2 or 3 weights of one type sharing x (few rows) in one launch, each block
     // one weight's rows (RowsSizes.PerBlock): each output its own product's bits.
@@ -1071,7 +1218,7 @@ internal sealed unsafe partial class CudaBackend
 
         int kp = (k + 31) / 32 * 32, steps = kp / 32;
         int per = (steps + splits - 1) / splits, used = (steps + per - 1) / per;
-        var (q, s, _) = DescribedQuantize(plan, functions, x, m, k, kp, sums: false);
+        var (q, s, _) = DescribedQuantize(plan, functions.Quant, x, m, k, kp, sums: false);
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
         t_sharedBytes = (uint)PtxKernels.DescribedIntShared(plan);
         Launch(functions.Int, (uint)((n + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile), (uint)((m + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile),
@@ -1101,7 +1248,7 @@ internal sealed unsafe partial class CudaBackend
     // x rounded to int8 for the integer products (DescribedQuant), a call's: the codes [m, kp], the blocks' scales
     // [kp / 32, ms] and (minimums) the chunks' code sums [kp / chunk, ms], ms the rows rounded up to 4. Its scratch and
     // the launch; the scales' and sums' addresses.
-    private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, DescribedFunctions functions, Storage x, int m, int k, int kp, bool sums)
+    private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, IntPtr quantKernel, Storage x, int m, int k, int kp, bool sums)
     {
         int digits = Math.Max(1, plan.XDigits), ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = digits * m * kp / 4;
         var layout = new Rounding(k, kp, chunk, sums, digits);
@@ -1133,7 +1280,7 @@ internal sealed unsafe partial class CudaBackend
 
         var quant = _describedQuant.Get(this, codes + kp / 32 * ms + (sums ? kp / chunk * ms : 0));
         ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = sums ? s + (ulong)(kp / 32 * ms) * sizeof(float) : 0UL;
-        Launch(functions.Quant, (uint)(((long)m * kp / 4 + 255) / 256), 1, 256, 1, P(x), q, s, sumsAt, U(m), U(k), U(kp));
+        Launch(quantKernel, (uint)(((long)m * kp / 4 + 255) / 256), 1, 256, 1, P(x), q, s, sumsAt, U(m), U(k), U(kp));
         return (q, s, sumsAt);
     }
 
@@ -1346,7 +1493,7 @@ internal sealed unsafe partial class CudaBackend
             Download(y, x);
             var (codes, scales, chunkSums) = XRoundingRead(layout, rows, written.Codes, written.Scales, written.Sums);
             _rounded = null;
-            var own = DescribedQuantize(plan, functions, y, rows, cols, cols, sums);
+            var own = DescribedQuantize(plan, functions.Quant, y, rows, cols, cols, sums);
             Synchronize();
             var (ownCodes, ownScales, ownSums) = XRoundingRead(layout, rows, own.Codes, own.Scales, own.Sums);
             return new XRoundingRun(name, rows, cols, layout.Digits, sums ? layout.Chunk : 0, x, codes, scales, chunkSums, ownCodes, ownScales, ownSums);
@@ -1437,7 +1584,7 @@ internal sealed unsafe partial class CudaBackend
         int index = shape * PtxKernels.NarrowVariants + variant;
         uint shared = (uint)PtxKernels.DescribedNarrowShared(plan, align, shape);
         int kp = DescribedPadded(plan, k), spans = kp / PtxKernels.DescribedMmaSpan(plan);
-        var (q, s, sums) = rounded ?? DescribedQuantize(plan, functions, x, m, k, kp, mins);
+        var (q, s, sums) = rounded ?? DescribedQuantize(plan, functions.Quant, x, m, k, kp, mins);
         if ((variant & PtxKernels.NarrowStreamed) != 0)
         {
             long tiles = (long)((n + tile.RowsW - 1) / tile.RowsW) * ((m + tile.RowsX - 1) / tile.RowsX), total = tiles * spans;
@@ -1541,6 +1688,22 @@ internal sealed unsafe partial class CudaBackend
         return true;
     }
 
+    // The generation lanes (few rows; PtxKernels.DescribedGenerationModule): the rows product by dp4a (x as int8 digits)
+    // 70 + split, reading the weights where they lie 74 + split; the rows product decoding four codes at once (x as it is)
+    // 80 + split and 84 + split.
+    private const int DescribedDotLane = 70, DescribedDotDirectLane = 74, DescribedDecodeLane = 80, DescribedDecodeDirectLane = 84;
+
+    private static bool IsGenerationLane(int lane) => lane is >= DescribedDotLane and < DescribedDecodeDirectLane + 4 and not (>= DescribedDotDirectLane + 4 and < DescribedDecodeLane);
+
+    private static bool IsDotLane(int lane) => lane is >= DescribedDotLane and < DescribedDotDirectLane + 4;
+
+    // A generation lane's form, whether it reads the weights where they lie, and its split.
+    private static PtxKernels.RowsForm FormOf(int lane) => IsDotLane(lane) ? PtxKernels.RowsForm.Dot : PtxKernels.RowsForm.Decode;
+
+    private static bool DirectOf(int lane) => (lane - DescribedDotLane) % 10 >= 4;
+
+    private static int GenerationSplit(int lane) => (lane - DescribedDotLane) % 10 % 4;
+
     // The narrow lanes' range (every tile shape's).
     private static readonly int NarrowLaneEnd = DescribedNarrowLane + 16 * PtxKernels.NarrowTiles.Length;
 
@@ -1588,7 +1751,7 @@ internal sealed unsafe partial class CudaBackend
     {
         >= DescribedHalfLane and < DescribedHalfLane + 16 => PtxKernels.MmaRounding(true),
         >= DescribedMmaLane and < DescribedMmaLane + 16 => PtxKernels.MmaRounding(false),
-        _ when IsNarrowLane(lane) => new XRounding(XForm.Int8Blocks, Math.Max(1, plan.XDigits)),
+        _ when IsNarrowLane(lane) || IsDotLane(lane) => new XRounding(XForm.Int8Blocks, Math.Max(1, plan.XDigits)),
         _ when IsFloat4Lane(lane) => Float4Rounding(plan),
         >= DescribedIntLane and < DescribedIntLane + 4 => PtxKernels.IntRounding,
         _ => XRounding.Exact,
@@ -1599,14 +1762,15 @@ internal sealed unsafe partial class CudaBackend
     /// The product of a stored weight by the described lane: its variants that take the shape, the fastest measured once
     /// on the real operands (Tune). False where the described lane does not read the weight's description.
     /// </summary>
-    private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k)
+    // `rounded`: x as DescribedQuantize rounded it already (a measurement's, for a dp4a lane).
+    private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
     {
         if (RoutedLane(x, weight, y, m, n, k, out int carveout) is not { } lane)
         {
             return false;
         }
 
-        return m == 0 || n == 0 || WithLaneCarveout(carveout, () => RunRouted(lane, DescribedOf(weight.Description), x, weight, y, m, n, k, sized: true));
+        return m == 0 || n == 0 || WithLaneCarveout(carveout, () => RunRouted(lane, DescribedOf(weight.Description), x, weight, y, m, n, k, sized: true, rounded));
     }
 
     private int? RoutedLane(Storage x, Storage weight, Storage y, int m, int n, int k) => RoutedLane(x, weight, y, m, n, k, out _);
@@ -1644,7 +1808,14 @@ internal sealed unsafe partial class CudaBackend
             if (!TryTuned(key, candidates[..count], candidates[0], out lane))
             {
                 using var from = MeasuredFrom();                           // the product's neighbour, before anything is measured
+                var layouts = (_roundingFew0, _roundingFew1);
                 lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k);
+                if (few && !IsDotLane(lane))
+                {
+                    // The dp4a lanes' runs left their layout for the writers of x (a norm rounding what it writes): not chosen,
+                    // nothing should round x for them.
+                    (_roundingFew0, _roundingFew1) = layouts;
+                }
             }
         }
 
@@ -1778,9 +1949,106 @@ internal sealed unsafe partial class CudaBackend
                     into[count++] = DescribedDirectLane + split;                    // the same, no staging
                 }
             }
+
+            count += AddGeneration(plan, description, m, k, into[count..]);
         }
 
         return count;
+    }
+
+    // The generation lanes where their module has the shape's kernels (few rows): the dp4a form where x's digits pass the
+    // type's gate (DescribedPlan.DotReason) and x can be rounded here, the decode form; each by split, staged then direct.
+    private int AddGeneration(DescribedPlan plan, TypeDescription description, int m, int k, Span<int> into)
+    {
+        int count = 0;
+        bool pairs = k % 2 == 0;
+        if (m is <= 0 or > 8 || !RowsRow(plan, description, k, out _, out int align) || (long)m * DescribedPadded(plan, k) > int.MaxValue / 2
+            || Described(plan, align, pairs) is not { } functions || GenerationOf(plan, align, pairs, functions) is not { } generation)
+        {
+            return 0;
+        }
+
+        int variant = DescribedFewVariant(m);
+        bool dot = plan.Admits(RoutedRounding(DescribedDotLane, plan)) && (functions.Quant != 0 || generation.Quant != 0);
+        foreach (var (lane, kernels, on) in (ReadOnlySpan<(int, IntPtr[], bool)>)[(DescribedDotLane, generation.Dot, dot), (DescribedDotDirectLane, generation.DotDirect, dot),
+            (DescribedDecodeLane, generation.Decode, true), (DescribedDecodeDirectLane, generation.DecodeDirect, true)])
+        {
+            if (!on || kernels[variant] == IntPtr.Zero || DirectOf(lane) && k % plan.PatternValues != 0)
+            {
+                continue;
+            }
+
+            for (int split = 3; split >= 0; split--)
+            {
+                into[count++] = lane + split;
+            }
+        }
+
+        return count;
+    }
+
+    // The generation lanes' product (PtxKernels.RowsForm Dot or Decode; few rows), as RunDescribedRows runs the rows
+    // product: the dp4a form on x rounded to int8 (DescribedQuantize, or `rounded`: x as it rounded it already).
+    private bool RunDescribedForm(DescribedPlan plan, PtxKernels.RowsForm form, Storage x, Storage w, Storage y, int m, int n, int k, int split, bool direct,
+        PtxKernels.RowsSizes? sizes = null, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
+    {
+        bool pairs = k % 2 == 0, dot = form == PtxKernels.RowsForm.Dot;
+        if (m is < 0 or > 8 || !RowsRow(plan, w.Description!, k, out int rowBytes, out int align) || (long)Math.Max(m, 1) * DescribedPadded(plan, k) > int.MaxValue / 2
+            || Described(plan, align, pairs) is not { } functions || GenerationOf(plan, align, pairs, functions) is not { } generation || direct && k % plan.PatternValues != 0)
+        {
+            return false;
+        }
+
+        if (m == 0 || n == 0)
+        {
+            return true;
+        }
+
+        int variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant];
+        var z = sizes ?? PtxKernels.RowsSizes.First(plan);
+        if (!z.Holds(split))
+        {
+            return false;
+        }
+
+        int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
+        IntPtr function = z == PtxKernels.RowsSizes.First(plan) ? (dot ? (direct ? generation.DotDirect : generation.Dot) : direct ? generation.DecodeDirect : generation.Decode)[variant]
+            : RowsVariant(plan, align, pairs, rows, PtxKernels.FormSuffix(form) + (direct ? "_direct" : ""), z, shared);
+        IntPtr quant = functions.Quant != IntPtr.Zero ? functions.Quant : generation.Quant;
+        if (function == IntPtr.Zero || dot && quant == IntPtr.Zero && rounded is null)
+        {
+            return false;
+        }
+
+        int perBlock = z.PerBlock(split);
+        uint grid = (uint)((n + perBlock - 1) / perBlock);
+        if (!dot)
+        {
+            t_sharedBytes = (uint)shared;
+            Launch(function, grid, 1, (uint)z.Threads, 1, P(x), P(w), P(y), U(m), U(n), U(k), U(rowBytes), U(split));
+            return true;
+        }
+
+        int kp = DescribedPadded(plan, k);
+        var (q, s, sums) = rounded ?? DescribedQuantize(plan, quant, x, m, k, kp, plan.Factors.Any(f => f.Min));
+        t_sharedBytes = (uint)shared;
+        Launch(function, grid, 1, (uint)z.Threads, 1, q, P(w), P(y), s, sums, U(m), U(n), U(k), U(rowBytes), U(split), U(kp));
+        return true;
+    }
+
+    // x rounded once for the dp4a lanes among `candidates` (null where none is one): their measurement times them on it,
+    // as a step runs them, where the kernel that writes x (a norm, the decoding attention, the gated activation) rounds it
+    // as it writes it (RoundingAheadFew, DecodeRounding, GatedRounded: the layout this rounding leaves).
+    private (ulong Codes, ulong Scales, ulong Sums)? DotRounding(DescribedPlan? plan, int[] candidates, Storage x, int m, int k)
+    {
+        if (plan is null || !candidates.Any(IsDotLane) || !RowsRow(plan, plan.Description, k, out _, out int align) || Described(plan, align, k % 2 == 0) is not { } functions
+            || GenerationOf(plan, align, k % 2 == 0, functions) is not { } generation)
+        {
+            return null;
+        }
+
+        IntPtr quant = functions.Quant != IntPtr.Zero ? functions.Quant : generation.Quant;
+        return quant == IntPtr.Zero ? null : DescribedQuantize(plan, quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
     }
 
     // Each lane at its own measured sizes (a rows lane's sizes measured in its first run), as a pass runs it (ProductReplay):
@@ -1792,14 +2060,19 @@ internal sealed unsafe partial class CudaBackend
     {
         var plan = DescribedOf(weight.Description);
         var spacer = Spacer(x, m, k);
-        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true), cold: true, before: spacer,
-            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true), spacer, m));
+        var rounded = m <= PtxKernels.TypedGemvRows[^1] ? DotRounding(plan, candidates, x, m, k) : null;
+        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true, rounded), cold: true, before: spacer,
+            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true, rounded), spacer, m));
     }
 
     // One variant of the described lane's product (StoredRouted's candidates); `sized`: a rows lane in the sizes measured
     // for it at the shape (RoutedSizes), else the module's own.
-    private bool RunRouted(int lane, DescribedPlan? plan, Storage x, Storage weight, Storage y, int m, int n, int k, bool sized = false) => lane switch
+    // `rounded`: x as DescribedQuantize rounded it already (a dp4a lane's).
+    private bool RunRouted(int lane, DescribedPlan? plan, Storage x, Storage weight, Storage y, int m, int n, int k, bool sized = false,
+        (ulong Codes, ulong Scales, ulong Sums)? rounded = null) => lane switch
     {
+        _ when IsGenerationLane(lane) => RunDescribedForm(plan!, FormOf(lane), x, weight, y, m, n, k, GenerationSplit(lane), DirectOf(lane),
+            sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k) : null, IsDotLane(lane) ? rounded : null),
         >= DescribedRowsLane and < DescribedRowsLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedRowsLane,
             sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k) : null),
         >= DescribedDirectLane and < DescribedDirectLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedDirectLane, direct: true,
@@ -1829,6 +2102,10 @@ internal sealed unsafe partial class CudaBackend
         _ when lane >= DescribedTileLane && lane < TileLaneEnd => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, float32 tile (x as it is, the stored values widened in registers; {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Rows} x {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Columns} tiles, sums a block of {PtxKernels.DescribedTiles[(lane - DescribedTileLane) / 4].Block}){((lane - DescribedTileLane) % 4 == 0 ? "" : $", k split in {DescribedSplits[(lane - DescribedTileLane) % 4]}")}"),
         _ when IsFloat4Lane(lane) => Float4Name(lane),
+        _ when IsDotLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, rows product by dp4a (the codes made int8 in registers, x as int8 digits a block of 32{(DirectOf(lane) ? ", the stored bytes read where they lie" : "")}; {1 << GenerationSplit(lane)} warps a group of 8 rows)"),
+        _ when IsGenerationLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, rows product decoding four codes at once (e2m1 pairs by cvt.rn.bf16x2.e2m1x2 where the device has it, else the table's int8s by byte permutes{(DirectOf(lane) ? ", the stored bytes read where they lie" : "")}; {1 << GenerationSplit(lane)} warps a group of 8 rows)"),
         _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"lane {lane}"),
     };
 

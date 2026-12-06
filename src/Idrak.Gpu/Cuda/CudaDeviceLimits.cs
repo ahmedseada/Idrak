@@ -104,6 +104,7 @@ internal sealed record CudaDeviceLimits
         ("mma", CudaFeatures.MmaInt8 | CudaFeatures.MmaBFloat16 | CudaFeatures.MmaHalf | CudaFeatures.MmaFloat8 | CudaFeatures.MmaFloat4),
         ("optin", CudaFeatures.SharedOptin), ("graphs", CudaFeatures.Graphs),
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
+        ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
     ];
 
     /// <summary>
@@ -117,7 +118,9 @@ internal sealed record CudaDeviceLimits
     /// (cuGraphInstantiateWithFlags), which takes PTX 7.4, on any capability; the architecture-specific target sm_NNa from
     /// compute 9.0 and PTX 8.0, the family target sm_NNf from compute 10.0 and PTX 8.8, each only where the driver also
     /// loads it (<see cref="PtxProbe.Specific"/>: the ISA's least for each architecture is the driver's to say); PTX 9.3's
-    /// pragma "mma_throughput" in a kernel that issues mma.sync (compute 8.0).
+    /// pragma "mma_throughput" in a kernel that issues mma.sync (compute 8.0); dp4a compute 6.1 and PTX 5.0; the float4
+    /// pairs' conversion to bfloat16 pairs (cvt.rn.bf16x2.e2m1x2) compute 10.0 and PTX 9.2, in an architecture-specific
+    /// module (so only where one loads).
     /// </summary>
     public static CudaFeatures FeaturesOf(int capability, int ptx, bool optin) =>
         (capability >= 90 && ptx >= 80 ? CudaFeatures.DependentLaunch : 0)
@@ -129,12 +132,14 @@ internal sealed record CudaDeviceLimits
         | (ptx >= 74 ? CudaFeatures.Graphs : 0)
         | (capability >= 90 && ptx >= 80 ? CudaFeatures.TargetArch : 0)
         | (capability >= 100 && ptx >= 88 ? CudaFeatures.TargetFamily : 0)
-        | (capability >= 80 && ptx >= 93 ? CudaFeatures.MmaThroughput : 0);
+        | (capability >= 80 && ptx >= 93 ? CudaFeatures.MmaThroughput : 0)
+        | (capability >= 61 && ptx >= 50 ? CudaFeatures.Dot4 : 0)
+        | (capability >= 100 && ptx >= 92 ? CudaFeatures.ConvertFloat4 : 0);
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
     /// <paramref name="ptx"/> for compute capability <paramref name="capability"/> (<paramref name="loads"/>: the ISA, the
-    /// capability and the suffix, 'a' or 'f'), and less the float4 mma kinds where neither loads (they need one).
+    /// capability and the suffix, 'a' or 'f'), and less the float4 mma kinds and conversions where neither loads (they need one).
     /// </summary>
     public static CudaFeatures Specific(CudaFeatures features, int capability, int ptx, Func<int, int, char, bool> loads)
     {
@@ -149,7 +154,7 @@ internal sealed record CudaDeviceLimits
             features &= ~CudaFeatures.TargetFamily;
         }
 
-        return (features & (CudaFeatures.TargetArch | CudaFeatures.TargetFamily)) == 0 ? features & ~CudaFeatures.MmaFloat4 : features;
+        return (features & (CudaFeatures.TargetArch | CudaFeatures.TargetFamily)) == 0 ? features & ~(CudaFeatures.MmaFloat4 | CudaFeatures.ConvertFloat4) : features;
     }
 
     /// <summary>The features' names, as IDRAK_CUDA_HIDE takes them ("none" where there are none).</summary>
@@ -452,9 +457,22 @@ internal enum CudaFeatures
     /// </summary>
     MmaThroughput = 4096,
 
+    /// <summary>
+    /// dp4a: four int8 products added into an int32 in one instruction (compute 6.1, PTX 5.0): the described lane's
+    /// generation products with x as int8 digits (DescribedPlan.XDigits) take it; without it they are not offered.
+    /// </summary>
+    Dot4 = 8192,
+
+    /// <summary>
+    /// cvt.rn.bf16x2.e2m1x2: two float4 (e2m1) codes to two bfloat16 numbers in one instruction (compute 10.0 and PTX 9.2, in
+    /// a module declaring <see cref="CudaDeviceLimits.SpecificTarget"/>, so only where one loads): the described lane's
+    /// exact generation products of e2m1 codes decode by it; without it by byte permutes.
+    /// </summary>
+    ConvertFloat4 = 16384,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4,
 }
 
 /// <summary>
