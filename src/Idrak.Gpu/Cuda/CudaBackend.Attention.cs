@@ -466,6 +466,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
         int rows = a.Heads * a.RowsPerHead, zb = (a.RowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows;
         uint gridX = (uint)(a.Heads * zb);
+        WrittenByRounder(a.Y);
         var rounded = DecodeRounding(rows * a.Dim, a.Dim);
         int digits = rounded?.Layout.Digits ?? 0;
         bool direct = lane == 1 || (lane == 3 && splits == 1);

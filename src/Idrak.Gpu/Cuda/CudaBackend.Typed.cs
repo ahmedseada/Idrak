@@ -1004,6 +1004,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         t_sharedBytes = (uint)shared;
+        _unrounded = hidden;                                               // (x for the down projection, not rounded here)
         Launch(kernel, (uint)((n + perBlock - 1) / perBlock), 1, (uint)z.Threads, 1, P(input), P(gate.Values),
             P(hidden), P(up.Values), U(m), U(n), U(k), U(rowBytes), U(split), U(activation));
         return true;
@@ -1050,6 +1051,7 @@ internal sealed unsafe partial class CudaBackend
 
         var parts = _describedNormParts.Get(this, blocks * m);
         t_sharedBytes = (uint)shared;
+        _unrounded = normalized;                                           // (x for the products after it, not rounded here)
         Launch(kernel, (uint)blocks, 1, (uint)z.Threads, 1, P(input), P(weight), P(residual), P(sum), P(gain), P(normalized),
             P(parts), EpilogueCount(), U(m), U(n), U(k), U(rowBytes), U(split), F(eps), F(offset));
         return true;
@@ -1297,6 +1299,22 @@ internal sealed unsafe partial class CudaBackend
 
     // Kernels launched on this backend (each launch counts one): what a kept rounding is checked against.
     private long _launches;
+
+    // The output a fused rows pass wrote last for the products after it (RunDescribedGated's act(gate) · up for the down
+    // projection, RunDescribedAddNorm's norm for the next group), which it does not round: until a kernel that rounds x as
+    // it writes it (a norm, the gated activation, the decoding attention) writes it again, its products' dp4a lanes round it with a launch of
+    // their own, and their measurements time them so (DotRounding leaves it to them).
+    private Storage? _unrounded;
+
+    // `y` is written by a kernel that rounds x as it writes it for the products after it (where it knows their layout):
+    // not a fused pass's unrounded output any more.
+    private void WrittenByRounder(Storage y)
+    {
+        if (ReferenceEquals(_unrounded, y))
+        {
+            _unrounded = null;
+        }
+    }
 
     private Rounding? RoundingAhead(int cols) => _rounding0 is { } a && a.K == cols ? a : _rounding1 is { } b && b.K == cols ? b : null;
 
@@ -2202,10 +2220,12 @@ internal sealed unsafe partial class CudaBackend
 
     // x rounded once for the dp4a lanes among `candidates` (null where none is one): their measurement times them on it,
     // as a step runs them, where the kernel that writes x (a norm, the decoding attention, the gated activation) rounds it
-    // as it writes it (RoundingAheadFew, DecodeRounding, GatedRounded: the layout this rounding leaves).
+    // as it writes it (RoundingAheadFew, DecodeRounding, GatedRounded: the layout this rounding leaves). Null where a fused
+    // rows pass wrote x (_unrounded): nothing rounds it before its products, so each dp4a lane's measured run rounds it
+    // itself, as the step's run then does.
     private (ulong Codes, ulong Scales, ulong Sums)? DotRounding(DescribedPlan? plan, int[] candidates, Storage x, int m, int k)
     {
-        if (plan is null || !candidates.Any(IsDotLane) || !RowsRow(plan, plan.Description, k, out _, out int align) || Described(plan, align, k % 2 == 0) is not { } functions
+        if (plan is null || ReferenceEquals(_unrounded, x) || !candidates.Any(IsDotLane) || !RowsRow(plan, plan.Description, k, out _, out int align) || Described(plan, align, k % 2 == 0) is not { } functions
             || GenerationOf(plan, align, k % 2 == 0, functions) is not { } generation)
         {
             return null;

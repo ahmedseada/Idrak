@@ -229,6 +229,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
+        WrittenByRounder(a.Y);
         if (DecodeRounding(a.Rows * a.Dim, a.Dim) is { } rounded)
         {
             // The outputs also rounded to int8 for the product after it (attention_decode_quant_f32: the codes DescribedQuant
@@ -370,6 +371,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
+        WrittenByRounder(y);
         if (GatedRounded(gate, up, y, n, kind))
         {
             return;
@@ -486,6 +488,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
+        WrittenByRounder(y);
         var stored = StoredGainNorms(gain);
         bool whole = Whole(cols, a, b, sum, gain, y);
         if (stored is not { Loaded: false } && whole && (rows > PtxKernels.TypedGemvRows[^1] ? RoundingAhead(cols) : RoundingAheadFew(cols)) is { } layout
