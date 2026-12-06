@@ -20,7 +20,109 @@ internal abstract partial class Tests
         ("gguf: a Qwen3 file loads by its own names (its architecture, tokenizer model and pre-tokenizer), its weights as stored, as its Hugging Face twin reads; its own chat template read by the reader handed over", GgufQwen3Loads),
         ("gguf: a Llama file's interleaved query and key rows put back on their stored bytes: every projection kept as stored, the bytes and logits of the float32 file written as that type", GgufLlamaRowsAsStored),
         ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
+        ("gguf: experts stored together read one expert's rows where they lie, as stored: every expert kept as stored, the bytes and logits of the float32 file written as that type", GgufExpertsAsStored),
     ];
+
+    // tiny-llama.gguf made a mixture of experts (each layer's feed-forward block as three experts stored together, the dense
+    // weights times 1, 1.25 and 1.5, and a float32 router), once in float32 and once with every matrix and stack of them as
+    // q8_0: each expert's rows of the q8_0 stacks are read where they lie, as stored (never float32), and the model is the
+    // float32 file's written as q8_0 at load, byte for byte and logit for logit; the experts run as stored products.
+    internal static void GgufExpertsAsStored(Device device)
+    {
+        string cache = TempFolder();
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string source = Path.Combine(DataFolder(), "gguf", "tiny-llama.gguf");
+            string floats = Path.Combine(cache, "tiny-moe.gguf"), typed = Path.Combine(cache, "tiny-moe-q8.gguf");
+            const int Experts = 3;
+            (string, uint)[] keys = [("llama.expert_count", Experts), ("llama.expert_used_count", 2)];
+            static IEnumerable<(string, ulong[], float[])>? Stack(string name, ulong[] dims, float[] values)
+            {
+                if (name.Split('.') is not ["blk", var layer, var part and ("ffn_gate" or "ffn_up" or "ffn_down"), "weight"])
+                {
+                    return null;
+                }
+
+                var stacked = new float[values.Length * Experts];
+                for (int j = 0; j < Experts; j++)
+                {
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        stacked[j * values.Length + i] = values[i] * (1f + 0.25f * j);
+                    }
+                }
+
+                var parts = new List<(string, ulong[], float[])> { ($"blk.{layer}.{part}_exps.weight", [dims[0], dims[1], Experts], stacked) };
+                if (part == "ffn_gate")
+                {
+                    int dim = (int)dims[0];
+                    var router = new float[dim * Experts];
+                    for (int j = 0; j < Experts; j++)
+                    {
+                        for (int c = 0; c < dim; c++)
+                        {
+                            router[j * dim + c] = MathF.Sin(j * 7 + c * 0.3f) * 0.5f;
+                        }
+                    }
+
+                    parts.Add(($"blk.{layer}.ffn_gate_inp.weight", [dims[0], Experts], router));
+                }
+
+                return parts;
+            }
+
+            RewriteGguf(source, floats, Idrak.Types.Q8_0.Type, 8, keys, Stack, _ => false);
+            RewriteGguf(source, typed, Idrak.Types.Q8_0.Type, 8, keys, Stack, name => !name.Contains("ffn_gate_inp", StringComparison.Ordinal));
+            string folder = GgufModel.Prepare(typed, cache, families);
+            using (var store = GgufModel.OpenTensors(folder, families))
+            {
+                var experts = store.Names.Where(n => n.Contains(".experts.", StringComparison.Ordinal)).ToList();
+                Check(experts.Count == 2 * 3 * Experts, $"the experts' tensors under the family's names: {experts.Count}");
+                foreach (string tensor in experts)
+                {
+                    var type = store.TypeOf(tensor);
+                    var stored = store.ReadStored(tensor);
+                    var values = new float[store.ShapeOf(tensor).Aggregate(1, (a, b) => a * b)];
+                    type.Read(stored, values);
+                    int rows = store.ShapeOf(tensor)[0], rowBytes = stored.Length / rows;
+                    var piece = new byte[3 * rowBytes];
+                    Check(type == Idrak.Types.Q8_0.Type && values.AsSpan().SequenceEqual(store.Read(tensor))
+                          && store.ReadStoredRows(tensor, 5, 3, piece) && piece.AsSpan().SequenceEqual(stored.AsSpan(5 * rowBytes, 3 * rowBytes)),
+                        $"{tensor}: kept as {type.Name}, its rows read where they lie in the stack, as the float32 read gives them");
+                }
+            }
+
+            using var model = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, Families = families });
+            using var written = PretrainedModel.Load(GgufModel.Prepare(floats, cache, families),
+                new PretrainedOptions { Device = device, Families = families, Weights = Idrak.Types.Q8_0.Type });
+            var mixtures = model.Network.Descendants().OfType<MixtureOfExperts>().ToList();
+            var projections = Linears(model.Network).Where(l => l.TiedTo is null && l.OutFeatures != Experts).ToList();
+            var twins = Linears(written.Network).Where(l => l.TiedTo is null && l.OutFeatures != Experts).ToList();
+            Check(mixtures.Count == 2 && mixtures.All(m => m.Experts.Count == Experts) && projections.Count == twins.Count
+                  && projections.All(l => l.Stored?.Type == Idrak.Types.Q8_0.Type),
+                $"every expert and projection kept as stored, q8_0: {string.Join(", ", projections.Select(l => l.Stored?.Type.Name ?? "float32"))}");
+            for (int i = 0; i < projections.Count; i++)
+            {
+                Check(projections[i].Stored!.ToBytes().AsSpan().SequenceEqual(twins[i].Stored!.ToBytes()), $"projection {i}: the bytes of the float32 file's written as q8_0");
+            }
+
+            float[] Logits(PretrainedModel m)
+            {
+                using var noGrad = Autograd.NoGrad();
+                m.Network.Eval();
+                using var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], device);
+                using var logits = m.Network.Forward(input);
+                return logits.ToArray();
+            }
+
+            Check(Logits(model).AsSpan().SequenceEqual(Logits(written)), "the logits are the float32 file's written as q8_0, bit for bit");
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
 
     // tiny-gemma, gemma2 and gemma3 (llama.cpp's converter wrote every norm gain as 1 + gain): each RMS norm's gain holds the
     // stored values bit for bit, its offset the family's 1 less the 1 added (0), so (stored + 0) is the scale; its outputs
@@ -140,10 +242,12 @@ internal abstract partial class Tests
         }
     }
 
-    // The GGUF file `from` copied to `to` with every matrix whose rows are whole blocks of `type` written as it (ggml's id
-    // `id`): each row's blocks from its own float32 values, its rows in the file's order; the header, metadata and every
-    // other tensor as they are.
-    internal static void RewriteGguf(string from, string to, IElementType type, uint id)
+    // The GGUF file `from` copied to `to` with every matrix (or stack of them) whose rows are whole blocks of `type`, and that
+    // `typed` keeps (all by default), written as it (ggml's id `id`): each row's blocks from its own float32 values, its rows
+    // in the file's order; `reshape` may make other float32 tensors of each float32 one (null: it as it is) and `added` adds
+    // uint32 metadata entries; the header, metadata and every other tensor as they are.
+    internal static void RewriteGguf(string from, string to, IElementType type, uint id, IReadOnlyList<(string Key, uint Value)>? added = null,
+        Func<string, ulong[], float[], IEnumerable<(string Name, ulong[] Dims, float[] Values)>?>? reshape = null, Func<string, bool>? typed = null)
     {
         var bytes = File.ReadAllBytes(from);
         int at = 8;
@@ -196,29 +300,48 @@ internal abstract partial class Tests
         }
 
         using var file = GgufFile.Open(from);
-        var data = new List<(byte[] Bytes, uint Kind)>();
+        var data = new List<(string Name, ulong[] Dims, byte[] Bytes, uint Kind)>();
         foreach (var (name, dims, kind) in infos)
         {
-            bool written = dims.Length == 2 && kind == 0 && type.ByteCount(2 * (long)dims[0]) == 2 * type.ByteCount((long)dims[0]);
-            byte[] stored = written ? new byte[type.ByteCount((long)(dims[0] * dims[1]))] : file.ReadStored(name);
-            if (written)
+            if (kind != 0)
             {
-                type.Write(file.Read(name), stored);
+                data.Add((name, dims, file.ReadStored(name), kind));
+                continue;
             }
 
-            data.Add((stored, written ? id : kind));
+            var values = file.Read(name);
+            foreach (var (part, partDims, partValues) in reshape?.Invoke(name, dims, values) ?? [(name, dims, values)])
+            {
+                bool written = partDims.Length >= 2 && (typed?.Invoke(part) ?? true) && type.ByteCount(2 * (long)partDims[0]) == 2 * type.ByteCount((long)partDims[0]);
+                byte[] stored = written ? new byte[type.ByteCount(partValues.Length)] : System.Runtime.InteropServices.MemoryMarshal.AsBytes(partValues.AsSpan()).ToArray();
+                if (written)
+                {
+                    type.Write(partValues, stored);
+                }
+
+                data.Add((part, partDims, stored, written ? id : 0u));
+            }
         }
 
         using var output = File.Create(to);
         using var w = new BinaryWriter(output);
         w.Write(bytes, 0, 8);
-        w.Write(tensors);
-        w.Write(keys);
+        w.Write((ulong)data.Count);
+        w.Write(keys + (ulong)(added?.Count ?? 0));
         w.Write(bytes, metadata, metadataEnd - metadata);
-        ulong offset = 0;
-        for (int i = 0; i < infos.Count; i++)
+        foreach (var (key, value) in added ?? [])
         {
-            var (name, dims, _) = infos[i];
+            var utf8 = System.Text.Encoding.UTF8.GetBytes(key);
+            w.Write((ulong)utf8.Length);
+            w.Write(utf8);
+            w.Write(4u);
+            w.Write(value);
+        }
+
+        ulong offset = 0;
+        for (int i = 0; i < data.Count; i++)
+        {
+            var (name, dims, _, _) = data[i];
             var utf8 = System.Text.Encoding.UTF8.GetBytes(name);
             w.Write((ulong)utf8.Length);
             w.Write(utf8);
@@ -235,7 +358,7 @@ internal abstract partial class Tests
 
         w.Flush();
         output.Write(new byte[(32 - output.Position % 32) % 32]);
-        foreach (var (stored, _) in data)
+        foreach (var (_, _, stored, _) in data)
         {
             output.Write(stored);
             output.Write(new byte[(32 - stored.Length % 32) % 32]);

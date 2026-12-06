@@ -386,49 +386,55 @@ public static class GgufModel
 
         public int[] ShapeOf(string name) => _names[name].Shape;
 
-        // Whether a tensor is read as the file stores it (TypeOf: its own type): a whole tensor (its rows in the order the
-        // Hugging Face layout has them: Llama's interleaved q / k rows moved back on their stored bytes), what the converter
-        // added still in its values (AddedOffset: the layer applies it at use).
-        private static bool AsStored(Source source) => source is { Expert: < 0 };
+        // Every tensor is read as the file stores it (TypeOf: its own type): its rows in the order the Hugging Face layout
+        // has them (Llama's interleaved q / k rows moved back on their stored bytes; an expert's rows of the tensor of all the
+        // experts read where they lie), what the converter added still in its values (AddedOffset: the layer applies it at use).
+        public IElementType TypeOf(string name) => _file.TypeOf(_names[name].Gguf);
 
-        // A tensor read as the file stores it (AsStored): its own type; any other is float32 values made from it.
-        public IElementType TypeOf(string name) => _names[name] is var source && AsStored(source) ? _file.TypeOf(source.Gguf) : Abstraction.Types.F32.Type;
-
-        // What llama.cpp's converter added to a tensor read as stored (its stored values hold it); 0 for one read as values.
-        public float AddedOffset(string name) => _names[name] is var source && AsStored(source) ? source.Offset : 0f;
+        // What llama.cpp's converter added to a tensor (its stored values hold it).
+        public float AddedOffset(string name) => _names[name].Offset;
 
         // Its bytes as its type stores them: the file's (float32's words as this machine holds them, which the file holds
-        // little-endian), Llama's q / k rows put back in order as whole rows of bytes, nothing taken off; any other the
-        // float32 values' bytes.
+        // little-endian), an expert's slice, Llama's q / k rows put back in order as whole rows of bytes, nothing taken off.
         public byte[] ReadStored(string name)
         {
             var source = _names[name];
-            if (!AsStored(source) || !BitConverter.IsLittleEndian && TypeOf(name).Native == NativeKind.Float32)
+            var type = _file.TypeOf(source.Gguf);
+            if (!BitConverter.IsLittleEndian && type.Native == NativeKind.Float32)
             {
-                return System.Runtime.InteropServices.MemoryMarshal.AsBytes(Values(name, taken: !AsStored(source)).AsSpan()).ToArray();
+                return System.Runtime.InteropServices.MemoryMarshal.AsBytes(Values(name, taken: false).AsSpan()).ToArray();
+            }
+
+            if (source.Expert >= 0)
+            {
+                int rows = source.Shape[0];
+                var slice = GC.AllocateUninitializedArray<byte>(checked((int)(rows * type.ByteCount(source.Shape[1]))));
+                return _file.ReadStoredInnerRows(source.Gguf, (long)source.Expert * rows, rows, slice) ? slice
+                    : throw new InvalidDataException($"'{name}' ({type.Name}): an expert's rows are not whole groups of its type's blocks, so its slice cannot be read as stored.");
             }
 
             var bytes = _file.ReadStored(source.Gguf);
             if (Permuted(source.Gguf) is { } heads)
             {
-                MoveRows(bytes, _file.TypeOf(source.Gguf), source.Shape, heads, name);
+                MoveRows(bytes, type, source.Shape, heads, name);
             }
 
             return bytes;
         }
 
-        // A tensor read as the file stores it (TypeOf: its own type) a piece of rows at a time, its bytes as they lie (float32's
-        // where the machine is little-endian, as the file is; Llama's q / k rows put back in order); any other read whole (false).
+        // A piece of a tensor's rows as its type stores them, their bytes as they lie (float32's where the machine is
+        // little-endian, as the file is; an expert's rows where they lie in the tensor of all the experts; Llama's q / k rows
+        // put back in order); false where they cannot be read apart (read whole then).
         public bool ReadStoredRows(string name, int first, int count, Span<byte> destination)
         {
             var source = _names[name];
-            if (!AsStored(source) || !BitConverter.IsLittleEndian && TypeOf(name).Native == NativeKind.Float32)
+            if (!BitConverter.IsLittleEndian && _file.TypeOf(source.Gguf).Native == NativeKind.Float32)
             {
                 return false;
             }
 
-            return Permuted(source.Gguf) is { } heads
-                ? source.Shape.Length == 2 && ReadMovedRows(source, heads, first, count, destination)
+            return Permuted(source.Gguf) is { } heads ? source.Shape.Length == 2 && ReadMovedRows(source, heads, first, count, destination)
+                : source.Expert >= 0 ? _file.ReadStoredInnerRows(source.Gguf, (long)source.Expert * source.Shape[0] + first, count, destination)
                 : _file.ReadStoredRows(source.Gguf, first, count, destination);
         }
 
