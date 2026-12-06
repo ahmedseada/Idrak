@@ -357,7 +357,7 @@ internal sealed partial class KernelBuilder
     /// kernel that adds the same terms in the same order gets the same bits, whatever its driver fuses.</summary>
     public Val AddRounded(Val a, Val b)
     {
-        Expect(a, ScalarKind.Float);
+        ExpectFloat(a);
         var sum = a + b;
         _m.Decorate(sum.Id, Decoration.NoContraction);
         return sum;
@@ -367,7 +367,7 @@ internal sealed partial class KernelBuilder
     /// term must round the same way in every kernel.</summary>
     public Val MulRounded(Val a, Val b)
     {
-        Expect(a, ScalarKind.Float);
+        ExpectFloat(a);
         var product = a * b;
         _m.Decorate(product.Id, Decoration.NoContraction);
         return product;
@@ -680,6 +680,15 @@ internal sealed partial class KernelBuilder
         if (a.Kind != b.Kind)
         {
             throw new InvalidOperationException($"SPIR-V kernel: {a.Kind} combined with {b.Kind} (convert one first).");
+        }
+    }
+
+    // A float of any width (float32, float16, float64).
+    internal static void ExpectFloat(Val v)
+    {
+        if (!IsFloat(v.Kind))
+        {
+            throw new InvalidOperationException($"SPIR-V kernel: expected a float, got {v.Kind}.");
         }
     }
 

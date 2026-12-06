@@ -948,13 +948,19 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             new Push(b).I(rows).I(heads).I(steps).I(dim).I(half).B(interleaved).F(sign).Bytes);
     }
 
-    // Indices outside the table are clamped into it (the CPU throws; CUDA clamps too).
+    // Indices outside the table are clamped into it (the CPU throws; CUDA clamps too). A table stored as its type is read
+    // through its description, each row decoded in registers (VulkanBackend.Described.cs).
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
+        if (IndexWords(indices) && table.Typed && table.Type.Native != NativeKind.Float32 && DescribedGather(table, indices, y, count, dim, vocabulary))
+        {
+            return;
+        }
+
         if (!IndexWords(indices) || table.Typed && table.Type.Native != NativeKind.Float32)
         {
-            // The kernel reads int32 words and float32 rows: another index type, or a table stored as its type (read through
-            // its type), the host's.
+            // The kernel reads int32 words and float32 rows: another index type, or a table of a type this device does not
+            // read, the host's.
             base.GatherKernel(table, indices, y, count, dim, vocabulary);
             return;
         }

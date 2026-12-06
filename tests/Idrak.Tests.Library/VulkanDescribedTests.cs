@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak;
+using Idrak.Gpu.Vulkan;
+
+// The described lanes' parts on Vulkan (VulkanKernels.Described.cs, VulkanKernels.Digits.cs): x's int8 digits bit for bit
+// against the host's rounding (the format the integer lanes, P2's tiles and P4's writers share).
+internal abstract partial class Tests
+{
+    internal static readonly (string Name, Action<Device> Run)[] VulkanDescribedGroup =
+    [
+        ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
+        ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
+    ];
+
+    internal static void VulkanDescribedRows(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        var cpu = Device.Cpu.Backend;
+        var random = new Random(23);
+        var read = new List<string>();
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            var reader = backend.ReaderOf(type.Description);
+            if (type.Native == NativeKind.Float32 || reader is null)
+            {
+                if (type.Native != NativeKind.Float32)
+                {
+                    Console.WriteLine($"    {device}: {type.Name} not read: {VulkanTypePlan.Of(type.Description).ReaderReason ?? $"its reader takes {VulkanTypePlan.Of(type.Description).Reader!.TableWords.Length} table words, needs {VulkanTypePlan.Of(type.Description).Reader!.Needs}; the device's shared memory {backend.Limits.SharedBytes} bytes"}");
+                }
+
+                continue;
+            }
+
+            foreach (int dim in (int[])[reader.PatternValues * 2, Math.Max(256, reader.PatternValues)])
+            {
+                const int Vocabulary = 13, Count = 9;
+                long bytes = type.ByteCount((long)Vocabulary * dim);
+                var stored = new byte[(bytes + 3) / 4 * 4];
+                if (type.Unwritable is null)
+                {
+                    var values = new float[Vocabulary * dim];
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        values[i] = (float)(random.NextDouble() * 2 - 1);
+                    }
+
+                    type.Write(values, stored.AsSpan(0, (int)bytes));
+                }
+                else
+                {
+                    random.NextBytes(stored.AsSpan(0, (int)bytes));
+                }
+
+                var ids = Enumerable.Range(0, Count).Select(_ => random.Next(Vocabulary)).ToArray();
+                var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan());
+                var idWords = System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(ids.AsSpan());
+                Storage[] made = [backend.Allocate(type, Vocabulary * dim, zeroed: false), backend.Allocate(Idrak.Abstraction.Types.I32.Type, Count, zeroed: false), backend.Allocate(Count * dim, zeroed: true),
+                    cpu.Allocate(type, Vocabulary * dim, zeroed: false), cpu.Allocate(Idrak.Abstraction.Types.I32.Type, Count, zeroed: false), cpu.Allocate(Count * dim, zeroed: true)];
+                try
+                {
+                    backend.Upload(words, made[0]);
+                    backend.Upload(idWords, made[1]);
+                    cpu.Upload(words, made[3]);
+                    cpu.Upload(idWords, made[4]);
+                    long hostCalls = backend.HostCalls;
+                    backend.Gather(made[0], made[1], made[2], Count, dim, Vocabulary);
+                    cpu.Gather(made[3], made[4], made[5], Count, dim, Vocabulary);
+                    var got = new float[Count * dim];
+                    var expected = new float[Count * dim];
+                    backend.Download(made[2], got);
+                    cpu.Download(made[5], expected);
+                    Check(backend.HostCalls == hostCalls, $"{type.Name} {dim}: gathered on the device");
+                    double rms = Math.Sqrt(expected.Where(float.IsFinite).Select(v => (double)v * v).DefaultIfEmpty(0).Average());
+                    int differs = 0, first = -1;
+                    for (int i = 0; i < got.Length; i++)
+                    {
+                        bool same = float.IsNaN(expected[i]) ? float.IsNaN(got[i]) : float.IsInfinity(expected[i]) ? got[i] == expected[i]
+                            : Math.Abs(got[i] - expected[i]) <= 1e-6 * Math.Max(rms, Math.Abs(expected[i]));
+                        if (!same && differs++ == 0)
+                        {
+                            first = i;
+                        }
+                    }
+
+                    Check(differs == 0, differs == 0 ? "" : $"{type.Name} {dim}: {differs} values differ, the first at {first}: {got[first]} against {expected[first]}");
+                }
+                finally
+                {
+                    foreach (var s in made)
+                    {
+                        s.Release();
+                    }
+                }
+            }
+
+            read.Add(type.Name);
+        }
+
+        Console.WriteLine($"    {device}: {read.Count} types read: {string.Join(", ", read)}");
+    }
+
+    internal static void VulkanXDigits(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        const int Rows = 5, Cols = 256;
+        var random = new Random(17);
+        var x = new float[Rows * Cols];
+        for (int i = 0; i < x.Length; i++)
+        {
+            int row = i / Cols, j = i % Cols;
+            float scale = row switch { 0 => 1f, 1 => 1e-6f, 2 => 1000f, 3 => j < 64 ? 0f : 0.37f, _ => MathF.Pow(10f, (float)random.NextDouble() * 6 - 3) };
+            x[i] = (float)(random.NextDouble() * 2 - 1) * scale;
+        }
+
+        x[2 * Cols + 5] = 127f;                                             // a block whose largest is 127 exactly (scale 1)
+        var input = backend.Allocate(x.Length, zeroed: false);
+        try
+        {
+            backend.Upload(x, input);
+            foreach (int digits in (int[])[1, 2, 3])
+            {
+                foreach (int chunk in (int[])[32, 16, 0])
+                {
+                    var format = new XDigitFormat(digits, chunk);
+                    var codes = backend.Allocate((int)format.DigitWords(Rows, Cols), zeroed: true);
+                    var scales = backend.Allocate((int)format.ScaleCount(Rows, Cols), zeroed: true);
+                    var sums = chunk > 0 ? backend.Allocate((int)format.SumCount(Rows, Cols), zeroed: true) : null;
+                    try
+                    {
+                        Check(backend.XDigits(input, codes, scales, sums, Rows, Cols, format), $"{format}: the kernel runs");
+                        var gotCodes = new float[codes.Length];
+                        var gotScales = new float[scales.Length];
+                        var gotSums = new float[sums?.Length ?? 0];
+                        backend.Download(codes, gotCodes);
+                        backend.Download(scales, gotScales);
+                        if (sums is not null)
+                        {
+                            backend.Download(sums, gotSums);
+                        }
+
+                        var (hostCodes, hostScales, hostSums) = HostDigits(x, Rows, Cols, digits, chunk);
+                        var bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(gotCodes.AsSpan()).ToArray();
+                        int codeDiffers = Enumerable.Range(0, hostCodes.Length).Count(i => (sbyte)bytes[i] != hostCodes[i]);
+                        int scaleDiffers = Enumerable.Range(0, hostScales.Length).Count(i => BitConverter.SingleToUInt32Bits(gotScales[i]) != BitConverter.SingleToUInt32Bits(hostScales[i]));
+                        int sumDiffers = Enumerable.Range(0, hostSums.Length).Count(i => BitConverter.SingleToUInt32Bits(gotSums[i]) != BitConverter.SingleToUInt32Bits(hostSums[i]));
+                        Check(codeDiffers == 0 && scaleDiffers == 0 && sumDiffers == 0,
+                            $"{format}: {codeDiffers} digits, {scaleDiffers} scales, {sumDiffers} sums differ from the host's");
+                    }
+                    finally
+                    {
+                        codes.Release();
+                        scales.Release();
+                        sums?.Release();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            input.Release();
+        }
+    }
+
+    // The host's rounding of x into int8 digits (the proof's own, DeviceProof.RoundedOnHost): each block of 32 its scale
+    // largest / 127 and inverse 127 / largest, each digit rint within ±127, each next the rest times 254; chunk sums from the
+    // last digit's down, d + sum / 254.
+    private static (sbyte[] Codes, float[] Scales, float[] Sums) HostDigits(float[] x, int rows, int cols, int digits, int chunk)
+    {
+        int values = rows * cols, blocks = cols / 32, chunks = chunk > 0 ? cols / chunk : 0;
+        var codes = new sbyte[digits * values];
+        var scales = new float[rows * blocks];
+        var sums = new float[rows * chunks];
+        var digitSums = new int[digits];
+        for (int r = 0; r < rows; r++)
+        {
+            for (int b = 0; b < blocks; b++)
+            {
+                float most = 0f;
+                for (int j = 32 * b; j < 32 * b + 32; j++)
+                {
+                    most = MathF.Max(most, MathF.Abs(x[r * cols + j]));
+                }
+
+                float inverse = most == 0f ? 0f : 127f / most;
+                scales[r * blocks + b] = most / 127f;
+                for (int j = 32 * b; j < 32 * b + 32; j++)
+                {
+                    float rest = x[r * cols + j] * inverse;
+                    for (int d = 0; d < digits; d++)
+                    {
+                        float digit = Math.Clamp(MathF.Round(rest, MidpointRounding.ToEven), -127f, 127f);
+                        codes[d * values + r * cols + j] = (sbyte)digit;
+                        rest = (rest - digit) * 254f;
+                    }
+                }
+            }
+
+            for (int c = 0; c < chunks; c++)
+            {
+                Array.Clear(digitSums);
+                for (int j = c * chunk; j < (c + 1) * chunk; j++)
+                {
+                    for (int d = 0; d < digits; d++)
+                    {
+                        digitSums[d] += codes[d * values + r * cols + j];
+                    }
+                }
+
+                float sum = digitSums[digits - 1];
+                for (int d = digits - 2; d >= 0; d--)
+                {
+                    sum = digitSums[d] + sum / 254f;
+                }
+
+                sums[r * chunks + c] = sum;
+            }
+        }
+
+        return (codes, scales, sums);
+    }
+}

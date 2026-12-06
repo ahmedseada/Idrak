@@ -57,6 +57,8 @@ internal sealed class VulkanTypePlan
         Description = description;
         Plan = DescribedPlan.Of(description, out string? reason);
         Reason = Plan is null ? reason : null;
+        Reader = VulkanReader.Of(description, out string? readerReason);
+        ReaderReason = Reader is null ? readerReason : null;
         KeyNumber = description.KeyNumber;
         _devices = new OnDevice[Math.Max(0, VulkanBackend.DeviceCount)];
         for (int i = 0; i < _devices.Length; i++)
@@ -76,6 +78,12 @@ internal sealed class VulkanTypePlan
 
     /// <summary>Why the described lane does not read the description, or null where it does.</summary>
     public string? Reason { get; }
+
+    /// <summary>The description compiled for the Vulkan kernels' decode in registers (VulkanKernels.Described.cs), or null (<see cref="ReaderReason"/>).</summary>
+    public VulkanReader? Reader { get; }
+
+    /// <summary>Why the Vulkan kernels do not decode the description, or null where they do.</summary>
+    public string? ReaderReason { get; }
 
     /// <summary>The description's number in the measured choices' keys (<see cref="TypeDescription.KeyNumber"/>).</summary>
     public int KeyNumber { get; }

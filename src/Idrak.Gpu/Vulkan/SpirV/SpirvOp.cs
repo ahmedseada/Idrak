@@ -128,6 +128,7 @@ internal enum StorageClass : uint
 {
     Input = 1,
     Workgroup = 4,
+    Private = 6,
     Function = 7,
     PushConstant = 9,
     StorageBuffer = 12,

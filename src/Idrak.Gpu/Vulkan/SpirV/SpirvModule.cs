@@ -227,6 +227,28 @@ internal sealed class SpirvModule
     /// <summary>A module-scope variable; Input variables are added to the entry point's interface.</summary>
     public uint GlobalVariable(uint pointerType, StorageClass storage) => GlobalVariableAs(Id(), pointerType, storage);
 
+    /// <summary>
+    /// A module-scope Private variable holding <paramref name="words"/> (an array of 32-bit unsigned constants, its
+    /// initializer): a kernel's own table, read at indices computed at run time (copied to workgroup memory where it is
+    /// read often). Each call declares its own.
+    /// </summary>
+    public uint ConstantWords(uint[] words)
+    {
+        uint array = TypeArray(TypeInt(false), (uint)words.Length);
+        var operands = new uint[words.Length + 2];
+        operands[0] = array;
+        operands[1] = Id();
+        for (int i = 0; i < words.Length; i++)
+        {
+            operands[i + 2] = ConstantUInt(words[i]);
+        }
+
+        Emit(_globals, SpirvOp.ConstantComposite, operands);
+        uint variable = Id();
+        Emit(_globals, SpirvOp.Variable, TypePointer(StorageClass.Private, array), variable, (uint)StorageClass.Private, operands[1]);
+        return variable;
+    }
+
     /// <summary>A module-scope variable with an id reserved earlier.</summary>
     public uint GlobalVariableAs(uint id, uint pointerType, StorageClass storage)
     {
