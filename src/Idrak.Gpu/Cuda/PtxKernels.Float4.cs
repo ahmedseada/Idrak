@@ -221,12 +221,11 @@ internal static partial class PtxKernels
             var y = new string[8];
             for (int i = 0; i < 8; i++)
             {
-                // act(gate) · up, gated_act_f32's instructions (its registers %f renamed %af, %p %ap; its labels this value's).
+                // act(gate) · up, gated_act_f32's instructions (GatedActivationText: its registers %af and %ap, its labels this value's).
                 y[i] = e.F();
                 e.L($"mov.f32 %af1, {gate[i]};");
                 e.L($"mov.f32 %af2, {up[i]};");
-                foreach (string line in GatedActivation.Replace("%f", "%af", StringComparison.Ordinal).Replace("%p", "%ap", StringComparison.Ordinal)
-                    .Replace("ACT_", string.Create(CultureInfo.InvariantCulture, $"ACT{activations}_"), StringComparison.Ordinal).Split('\n'))
+                foreach (string line in GatedActivationText("%af", "%ap", string.Create(CultureInfo.InvariantCulture, $"ACT{activations}")).Split('\n'))
                 {
                     if (line.Trim() is { Length: > 0 } text)
                     {

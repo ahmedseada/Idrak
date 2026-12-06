@@ -1580,7 +1580,7 @@ internal static class ProofCases
                 for (int j = 0; j < cols; j++)
                 {
                     float number = numbers[d * cols + j];
-                    codes[d * values + r * cols + j] = (sbyte)((float.IsNegative(number) ? 8 : 0) + E2M1Numbers.IndexOf(MathF.Abs(number)));
+                    codes[d * values + r * cols + j] = (sbyte)((float.IsNegative(number) ? 8 : 0) + E2M1Magnitude(MathF.Abs(number)));
                 }
 
                 rowScales.AsSpan(d * groups, groups).CopyTo(scales.AsSpan((d * rows + r) * groups, groups));
@@ -1592,6 +1592,15 @@ internal static class ProofCases
 
     // E2M1's numbers by their 3 magnitude bits.
     private static ReadOnlySpan<float> E2M1Numbers => [0f, 0.5f, 1f, 1.5f, 2f, 3f, 4f, 6f];
+
+    // The 3 magnitude bits of `a`, an E2M1 number's magnitude (0, 0.5, 1, 1.5, 2, 3, 4 or 6), from its float32 bits: 0 for
+    // zero, 1 for E2M1's subnormal 0.5, else its exponent (float32's plus E2M1's bias of 1) then the first mantissa bit.
+    private static int E2M1Magnitude(float a)
+    {
+        uint bits = BitConverter.SingleToUInt32Bits(a);
+        int exponent = (int)(bits >> 23) - 126;
+        return bits == 0 ? 0 : exponent <= 0 ? 1 : (exponent << 1) | (int)((bits >> 22) & 1);
+    }
 
     // The E2M1 number nearest y (0, 0.5, 1, 1.5, 2, 3, 4, 6 and their negatives), ties to the even code, past 6 saturated.
     private static float E2M1Nearest(float y)

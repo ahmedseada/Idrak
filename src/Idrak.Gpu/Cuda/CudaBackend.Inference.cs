@@ -401,12 +401,13 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         // The threads a block: whole groups of four lanes, a warp to the lookup's most, those the device's blocks and shared
         // memory take; measured on rows of their own (each run scales them again: its values are not read), 64 before.
         Span<int> candidates = stackalloc int[4];
-        int offered = 0;
+        int offered = 0, fallback = 0;
         for (int threads = _limits.WarpSize; threads <= PtxKernels.DescribedGatherThreads; threads *= 2)
         {
             if (threads <= _limits.MaxThreadsPerBlock && PtxKernels.DescribedGatherShared(plan, threads) <= _limits.SharedPerBlockOptin)
             {
                 candidates[offered++] = threads;
+                fallback = threads == 64 || fallback == 0 ? threads : fallback;   // 64 where it is offered, else the first
             }
         }
 
@@ -415,7 +416,6 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return false;
         }
 
-        int fallback = candidates[..offered].Contains(64) ? 64 : candidates[0];
         var key = new TuneKey(TuneOp.RowThreads, 2, cols, TuneSizes.Class(rows), 0, 0, 0, plan.Owner!.KeyNumber);
         if (!TryTuned(key, candidates[..offered], fallback, out int chosen))
         {

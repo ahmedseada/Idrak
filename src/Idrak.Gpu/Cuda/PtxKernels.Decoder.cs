@@ -593,65 +593,70 @@ internal static partial class PtxKernels
     // act(gate) and act'(gate) into %f5 and %f6 (kind %s_kind: 0 SiLU, 1 GELU tanh, 2 ReLU, 3 tanh) from %f1; the up side's
     // function into %f19 (up itself, or sigmoid(up) for kind 3) and its slope into %f17 (1, or sigmoid'(up)); %f2 keeps the up
     // value as read. Uses %f1-%f12, %f17, %f19, %p5 and %p6; shared by the gated kernels and expert_gated_f32 (PtxKernels.Routing.cs).
-    private static string GatedActivation => $"""
-            mov.f32 %f17, {One};
-            mov.f32 %f19, %f2;
-            setp.eq.u32 %p5, %s_kind, 1;
-            @%p5 bra ACT_GELU;
-            setp.eq.u32 %p5, %s_kind, 2;
-            @%p5 bra ACT_RELU;
-            setp.eq.u32 %p5, %s_kind, 3;
-            @%p5 bra ACT_TANH;
-            mul.f32 %f3, %f1, {F(-1.4426950408889634f)};
-            ex2.approx.ftz.f32 %f3, %f3;
-            add.f32 %f3, %f3, {One};
-            rcp.rn.f32 %f3, %f3;
-            mul.f32 %f5, %f1, %f3;
-            sub.f32 %f4, {One}, %f3;
-            fma.rn.f32 %f4, %f1, %f4, {One};
-            mul.f32 %f6, %f3, %f4;
-            bra ACT_DONE;
-            ACT_GELU:
-            mul.f32 %f7, %f1, %f1;
-            mul.f32 %f8, %f7, %f1;
-            fma.rn.f32 %f8, %f8, {F(0.044715f)}, %f1;
-            mul.f32 %f8, %f8, {F(0.7978845608f)};
-            mul.f32 %f9, %f8, {F(2.8853900817779268f)};
-            ex2.approx.ftz.f32 %f9, %f9;
-            add.f32 %f9, %f9, {One};
-            rcp.rn.f32 %f9, %f9;
-            fma.rn.f32 %f9, %f9, {F(-2f)}, {One};
-            add.f32 %f10, %f9, {One};
-            mul.f32 %f5, %f10, %f1;
-            mul.f32 %f5, %f5, {F(0.5f)};
-            mul.f32 %f11, %f9, %f9;
-            sub.f32 %f11, {One}, %f11;
-            mul.f32 %f11, %f11, %f1;
-            mul.f32 %f11, %f11, {F(0.5f * 0.7978845608f)};
-            fma.rn.f32 %f12, %f7, {F(3f * 0.044715f)}, {One};
-            mul.f32 %f11, %f11, %f12;
-            fma.rn.f32 %f6, %f10, {F(0.5f)}, %f11;
-            bra ACT_DONE;
-            ACT_RELU:
-            max.f32 %f5, %f1, {Zero};
-            setp.gt.f32 %p6, %f1, {Zero};
-            selp.f32 %f6, {One}, {Zero}, %p6;
-            bra ACT_DONE;
-            ACT_TANH:
-            mul.f32 %f9, %f1, {F(2.8853900817779268f)};
-            ex2.approx.ftz.f32 %f9, %f9;
-            add.f32 %f9, %f9, {One};
-            rcp.rn.f32 %f9, %f9;
-            fma.rn.f32 %f5, %f9, {F(-2f)}, {One};
-            mul.f32 %f6, %f5, %f5;
-            sub.f32 %f6, {One}, %f6;
-            mul.f32 %f3, %f2, {F(-1.4426950408889634f)};
-            ex2.approx.ftz.f32 %f3, %f3;
-            add.f32 %f3, %f3, {One};
-            rcp.rn.f32 %f19, %f3;
-            sub.f32 %f17, {One}, %f19;
-            mul.f32 %f17, %f17, %f19;
-            ACT_DONE:
+    private static string GatedActivation => GatedActivationText("%f", "%p", "ACT");
+
+    // GatedActivation's instructions with registers `f` (floats) and `p` (predicates) and labels `label`_…: a kernel that
+    // holds the activation beside registers of its own (the float4 lane's gated writer: %af, %ap, a label a value) takes
+    // them as written, not renamed.
+    private static string GatedActivationText(string f, string p, string label) => $"""
+            mov.f32 {f}17, {One};
+            mov.f32 {f}19, {f}2;
+            setp.eq.u32 {p}5, %s_kind, 1;
+            @{p}5 bra {label}_GELU;
+            setp.eq.u32 {p}5, %s_kind, 2;
+            @{p}5 bra {label}_RELU;
+            setp.eq.u32 {p}5, %s_kind, 3;
+            @{p}5 bra {label}_TANH;
+            mul.f32 {f}3, {f}1, {F(-1.4426950408889634f)};
+            ex2.approx.ftz.f32 {f}3, {f}3;
+            add.f32 {f}3, {f}3, {One};
+            rcp.rn.f32 {f}3, {f}3;
+            mul.f32 {f}5, {f}1, {f}3;
+            sub.f32 {f}4, {One}, {f}3;
+            fma.rn.f32 {f}4, {f}1, {f}4, {One};
+            mul.f32 {f}6, {f}3, {f}4;
+            bra {label}_DONE;
+            {label}_GELU:
+            mul.f32 {f}7, {f}1, {f}1;
+            mul.f32 {f}8, {f}7, {f}1;
+            fma.rn.f32 {f}8, {f}8, {F(0.044715f)}, {f}1;
+            mul.f32 {f}8, {f}8, {F(0.7978845608f)};
+            mul.f32 {f}9, {f}8, {F(2.8853900817779268f)};
+            ex2.approx.ftz.f32 {f}9, {f}9;
+            add.f32 {f}9, {f}9, {One};
+            rcp.rn.f32 {f}9, {f}9;
+            fma.rn.f32 {f}9, {f}9, {F(-2f)}, {One};
+            add.f32 {f}10, {f}9, {One};
+            mul.f32 {f}5, {f}10, {f}1;
+            mul.f32 {f}5, {f}5, {F(0.5f)};
+            mul.f32 {f}11, {f}9, {f}9;
+            sub.f32 {f}11, {One}, {f}11;
+            mul.f32 {f}11, {f}11, {f}1;
+            mul.f32 {f}11, {f}11, {F(0.5f * 0.7978845608f)};
+            fma.rn.f32 {f}12, {f}7, {F(3f * 0.044715f)}, {One};
+            mul.f32 {f}11, {f}11, {f}12;
+            fma.rn.f32 {f}6, {f}10, {F(0.5f)}, {f}11;
+            bra {label}_DONE;
+            {label}_RELU:
+            max.f32 {f}5, {f}1, {Zero};
+            setp.gt.f32 {p}6, {f}1, {Zero};
+            selp.f32 {f}6, {One}, {Zero}, {p}6;
+            bra {label}_DONE;
+            {label}_TANH:
+            mul.f32 {f}9, {f}1, {F(2.8853900817779268f)};
+            ex2.approx.ftz.f32 {f}9, {f}9;
+            add.f32 {f}9, {f}9, {One};
+            rcp.rn.f32 {f}9, {f}9;
+            fma.rn.f32 {f}5, {f}9, {F(-2f)}, {One};
+            mul.f32 {f}6, {f}5, {f}5;
+            sub.f32 {f}6, {One}, {f}6;
+            mul.f32 {f}3, {f}2, {F(-1.4426950408889634f)};
+            ex2.approx.ftz.f32 {f}3, {f}3;
+            add.f32 {f}3, {f}3, {One};
+            rcp.rn.f32 {f}19, {f}3;
+            sub.f32 {f}17, {One}, {f}19;
+            mul.f32 {f}17, {f}17, {f}19;
+            {label}_DONE:
             """;
 
     /// <summary>Columns a lane of <see cref="RegisterNorm"/>'s kernels holds of a chunk (adjacent; their loads issued together).</summary>
