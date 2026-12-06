@@ -45,14 +45,15 @@ internal abstract partial class Tests
         }
     }
 
-    // Forces the device's prompt lane (Vulkan: 0 the decoding kernel, 1 the tiled kernel, 2 the cooperative lane over a
-    // float16 cache; null: the measured one again).
+    // Forces the device's prompt lane (Vulkan: 0 the decoding kernel, 1 the tiled kernel, 2 the cooperative lane: over a
+    // float16 cache its float16 one, over a float32 cache its bfloat16 one; null: the measured one again).
     private static void ForcePromptLane(Device device, int? lane)
     {
         if (OnVulkan(device))
         {
             VulkanBackend.TiledAttentionKernel = lane is int forced && forced < 2 ? forced == 1 : null;
             VulkanBackend.HalfCoopLane = lane is int coop ? coop == 2 : null;
+            VulkanBackend.FloatCoopLane = lane is int floats ? floats == 2 : null;
         }
         else
         {
@@ -177,9 +178,9 @@ internal abstract partial class Tests
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, before, dim, scale);
                     double[] given = Reference(q, k, v, heads, rowsPerHead, steps, before, dim, scale);
-                    foreach (int lane in OnVulkan(device) ? half ? new[] { 0, 1, 2 } : new[] { 0, 1 } : half ? new[] { 1 } : new[] { 0, 1 })
+                    foreach (int lane in OnVulkan(device) ? new[] { 0, 1, 2 } : half ? new[] { 1 } : new[] { 0, 1 })
                     {
-                        if (OnVulkan(device) && lane == 2 && !VulkanOffers(device, 128, dim))
+                        if (OnVulkan(device) && lane == 2 && !(half ? VulkanOffers(device, 128, dim) : ((VulkanBackend)device.Backend).FloatCoopOffered(dim)))
                         {
                             lines.Add($"prompt {format} dim {dim} lane {lane}: not offered here");
                             continue;
@@ -200,6 +201,17 @@ internal abstract partial class Tests
                             lines.Add($"prompt {format} dim {dim} lane {lane}: {own:E2} (stored), {total:E2} (given)");
                             Check(own <= (half ? 1e-5 : 1e-6), $"prompt lane {lane} over a {format} cache (dim {dim}): {own:E2} from the float64 reference over the cache as stored");
                             Check(!half || total <= 6e-4, $"prompt lane {lane} over a float16 cache: {total:E2} from the float64 reference over the keys and values as given");
+
+                            // Vulkan's lanes take a window and capped scores in prompts too (a window of 20, a cap of 3).
+                            if (OnVulkan(device))
+                            {
+                                var windowed = new AttentionVariant(20, 3f);
+                                double[] reference = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, before, dim, scale, 20, 3f);
+                                using var w = half ? Tensor.AttentionTiledHalf(qt, cache, position, steps, scale, windowed)! : Tensor.AttentionTiled(qt, cache.Keys, cache.Values, position, steps, scale, windowed);
+                                double error = RelativeRms(w.ToArray(), reference);
+                                lines.Add($"prompt {format} dim {dim} window 20 cap 3 lane {lane}: {error:E2} (stored)");
+                                Check(error <= (half ? 1e-5 : 1e-6), $"prompt lane {lane} over a {format} cache with a window and capped scores (dim {dim}): {error:E2} from the float64 reference");
+                            }
                         }
                         finally
                         {

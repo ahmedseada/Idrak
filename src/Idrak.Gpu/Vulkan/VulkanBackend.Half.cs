@@ -23,8 +23,10 @@ namespace Idrak.Gpu.Vulkan;
 //
 // A lane beside them where the device has float16 cooperative matrices (IDRAK_VULKAN_HIDE=coop.f16 or coop hides it):
 // the matrix units' attention (VulkanKernels.HalfCoop.cs), a kernel per head-size class in the device's matrix shape,
-// measured against the SIMT kernels for decoding (with its own splits, merged by attention_combine) and for prompts. The
-// SIMT kernels come first in every measurement (the default); the lane is taken only where measured faster.
+// measured against the SIMT kernels for decoding (with its own splits, merged by attention_combine) and for prompts. And
+// one for the float32 cache's prompts where the device has bfloat16 cooperative matrices (IDRAK_VULKAN_HIDE=coop.bf16 or
+// coop hides it): every operand as three exact bfloat16 terms (VulkanKernels.FloatCoop.cs). The SIMT kernels come first
+// in every measurement (the default); a lane is taken only where measured faster.
 internal sealed partial class VulkanBackend : IHalfKeyValueBackend
 {
     // The kernel an attention dispatch runs (Attend, the tiled and row passes): a generated kernel by its name (the
@@ -50,9 +52,42 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
     /// <summary>Tests and benchmarks: the cooperative lane over a float16 cache forced (true; its decoding splits from AttentionSplits), refused (false), or measured (null).</summary>
     internal static bool? HalfCoopLane { get; set; }
 
-    // The cooperative lane's kernels, a slot per head-size class (VulkanKernels.HalfCoopDims), each checked once.
+    // The cooperative lane's kernels, a slot per head-size class (VulkanKernels.HalfCoopDims), each checked once; and
+    // the float16 matrix shape they are built in (chosen once).
     private readonly VulkanKernel?[] _halfCoop = new VulkanKernel?[VulkanKernels.HalfCoopDims.Length];
     private readonly bool[] _halfCoopChecked = new bool[VulkanKernels.HalfCoopDims.Length];
+    private VulkanKernels.CoopShape? _halfShape;
+    private bool _halfShapeChosen;
+
+    // The float16 matrix shape of the lane: where float16 cooperative matrices are enabled (IDRAK_VULKAN_HIDE=coop.f16 or
+    // coop hides them) with subgroups in compute, of the shapes the device reports with float16 operands, float32 sums and
+    // subgroup scope that the kernel tiles, the one with the most multiply-adds an operation (ties: the device's order).
+    private VulkanKernels.CoopShape? HalfMatrixShape()
+    {
+        if (_halfShapeChosen)
+        {
+            return _halfShape;
+        }
+
+        VulkanKernels.CoopShape? best = null;
+        if (_features.Has(VulkanFeatures.CoopF16 | VulkanFeatures.Float16) && Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic))
+        {
+            foreach (var p in _features.Shapes)
+            {
+                var shape = new VulkanKernels.CoopShape((int)Math.Min(p.MSize, 1024), (int)Math.Min(p.NSize, 1024), (int)Math.Min(p.KSize, 1024));
+                if (p.AType == VulkanDriver.ComponentFloat16 && p.BType == VulkanDriver.ComponentFloat16 && p.CType == VulkanDriver.ComponentFloat32
+                    && p.ResultType == VulkanDriver.ComponentFloat32 && p.Scope == VulkanDriver.ScopeSubgroup && VulkanKernels.CoopShapeUsable(shape)
+                    && (best is not { } b || shape.M * shape.N * shape.K > b.M * b.N * b.K))
+                {
+                    best = shape;
+                }
+            }
+        }
+
+        _halfShape = best;
+        _halfShapeChosen = true;
+        return best;
+    }
 
     // A coop lane choice (lane · 128 + splits): 0 the SIMT kernels' own, 128 + s the cooperative lane over s splits.
     private const int CoopChoice = 128;
@@ -60,63 +95,118 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
     /// <summary>Whether the cooperative lane runs here for head size <paramref name="dim"/> (tests).</summary>
     internal bool HalfCoopOffered(int dim) => HalfCoopKernel(dim) is not null;
 
-    // The cooperative lane's kernel for head size `dim` in this device's matrix shape, built and its pipeline made the
-    // first time; null without float16 cooperative matrices, past the largest class, where its workgroup memory or width
-    // exceeds the device's, or where the driver refuses it (then never a candidate: a path line says which).
+    // The cooperative lane's kernel for head size `dim` in this device's float16 matrix shape, built and its pipeline made
+    // the first time; null without float16 cooperative matrices, past the largest class, where its workgroup memory or
+    // width exceeds the device's, or where the driver refuses it (then never a candidate: a path line says which).
     private VulkanKernel? HalfCoopKernel(int dim)
     {
         int cls = VulkanKernels.HalfCoopClass(dim);
-        if (cls < 0 || KernelsOff || _matrix is not { Emulated: 0 } support)
+        if (cls < 0 || KernelsOff)
         {
             return null;
         }
 
         lock (_halfLock)
         {
-            if (_halfCoopChecked[cls])
+            if (!_halfCoopChecked[cls])
             {
-                return _halfCoop[cls];
+                _halfCoopChecked[cls] = true;
+                int d = VulkanKernels.HalfCoopDims[cls];
+                _halfCoop[cls] = HalfMatrixShape() is { } shape
+                    ? CoopAttention(VulkanKernels.HalfCoopTiles(d), $"attention_coop_h_d{d}", width => VulkanKernels.HalfCoop(shape, d, width))
+                    : null;
             }
 
-            _halfCoopChecked[cls] = true;
-            int d = VulkanKernels.HalfCoopDims[cls];
-            int width = (int)Math.Max(VulkanKernels.MinWidth, BitOperations.RoundUpToPowerOf2((uint)(VulkanKernels.HalfCoopTiles(d) * Math.Max(1, Limits.SubgroupSize))));
-            if (width > VulkanKernels.MaxWidth || width > Limits.MaxInvocations || width > Limits.MaxSizeX)
-            {
-                KeepPath($"attention_coop_h_d{d}: not built, a workgroup of {width} exceeds the device's");
-                return null;
-            }
-
-            var built = VulkanKernels.HalfCoop(support.Shape, d, width);
-            if (built.SharedBytes > Limits.SharedBytes)
-            {
-                KeepPath($"{built.Name}: not built, {built.SharedBytes} bytes of workgroup memory exceed the device's {Limits.SharedBytes}");
-                return null;
-            }
-
-            // Its subgroups take its tiles one each at the device's default size (the width gives every tile one).
-            var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
-            try
-            {
-                using var quiet = DeviceException.Handled();
-                _ = PipelineOf(kernel);
-            }
-            catch (DeviceException e)
-            {
-                KeepPath($"{built.Name}: refused by the driver ({e.Message})");
-                return null;
-            }
-
-            _halfCoop[cls] = kernel;
-            return kernel;
+            return _halfCoop[cls];
         }
+    }
+
+    /// <summary>Tests and benchmarks: the float32 cache's cooperative prompt lane forced (true), refused (false), or measured (null).</summary>
+    internal static bool? FloatCoopLane { get; set; }
+
+    // The float32 cache's cooperative prompt lane (VulkanKernels.FloatCoop.cs), a slot per head-size class, each checked once.
+    private readonly VulkanKernel?[] _floatCoop = new VulkanKernel?[VulkanKernels.FloatCoopDims.Length];
+    private readonly bool[] _floatCoopChecked = new bool[VulkanKernels.FloatCoopDims.Length];
+
+    /// <summary>Whether the float32 cache's cooperative prompt lane runs here for head size <paramref name="dim"/> (tests).</summary>
+    internal bool FloatCoopOffered(int dim) => FloatCoopKernel(dim) is not null;
+
+    // The float32 cache's cooperative prompt lane for head size `dim` in the device's bfloat16 matrix shape (the float32
+    // product's: IDRAK_VULKAN_HIDE=coop.bf16 or coop hides it), built the first time; null as HalfCoopKernel.
+    private VulkanKernel? FloatCoopKernel(int dim)
+    {
+        int cls = VulkanKernels.FloatCoopClass(dim);
+        if (cls < 0 || KernelsOff)
+        {
+            return null;
+        }
+
+        lock (_halfLock)
+        {
+            if (!_floatCoopChecked[cls])
+            {
+                _floatCoopChecked[cls] = true;
+                int d = VulkanKernels.FloatCoopDims[cls];
+                _floatCoop[cls] = _matrix is { Emulated: 0 } support
+                    ? CoopAttention(VulkanKernels.FloatCoopTiles(d), $"attention_coop_bf16x3_d{d}", width => VulkanKernels.FloatCoop(support.Shape, d, width))
+                    : null;
+            }
+
+            return _floatCoop[cls];
+        }
+    }
+
+    // A cooperative attention kernel of `tiles` subgroups' tiles: built at the width that gives each tile a subgroup of the
+    // device's default size, its pipeline made; null where the width or workgroup memory exceeds the device's or the
+    // driver refuses it (a path line says which).
+    private VulkanKernel? CoopAttention(int tiles, string name, Func<int, SpirvKernel> build)
+    {
+        int width = (int)Math.Max(VulkanKernels.MinWidth, BitOperations.RoundUpToPowerOf2((uint)(tiles * Math.Max(1, Limits.SubgroupSize))));
+        if (width > VulkanKernels.MaxWidth || width > Limits.MaxInvocations || width > Limits.MaxSizeX)
+        {
+            KeepPath($"{name}: not built, a workgroup of {width} exceeds the device's");
+            return null;
+        }
+
+        var built = build(width);
+        if (built.SharedBytes > Limits.SharedBytes)
+        {
+            KeepPath($"{built.Name}: not built, {built.SharedBytes} bytes of workgroup memory exceed the device's {Limits.SharedBytes}");
+            return null;
+        }
+
+        // Its subgroups take its tiles one each at the device's default size (the width gives every tile one).
+        var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+        try
+        {
+            using var quiet = DeviceException.Handled();
+            _ = PipelineOf(kernel);
+        }
+        catch (DeviceException e)
+        {
+            KeepPath($"{built.Name}: refused by the driver ({e.Message})");
+            return null;
+        }
+
+        return kernel;
+    }
+
+    // Runs the float32 cache's cooperative prompt lane (storages: q, keys, values, position, y).
+    private void RunFloatCoop(VulkanKernel kernel, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
+        AttentionVariant variant)
+    {
+        int rows = _matrix!.Value.Shape.M * VulkanKernels.FloatCoopTiles(VulkanKernels.FloatCoopDims[VulkanKernels.FloatCoopClass(dim)]);
+        long blocks = (long)heads * ((rowsPerHead + rows - 1) / rows);
+        Span<byte> b = stackalloc byte[32];
+        Dispatch(kernel, RowGroups(blocks), 1, 1, storages,
+            new Push(b).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).F(scale).I(variant.Window).F(variant.Softcap).Bytes);
     }
 
     // Runs the cooperative lane over `splits` splits of the keys (a power of two; past one, merged by attention_combine).
     private void RunHalfCoop(VulkanKernel kernel, int splits, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim,
         float scale, AttentionVariant variant)
     {
-        int cls = VulkanKernels.HalfCoopClass(dim), rows = _matrix!.Value.Shape.M * VulkanKernels.HalfCoopTiles(VulkanKernels.HalfCoopDims[cls]);
+        int cls = VulkanKernels.HalfCoopClass(dim), rows = HalfMatrixShape()!.Value.M * VulkanKernels.HalfCoopTiles(VulkanKernels.HalfCoopDims[cls]);
         long blocks = (long)heads * ((rowsPerHead + rows - 1) / rows);
         Span<byte> b = stackalloc byte[32];
         var push = new Push(b).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).F(scale).I(variant.Window).F(variant.Softcap).Bytes;

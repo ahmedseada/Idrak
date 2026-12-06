@@ -293,7 +293,25 @@ internal abstract partial class Tests
                     floats.Layout.Write(fullKeys, fullKeys, floats, zero);
                 }
 
-                Console.WriteLine(Row("attention prompt, Float32 cache, measured", $"{Micros(() => Tensor.AttentionTiled(prompt, floats.Keys, floats.Values, start, Steps, 0.088f).Dispose(), 5),8:F1} µs"));
+                foreach (var (name, tiled, lane) in new (string, bool?, bool?)[] { ("tiled", true, false), ("coop bf16x3", null, true), ("measured", null, null) })
+                {
+                    if (lane == true && !backend.FloatCoopOffered(Dim))
+                    {
+                        continue;
+                    }
+
+                    (VulkanBackend.TiledAttentionKernel, VulkanBackend.FloatCoopLane) = (tiled, lane);
+                    try
+                    {
+                        double us = Micros(() => Tensor.AttentionTiled(prompt, floats.Keys, floats.Values, start, Steps, 0.088f).Dispose(), 5);
+                        Console.WriteLine(Row($"attention prompt, Float32 cache, {name}", $"{us,8:F1} µs"));
+                    }
+                    finally
+                    {
+                        (VulkanBackend.TiledAttentionKernel, VulkanBackend.FloatCoopLane) = (null, null);
+                    }
+                }
+
                 foreach (var (name, tiled, lane) in new (string, bool?, bool?)[] { ("decoding kernel", false, false), ("tiled", true, false), ("coop", null, true), ("measured", null, null) })
                 {
                     if (lane == true && !coop)
