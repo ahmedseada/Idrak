@@ -271,7 +271,8 @@ internal abstract partial class Tests
         using var typedStore = SafeTensorsReader.Open(typed);
         using var twinStore = SafeTensorsReader.Open(twin);
         var typedLayers = new StoredLayers(typedStore, device);
-        Check(typedLayers.KeptAsStored("conv_pre.weight"), $"{dtype}: kept as stored to speak");
+        Check(typedLayers.KeptAsStored("conv_pre.weight") && !new StoredLayers(typedStore, device, trainable: true).KeptAsStored("conv_pre.weight"),
+            $"{dtype}: kept as stored to speak, a float32 master copy to train");
         using (var conv = typedLayers.Conv("conv_pre", 4, 8, 7, 3))
         {
             Check(conv.Weight.Type == type && conv.Bias?.Type == type, $"{dtype}: a convolution's filters and bias kept as {type.Name}, not {conv.Weight.Type.Name} and {conv.Bias?.Type.Name}");

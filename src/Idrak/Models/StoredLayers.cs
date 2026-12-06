@@ -108,7 +108,10 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
 
     /// <summary>
     /// Whether the tensor <paramref name="name"/> is kept as its checkpoint stores it (its stored type, never widened): a
-    /// tensor of a type of its own (not float32, the device's own, which is read as values) loaded to speak.
+    /// tensor of a type of its own (not float32, the device's own, which is read as values) loaded to speak. Loaded to be
+    /// trained (<see cref="Trainable"/>), no tensor is: trained tensors are parameters the optimizer updates each step, not
+    /// stored inference values, so a training load reads each as its float32 master copy (<see cref="Read"/>), the values
+    /// the optimizer writes. This is the one place that decides it.
     /// </summary>
     /// <exception cref="InvalidDataException">The store has no such tensor.</exception>
     public bool KeptAsStored(string name) => !Trainable && (store.Contains(name) ? store.TypeOf(name) : throw Missing(name)).Native != NativeKind.Float32;
