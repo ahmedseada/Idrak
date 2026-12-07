@@ -29,10 +29,24 @@ internal sealed partial class VulkanBackend
     {
         int rot = cos is null ? 0 : half;
         if (FusedOff || cols <= 0 || cols > VulkanKernels.NormRopeMaxCols || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0
-            || (gainQ is null) != (gainK is null) || StoredOperand(gainQ) || StoredOperand(gainK) || (cos is null) != (sin is null) || cos is not null && positions is null
+            || (gainQ is null) != (gainK is null) || (cos is null) != (sin is null) || cos is not null && positions is null
             || rot < 0 || 2 * rot > cols || (long)batch * steps * (heads + 2L * kvHeads) > int.MaxValue)
         {
             return false;
+        }
+
+        // Gains kept as stored: both of one type the kernels read a value at a time (the type's kernels, the float32 pass's
+        // candidate: its bits), else the caller composes (the norms read them).
+        StoredNormKernels? stored = null;
+        if (StoredOperand(gainQ) || StoredOperand(gainK))
+        {
+            if (!StoredOperand(gainQ) || !StoredOperand(gainK) || !Equals(gainQ!.Description, gainK!.Description) || ReaderOf(gainQ.Description) is not { } reader
+                || !VulkanKernels.ReadsElements(reader))
+            {
+                return false;
+            }
+
+            stored = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Norms, () => MakeStoredNorms(reader));
         }
 
         int rows1 = batch * steps * heads, rows2 = batch * steps * kvHeads;
@@ -54,7 +68,13 @@ internal sealed partial class VulkanBackend
             .F(epsQ).F(offsetQ).F(epsK).F(offsetK).Bytes;
         if (halfCache)
         {
-            // The float16 cache's pass (norm_rope_heads_h, a workgroup a head): the team lane below writes float32 slots.
+            // The float16 cache's pass (norm_rope_heads_h, a workgroup a head): the team lane below writes float32 slots,
+            // and its gains are float32 words (gains kept as stored: the caller composes).
+            if (stored is not null)
+            {
+                return false;
+            }
+
             DispatchKernel(HalfKernel(VulkanKernels.HalfForm.NormRopeHeads, Width, Limits.SubgroupReductions), RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
             return true;
         }
@@ -72,10 +92,25 @@ internal sealed partial class VulkanBackend
         }
         else if (!TryTuned(key, out choice) || Array.IndexOf(candidates, choice) < 0)
         {
-            choice = CanTune ? MeasureHeadRows(key, candidates, formula, rows, operands, push) : formula;
+            choice = CanTune ? MeasureHeadRows(key, candidates, formula, rows, operands, push, stored) : formula;
         }
 
-        RunHeadRows(choice, rows, operands, push);
+        // Stored gains: the type's kernel of the same candidate as float32 gains take (one key for both), so the float32
+        // gains' bits.
+        return stored is null ? RunHeadRows(choice, rows, operands, push) : RunStoredHeads(stored, choice, rows, operands, push);
+    }
+
+    // The heads' pass over stored gains by candidate `choice` (HeadRowCandidates): the type's kernel of it, dispatched as
+    // RunHeadRows dispatches the float32 one; false where the type has none.
+    private bool RunStoredHeads(StoredNormKernels stored, int choice, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
+    {
+        if (stored.Heads(Array.IndexOf(HeadRowCandidates, choice)) is not { } kernel)
+        {
+            return false;
+        }
+
+        int teams = (choice & HeadTeams) == 0 ? 1 : WidthOf(choice) / Limits.Butterfly;
+        DispatchKernel(kernel, RowGroups((rows + teams - 1L) / teams), 1, 1, operands, push);
         return true;
     }
 
@@ -131,17 +166,18 @@ internal sealed partial class VulkanBackend
     private readonly VulkanKernel?[] _headTeams = new VulkanKernel?[4];
 
     // The heads' pass by candidate `choice` (HeadRowCandidates).
-    private void RunHeadRows(int choice, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
+    private bool RunHeadRows(int choice, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
     {
         int width = WidthOf(choice);
         if ((choice & HeadTeams) == 0)
         {
             RunAt("norm_rope_heads", width, RowGroups(rows), 1, 1, operands, push, SubgroupsOf(choice));
-            return;
+            return true;
         }
 
         int teams = width / Limits.Butterfly;
         DispatchKernel(HeadTeamsKernel(teams), RowGroups((rows + teams - 1L) / teams), 1, 1, operands, push);
+        return true;
     }
 
     // The team lane of `teams` heads a workgroup (VulkanKernels.NormRopeHeadsTeams), made the first time.
@@ -167,10 +203,21 @@ internal sealed partial class VulkanBackend
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int MeasureHeadRows(VulkanTuneKey key, int[] candidates, int formula, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
+    private int MeasureHeadRows(VulkanTuneKey key, int[] candidates, int formula, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push,
+        StoredNormKernels? stored)
     {
         var saved = operands.ToArray();
         var pushed = push.ToArray();
-        return Tune(key, candidates, formula, choice => RunHeadRows(choice, rows, saved, pushed));
+        return Tune(key, candidates, formula, choice =>
+        {
+            if (stored is null)
+            {
+                RunHeadRows(choice, rows, saved, pushed);
+            }
+            else
+            {
+                RunStoredHeads(stored, choice, rows, saved, pushed);
+            }
+        });
     }
 }

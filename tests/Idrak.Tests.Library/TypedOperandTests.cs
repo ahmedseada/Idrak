@@ -167,7 +167,7 @@ internal abstract partial class Tests
         var backend = device.Backend;
         var random = new Random(37);
         const int Cols = 64, Half = 32, Heads = 4, KvHeads = 2, Steps = 3, Positions = 8;
-        int rows1 = Steps * Heads, rows2 = Steps * KvHeads, fused = 0, composed = 0;
+        int rows1 = Steps * Heads, rows2 = Steps * KvHeads, fused = 0, composed = 0, vulkanHeads = 0;
         float[] Values(int count, double low, double span) => [.. Enumerable.Range(0, count).Select(_ => (float)(low + random.NextDouble() * span))];
         using var cos = Tensor.From(Values(Positions * Half, -1, 2), [Positions, Half], device);
         using var sin = Tensor.From(Values(Positions * Half, -1, 2), [Positions, Half], device);
@@ -187,10 +187,11 @@ internal abstract partial class Tests
             using var q = Tensor.From(Values(rows1 * Cols, -2, 4), [rows1, Cols], device);
             using var k = Tensor.From(Values(rows2 * Cols, -2, 4), [rows2, Cols], device);
             using var v = Tensor.From(Values(rows2 * Cols, -2, 4), [rows2, Cols], device);
-            // The heads' pass reads a stored gain in registers on the CPU and CUDA; Vulkan's norms read it (one tensor and the
-            // pair) where its reader reads the type in whole pattern blocks of the rows and the rotated pairs, and its heads'
-            // pass declines it (its caller then composes those).
-            bool headsInRegisters = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.DescribedPlan.ElementRead(type.Description) is not null;
+            // The heads' pass reads a stored gain in registers on the CPU and CUDA, and on Vulkan where its reader reads the type
+            // a value at a time (else it declines: its caller composes); Vulkan's norms read it (one tensor and the pair) where
+            // its reader reads the type in whole pattern blocks of the rows and the rotated pairs.
+            bool headsInRegisters = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.DescribedPlan.ElementRead(type.Description) is not null
+                || device.Backend is Idrak.Gpu.Vulkan.VulkanBackend reads && reads.ReadsOperand(type.Description);
             bool inRegisters = headsInRegisters;
             float worst = 0;
             bool Same(Tensor a, Tensor b, string what)
@@ -239,6 +240,31 @@ internal abstract partial class Tests
                 }
 
                 Check(heads == headsExpected || !headsInRegisters, $"{type.Name}: the heads' pass over the stored gains {(heads ? "ran" : "did not run")}, over the float32 gains {(headsExpected ? "ran" : "did not")}");
+
+                // Vulkan: every candidate of the heads' pass (a workgroup a head at each width and reduction, a team a head)
+                // over the stored gains gives the float32 gains' bits by the same candidate.
+                if (device.Backend is Idrak.Gpu.Vulkan.VulkanBackend lanes && headsInRegisters)
+                {
+                    try
+                    {
+                        foreach (int candidate in lanes.HeadRowCandidates)
+                        {
+                            Idrak.Gpu.Vulkan.VulkanBackend.HeadRowsLane = candidate;
+                            Check(backend.NormRopeHeads(q.Storage, k.Storage, v.Storage, 1, Steps, Heads, KvHeads, Cols, storedQ.Storage, 1e-6f, 0f, storedK.Storage, 1e-6f, 0f,
+                                cos.Storage, sin.Storage, positions.Storage, Half, interleaved, yq.Storage, yk.Storage, yv.Storage, null, Steps, Cols)
+                                && backend.NormRopeHeads(q.Storage, k.Storage, v.Storage, 1, Steps, Heads, KvHeads, Cols, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f,
+                                cos.Storage, sin.Storage, positions.Storage, Half, interleaved, eq.Storage, ek.Storage, ev.Storage, null, Steps, Cols), $"{type.Name}: the heads' pass by candidate {candidate:x8} runs");
+                            Same(yq, eq, $"NormRopeHeads' queries by candidate {candidate:x8}");
+                            Same(yk, ek, $"NormRopeHeads' keys by candidate {candidate:x8}");
+                            Same(yv, ev, $"NormRopeHeads' values by candidate {candidate:x8}");
+                            vulkanHeads++;
+                        }
+                    }
+                    finally
+                    {
+                        Idrak.Gpu.Vulkan.VulkanBackend.HeadRowsLane = null;
+                    }
+                }
             }
 
             if (inRegisters)
@@ -252,7 +278,8 @@ internal abstract partial class Tests
         }
 
         Check(fused > 3 || device.Type != DeviceType.Cpu && device.Kind is not ("cuda" or "vulkan"), $"only {fused} types read in registers");
-        Console.WriteLine($"  {fused} stored gains' types in the fused passes (the float32 gain's bits), {composed} composed");
+        Console.WriteLine($"  {fused} stored gains' types in the fused passes (the float32 gain's bits), {composed} composed"
+            + (device.Backend is Idrak.Gpu.Vulkan.VulkanBackend ? $"; the heads' pass over stored gains by each candidate: {vulkanHeads} runs with the float32 gains' bits" : ""));
     }
 
     // The queries' and keys' RMS norm and rotation over a gain kept as stored (each type of one value a block): the CPU reads

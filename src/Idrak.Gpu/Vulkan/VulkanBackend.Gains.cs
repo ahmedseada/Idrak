@@ -8,7 +8,8 @@ namespace Idrak.Gpu.Vulkan;
 // the float32 kernels' generators with the gain read through the type's reader (VulkanKernels.Gains.cs), so each output is
 // the float32 gain's bits; the kernels held in the type's plan (its Norms slot on this device). A type the reader does not
 // read here, rows not of whole pattern blocks, or a float64 gain stay the host's norm (never a wider copy). The heads' pass
-// (NormRopeHeads) declines a stored gain: its caller's composition runs these.
+// (NormRopeHeads) over both gains of one type read a value at a time runs the type's kernel of the float32 pass's measured
+// candidate (VulkanBackend.Fused.cs); other gains: it declines, and its caller's composition runs these norms.
 internal sealed partial class VulkanBackend
 {
     /// <summary>The stored-gain norms, an index of <see cref="StoredNormKernels"/>.</summary>
@@ -34,9 +35,12 @@ internal sealed partial class VulkanBackend
     /// a row through workgroup memory, 2 a workgroup a row finished by the subgroup butterfly where the device has it), all
     /// made at once the first time a norm reads the type.
     /// </summary>
-    private sealed class StoredNormKernels(VulkanKernel?[,] kernels)
+    private sealed class StoredNormKernels(VulkanKernel?[,] kernels, VulkanKernel?[] heads)
     {
         public VulkanKernel? this[StoredNorm norm, int form] => kernels[(int)norm, form];
+
+        /// <summary>The heads' pass (NormRopeHeads) over both gains of the type by candidate <paramref name="at"/> of HeadRowCandidates; null where the type is not read a value at a time.</summary>
+        public VulkanKernel? Heads(int at) => (uint)at < (uint)heads.Length ? heads[at] : null;
     }
 
     /// <summary>Whether this device's norms read a gain of <paramref name="description"/> over rows of <paramref name="cols"/> in registers (tests).</summary>
@@ -100,7 +104,20 @@ internal sealed partial class VulkanBackend
             }
         }
 
-        return new StoredNormKernels(kernels);
+        // The heads' pass, one kernel a candidate of the float32 pass (HeadRowCandidates), each as KernelAt and
+        // HeadTeamsKernel build the float32 one: the gains read a value at a time.
+        var candidates = HeadRowCandidates;
+        var heads = new VulkanKernel?[candidates.Length];
+        for (int at = 0; VulkanKernels.ReadsElements(reader) && at < candidates.Length; at++)
+        {
+            int choice = candidates[at], width = WidthOf(choice);
+            heads[at] = (choice & HeadTeams) == 0
+                ? Made(VulkanKernels.BuiltAt(() => VulkanKernels.NormRopeHeads("norm_rope_heads_" + type, reader), width,
+                    SubgroupsOf(choice) ? Math.Min(width, Limits.Butterfly) : 0))
+                : Made(VulkanKernels.NormRopeHeadsTeams(width, Limits.Butterfly, reader));
+        }
+
+        return new StoredNormKernels(kernels, heads);
 
         static VulkanKernel Made(SpirvKernel built) => new(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes);
     }

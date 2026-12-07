@@ -22,13 +22,17 @@ internal static partial class VulkanKernels
         // Workgroup memory: row[j] is written by invocation j % width while loading (the reduction's barriers follow), then
         // each element by one invocation while normalizing and turning (pairs (i, j) by the invocation of p, the rest by
         // the invocation of their index), read for the stores after a barrier; a barrier ends the row.
-        yield return ("norm_rope_heads", () => NormRopeHeads("norm_rope_heads", halfCache: false));
+        yield return ("norm_rope_heads", () => NormRopeHeads("norm_rope_heads"));
     }
 
-    // norm_rope_heads; with `halfCache` (norm_rope_heads_h) its keys and values go into a float16 cache (VulkanKernels.Half.cs):
-    // stride is the cache row's words (cols / 2), each word the row's values 2w and 2w + 1 rounded to float16 by the
-    // invocation of w.
-    private static SpirvKernel NormRopeHeads(string name, bool halfCache)
+    /// <summary>
+    /// <c>norm_rope_heads</c> (see FusedKernels): its gains float32 words (<paramref name="reader"/> null: the catalog's
+    /// kernel), or both kept as the reader's type of one value a unit, each value read where the norm uses it. With
+    /// <paramref name="halfCache"/> (norm_rope_heads_h) its keys and values go into a float16 cache (VulkanKernels.Half.cs):
+    /// stride is the cache row's words (cols / 2), each word the row's values 2w and 2w + 1 rounded to float16 by the
+    /// invocation of w.
+    /// </summary>
+    internal static SpirvKernel NormRopeHeads(string name, VulkanReader? reader = null, bool halfCache = false)
     {
         var k = new KernelBuilder(name, Block);
         var (q, key, value) = (k.Buffer("q"), k.Buffer("k"), k.Buffer("v"));
@@ -44,6 +48,7 @@ internal static partial class VulkanKernels
         var lane = k.LocalX;
         var (normed, cached) = ((flags & 1).Ne(0), (flags & 4).Ne(0));
         var pairs = interleaved.Ne(0);
+        var read = GainRead.Of(k, reader);
         var start = k.Local(k.Int(0));
         k.If(cached, () => start.V = position[k.Int(0)].ToInt());
         EachRow(k, rows1 + 2 * rows2, at =>
@@ -72,7 +77,7 @@ internal static partial class VulkanKernels
             Val Gain(Val j)
             {
                 var g = k.Local(1f);
-                k.If(norm, () => k.If(query, () => g.V = gainQ[j] + shift, () => g.V = gainK[j] + shift));
+                k.If(norm, () => k.If(query, () => g.V = read.Element(gainQ, j) + shift, () => g.V = read.Element(gainK, j) + shift));
                 return g.V;
             }
 
@@ -129,9 +134,9 @@ internal static partial class VulkanKernels
     /// order of its own (the workgroup a head sums over the workgroup's lanes, so the two lanes may differ in the last
     /// bit; the device measures which runs, VulkanBackend.Fused.cs). A team's row is staged in its own slice of workgroup
     /// memory and ordered by subgroup barriers: the workgroup's rows advance together (a uniform trip count), a team past
-    /// the last row skipping the work between the barriers.
+    /// the last row skipping the work between the barriers. The gains as <see cref="NormRopeHeads"/>'s.
     /// </summary>
-    internal static SpirvKernel NormRopeHeadsTeams(int width, int team)
+    internal static SpirvKernel NormRopeHeadsTeams(int width, int team, VulkanReader? reader = null)
     {
         if (team <= 0 || (team & (team - 1)) != 0 || width % team != 0)
         {
@@ -139,7 +144,7 @@ internal static partial class VulkanKernels
         }
 
         int teams = width / team;
-        var k = new KernelBuilder("norm_rope_heads_teams", width);
+        var k = new KernelBuilder(reader is null ? "norm_rope_heads_teams" : "norm_rope_heads_teams_" + reader.Description.KeyNumber.ToString("x8", System.Globalization.CultureInfo.InvariantCulture), width);
         var (q, key, value) = (k.Buffer("q"), k.Buffer("k"), k.Buffer("v"));
         var (gainQ, gainK) = (k.Buffer("gainQ"), k.Buffer("gainK"));
         var (cos, sin, positions, position) = (k.Buffer("cos"), k.Buffer("sin"), k.Buffer("positions"), k.Buffer("position"));
@@ -154,6 +159,7 @@ internal static partial class VulkanKernels
         var first = slot * NormRopeMaxCols;                               // this team's row in workgroup memory
         var (normed, cached) = ((flags & 1).Ne(0), (flags & 4).Ne(0));
         var pairs = interleaved.Ne(0);
+        var read = GainRead.Of(k, reader);
         var start = k.Local(k.Int(0));
         k.If(cached, () => start.V = position[k.Int(0)].ToInt());
         var all = rows1 + 2 * rows2;
@@ -190,7 +196,7 @@ internal static partial class VulkanKernels
             Val Gain(Val j)
             {
                 var g = k.Local(1f);
-                k.If(norm, () => k.If(query, () => g.V = gainQ[j] + shift, () => g.V = gainK[j] + shift));
+                k.If(norm, () => k.If(query, () => g.V = read.Element(gainQ, j) + shift, () => g.V = read.Element(gainK, j) + shift));
                 return g.V;
             }
 
