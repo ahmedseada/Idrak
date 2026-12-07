@@ -441,7 +441,7 @@ internal sealed class VulkanReader
             factors[q] = factor;
         }
 
-        if (all.Any(s => s.Type.Width > 1 && (d.Mins?.Contains(s) ?? false)))
+        if ((d.Mins ?? []).Any(s => s.Type.Width > 1))
         {
             reason = "a minimum of a vector of factors (a codebook minimum) has no reading here";
             return null;

@@ -34,6 +34,9 @@ internal static partial class VulkanKernels
     /// <summary>The class of head size <paramref name="dim"/> (an index into <see cref="HalfCoopDims"/>), or -1 past the largest.</summary>
     internal static int HalfCoopClass(int dim) => dim <= 0 ? -1 : dim <= 64 ? 0 : dim <= 128 ? 1 : dim <= 256 ? 2 : -1;
 
+    /// <summary>Whether <paramref name="dim"/> is one of <see cref="HalfCoopDims"/>: the size at its own class (nothing searched for).</summary>
+    internal static bool HalfCoopDim(int dim) => HalfCoopClass(dim) is var c and >= 0 && HalfCoopDims[c] == dim;
+
     /// <summary>M-row tiles a workgroup of the cooperative lane takes at head-size class <paramref name="dimClass"/> (what its workgroup memory holds).</summary>
     internal static int HalfCoopTiles(int dimClass) => dimClass <= 64 ? 4 : dimClass <= 128 ? 2 : 1;
 
@@ -47,7 +50,7 @@ internal static partial class VulkanKernels
     /// </summary>
     public static SpirvKernel HalfCoop(CoopShape shape, int dimClass, int width)
     {
-        if (!CoopShapeUsable(shape) || Array.IndexOf(HalfCoopDims, dimClass) < 0)
+        if (!CoopShapeUsable(shape) || !HalfCoopDim(dimClass))
         {
             throw new ArgumentOutOfRangeException(nameof(shape), $"{shape} at head size {dimClass}: matrix sizes 8, 16 or 32, a head-size class of HalfCoopDims.");
         }

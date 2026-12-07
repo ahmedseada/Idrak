@@ -121,7 +121,7 @@ internal sealed unsafe partial class VulkanBackend
         var prompt = PromptOf(description)!;
         var grouped = Kept(VulkanTypePlan.Of(description)).Form(VulkanForm.Experts, () => MakeExpertKernels(prompt));
         Span<int> candidates = stackalloc int[PromptLanesMost];
-        int count = AddPrompt(prompt, k, candidates, experts: true);
+        int count = AddPrompt(prompt, k, candidates, out int offered, experts: true);
         if (count == 0)
         {
             return false;
@@ -132,7 +132,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             var key = new VulkanTuneKey(VulkanTuneOp.ProductRoute, 8000, most <= 8 ? most : TuneSizes.Class(most), n, k, count, weights.Length,
                 VulkanTypePlan.Of(description).KeyNumber);
-            if (!TryTuned(key, out lane) || candidates[..count].IndexOf(lane) < 0)
+            if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
             {
                 lane = candidates[0];
                 if (CanTune)

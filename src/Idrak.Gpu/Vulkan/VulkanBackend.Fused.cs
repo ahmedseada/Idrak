@@ -90,7 +90,7 @@ internal sealed partial class VulkanBackend
         {
             choice = forced;
         }
-        else if (!TryTuned(key, out choice) || Array.IndexOf(candidates, choice) < 0)
+        else if (!TryTuned(key, out choice) || !HeadOffered(choice))
         {
             choice = CanTune ? MeasureHeadRows(key, candidates, formula, rows, operands, push, stored) : formula;
         }
@@ -128,6 +128,12 @@ internal sealed partial class VulkanBackend
     // The places HeadSlot gives: four a width's log2.
     private const int HeadSlots = 32 << 2;
 
+    // Each candidate of HeadRowCandidates at its place (HeadSlot), noted as the candidates are made; -1 elsewhere.
+    private int[] _headChoice = [];
+
+    // Whether `choice` (a stored one) is a candidate of HeadRowCandidates: the candidate at its place (nothing searched for).
+    private bool HeadOffered(int choice) => HeadRowCandidates.Length > 0 && _headChoice[HeadSlot(choice)] == choice;
+
     /// <summary>
     /// The heads' pass's candidates (choices: WithWidth(width, flags)): a workgroup a head at the device's width with its
     /// reductions (the default, first), then the other widths and reductions; then, where the device has subgroup shuffles,
@@ -164,6 +170,14 @@ internal sealed partial class VulkanBackend
             }
         }
 
+        var at = new int[HeadSlots];
+        Array.Fill(at, -1);
+        foreach (int choice in list)
+        {
+            at[HeadSlot(choice)] = choice;
+        }
+
+        _headChoice = at;
         return [.. list];
     }
 

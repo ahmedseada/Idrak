@@ -37,7 +37,7 @@ internal static partial class VulkanKernels
     /// </summary>
     public static SpirvKernel HalfCoop2(int dimClass, int width)
     {
-        if (Array.IndexOf(HalfCoopDims, dimClass) < 0 || width is < 1 or > MaxWidth)
+        if (!HalfCoopDim(dimClass) || width is < 1 or > MaxWidth)
         {
             throw new ArgumentOutOfRangeException(nameof(dimClass), $"Head size {dimClass} at {width} invocations: a head-size class of HalfCoopDims, at most {MaxWidth} invocations.");
         }

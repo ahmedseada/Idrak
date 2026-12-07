@@ -197,14 +197,19 @@ internal sealed unsafe partial class VulkanBackend
     // cooperative_matrix2 (coop2), the integer-dot tile's shapes where it enables integer dot products (dot) and the
     // int8-matrix lane does not take the shape (each k a whole number of pattern blocks), then the few-row rows lane in
     // passes of 8 (k a whole number of pattern blocks); `experts`: the lanes made over one expert's rows.
-    private int AddPrompt(PromptKernels kernels, int k, Span<int> into, bool experts = false)
+    private int AddPrompt(PromptKernels kernels, int k, Span<int> into, bool experts = false) => AddPrompt(kernels, k, into, out _, experts);
+
+    // AddPrompt, with `offered`: bit (lane - PromptTileLane) of each lane offered, set as the lane is offered (a stored
+    // choice is one of them where PromptOffered says so: nothing searched for).
+    private int AddPrompt(PromptKernels kernels, int k, Span<int> into, out int offered, bool experts = false)
     {
         int count = 0;
+        offered = 0;
         for (int shape = 0; shape < kernels.Tiles.Length; shape++)
         {
             if (kernels.Tiles[shape] is not null)
             {
-                into[count++] = PromptTileLane + shape;
+                Offer(into, ref count, ref offered, PromptTileLane + shape);
             }
         }
 
@@ -212,25 +217,25 @@ internal sealed unsafe partial class VulkanBackend
         {
             if (kernels.DecodeTiles[shape] is not null && kernels.Reader is { } reader && k % reader.PatternValues == 0)
             {
-                into[count++] = DecodeTileLane + shape;
+                Offer(into, ref count, ref offered, DecodeTileLane + shape);
             }
         }
 
         if (kernels is { Terms: not null, TermForm: { } form } && Has(form.Half ? VulkanFeatures.CoopF16 : VulkanFeatures.CoopBF16)
             && Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic))
         {
-            into[count++] = PromptTermLane;
+            Offer(into, ref count, ref offered, PromptTermLane);
         }
 
         bool s8 = S8Takes(kernels, k);
         if (s8)
         {
-            into[count++] = S8Lane;
+            Offer(into, ref count, ref offered, S8Lane);
         }
 
         if (Coop2Takes(kernels, k))
         {
-            into[count++] = Coop2Lane;
+            Offer(into, ref count, ref offered, Coop2Lane);
         }
 
         if (!s8 && DotTileTakes(kernels, k))
@@ -239,18 +244,28 @@ internal sealed unsafe partial class VulkanBackend
             {
                 if (kernels.DotTiles[shape] is not null)
                 {
-                    into[count++] = DotTileLane + shape;
+                    Offer(into, ref count, ref offered, DotTileLane + shape);
                 }
             }
         }
 
         if (!experts && kernels.Reader is { } read && k > 0 && k % read.PatternValues == 0)
         {
-            into[count++] = PromptRowsLane;
+            Offer(into, ref count, ref offered, PromptRowsLane);
         }
 
         return count;
+
+        static void Offer(Span<int> into, ref int count, ref int offered, int lane)
+        {
+            into[count++] = lane;
+            offered |= 1 << (lane - PromptTileLane);
+        }
     }
+
+    // Whether `lane` (a stored choice) is one AddPrompt offered: its bit in `offered` (the prompt lanes' numbers run from
+    // PromptTileLane to PromptRowsLane, fewer than 32 apart).
+    private static bool PromptOffered(int offered, int lane) => (uint)(lane - PromptTileLane) < 32u && ((offered >> (lane - PromptTileLane)) & 1) != 0;
 
     // The stored product by the measured prompt lane; false where no lane reads the weight here (the host's then).
     private bool PromptProduct(Storage x, Storage weight, Storage y, int m, int n, int k)
@@ -266,7 +281,7 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         Span<int> candidates = stackalloc int[PromptLanesMost];
-        int count = AddPrompt(kernels, k, candidates);
+        int count = AddPrompt(kernels, k, candidates, out int offered);
         if (count == 0)
         {
             return false;
@@ -276,7 +291,7 @@ internal sealed unsafe partial class VulkanBackend
         if (count > 1)
         {
             var key = PromptKey(description, m, n, k, count);
-            if (!TryTuned(key, out lane) || candidates[..count].IndexOf(lane) < 0)
+            if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
             {
                 lane = candidates[0];
                 if (CanTune)
@@ -531,7 +546,7 @@ internal sealed unsafe partial class VulkanBackend
             return null;
         }
 
-        int count = AddPrompt(kernels, k, candidates);
+        int count = AddPrompt(kernels, k, candidates, out int offered);
         if (count == 0)
         {
             return null;
@@ -542,7 +557,7 @@ internal sealed unsafe partial class VulkanBackend
             return way < count ? PromptRounding(candidates[way], kernels) : null;
         }
 
-        int lane = count > 1 && TryTuned(PromptKey(description, m, n, k, count), out int tuned) && candidates[..count].IndexOf(tuned) >= 0 ? tuned : candidates[0];
+        int lane = count > 1 && TryTuned(PromptKey(description, m, n, k, count), out int tuned) && PromptOffered(offered, tuned) ? tuned : candidates[0];
         return PromptRounding(lane, kernels);
     }
 

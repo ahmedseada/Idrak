@@ -36,11 +36,14 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // Workgroup widths a tuned operation tries: the device's, half and twice it, within MinWidth (and whole subgroups),
     // MaxWidth and the device's limits.
-    private int[] CandidateWidths => _candidateWidths ??= [.. new[] { Width, Width / 2, Width * 2 }
-        .Where(w => w == Width || w >= Math.Max(VulkanKernels.MinWidth, Limits.SubgroupSize) && w <= VulkanKernels.MaxWidth
-            && w <= Limits.MaxInvocations && w <= Limits.MaxSizeX && VulkanKernels.SharedBytesBound(w) <= Limits.SharedBytes)];
+    private int[] CandidateWidths => _candidateWidths ??= [.. new[] { Width, Width / 2, Width * 2 }.Where(CandidateWidth)];
 
     private int[]? _candidateWidths;
+
+    // Whether `width` is one of CandidateWidths (a stored width is checked so: computed, nothing searched for).
+    private bool CandidateWidth(int width) => width == Width
+        || (width == Width / 2 || width == Width * 2) && width >= Math.Max(VulkanKernels.MinWidth, Limits.SubgroupSize) && width <= VulkanKernels.MaxWidth
+            && width <= Limits.MaxInvocations && width <= Limits.MaxSizeX && VulkanKernels.SharedBytesBound(width) <= Limits.SharedBytes;
 
     // A tuned choice carries its workgroup width as log2 in bits 24 and up, Plain (bit 23) for reductions through
     // workgroup memory alone where the device has subgroup arithmetic, and the operation's own part in bits 0 to 22.

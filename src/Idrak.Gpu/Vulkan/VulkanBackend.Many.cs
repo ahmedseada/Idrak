@@ -77,7 +77,7 @@ internal sealed partial class VulkanBackend
         var array = products.ToArray();
         var candidates = ManyCandidates(blocks);
         var key = ManyKey(reader, m, k, array);
-        if (!TryTuned(key, out int choice) || Array.IndexOf(candidates, choice) < 0)
+        if (!TryTuned(key, out int choice) || !ManyOffered(choice))
         {
             choice = ManySplit;
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
@@ -150,6 +150,10 @@ internal sealed partial class VulkanBackend
 
         return candidates;
     }
+
+    // Whether `lane` (a stored choice) is one ManyCandidates offers: the split (0) or 1 + a group's place, every one of
+    // them whatever the formula's group, so a range check (nothing searched for).
+    private static bool ManyOffered(int lane) => (uint)lane <= (uint)VulkanKernels.DescribedGroups.Length;
 
     // A group's key: the rows lane's route variant 6000 + the weights' count, m, each weight's rows (the third 0 for a
     // pair), k and the description's key number.
@@ -225,7 +229,7 @@ internal sealed partial class VulkanBackend
         }
 
         var key = kind == 0 ? EpilogueKey(reader, detail, m, n, k) : AddNormKey(reader, m, n, k);
-        return TryTuned(key, out int lane) && Array.IndexOf(ManyCandidates(k / reader.PatternValues), lane) >= 0 ? lane != ManySplit : null;
+        return TryTuned(key, out int lane) && ManyOffered(lane) ? lane != ManySplit : null;
     }
 
     // The one-word count of the residual and norm pass's finished workgroups (zero between dispatches: the last workgroup
@@ -242,7 +246,7 @@ internal sealed partial class VulkanBackend
 
         var candidates = ManyCandidates(blocks);
         var key = AddNormKey(reader, m, n, k);
-        if (!TryTuned(key, out int lane) || Array.IndexOf(candidates, lane) < 0)
+        if (!TryTuned(key, out int lane) || !ManyOffered(lane))
         {
             lane = ManySplit;
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
@@ -326,7 +330,7 @@ internal sealed partial class VulkanBackend
         int n = array[0].Columns;
         var candidates = ManyCandidates(blocks);
         var key = EpilogueKey(reader, activation, m, n, k);
-        if (!TryTuned(key, out int lane) || Array.IndexOf(candidates, lane) < 0)
+        if (!TryTuned(key, out int lane) || !ManyOffered(lane))
         {
             lane = ManySplit;
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))

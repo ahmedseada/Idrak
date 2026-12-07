@@ -305,6 +305,9 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         }
     }
 
+    // Whether `splits` is one of HalfCoopSplits' counts whose largest is `most`: a power of two from 1 to it.
+    private static bool SplitOffered(int splits, int most) => splits >= 1 && splits <= most && BitOperations.IsPow2(splits);
+
     // The cooperative lane's split counts for a decoding shape: powers of two, each split at least a tile of keys, at
     // most what one storage of partial results holds and the device's groups.
     private int[] HalfCoopSplits(int rows, int span, int dim)
@@ -447,7 +450,11 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
                 TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
             int[] candidates = [0, .. coop is null ? Enumerable.Empty<int>() : splits.Select(s => CoopChoice + s),
                 .. coop2 is null ? Enumerable.Empty<int>() : splits.Select(s => Coop2Choice + s)];
-            if (!TryTuned(key, out choice) || Array.IndexOf(candidates, choice) < 0)
+            // A stored choice is a candidate where it is the SIMT kernel (0) or an offered lane's base plus one of the split
+            // counts (powers of two up to splits[^1]): computed, nothing searched for.
+            int mostSplits = splits[^1];
+            if (!TryTuned(key, out choice) || !(choice == 0 || coop is not null && SplitOffered(choice - CoopChoice, mostSplits)
+                || coop2 is not null && SplitOffered(choice - Coop2Choice, mostSplits)))
             {
                 choice = 0;
                 if (CanTune && AttentionSplits is null)
@@ -549,7 +556,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         int width = Width;
         var key = new VulkanTuneKey(VulkanTuneOp.SpanAttention, HalfSpansVariant + (starts is null ? 1 : 0), heads, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim,
             kvHeads, headsPerTable);
-        if (TryTuned(key, out int stored) && Array.IndexOf(CandidateWidths, stored) >= 0)
+        if (TryTuned(key, out int stored) && CandidateWidth(stored))
         {
             width = stored;
         }
