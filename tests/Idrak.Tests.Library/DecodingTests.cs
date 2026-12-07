@@ -16,6 +16,7 @@ internal abstract partial class Tests
         ("graph replay gives the same tokens as direct execution", GraphReplay),
         ("graph replay of several steps at once (the token loop on CUDA, a launch a step, the steps re-run) gives the tokens of direct execution", GraphReplaySteps),
         ("cuda copy between element types: every pair of plain number types (floats of 8, 16, 32, 64 bits, integers of 8 to 64, a storage of floats) gives the host's bits (every small code; NaNs with payloads and signs, infinities, signed zeros, subnormals, ties, out of range), on the device", CudaCopyBetweenTypes),
+        ("vulkan copy between element types: every pair of plain number types (floats of 8, 16, 32, 64 bits, integers of 8 to 64, a storage of floats) gives the host's bits (every small code; NaNs with payloads and signs, infinities, signed zeros, subnormals, ties, out of range), on the device", VulkanCopyBetweenTypes),
         ("sampler: distribution, top-k, temperature, determinism, CPU parity", SamplerBehaviour),
         ("sampler: top-p, min-p, repeat/presence/frequency penalties, history", SamplerFilters),
         ("sampler: the CPU kernel's one-pass top-k, top-p and top-5 equal the scan-per-choice reference exactly", SamplerSinglePass),
@@ -197,9 +198,9 @@ internal abstract partial class Tests
                     }
                 }
 
-                if (graph is not null && device.Type == DeviceType.Cuda && device.Backend.SupportsGraphs)
+                if (graph is not null && device.Type is DeviceType.Cuda or DeviceType.Vulkan && device.Backend.SupportsGraphs)
                 {
-                    Check(graph.IsRecorded, $"CUDA graph recording failed: {graph.FailureReason}");
+                    Check(graph.IsRecorded, $"{device.Kind} graph recording failed: {graph.FailureReason}");
                 }
             }
 
@@ -226,6 +227,23 @@ internal abstract partial class Tests
             Skip($"CUDA's own kernel (not on {device})");
         }
 
+        CopyBetweenTypes(device);
+    }
+
+    // VulkanBackend.Copy between element types (VulkanBackend.Convert.cs, integer arithmetic on 32-bit words): as CUDA's.
+    internal static void VulkanCopyBetweenTypes(Device device)
+    {
+        if (device.Backend is not Idrak.Gpu.Vulkan.VulkanBackend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own kernel (not on {device})");
+        }
+
+        CopyBetweenTypes(device);
+    }
+
+    // The same codes copied between every pair of plain number types on the host and on `device`: the same bytes, no host copy.
+    private static void CopyBetweenTypes(Device device)
+    {
         IElementType?[] types =
         [
             null, Idrak.Abstraction.Types.F32.Type, Idrak.Abstraction.Types.F64.Type, Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.BF16.Type, Idrak.Abstraction.Types.F8E4M3.Type,
@@ -349,18 +367,18 @@ internal abstract partial class Tests
                 }
 
                 var host = Copied(Device.Cpu, from, to, codes, n);
-                var cuda = Copied(device, from, to, codes, n);
+                var onDevice = Copied(device, from, to, codes, n);
                 pairs++;
                 values += n;
                 int size = Bytes(to), shown = 0;
                 for (int i = 0; i < n; i++)
                 {
-                    if (!host.AsSpan(i * size, size).SequenceEqual(cuda.AsSpan(i * size, size)))
+                    if (!host.AsSpan(i * size, size).SequenceEqual(onDevice.AsSpan(i * size, size)))
                     {
                         differ++;
                         if (shown++ < 3)
                         {
-                            Console.WriteLine($"    {Name(from)} -> {Name(to)}: code {Convert.ToHexString(codes, i * Bytes(from), Bytes(from))}: host {Convert.ToHexString(host, i * size, size)}, cuda {Convert.ToHexString(cuda, i * size, size)}");
+                            Console.WriteLine($"    {Name(from)} -> {Name(to)}: code {Convert.ToHexString(codes, i * Bytes(from), Bytes(from))}: host {Convert.ToHexString(host, i * size, size)}, {device.Kind} {Convert.ToHexString(onDevice, i * size, size)}");
                         }
                     }
                 }
@@ -396,9 +414,9 @@ internal abstract partial class Tests
                 void Step() => sampler.Sample(model.ForwardCached(sampler.Ids.Reshape(B, 1), context));
                 context.Reserve(context.Length + Steps);                   // the caches hold every step before the recording
                 using var graph = useGraph ? context.CaptureStep(Step) : null;
-                if (graph is not null && device.Type == DeviceType.Cuda && device.Backend.SupportsGraphs)
+                if (graph is not null && device.Type is DeviceType.Cuda or DeviceType.Vulkan && device.Backend.SupportsGraphs)
                 {
-                    Check(graph.IsRecorded, $"CUDA graph recording failed: {graph.FailureReason}");
+                    Check(graph.IsRecorded, $"{device.Kind} graph recording failed: {graph.FailureReason}");
                 }
 
                 foreach (int n in chunks)

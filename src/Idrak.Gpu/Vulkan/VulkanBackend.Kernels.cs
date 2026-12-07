@@ -279,8 +279,14 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     public override void Copy(Storage x, Storage y, int n)
     {
         // n values: a typed storage's stored bytes, copied as words where they fill whole words; a conversion between
-        // types, or bytes ending inside a word, the host's.
+        // types on the device where its kernel takes both types (VulkanBackend.Convert.cs); any other conversion, or bytes
+        // ending inside a word, the host's.
         long bytes = CopiedBytes(x, y, n);
+        if (bytes < 0 && ConvertCopy(x, y, n))
+        {
+            return;
+        }
+
         if (bytes < 0 || bytes % sizeof(float) != 0 || !Fit(x, y))
         {
             base.Copy(x, y, n);
