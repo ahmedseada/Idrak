@@ -8,11 +8,15 @@ using static Idrak.Gpu.Vulkan.VulkanDriver;
 namespace Idrak.Gpu.Vulkan;
 
 // The stored products' prompt lanes (more than 8 rows of x: VulkanBackend.Described.cs's StoredMatMulKernel sends them
-// here; VulkanKernels.DescribedTile.cs, VulkanKernels.DescribedCoop.cs), each over a weight where it lives. A weight whose description reads as a plain float (float16, bfloat16, float32 as stored:
+// here; VulkanKernels.DescribedTile.cs, VulkanKernels.DescribedCoop.cs, VulkanKernels.Coop2Terms.cs), each over a weight
+// where it lives. A weight whose description reads as a plain float (float16, bfloat16, float32 as stored:
 // VulkanKernels.PlainFloatOf): the float32 tile (x exact: the default and the fallback of its lanes) in each of its shapes,
-// and the term lane on the device's matrix units where the device reports the matrices' kind (float16 matrices for float16
-// codes: IDRAK_VULKAN_HIDE coop.f16; bfloat16 for bfloat16 and float32 codes: coop.bf16), x in the terms the type's gate
-// asks for. Any other type the reader reads (VulkanReader: ReaderOf): the decode tile (x exact, the values decoded in
+// and a term lane on the device's matrix units, x in the terms the type's gate asks for: for 16-bit codes the KHR term
+// lane where the device reports the matrices' kind (float16 matrices for float16 codes: IDRAK_VULKAN_HIDE coop.f16;
+// bfloat16 for bfloat16 codes: coop.bf16), W as stored; for float32 codes the cooperative_matrix2 term lane (coop2 and
+// coop.bf16), W staged as its float32 words and its three exact bfloat16 terms made in registers (a KHR matrix, its
+// operands only from memory, would need a wider copy of W: no KHR lane takes a float32 weight). Any other type the reader
+// reads (VulkanReader: ReaderOf): the decode tile (x exact, the values decoded in
 // registers by the reader) in each of its shapes, k a whole number of its pattern blocks; where its codes read as int8s
 // the integer lanes take (VulkanReader.Narrow) and the device has integer dot products (IDRAK_VULKAN_HIDE dot), the
 // integer-dot tile (VulkanKernels.DotTile.cs: x as the int8 digits its gate asks for) in each of its shapes, or, where its
@@ -33,8 +37,17 @@ internal sealed unsafe partial class VulkanBackend
     /// </summary>
     internal sealed class PromptKernels(PlainFloat kind, VulkanKernel?[] tiles, VulkanKernel? terms, TermLaneForm? termForm, VulkanReader? reader = null,
         VulkanKernel?[]? decodeTiles = null, TermSpec? termSpec = null, VulkanKernel?[]? dotTiles = null, VulkanKernel? s8 = null, S8Spec? s8Spec = null,
-        VulkanKernel? coop2 = null, Coop2Spec? coop2Spec = null)
+        VulkanKernel? coop2 = null, Coop2Spec? coop2Spec = null, VulkanKernel? coop2Terms = null, Coop2TermSpec? coop2TermSpec = null)
     {
+        /// <summary>
+        /// The cooperative_matrix2 term lane of a float32 weight (null for other codes, where the device reports no
+        /// workgroup-scope bfloat16 shape the lane tiles, or its workgroup memory passes the device's).
+        /// </summary>
+        public VulkanKernel? Coop2Terms => coop2Terms;
+
+        /// <summary>The cooperative_matrix2 term lane's spec (its grouped variant is made from it), or null.</summary>
+        public Coop2TermSpec? Coop2TermSpec => coop2TermSpec;
+
         /// <summary>
         /// The cooperative_matrix2 int8 lane (null where the codes are their own int8s as stored, the reading has no int8 lane,
         /// the device reports no workgroup-scope int8 shape that tiles it, or its workgroup memory passes the device's).
@@ -73,12 +86,12 @@ internal sealed unsafe partial class VulkanBackend
 
         /// <summary>Whether any lane reads the type here.</summary>
         public bool Any => tiles.Any(t => t is not null) || terms is not null || DecodeTiles.Any(t => t is not null) || DotTiles.Any(t => t is not null) || s8 is not null
-            || coop2 is not null;
+            || coop2 is not null || coop2Terms is not null;
 
         /// <summary>The float tile in each shape of <see cref="VulkanKernels.PromptTiles"/> (null where its workgroup memory passes the device's).</summary>
         public VulkanKernel?[] Tiles => tiles;
 
-        /// <summary>The term lane (null where the device reports no matrix shape of its kind, or no count of x's terms passes the gate).</summary>
+        /// <summary>The KHR term lane of 16-bit codes (null for float32 codes, where the device reports no matrix shape of its kind, or no count of x's terms passes the gate).</summary>
         public VulkanKernel? Terms => terms;
 
         /// <summary>How the term lane takes the weight and x.</summary>
@@ -86,10 +99,10 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The prompt lanes' numbers (apart from the few-row lanes' choices, below 64): the float tile's shapes, the decode
-    // tile's, the integer-dot tile's, the term lane, the int8-matrix lane, the cooperative_matrix2 int8 lane, and the few-row
-    // rows lane in passes of 8 at its formula's group.
-    private const int PromptTileLane = 100, DecodeTileLane = 108, DotTileLane = 112, PromptTermLane = 116, S8Lane = 117, Coop2Lane = 118, PromptRowsLane = 124,
-        PromptLanesMost = 32;
+    // tile's, the integer-dot tile's, the KHR term lane, the int8-matrix lane, the cooperative_matrix2 int8 lane, the
+    // cooperative_matrix2 term lane, and the few-row rows lane in passes of 8 at its formula's group.
+    private const int PromptTileLane = 100, DecodeTileLane = 108, DotTileLane = 112, PromptTermLane = 116, S8Lane = 117, Coop2Lane = 118, Coop2TermLane = 119,
+        PromptRowsLane = 124, PromptLanesMost = 32;
 
     // The type's prompt kernels on this device, made the first time; null where the reader does not read the description
     // here (ReaderOf: its needs, or this device's proof refused it) or the described lane has no plan of it.
@@ -167,10 +180,12 @@ internal sealed unsafe partial class VulkanBackend
             tiles[shape] = spirv.SharedBytes <= Limits.SharedBytes ? Kernel(spirv, defaultSubgroupSize: false) : null;
         }
 
+        // The KHR term lane of 16-bit codes (W as stored), in the matrix shape the device reports for its kind.
         VulkanKernel? terms = null;
         TermSpec? termSpec = null;
         var form = VulkanKernels.TermFormOf(plan);
-        if (form is { } f && ChooseMatrixShape(Probe.Value.Devices[_ordinal].Features.Shapes, f.Half ? ComponentFloat16 : ComponentBFloat16) is { } shape2)
+        var reported = Probe.Value.Devices[_ordinal].Features;
+        if (form is { WTerms: 1 } f && ChooseMatrixShape(reported.Shapes, f.Half ? ComponentFloat16 : ComponentBFloat16) is { } shape2)
         {
             foreach (int depth in VulkanKernels.CoopDepths)
             {
@@ -183,7 +198,25 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
-        return new PromptKernels(kind, tiles, terms, form, reader, null, termSpec);
+        // The cooperative_matrix2 term lane of float32 codes (W staged as its words, its terms made in registers), at the
+        // workgroup-scope bfloat16 shape the device reports, at the deepest staging that fits.
+        VulkanKernel? coop2Terms = null;
+        Coop2TermSpec? coop2TermSpec = null;
+        if (form is { WTerms: > 1, Half: false } g && Coop2TermThreads(reported) is int termThreads)
+        {
+            foreach (int depth in VulkanKernels.CoopDepths)
+            {
+                var spec = new Coop2TermSpec(g, termThreads, depth);
+                var spirv = VulkanKernels.PromptTerms2(spec);
+                if (spirv.SharedBytes + reported.Coop2Limits.ReservedShared <= Limits.SharedBytes)
+                {
+                    (coop2Terms, coop2TermSpec) = (Kernel(spirv, defaultSubgroupSize: true), spec);
+                    break;
+                }
+            }
+        }
+
+        return new PromptKernels(kind, tiles, terms, form, reader, null, termSpec, coop2Terms: coop2Terms, coop2TermSpec: coop2TermSpec);
     }
 
     // A generated kernel as dispatched here (the cooperative ones keep the device's default subgroup size: their subgroups
@@ -192,7 +225,8 @@ internal sealed unsafe partial class VulkanBackend
         new(spirv.Words, spirv.Bindings, spirv.PushBytes, spirv.Name, spirv.Writes) { DefaultSubgroupSize = defaultSubgroupSize };
 
     // The prompt lanes taking a shape, in order: the float tile's shapes or the decode tile's (k a whole number of the
-    // reader's pattern blocks) (exact), the term lane where this backend enables its matrices' kind, the int8-matrix lane
+    // reader's pattern blocks) (exact), the KHR term lane where this backend enables its matrices' kind, the
+    // cooperative_matrix2 term lane where it enables cooperative_matrix2 and bfloat16 matrices, the int8-matrix lane
     // where it enables int8 matrices (IDRAK_VULKAN_HIDE coop.s8), the cooperative_matrix2 int8 lane where it enables
     // cooperative_matrix2 (coop2), the integer-dot tile's shapes where it enables integer dot products (dot) and the
     // int8-matrix lane does not take the shape (each k a whole number of pattern blocks), then the few-row rows lane in
@@ -225,6 +259,11 @@ internal sealed unsafe partial class VulkanBackend
             && Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic))
         {
             Offer(into, ref count, ref offered, PromptTermLane);
+        }
+
+        if (kernels.Coop2Terms is not null && Coop2TermsEnabled)
+        {
+            Offer(into, ref count, ref offered, Coop2TermLane);
         }
 
         bool s8 = S8Takes(kernels, k);
@@ -348,6 +387,10 @@ internal sealed unsafe partial class VulkanBackend
         if (lane == PromptTermLane)
         {
             (kernel, rows, columns) = (kernels.Terms, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock);
+        }
+        else if (lane == Coop2TermLane)
+        {
+            (kernel, rows, columns) = (kernels.Coop2Terms, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock);
         }
         else if ((uint)(lane - DecodeTileLane) < (uint)kernels.DecodeTiles.Length && kernels.Reader is { } reader && k % reader.PatternValues == 0)
         {
@@ -475,7 +518,13 @@ internal sealed unsafe partial class VulkanBackend
         {
             string kind = form.Half ? "float16" : "bfloat16";
             return string.Create(CultureInfo.InvariantCulture,
-                $"described lane, {kind} matrices (W {(form.WTerms == 1 ? "as stored" : $"as {form.WTerms} exact {kind} terms")}, x as {form.XTerms} {kind} terms{(form.Half ? " in its row's power-of-two scale" : "")}; block sums)");
+                $"described lane, {kind} matrices (W as stored, x as {form.XTerms} {kind} terms{(form.Half ? " in its row's power-of-two scale" : "")}; block sums)");
+        }
+
+        if (lane == Coop2TermLane && kernels is { TermForm: { } floats, Coop2TermSpec: { } coop2Terms })
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"described lane, cooperative_matrix2 bfloat16 matrices (W as stored, made {floats.WTerms} exact bfloat16 terms in registers by a per-element split, x as {floats.XTerms} bfloat16 terms; block sums of {VulkanKernels.Coop2TermBlock} values; {VulkanKernels.CoopBlock} x {VulkanKernels.CoopBlock}, workgroups of {coop2Terms.Threads})");
         }
 
         if (lane == S8Lane && kernels.S8Spec is { } s8)
@@ -512,7 +561,7 @@ internal sealed unsafe partial class VulkanBackend
 
     // How a lane takes x.
     private static XRounding PromptRounding(int lane, PromptKernels kernels) =>
-        lane == PromptTermLane && kernels.TermForm is { } form ? form.Rounding
+        lane is PromptTermLane or Coop2TermLane && kernels.TermForm is { } form ? form.Rounding
         : (lane is S8Lane or Coop2Lane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length) && kernels.Reader?.Narrow is { } narrow ? new XRounding(XForm.Int8Blocks, narrow.Digits)
         : XRounding.Exact;
 

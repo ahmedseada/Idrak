@@ -31,7 +31,7 @@ internal abstract partial class Tests
         int[] offsets = [0, 13, 13, 40];
         foreach (var type in BuiltInTypes.All.Types)
         {
-            if (type.Native == NativeKind.Float32 || backend.ReaderOf(type.Description) is not { } reader)
+            if (backend.ReaderOf(type.Description) is not { } reader)
             {
                 continue;
             }

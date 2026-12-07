@@ -103,6 +103,18 @@ internal sealed partial class KernelBuilder
         return _m.Value(SpirvOp.CooperativeMatrixConvertNV, resultType, accumulator);
     }
 
+    /// <summary>
+    /// A float32 accumulator made an A or B operand of 16-bit float components (<paramref name="resultType"/>: float16 or
+    /// bfloat16; NV cooperative_matrix2's conversions): each component converted, exactly where it is a number of the
+    /// operand's kind (the term lanes' terms, VulkanKernels.Coop2Terms.cs), else rounded as the driver's conversions round.
+    /// </summary>
+    public uint MatrixOperandOf(uint resultType, uint floats)
+    {
+        _m.Capability(CapabilityMatrixConversions);
+        _m.Extension("SPV_NV_cooperative_matrix2");
+        return _m.Value(SpirvOp.FConvert, resultType, floats);
+    }
+
     /// <summary>An accumulator transposed into a B operand (its rows and columns swapped; NV cooperative_matrix2's).</summary>
     public uint MatrixTranspose(uint resultType, uint accumulator)
     {

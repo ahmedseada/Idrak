@@ -15,7 +15,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] SpirvGroup =
     [
         ("spirv: every Vulkan kernel builds at every workgroup width, with and without subgroup reductions, keeps the contract and passes spirv-val (when installed)", SpirvKernelsValidate),
-        ("spirv: the cooperative-matrix products (every matrix shape they take; several widths; emulated too) keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
+        ("spirv: the cooperative-matrix products (every matrix shape they take; several widths; emulated too) and the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it) keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
     ];
 
     // Instructions of `opcode` in a module (with `operand` as their first operand when given).
@@ -72,7 +72,33 @@ internal abstract partial class Tests
             Check(kernel.Writes == 1UL << (kernel.Bindings - 1), $"{kernel.Name}: writes {kernel.Writes:X}");
         }
 
-        ValidateWithSpirvVal(kernels.Select(e => (e.Kernel, $"{e.Kernel.Name}.spv")).ToList());
+        // The term lanes of a float32 weight: the KHR lane refuses it (its matrices take W only as stored); the
+        // cooperative_matrix2 lane (W staged as its words, its terms made in registers) at invocations a device may report,
+        // each depth, an expert's rows too.
+        var terms = new List<SpirvKernel>();
+        if (VulkanTypePlan.Of(Idrak.Abstraction.Types.F32.Type.Description).Plan is { } floats && VulkanKernels.TermFormOf(floats) is { } form)
+        {
+            Check(form.WTerms == 3, $"float32: {form.WTerms} terms of W");
+            Check(Throws<ArgumentOutOfRangeException>(() => VulkanKernels.PromptTerms(new TermSpec(form, new VulkanKernels.CoopShape(16, 16, 16), 128, 32))),
+                "the KHR term lane takes no float32 weight");
+            foreach (int threads in new[] { 64, 128, 256 })
+            {
+                foreach (int depth in VulkanKernels.CoopDepths)
+                {
+                    foreach (bool grouped in new[] { false, true })
+                    {
+                        var spec = new Coop2TermSpec(form, threads, depth, grouped);
+                        var kernel = VulkanKernels.PromptTerms2(spec);
+                        Check(kernel.Name == spec.Name && kernel.LocalSize == threads && kernel.Bindings == (grouped ? 4 : 3) && kernel.PushBytes is > 0 and <= 128
+                            && kernel.Writes == 1UL << 2, $"{kernel.Name}: local size {kernel.LocalSize}, {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes, writes {kernel.Writes:X}");
+                        terms.Add(kernel);
+                    }
+                }
+            }
+        }
+
+        Check(terms.Count > 0, "no float32 term form");
+        ValidateWithSpirvVal([.. kernels.Select(e => (e.Kernel, $"{e.Kernel.Name}.spv")), .. terms.Select(t => (t, $"{t.Name}.spv"))]);
     }
 
     internal static void SpirvKernelsValidate(Device device)

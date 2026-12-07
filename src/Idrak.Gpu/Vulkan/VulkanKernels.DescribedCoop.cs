@@ -7,9 +7,10 @@ using Idrak.Gpu.Cuda;
 namespace Idrak.Gpu.Vulkan;
 
 /// <summary>
-/// How the term lane takes a plain float weight (<see cref="VulkanKernels.TermFormOf"/>): the matrices' kind (float16 for
-/// float16 codes, else bfloat16: the kind the stored values fit exactly), W's terms (a 16-bit code as it is: 1; a float32
-/// code split exactly into bfloat16 terms: 3) and x's (the fewest of the kind that pass the type's gate).
+/// How the term lanes take a plain float weight (<see cref="VulkanKernels.TermFormOf"/>): the matrices' kind (float16 for
+/// float16 codes, else bfloat16: the kind the stored values fit exactly), W's terms (a 16-bit code as it is: 1, the KHR
+/// lane's; a float32 code split exactly into bfloat16 terms in registers: 3, the cooperative_matrix2 lane's) and x's (the
+/// fewest of the kind that pass the type's gate).
 /// </summary>
 internal readonly record struct TermLaneForm(PlainFloat Kind, int WTerms, int XTerms)
 {
@@ -34,22 +35,21 @@ internal readonly record struct TermSpec(TermLaneForm Form, VulkanKernels.CoopSh
         $"prompt_terms_{Form.Kind.ToString().ToLowerInvariant()}_w{Form.WTerms}x{Form.XTerms}_m{Shape.M}n{Shape.N}k{Shape.K}_w{Width}_d{Depth}{(Grouped ? "_experts" : "")}");
 }
 
-// The term lane of the stored product y [m, n] = x [m, k] · Wᵀ of a plain float weight (PlainFloat), on the device's
-// matrix units (KHR cooperative matrices, subgroup scope): every operand carried in terms of the matrices' kind, exactly
-// where the 1e-6 floor asks for it. W is staged as stored (16-bit codes two a word) and loaded as B column by column (a
-// column of B is a row of W), or, a float32 W, split exactly into its three bfloat16 terms (hi rounded, mid the rest
-// rounded, lo the rest: 8 + 8 + 8 bits of 24), staged as bfloat16 bits. x is staged as its terms of the kind
-// (ProductPrecision.Terms: float16 2, bfloat16 3), each the rest rounded to nearest even; float16's each row first brought
-// into float16's range by the power of two that puts its largest magnitude in [2^14, 2^15) (exact, undone on the row's
-// outputs: the proof's row form). The term products kept are those of x's terms' own levels (W term i by x term j where
-// i + j < x's terms; those dropped at most about 2^-24 of the largest for bfloat16), smallest first, into a fresh
-// float32 accumulator a block (32 values of k where W's term is its stored value, else 16), the block added to the
-// output's float32 sum. A workgroup computes 64 rows of x by 64 rows of W as four 32 × 32 subgroup blocks (any number of
-// subgroups takes them in rounds), as the float32 product's cooperative lane does (VulkanKernels.Coop.cs). Values past m,
-// n and k are zeros, staged so.
+// The KHR term lane of the stored product y [m, n] = x [m, k] · Wᵀ of a 16-bit plain float weight (PlainFloat), on the
+// device's matrix units (KHR cooperative matrices, subgroup scope): x carried in terms of the matrices' kind, exactly where
+// the 1e-6 floor asks for it. A KHR matrix takes its operands only from memory, so W enters only as stored: staged as its
+// 16-bit codes two a word (never a wider copy) and loaded as B column by column (a column of B is a row of W). A float32 W
+// would have to be split into terms first, which a KHR matrix cannot do in registers: it is not taken here (the
+// cooperative_matrix2 term lane, VulkanKernels.Coop2Terms.cs, makes its terms in registers from its words as stored). x is
+// staged as its terms of the kind (ProductPrecision.Terms: float16 2, bfloat16 3), each the rest rounded to nearest even;
+// float16's each row first brought into float16's range by the power of two that puts its largest magnitude in
+// [2^14, 2^15) (exact, undone on the row's outputs: the proof's row form). The products are W by each of x's terms,
+// smallest first, into a fresh float32 accumulator a block (the step's 32 values of k), the block added to the output's
+// float32 sum. A workgroup computes 64 rows of x by 64 rows of W as four 32 × 32 subgroup blocks (any number of subgroups
+// takes them in rounds). Values past m, n and k are zeros, staged so.
 internal static partial class VulkanKernels
 {
-    /// <summary>How the term lane takes plan <paramref name="p"/>, or null where it has none (not a plain float, or no count of x's terms passes the type's gate).</summary>
+    /// <summary>How the term lanes take plan <paramref name="p"/>, or null where they have none (not a plain float, or no count of x's terms passes the type's gate).</summary>
     internal static TermLaneForm? TermFormOf(DescribedPlan p)
     {
         var kind = PlainFloatOf(p);
@@ -68,7 +68,7 @@ internal static partial class VulkanKernels
     internal static int TermSharedBytes(TermLaneForm form, int depth) =>
         4 * ((form.XTerms + form.WTerms) * CoopBlock * (depth / 2 + CoopPadWords) + CoopBlock * CoopBlock + (form.Half ? CoopBlock : 0));
 
-    /// <summary>The term lane's kernel of <paramref name="spec"/>.</summary>
+    /// <summary>The KHR term lane's kernel of <paramref name="spec"/> (a 16-bit weight's: W as stored, one term).</summary>
     internal static SpirvKernel PromptTerms(TermSpec spec)
     {
         var form = spec.Form;
@@ -78,20 +78,16 @@ internal static partial class VulkanKernels
             throw new ArgumentOutOfRangeException(nameof(spec), spec, "A usable shape, a depth of whole K, a power-of-two width of at least 32.");
         }
 
+        if (form.WTerms != 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(spec), spec, "A KHR matrix takes W only as stored: a float32 W's terms are made in registers by the cooperative_matrix2 lane.");
+        }
+
         int tm = 32 / M, tn = 32 / N, width = spec.Width, depthSize = spec.Depth, halfDepth = depthSize / 2;
         const int Edge = CoopBlock;
         int stride = halfDepth + CoopPadWords, plane = Edge * stride;
-        int blockValues = form.WTerms == 1 ? depthSize : K;
-
-        // The term products kept, smallest first: (W term, x term) with i + j < x's terms.
-        var products = new List<(int W, int X)>();
-        for (int level = form.XTerms - 1; level >= 0; level--)
-        {
-            for (int term = Math.Min(level, form.WTerms - 1); term >= 0; term--)
-            {
-                products.Add((term, level - term));
-            }
-        }
+        int blockValues = depthSize;
+        var products = TermProducts(form);
 
         var k = new KernelBuilder(spec.Name, width);
         var (x, w, y) = (k.Buffer("x"), k.Buffer("w"), k.Buffer("y"));
@@ -176,28 +172,12 @@ internal static partial class VulkanKernels
                         }
                     });
 
-                    // W's step: as stored (16-bit codes), or a float32's terms; a row of W a column of B.
+                    // W's step as stored (its 16-bit codes); a row of W a column of B.
                     k.For(tid, k.Int(Edge * halfDepth), width, l =>
                     {
                         var (c, word) = (l / halfDepth, l % halfDepth);
                         var row = n0 + c;
-                        if (form.WTerms == 1)
-                        {
-                            wTerms[c * stride + word] = StoredStepWord(k, w, false, row, n, depth, t0, word);
-                            return;
-                        }
-
-                        var kg = t0 + 2 * word;
-                        var (first, second) = (k.Local(0f), k.Local(0f));
-                        k.If((row < n) & (kg < depth), () => first.V = w[row.ToUInt() * depth.ToUInt() + kg.ToUInt()]);
-                        k.If((row < n) & (kg + 1 < depth), () => second.V = w[row.ToUInt() * depth.ToUInt() + kg.ToUInt() + k.UInt(1)]);
-                        var (f0, f1, f2) = BFloat16Terms(k, first.V);
-                        var (s0, s1, s2) = BFloat16Terms(k, second.V);
-                        Val[] fs = [f0, f1, f2], ss = [s0, s1, s2];
-                        for (int q = 0; q < form.WTerms; q++)
-                        {
-                            wTerms[q * plane + c * stride + word] = PairWord(k, false, fs[q], ss[q]);
-                        }
+                        wTerms[c * stride + word] = StoredStepWord(k, w, false, row, n, depth, t0, word);
                     });
 
                     k.Barrier();
@@ -272,6 +252,22 @@ internal static partial class VulkanKernels
             });
         });
         return k.Build();
+    }
+
+    // The term products a block sums, smallest first: (W term, x term) with i + j below x's terms (those of x's terms' own
+    // levels; each dropped one at most about 2^-24 of the largest for bfloat16).
+    internal static (int W, int X)[] TermProducts(TermLaneForm form)
+    {
+        var products = new List<(int W, int X)>();
+        for (int level = form.XTerms - 1; level >= 0; level--)
+        {
+            for (int term = Math.Min(level, form.WTerms - 1); term >= 0; term--)
+            {
+                products.Add((term, level - term));
+            }
+        }
+
+        return [.. products];
     }
 
     // x's terms of the lane's kind: each the rest rounded to nearest even (float16's of a value already in its row's scale).

@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("vulkan matrix units: without cooperative matrices nothing changes (no matrix kernel is a candidate or runs; asking for one runs the float32 kernels, matching the CPU)", VulkanMatrixAbsent),
         ("vulkan matrix units: the cooperative-matrix products match the CPU within float32 error (float32 every transpose, batches, beta; partial blocks; rows and columns from 1e-12 to 1e12 and past 65504; the device's matrices, or emulated in several shapes and subgroup counts)", VulkanMatrixProducts),
         ("vulkan matrix units: NV cooperative_matrix2 through the builder (workgroup-scope float16 matrices of a reported flexible shape: a per-element function of row and column, row and column reductions, an accumulator made an A operand and transposed into a B one) gives the CPU's numbers exactly", VulkanCoop2Operations),
+        ("vulkan matrix units: every prompt lane of a plain float weight's stored product (float32, float16, bfloat16; the term lanes: cooperative_matrix2's of float32 codes, W as stored split in registers, KHR's of 16-bit codes, W as stored) against float64, an outlier row and a tiny row: the matrix units within 1e-6 of the terms' magnitudes, the exact lanes 1e-5", VulkanTermLanes),
     ];
 
     internal static VkCooperativeMatrixProperties MatrixProperties(uint m, uint n, uint k, uint a = VulkanDriver.ComponentBFloat16, uint b = VulkanDriver.ComponentBFloat16,

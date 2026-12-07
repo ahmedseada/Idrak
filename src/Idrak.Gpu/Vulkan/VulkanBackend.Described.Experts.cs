@@ -19,8 +19,11 @@ internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>A type's prompt kernels over one expert's rows (its plan's <see cref="VulkanForm.Experts"/> slot), lane for lane as <see cref="PromptKernels"/>.</summary>
     internal sealed class ExpertKernels(VulkanKernel?[] tiles, VulkanKernel?[] decodeTiles, VulkanKernel? terms, VulkanKernel?[] dotTiles, VulkanKernel? s8,
-        VulkanKernel? coop2)
+        VulkanKernel? coop2, VulkanKernel? coop2Terms)
     {
+        /// <summary>The cooperative_matrix2 term lane's grouped kernel.</summary>
+        public VulkanKernel? Coop2Terms => coop2Terms;
+
         /// <summary>The integer-dot tile's grouped kernels by shape.</summary>
         public VulkanKernel?[] DotTiles => dotTiles;
 
@@ -174,6 +177,7 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var terms = prompt.TermSpec is { } spec ? Kernel(VulkanKernels.PromptTerms(spec with { Grouped = true }), defaultSubgroupSize: true) : null;
+        var coop2Terms = prompt.Coop2TermSpec is { } termSpec ? Kernel(VulkanKernels.PromptTerms2(termSpec with { Grouped = true }), defaultSubgroupSize: true) : null;
         var dotTiles = new VulkanKernel?[prompt.DotTiles.Length];
         for (int shape = 0; shape < dotTiles.Length; shape++)
         {
@@ -184,7 +188,7 @@ internal sealed unsafe partial class VulkanBackend
         var s8 = prompt is { S8Spec: { } s8Spec, Reader: { } s8Reader } ? Kernel(VulkanKernels.S8Tile(s8Reader, s8Spec with { Grouped = true }), defaultSubgroupSize: true) : null;
         var coop2 = prompt is { Coop2Spec: { } coop2Spec, Reader: { } coop2Reader }
             ? Kernel(VulkanKernels.Coop2Tile(coop2Reader, coop2Spec with { Grouped = true }), defaultSubgroupSize: true) : null;
-        return new ExpertKernels(tiles, decodeTiles, terms, dotTiles, s8, coop2);
+        return new ExpertKernels(tiles, decodeTiles, terms, dotTiles, s8, coop2, coop2Terms);
     }
 
     // One lane over every expert: a dispatch an expert, its grid for `most` rows (the lanes over x's int8 digits: x's `rows`
@@ -214,6 +218,10 @@ internal sealed unsafe partial class VulkanBackend
         if (lane == PromptTermLane)
         {
             (kernel, tileRows, columns) = (grouped.Terms, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock);
+        }
+        else if (lane == Coop2TermLane)
+        {
+            (kernel, tileRows, columns) = (grouped.Coop2Terms, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock);
         }
         else if ((uint)(lane - DecodeTileLane) < (uint)grouped.DecodeTiles.Length && prompt.Reader is { } reader && k % reader.PatternValues == 0)
         {
