@@ -133,12 +133,21 @@ internal abstract partial class Tests
                 Check(tail.SequenceEqual(values.Skip(600_000).Take(1000)), "download from an offset past the first binding");
             }
 
-            // Gathers from tables of several windows (first and last rows, rows on both sides of a window's end).
+            // Gathers from tables of several windows (first and last rows, rows on both sides of a window's end), the indices
+            // int32 words (a device's kernels read no other index type: Backend.IndexWords).
             {
                 const int Vocabulary = 3000, Dim = 130;
                 var table = Values(Vocabulary * Dim, 5);
-                float[] indices = [0, 2999, 1234, 2017, 7, 1500, 2999, 64];
-                var (gt, ct, gi, ci) = (On(backend, table), On(cpu, table), On(backend, indices), On(cpu, indices));
+                int[] indices = [0, 2999, 1234, 2017, 7, 1500, 2999, 64];
+                Storage Indices(Backend b)
+                {
+                    var s = b.Allocate(Idrak.Abstraction.Types.I32.Type, indices.Length, zeroed: false);
+                    b.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(indices), s);
+                    made.Add(s);
+                    return s;
+                }
+
+                var (gt, ct, gi, ci) = (On(backend, table), On(cpu, table), Indices(backend), Indices(cpu));
                 var (gy, cy) = (Empty(backend, indices.Length * Dim), Empty(cpu, indices.Length * Dim));
                 backend.Gather(gt, gi, gy, indices.Length, Dim, Vocabulary);
                 cpu.Gather(ct, ci, cy, indices.Length, Dim, Vocabulary);
@@ -200,10 +209,10 @@ internal abstract partial class Tests
                 {
                     Console.WriteLine($"    vulkan:{ordinal}: subgroup size control {(first.SubgroupSizeControl ? $"on (sizes {facts.MinSubgroupSize}-{facts.MaxSubgroupSize}, candidates {string.Join(", ", first.SubgroupSizeCandidates(first.Width))}{(first.FullSubgroups ? ", full subgroups" : "")})" : "not reported")}");
                     measured = Run(first);
-                    chosen = first.ChosenSubgroupSize("sum");
+                    chosen = first.ChosenSubgroupSize("sum_partials");                // (a sum of more than a width: its partial sums' kernel)
                     if (first.SubgroupSizeControl && first.Limits.SubgroupReductions && VulkanBackend.Autotune)
                     {
-                        Check(chosen is not null, "a size was chosen for the sum kernel");
+                        Check(chosen is not null, "a size was chosen for the sum's kernel");
                         Check(File.Exists(cache) && File.ReadLines(cache).Any(l => l.Contains("SubgroupSize", StringComparison.Ordinal)), "the choice is stored");
                         Console.WriteLine($"    vulkan:{ordinal}: sum kernel: {(chosen == 0 ? "the default size" : $"subgroups of {chosen}")}");
                     }
@@ -222,7 +231,7 @@ internal abstract partial class Tests
                 try
                 {
                     var again = Run(second);
-                    Check(second.ChosenSubgroupSize("sum") == chosen, "the stored size is used");
+                    Check(second.ChosenSubgroupSize("sum_partials") == chosen, "the stored size is used");
                     Check(again.SequenceEqual(measured), "the same results with the stored choice");
                     Check(second.Measurements == 0 || !second.SubgroupSizeControl, $"{second.Measurements} choices measured again");
                 }
