@@ -101,6 +101,7 @@ internal enum SpirvOp : ushort
     BitCount = 205,
     ControlBarrier = 224,
     MemoryBarrier = 225,
+    AtomicIAdd = 234,
     LoopMerge = 246,
     SelectionMerge = 247,
     Label = 248,

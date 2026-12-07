@@ -67,6 +67,25 @@ internal sealed class SpirvModule
     /// <summary>Adds an execution mode of the entry point (after its LocalSize): <paramref name="mode"/> with its literal operands.</summary>
     public void ExecutionMode(uint mode, params uint[] operands) => Emit(_modes, SpirvOp.ExecutionMode, [Function, mode, .. operands]);
 
+    /// <summary>
+    /// Whether the module declares the Vulkan memory model (<see cref="UseVulkanMemoryModel"/>) in place of GLSL450.
+    /// </summary>
+    public bool VulkanMemoryModel { get; private set; }
+
+    /// <summary>
+    /// Declares the Vulkan memory model (OpMemoryModel Logical Vulkan; capabilities VulkanMemoryModel and
+    /// VulkanMemoryModelDeviceScope; SPV_KHR_vulkan_memory_model, an extension in SPIR-V 1.3): for a kernel whose
+    /// workgroups order their storage-buffer accesses with each other (device-scope atomics and barriers, non-private
+    /// loads and stores). A module that does not declare it keeps the GLSL450 model and its words.
+    /// </summary>
+    public void UseVulkanMemoryModel()
+    {
+        VulkanMemoryModel = true;
+        Capability(5345);                                                  // VulkanMemoryModel
+        Capability(5346);                                                  // VulkanMemoryModelDeviceScope
+        Extension("SPV_KHR_vulkan_memory_model");
+    }
+
     // ------------------------------------------------------------------ types
 
     public uint TypeVoid() => Type("void", () => Emit(_globals, SpirvOp.TypeVoid, Id()));
@@ -423,7 +442,7 @@ internal sealed class SpirvModule
         }
 
         Emit(words, SpirvOp.ExtInstImport, [GlslSet, .. Text("GLSL.std.450")]);
-        Emit(words, SpirvOp.MemoryModel, 0, 1);                          // Logical, GLSL450
+        Emit(words, SpirvOp.MemoryModel, 0, VulkanMemoryModel ? 3u : 1);  // Logical, Vulkan or GLSL450
         Emit(words, SpirvOp.EntryPoint, [5, Function, .. Text("main"), .. _interface]);   // GLCompute
         Emit(words, SpirvOp.ExecutionMode, Function, 17, localX, localY, localZ);         // LocalSize
         words.AddRange(_modes);

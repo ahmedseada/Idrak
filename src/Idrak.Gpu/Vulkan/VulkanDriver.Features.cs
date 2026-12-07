@@ -18,7 +18,8 @@ internal static unsafe partial class VulkanDriver
         StructurePhysicalDeviceCooperativeMatrix2Properties = 1000593002,
         StructurePhysicalDeviceShaderBFloat16Features = 1000141000,
         StructurePhysicalDeviceShaderFloat8Features = 1000567000,
-        StructurePhysicalDeviceWorkgroupMemoryExplicitLayoutFeatures = 1000336000;
+        StructurePhysicalDeviceWorkgroupMemoryExplicitLayoutFeatures = 1000336000,
+        StructurePhysicalDeviceVulkanMemoryModelFeatures = 1000211000;
 
     // VkComponentTypeKHR values beyond those the float16 products use.
     public const uint ComponentFloat64 = 2, ComponentSInt8 = 3, ComponentSInt16 = 4, ComponentSInt32 = 5, ComponentSInt64 = 6,
@@ -48,6 +49,9 @@ internal static unsafe partial class VulkanDriver
 
     /// <summary>VK_KHR_workgroup_memory_explicit_layout: workgroup memory laid out as blocks (one array read as another type).</summary>
     public const string WorkgroupLayoutExtension = "VK_KHR_workgroup_memory_explicit_layout";
+
+    /// <summary>VK_KHR_vulkan_memory_model: the Vulkan memory model in shaders (core in Vulkan 1.2).</summary>
+    public const string MemoryModelExtension = "VK_KHR_vulkan_memory_model";
 }
 
 /// <summary>VkPhysicalDevice16BitStorageFeatures (Vulkan 1.1).</summary>
@@ -170,4 +174,15 @@ internal unsafe struct VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeatures
     public uint ScalarBlockLayout;
     public uint Layout8BitAccess;
     public uint Layout16BitAccess;
+}
+
+/// <summary>VkPhysicalDeviceVulkanMemoryModelFeatures (Vulkan 1.2, or VK_KHR_vulkan_memory_model).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkPhysicalDeviceVulkanMemoryModelFeatures
+{
+    public uint SType;
+    public void* PNext;
+    public uint VulkanMemoryModel;
+    public uint VulkanMemoryModelDeviceScope;
+    public uint VulkanMemoryModelAvailabilityVisibilityChains;
 }

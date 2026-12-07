@@ -9,19 +9,22 @@ namespace Idrak.Gpu.Vulkan;
 // dispatch at that group computes it. Measured once a shape against the products dispatched one by one (each by its own
 // measured lane, the default), as CUDA's CudaBackend.Many.cs measures its group's one launch against the split launches.
 // The gate/up pair's fused pass (the rows lane's gated variant: both weights' rows and act(gate) · up in one dispatch) is
-// measured the same way against the group then the gated_activation kernel. The grouped and gated kernels are held in the
-// type plan's Fused slot, made together the first time a group reads the type.
+// measured the same way against the group then the gated_activation kernel, and the product with its residual and RMS norm
+// (the rows lane's addNorm variant, its last workgroup normalizing) against the product then add_rms_norm_affine. The
+// grouped, gated and residual-norm kernels are held in the type plan's Fused slot, made together the first time a group
+// reads the type.
 internal sealed partial class VulkanBackend
 {
     // A group's lanes: each product by its own measured lane, then the rows lane's one dispatch at a group's place (+ 1).
     private const int ManySplit = 0;
 
-    // The grouped kernels' kinds: 2 weights, 3 weights, the gate/up pair with its activation (GroupedGated).
-    private const int GroupedGated = 4;
+    // The grouped kernels' kinds: 2 weights, 3 weights, the gate/up pair with its activation (GroupedGated), one weight
+    // with the residual and its norm (GroupedAddNorm: only where the device has the Vulkan memory model).
+    private const int GroupedGated = 4, GroupedAddNorm = 5;
 
     /// <summary>
-    /// One type's grouped rows kernels on a device: [kind (weights - 2, or the gated pair), group place, rows class place];
-    /// null where a kernel's workgroup memory passes the device's.
+    /// One type's grouped rows kernels on a device: [kind (weights - 2, the gated pair or the residual and norm), group
+    /// place, rows class place]; null where a kernel's workgroup memory passes the device's, or its kind is not made here.
     /// </summary>
     private sealed class GroupedKernels(VulkanKernel?[] kernels)
     {
@@ -29,22 +32,30 @@ internal sealed partial class VulkanBackend
     }
 
     // Every grouped rows kernel of `reader`'s type (whether its rows' pattern blocks start on whole words follows from the
-    // type alone: a row is whole pattern blocks).
+    // type alone: a row is whole pattern blocks). The residual and norm's kernels are built at the rows lane's width as
+    // the row kernels are (their norm's reductions through workgroup memory: the same bits at any width or finish).
     private GroupedKernels MakeGrouped(VulkanReader reader)
     {
         bool aligned = reader.PatternBytes % 4 == 0;
-        var kernels = new VulkanKernel?[3 * 4 * 4];
-        for (int products = 2; products <= GroupedGated; products++)
+        var kernels = new VulkanKernel?[4 * 4 * 4];
+        for (int kind = 2; kind <= GroupedAddNorm; kind++)
         {
+            if (kind == GroupedAddNorm && !Has(VulkanFeatures.MemoryModel))
+            {
+                continue;
+            }
+
             for (int groupAt = 0; groupAt < VulkanKernels.DescribedGroups.Length; groupAt++)
             {
                 int group = VulkanKernels.DescribedGroups[groupAt];
                 bool subgroups = Limits.SubgroupReductions && group <= Limits.Butterfly;
                 for (int classAt = 0; classAt < VulkanKernels.DescribedRowClasses.Length; classAt++)
                 {
-                    var built = VulkanKernels.DescribedRows(reader, group, VulkanKernels.DescribedRowClasses[classAt], aligned, subgroups, DescribedWidth, digits: 0,
-                        products == GroupedGated ? 2 : products, gated: products == GroupedGated);
-                    kernels[((products - 2) * 4 + groupAt) * 4 + classAt] = built.SharedBytes > Limits.SharedBytes ? null
+                    int rowClass = VulkanKernels.DescribedRowClasses[classAt];
+                    var built = kind == GroupedAddNorm
+                        ? VulkanKernels.BuiltAt(() => VulkanKernels.DescribedRows(reader, group, rowClass, aligned, subgroups, DescribedWidth, addNorm: true), DescribedWidth, 0)
+                        : VulkanKernels.DescribedRows(reader, group, rowClass, aligned, subgroups, DescribedWidth, digits: 0, kind == GroupedGated ? 2 : kind, gated: kind == GroupedGated);
+                    kernels[((kind - 2) * 4 + groupAt) * 4 + classAt] = built.SharedBytes > Limits.SharedBytes ? null
                         : new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
                 }
             }
@@ -201,17 +212,105 @@ internal sealed partial class VulkanBackend
 
     // The fused epilogues are candidates, not defaults (as CUDA's): the gate/up pair's products then act(gate) · up as a pass
     // of its own (0: the group's measured lane, then the gated_activation kernel) against the rows lane's gated pass at each
-    // group (1 + its place), measured once a shape on the real operands. The residual and norm (kind 1) has no fused pass
-    // here: its norm needs the whole of each row's outputs, which one dispatch of the rows lane spreads over workgroups.
+    // group (1 + its place), measured once a shape on the real operands. The residual and norm (kind 1) the same way: the
+    // product by its own measured lane then add_rms_norm_affine (0) against the rows lane's residual and norm pass at each
+    // group (1 + its place), whose norm needs every row's whole outputs: the workgroups count themselves on a word as they
+    // finish and the last one normalizes (CUDA's finished blocks), only where the device has the Vulkan memory model.
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
     {
-        if (kind != 0 || m is <= 0 or > 8 || ReaderOf(description) is not { } reader || k % reader.PatternValues != 0)
+        if (kind is not (0 or 1) || kind == 1 && !Has(VulkanFeatures.MemoryModel) || m is <= 0 or > 8 || ReaderOf(description) is not { } reader
+            || k % reader.PatternValues != 0)
         {
             return false;
         }
 
-        var key = EpilogueKey(reader, detail, m, n, k);
+        var key = kind == 0 ? EpilogueKey(reader, detail, m, n, k) : AddNormKey(reader, m, n, k);
         return TryTuned(key, out int lane) && Array.IndexOf(ManyCandidates(k / reader.PatternValues), lane) >= 0 ? lane != ManySplit : null;
+    }
+
+    // The one-word count of the residual and norm pass's finished workgroups (zero between dispatches: the last workgroup
+    // sets it back), made zeroed the first time the pass runs outside a graph's recording.
+    private Storage? _epilogueCount;
+
+    public override bool StoredMatMulAddRmsNormKernel(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
+        Storage normalized, float eps, float offset)
+    {
+        if (!AddNormShape(x, weight, y, m, n, k, residual, sum, gain, normalized, out var reader, out long rowBytes, out int blocks))
+        {
+            return false;                                                  // the caller composes
+        }
+
+        var candidates = ManyCandidates(blocks);
+        var key = AddNormKey(reader, m, n, k);
+        if (!TryTuned(key, out int lane) || Array.IndexOf(candidates, lane) < 0)
+        {
+            lane = ManySplit;
+            if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
+            {
+                lane = TuneWithScratch(key, candidates, ManySplit, [x, weight, y, residual, sum, gain, normalized], 0b1010100,
+                    (candidate, bound) => RunAddNorm(candidate, reader, bound[0], bound[1], bound[2], m, n, k, bound[3], bound[4], bound[5], bound[6], eps, offset,
+                        rowBytes, blocks));
+            }
+        }
+
+        return RunAddNorm(lane, reader, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, rowBytes, blocks)
+            || RunAddNorm(ManySplit, reader, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, rowBytes, blocks);
+    }
+
+    // Whether the residual and norm pass runs here: the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel takes it away),
+    // a float32 gain (a gain kept as stored: the caller composes, its norm reading it), at most 8 rows, and a stored product
+    // this device takes (ProductShape).
+    private bool AddNormShape(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain, Storage normalized,
+        out VulkanReader reader, out long rowBytes, out int blocks)
+    {
+        (reader, rowBytes, blocks) = (null!, 0, 0);
+        long values = (long)m * n;
+        return Has(VulkanFeatures.MemoryModel) && !StoredOperand(gain) && m is > 0 and <= 8 && residual.Length >= values && sum.Length >= values
+               && normalized.Length >= values && gain.Length >= n && Fit(residual, sum, gain, normalized)
+               && ProductShape(x, weight, y, m, n, k, out reader, out rowBytes, out blocks);
+    }
+
+    // The residual and norm's key: route variant 6200, m, n, k and the description's key number.
+    private static VulkanTuneKey AddNormKey(VulkanReader reader, int m, int n, int k) =>
+        new(VulkanTuneOp.ProductRoute, 6200, m, n, k, 0, 0, VulkanTypePlan.Of(reader.Description).KeyNumber);
+
+    // Runs the residual and norm's lane: ManySplit the product by its own measured lane then add_rms_norm_affine, 1 + a
+    // group's place the rows lane's residual and norm pass there; false where its kernel is not made here (or its count
+    // cannot be made while a graph records).
+    private bool RunAddNorm(int lane, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
+        Storage normalized, float eps, float offset, long rowBytes, int blocks)
+    {
+        if (lane == ManySplit)
+        {
+            if (!StoredProduct(x, weight, y, m, n, k))
+            {
+                return false;
+            }
+
+            AddRmsNormAffine(residual, y, sum, gain, normalized, m, n, eps, offset);
+            return true;
+        }
+
+        int groupAt = lane - 1, classAt = RowClassAt(m);
+        var kernels = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Fused, () => MakeGrouped(reader));
+        if ((uint)groupAt >= (uint)VulkanKernels.DescribedGroups.Length || kernels[GroupedAddNorm, groupAt, classAt] is not { } kernel
+            || (_epilogueCount is null && _capture is not null))
+        {
+            return false;
+        }
+
+        var count = _epilogueCount ??= Allocate(1, zeroed: true);
+        int rowClass = VulkanKernels.DescribedRowClasses[classAt];
+        int rowsPer = DescribedWidth / VulkanKernels.DescribedGroups[groupAt];
+        uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
+        Span<byte> b = stackalloc byte[32];
+        for (int first = 0; first < m; first += rowClass)
+        {
+            Dispatch(kernel, groups, 1, 1, [x, weight, y, residual, sum, gain, normalized, count],
+                new Push(b).I(m).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).F(eps).F(offset).Bytes);
+        }
+
+        return true;
     }
 
     public override bool StoredMatMulGatedPairKernel(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
@@ -287,6 +386,12 @@ internal sealed partial class VulkanBackend
     internal bool StoredGatedLane(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden) =>
         products.Length == 2 && ManyShape(x, m, k, products, out var reader, out long rowBytes, out int blocks)
         && RunGated(lane, activation, reader, x, m, k, products, hidden, rowBytes, blocks);
+
+    /// <summary>Tests: the residual and norm's lane run directly (0 the product's measured lane then add_rms_norm_affine, 1 + a group's place the fused pass there), not measured; false where it does not run here.</summary>
+    internal bool StoredAddNormLane(int lane, Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
+        Storage normalized, float eps, float offset) =>
+        AddNormShape(x, weight, y, m, n, k, residual, sum, gain, normalized, out var reader, out long rowBytes, out int blocks)
+        && RunAddNorm(lane, reader, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, rowBytes, blocks);
 
     /// <summary>Tests: a group's lane run directly (0 each product by its own lane, 1 + a group's place the one dispatch there), not measured; false where it does not run here.</summary>
     internal bool StoredManyLane(int lane, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products) =>

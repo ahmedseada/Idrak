@@ -13,7 +13,7 @@ internal sealed partial class KernelBuilder
     /// to the subgroup after it (OpControlBarrier at subgroup scope). Only in control flow uniform across each subgroup.
     /// </summary>
     public void SubgroupBarrier() =>
-        _m.Code(SpirvOp.ControlBarrier, _m.ConstantUInt(3), _m.ConstantUInt(3), _m.ConstantUInt(0x108));   // Subgroup, AcquireRelease | WorkgroupMemory
+        _m.Code(SpirvOp.ControlBarrier, _m.ConstantUInt(3), _m.ConstantUInt(3), _m.ConstantUInt(Ordering(0x108)));   // Subgroup, AcquireRelease | WorkgroupMemory
 
     /// <summary>
     /// The sum of <paramref name="value"/> over each team of <paramref name="team"/> consecutive invocations (a power of two

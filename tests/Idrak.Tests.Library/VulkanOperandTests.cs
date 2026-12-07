@@ -14,7 +14,112 @@ internal abstract partial class Tests
         ("vulkan strided copy: views of floats and of a type's codes of 1, 2, 4 and 8 bytes (permutations, slices at an offset, broadcasts, steps, one element) are copied on the device as the CPU copies them, bit for bit, with no host copy", VulkanStridedCopy),
         ("vulkan fused passes: the gate/up pair's gated pass over stored weights (SiLU, tanh GELU, ReLU) at each group gives the gate's and the up's outputs the bits of their own rows dispatches there and act(gate) · up the gated_activation kernel's bits on them (1 to 8 rows); the measured pass the bits of one of its lanes, and StoredEpilogueFused says what it measured", VulkanStoredGated),
         ("vulkan fused passes: a group of 2 or 3 stored weights sharing x (types of blocks starting on words and not, a float of 2 bytes) in one dispatch at each group gives each output the bits of the rows lane's own dispatch at that group (1 to 8 rows, rows not filling a workgroup), and the measured group gives the bits of one of its lanes", VulkanStoredGroups),
+        ("vulkan fused passes: a stored weight's product with its residual and RMS norm in one dispatch (the workgroups counting themselves, the last one normalizing) at each group gives y, residual + y and the norm the bits of the rows lane's own dispatch there then add_rms_norm_affine (1, 3 and 8 rows, rows wider than a workgroup), the same bits when run again, and the measured pass the bits of one of its lanes; without the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel) the caller composes", VulkanStoredAddNorm),
     ];
+
+    // StoredMatMulAddRmsNormKernel's lanes (VulkanBackend.Many.cs): the fused pass at each group against the rows lane's own
+    // dispatch at that group then add_rms_norm_affine, run again over cleared outputs (the count back at zero); the
+    // composed lane and the measured pass; the composition alone where the device has no Vulkan memory model.
+    internal static void VulkanStoredAddNorm(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own lanes (not on {device})");
+            return;
+        }
+
+        var random = new Random(67);
+        int cases = 0;
+        const int K = 512, N = 300;
+        const float Eps = 1e-6f, Offset = 1f;
+        bool model = backend.Has(VulkanFeatures.MemoryModel);
+        float[] Values(int count, float scale, float shift) => [.. Enumerable.Range(0, count).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale + shift)];
+        foreach (var type in new[] { "q4_k", "q4_0", "float16" }.Select(name => BuiltInTypes.All.Types.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))))
+        {
+            if (type is null || !backend.Reads(type.Description))
+            {
+                continue;
+            }
+
+            foreach (int m in new[] { 1, 3, 8 })
+            {
+                using var noGrad = Autograd.NoGrad();
+                var made = new List<Tensor>
+                {
+                    Tensor.From(Values(m * K, 1, 0), [m, K], device),
+                    Tensor.Stored(type, Values(N * K, 0.5f, 0), [N, K], device),
+                    Tensor.From(Values(m * N, 2, 0), [m, N], device),
+                    Tensor.From(Values(N, 0.25f, 0), [N], device),
+                };
+                var (x, weight, residual, gain) = (made[0].Storage, made[1].Storage, made[2].Storage, made[3].Storage);
+                Tensor Zeros()
+                {
+                    var t = Tensor.Zeros([m, N], device);
+                    made.Add(t);
+                    return t;
+                }
+
+                try
+                {
+                    var (y, sum, normalized, ownY, ownSum, ownNormalized) = (Zeros(), Zeros(), Zeros(), Zeros(), Zeros(), Zeros());
+                    static bool Same(Tensor a, Tensor b) => a.ToArray().AsSpan().SequenceEqual(b.ToArray());
+                    string what = $"{type.Name}, {m} rows";
+                    bool Fused(int lane) => backend.StoredAddNormLane(lane, x, weight, y.Storage, m, N, K, residual, sum.Storage, gain, normalized.Storage, Eps, Offset);
+                    if (!model)
+                    {
+                        Check(!Fused(1), $"{what}: no fused pass without the Vulkan memory model");
+                        Check(!device.Backend.StoredMatMulAddRmsNorm(x, weight, y.Storage, m, N, K, residual, sum.Storage, gain, normalized.Storage, Eps, Offset),
+                            $"{what}: the caller composes without the Vulkan memory model");
+                        Check(device.Backend.StoredEpilogueFused(1, 0, type.Description, m, N, K) == false, $"{what}: StoredEpilogueFused says the composition");
+                        cases++;
+                        continue;
+                    }
+
+                    var cleared = new float[m * N];
+                    Array.Fill(cleared, float.NaN);
+                    for (int g = 0; g < VulkanKernels.DescribedGroups.Length; g++)
+                    {
+                        string at = $"{what}, group {VulkanKernels.DescribedGroups[g]}";
+                        Check(Fused(1 + g), $"{at}: the fused pass runs");
+                        backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K);
+                        device.Backend.AddRmsNormAffine(residual, ownY.Storage, ownSum.Storage, gain, ownNormalized.Storage, m, N, Eps, Offset);
+                        Check(Same(y, ownY) && Same(sum, ownSum) && Same(normalized, ownNormalized),
+                            $"{at}: y, residual + y and the norm have the bits of the rows dispatch then add_rms_norm_affine");
+                        var first = normalized.ToArray();
+                        backend.Upload(cleared, normalized.Storage);
+                        backend.Upload(cleared, sum.Storage);
+                        Check(Fused(1 + g) && normalized.ToArray().AsSpan().SequenceEqual(first) && Same(sum, ownSum), $"{at}: the same bits when run again");
+                        cases++;
+                    }
+
+                    Check(backend.StoredAddNormLane(0, x, weight, y.Storage, m, N, K, residual, sum.Storage, gain, normalized.Storage, Eps, Offset), $"{what}: the composed lane runs");
+                    var composed = normalized.ToArray();
+                    Check(device.Backend.StoredMatMulAddRmsNorm(x, weight, y.Storage, m, N, K, residual, sum.Storage, gain, normalized.Storage, Eps, Offset), $"{what}: the measured pass runs");
+                    bool asComposed = normalized.ToArray().AsSpan().SequenceEqual(composed);
+                    bool asFused = Enumerable.Range(0, VulkanKernels.DescribedGroups.Length).Any(g =>
+                    {
+                        backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K);
+                        device.Backend.AddRmsNormAffine(residual, ownY.Storage, ownSum.Storage, gain, ownNormalized.Storage, m, N, Eps, Offset);
+                        return Same(normalized, ownNormalized);
+                    });
+                    Check(asComposed || asFused, $"{what}: the measured pass gives the bits of one of its lanes");
+                    var said = device.Backend.StoredEpilogueFused(1, 0, type.Description, m, N, K);
+                    Check(said is not null || !VulkanBackend.Autotune, $"{what}: StoredEpilogueFused says what was measured ({said?.ToString() ?? "nothing"})");
+                }
+                finally
+                {
+                    foreach (var t in made)
+                    {
+                        t.Dispose();
+                    }
+                }
+            }
+        }
+
+        Check(cases >= (model ? 2 * 3 * 4 : 2 * 3), $"only {cases} residual and norm passes checked");
+        Console.WriteLine(model ? $"  {cases} residual and norm passes: the rows dispatch's and add_rms_norm_affine's bits, again the same"
+            : $"  {cases} shapes: no Vulkan memory model here, the caller composes");
+    }
 
     // StoredMatMulGatedPairKernel's lanes (VulkanBackend.Many.cs): each gated pass at a group against the rows lane's own
     // dispatches at that group and the gated_activation kernel on their outputs; the composed lane and the measured pass.
@@ -82,7 +187,8 @@ internal abstract partial class Tests
                         Check(asComposed || asFused, $"{what}: the measured pass gives the bits of one of its lanes");
                         var said = device.Backend.StoredEpilogueFused(0, activation, type.Description, m, N, K);
                         Check(said is not null || !VulkanBackend.Autotune, $"{what}: StoredEpilogueFused says what was measured ({said?.ToString() ?? "nothing"})");
-                        Check(device.Backend.StoredEpilogueFused(1, 0, type.Description, m, N, K) == false, $"{what}: no fused residual and norm");
+                        Check(backend.Has(VulkanFeatures.MemoryModel) || device.Backend.StoredEpilogueFused(1, 0, type.Description, m, N, K) == false,
+                            $"{what}: no fused residual and norm without the Vulkan memory model");
                     }
                 }
                 finally

@@ -87,6 +87,12 @@ internal enum VulkanFeatures : uint
 
     /// <summary>Workgroup memory with an explicit layout (VK_KHR_workgroup_memory_explicit_layout).</summary>
     Layout = 1 << 22,
+
+    /// <summary>
+    /// The Vulkan memory model at device scope (vulkanMemoryModel and vulkanMemoryModelDeviceScope: Vulkan 1.2, or
+    /// VK_KHR_vulkan_memory_model): workgroups of one dispatch ordering their storage-buffer accesses with each other.
+    /// </summary>
+    MemoryModel = 1 << 23,
 }
 
 /// <summary>The extensions the features' probe reads the device's listing for (each bit one name of <see cref="VulkanFeatureSet.ExtensionNames"/>).</summary>
@@ -107,6 +113,7 @@ internal enum VulkanExtensions : uint
     Layout = 1 << 10,
     MemoryBudget = 1 << 11,
     PciBusInfo = 1 << 12,
+    MemoryModel = 1 << 13,
 }
 
 /// <summary>
@@ -123,7 +130,7 @@ internal sealed record VulkanFeatureSet
     [
         Storage8BitExtension, ShaderFloat16Int8Extension, IntegerDotProductExtension, SubgroupSizeControlExtension, FloatControlsExtension,
         CooperativeMatrixExtension, CooperativeMatrix2Extension, BFloat16Extension, Float8Extension, PushDescriptorExtension,
-        WorkgroupLayoutExtension, MemoryBudgetExtension, PciBusInfoExtension,
+        WorkgroupLayoutExtension, MemoryBudgetExtension, PciBusInfoExtension, MemoryModelExtension,
     ];
 
     /// <summary>Every cooperative-matrix bit.</summary>
@@ -221,6 +228,7 @@ internal sealed record VulkanFeatureSet
         available |= Listed(VulkanExtensions.Float8) && Listed(VulkanExtensions.Cooperative) ? VulkanFeatures.CoopFp8 : 0;
         available |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
         available |= Listed(VulkanExtensions.Layout) ? VulkanFeatures.Layout : 0;
+        available |= v12 || Listed(VulkanExtensions.MemoryModel) ? VulkanFeatures.MemoryModel : 0;
         return Consistent(supported & available);
     }
 
@@ -308,6 +316,7 @@ internal sealed record VulkanFeatureSet
         var brain = new VkPhysicalDeviceShaderBFloat16Features { SType = StructurePhysicalDeviceShaderBFloat16Features };
         var float8 = new VkPhysicalDeviceShaderFloat8Features { SType = StructurePhysicalDeviceShaderFloat8Features };
         var layout = new VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeatures { SType = StructurePhysicalDeviceWorkgroupMemoryExplicitLayoutFeatures };
+        var memoryModel = new VkPhysicalDeviceVulkanMemoryModelFeatures { SType = StructurePhysicalDeviceVulkanMemoryModelFeatures };
         void* chain = &storage16;
         if (v12 || Listed(VulkanExtensions.Storage8))
         {
@@ -361,6 +370,12 @@ internal sealed record VulkanFeatureSet
         {
             layout.PNext = chain;
             chain = &layout;
+        }
+
+        if (v12 || Listed(VulkanExtensions.MemoryModel))
+        {
+            memoryModel.PNext = chain;
+            chain = &memoryModel;
         }
 
         var all = new VkPhysicalDeviceFeatures2 { SType = StructurePhysicalDeviceFeatures2, PNext = chain };
@@ -437,6 +452,7 @@ internal sealed record VulkanFeatureSet
         f |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
         f |= VulkanFeatures.Graphs;
         f |= layout.WorkgroupMemoryExplicitLayout != 0 ? VulkanFeatures.Layout : 0;
+        f |= memoryModel.VulkanMemoryModel != 0 && memoryModel.VulkanMemoryModelDeviceScope != 0 ? VulkanFeatures.MemoryModel : 0;
 
         uint validBits = 0;
         uint count = 0;
@@ -634,6 +650,12 @@ internal sealed record VulkanFeatureSet
             Layout8BitAccess = (LayoutParts >> 1) & 1,
             Layout16BitAccess = (LayoutParts >> 2) & 1,
         };
+        var memoryModel = new VkPhysicalDeviceVulkanMemoryModelFeatures
+        {
+            SType = StructurePhysicalDeviceVulkanMemoryModelFeatures,
+            VulkanMemoryModel = 1,
+            VulkanMemoryModelDeviceScope = 1,
+        };
 
         void* chain = null;
         void Link<T>(ref T structure, bool wanted, VulkanExtensions extension, bool core) where T : unmanaged
@@ -665,6 +687,7 @@ internal sealed record VulkanFeatureSet
         Link(ref brain, Has(VulkanFeatures.BFloat16), VulkanExtensions.BFloat16, core: false);
         Link(ref float8, Has(VulkanFeatures.Float8), VulkanExtensions.Float8, core: false);
         Link(ref layout, Has(VulkanFeatures.Layout), VulkanExtensions.Layout, core: false);
+        Link(ref memoryModel, Has(VulkanFeatures.MemoryModel), VulkanExtensions.MemoryModel, v12);
         extensions |= Has(VulkanFeatures.Push) ? VulkanExtensions.Push : 0;
         extensions |= !v12 && (Features & (VulkanFeatures.Rte16 | VulkanFeatures.InfNan)) != 0 ? VulkanExtensions.FloatControls : 0;
         extensions |= memoryBudget ? VulkanExtensions.MemoryBudget : 0;

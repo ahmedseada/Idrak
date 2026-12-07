@@ -486,14 +486,14 @@ internal sealed partial class KernelBuilder
     /// after it. Only in control flow that is uniform across the workgroup.
     /// </summary>
     public void Barrier() =>
-        _m.Code(SpirvOp.ControlBarrier, _m.ConstantUInt(2), _m.ConstantUInt(2), _m.ConstantUInt(0x108));   // Workgroup, AcquireRelease | WorkgroupMemory
+        _m.Code(SpirvOp.ControlBarrier, _m.ConstantUInt(2), _m.ConstantUInt(2), _m.ConstantUInt(Ordering(0x108)));   // Workgroup, AcquireRelease | WorkgroupMemory
 
     /// <summary>
     /// <see cref="Barrier"/> that also orders storage-buffer memory: the workgroup's buffer writes before it are visible to
     /// its invocations after it (a buffer written by some invocations, then read or written by others). Uniform control flow only.
     /// </summary>
     public void BufferBarrier() =>
-        _m.Code(SpirvOp.ControlBarrier, _m.ConstantUInt(2), _m.ConstantUInt(2), _m.ConstantUInt(0x148));   // + UniformMemory
+        _m.Code(SpirvOp.ControlBarrier, _m.ConstantUInt(2), _m.ConstantUInt(2), _m.ConstantUInt(Ordering(0x148)));   // + UniformMemory
 
     /// <summary>
     /// The sum of <paramref name="value"/> over the workgroup's x invocations (a power of two), returned to all of them
@@ -996,6 +996,45 @@ internal sealed class Buf(KernelBuilder builder, uint variable, int binding)
     /// <summary>Word <paramref name="index"/>'s bits as an unsigned integer.</summary>
     public Val UInt(Val index) => this[index].AsUInt();
 
+    /// <summary>
+    /// Word <paramref name="index"/> as a float, a load that takes part in the Vulkan memory model's ordering
+    /// (NonPrivatePointer): after a device-scope acquire it reads what other workgroups wrote with <see cref="Publish"/>.
+    /// </summary>
+    public Val Visible(Val index)
+    {
+        builder.RequireDeviceOrdering();
+        return new(builder, builder.OrderedLoad(builder.TypeOf(ScalarKind.Float), builder.BufferElement(variable, index)), ScalarKind.Float);
+    }
+
+    /// <summary>
+    /// Writes word <paramref name="index"/>, a store that takes part in the Vulkan memory model's ordering
+    /// (NonPrivatePointer): a device-scope release after it makes it available to other workgroups.
+    /// </summary>
+    public void Publish(Val index, Val value)
+    {
+        builder.RequireDeviceOrdering();
+        builder.Written(binding);
+        builder.OrderedStore(builder.BufferElement(variable, index), value.AsFloat().Id);
+    }
+
+    /// <summary>
+    /// Adds <paramref name="value"/> to word <paramref name="index"/> read as an unsigned integer, atomically at device
+    /// scope (acquire and release, making the workgroup's earlier storage-buffer writes available and later reads visible):
+    /// the word before the add.
+    /// </summary>
+    public Val AtomicAdd(Val index, Val value)
+    {
+        if (_words == 0)
+        {
+            _words = builder.WordView(binding);
+        }
+
+        return builder.AtomicAdd(_words, binding, index, value);
+    }
+
+    // The binding read as unsigned 32-bit words (SpirV\KernelBuilder.Memory.cs), declared with its first atomic.
+    private uint _words;
+
     // The binding read as 16-byte words (SpirV\KernelBuilder.Integer.cs), declared with its first load.
     private uint _view;
 
@@ -1020,11 +1059,19 @@ internal sealed class SharedArray(KernelBuilder builder, uint variable, int leng
     /// <summary>Element <paramref name="index"/>.</summary>
     public Val this[Val index]
     {
-        get => new(builder, builder.Module.Value(SpirvOp.Load, builder.TypeOf(ScalarKind.Float), builder.SharedElement(variable, index, storage)), ScalarKind.Float);
+        get => new(builder, storage == StorageClass.Workgroup ? builder.OrderedLoad(builder.TypeOf(ScalarKind.Float), builder.SharedElement(variable, index, storage))
+            : builder.Module.Value(SpirvOp.Load, builder.TypeOf(ScalarKind.Float), builder.SharedElement(variable, index, storage)), ScalarKind.Float);
         set
         {
             KernelBuilder.Expect(value, ScalarKind.Float);
-            builder.Module.Code(SpirvOp.Store, builder.SharedElement(variable, index, storage), value.Id);
+            if (storage == StorageClass.Workgroup)
+            {
+                builder.OrderedStore(builder.SharedElement(variable, index, storage), value.Id);
+            }
+            else
+            {
+                builder.Module.Code(SpirvOp.Store, builder.SharedElement(variable, index, storage), value.Id);
+            }
         }
     }
 

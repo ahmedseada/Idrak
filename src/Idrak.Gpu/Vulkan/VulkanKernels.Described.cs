@@ -1315,13 +1315,28 @@ internal static partial class VulkanKernels
     /// push constant activation last: 0 SiLU, 1 tanh GELU, else ReLU), act and up's side as the gated_activation kernel
     /// computes them on the outputs' float32 values.
     /// </para>
+    /// <para>
+    /// <paramref name="addNorm"/> (one weight, x exact; the Vulkan memory model, <see cref="KernelBuilder.DeviceOrdering"/>):
+    /// y, sum = residual + y and normalized = sum's RMS norm with a float32 gain, as CUDA's count of finished blocks (bindings
+    /// x, w, y, residual, sum, gain, normalized, count; push constants eps and offset last). Each workgroup writes its rows
+    /// of y and sum with non-private stores; a device-scope barrier; its invocation 0 adds 1 to count (one word, zero between
+    /// dispatches). The workgroup that sees the count of workgroups less one sets it back to 0 and normalizes every row of
+    /// the pass over sum read with non-private loads, in add_rms_norm_affine's own order (RowWork: the same bits at any
+    /// width), so normalized holds what the rows dispatch then add_rms_norm_affine give. Built at the kernel's width
+    /// (BuiltAt) for the norm's reductions.
+    /// </para>
     /// </remarks>
     internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1,
-        bool gated = false)
+        bool gated = false, bool addNorm = false)
     {
         if (gated && products != 2)
         {
             throw new ArgumentOutOfRangeException(nameof(products), products, "The gated pass reads 2 weights.");
+        }
+
+        if (addNorm && (products != 1 || digits != 0 || Block != width))
+        {
+            throw new ArgumentOutOfRangeException(nameof(addNorm), addNorm, "The residual and norm pass reads one weight, x exact, built at its width.");
         }
 
         var narrow = digits > 0 ? reader.Narrow is { Lanes: true } lanes ? lanes : throw new ArgumentException("No integer lane: " + (reader.NarrowReason ?? "its chunks, vectors or digits"), nameof(reader)) : null;
@@ -1332,7 +1347,12 @@ internal static partial class VulkanKernels
 
         bool mins = narrow is not null && reader.MinStep > 0;
         var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture,
-            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}"), width);
+            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}{(addNorm ? "_addnorm" : "")}"), width);
+        if (addNorm)
+        {
+            k.DeviceOrdering();                                            // before any barrier or workgroup-memory access
+        }
+
         var x = narrow is null ? k.Buffer("x") : k.Buffer("digits");
         var xScales = narrow is null ? null : k.Buffer("scales");
         var xSums = mins ? k.Buffer("sums") : null;
@@ -1350,6 +1370,9 @@ internal static partial class VulkanKernels
         }
 
         var hidden = gated ? k.Buffer("hidden") : null;
+        var (residual, sum, gain, normalized, count) = addNorm
+            ? (k.Buffer("residual"), k.Buffer("sum"), k.Buffer("gain"), k.Buffer("normalized"), k.Buffer("count"))
+            : default((Buf?, Buf?, Buf?, Buf?, Buf?));
         var m = k.PushInt("m");
         for (int p = 0; p < products; p++)
         {
@@ -1361,6 +1384,7 @@ internal static partial class VulkanKernels
         var blocks = k.PushInt("blocks");
         var first = k.PushInt("first");
         Val? activation = gated ? k.PushInt("activation") : null;
+        var (eps, offset) = addNorm ? (k.PushFloat("eps"), k.PushFloat("offset")) : default((Val, Val));
         var kind = reader.Wide ? ScalarKind.Double : ScalarKind.Float;
         var tables = reader.Tables(k, k.LocalX, width);
         int rowsPer = width / group;
@@ -1383,6 +1407,10 @@ internal static partial class VulkanKernels
                     Rows(g, ws[0], ys[0], ns[0]);
                 }
             }, k.GroupsX);
+            if (addNorm)
+            {
+                Counted();
+            }
         }
         else
         {
@@ -1420,7 +1448,46 @@ internal static partial class VulkanKernels
                 for (int r = 0; r < rowClass; r++)
                 {
                     int rr = r;
-                    k.If(k.Int(rr) < rows, () => y[(first + rr) * n + row] = Narrowed(totals[rr]));
+                    if (!addNorm)
+                    {
+                        k.If(k.Int(rr) < rows, () => y[(first + rr) * n + row] = Narrowed(totals[rr]));
+                        continue;
+                    }
+
+                    k.If(k.Int(rr) < rows, () =>
+                    {
+                        var at = (first + rr) * n + row;
+                        var value = Narrowed(totals[rr]);
+                        y.Publish(at, value);
+                        sum!.Publish(at, residual![at] + value);           // add_rms_norm_affine's a + b: the residual, then y
+                    });
+                }
+            });
+        }
+
+        // The count of finished workgroups (addNorm): the last to finish normalizes the pass's rows.
+        void Counted()
+        {
+            var counted = k.Shared("counted", 1);
+            k.DeviceBarrier();                                             // this workgroup's rows of y and sum available at device scope
+            k.If(k.LocalX.Eq(0), () => counted[k.Int(0)] = count!.AtomicAdd(k.Int(0), k.UInt(1)).AsFloat());
+            k.DeviceBarrier();                                             // the count, and the writes before it, seen by the whole workgroup
+            k.If(counted[k.Int(0)].AsInt().Eq(k.GroupsX - 1), () =>
+            {
+                k.If(k.LocalX.Eq(0), () => count!.Publish(k.Int(0), k.Float(0f)));   // zero for the next dispatch
+                var work = new RowWork(k, narrow: false);
+                var read = GainRead.Of(k, null);
+                var n = ns[0];
+                for (int r = 0; r < rowClass; r++)
+                {
+                    int rr = r;
+                    k.If(k.Int(rr) < rows, () =>
+                    {
+                        var o = (first + rr) * n;
+                        var squares = work.RowSumOfSquares(n, j => sum!.Visible(o + j));
+                        var scale = 1f / k.Sqrt(squares / n.ToFloat() + eps);
+                        read.Each(gain!, null, n, work.Columns, (j, g) => normalized![o + j] = sum!.Visible(o + j) * scale * (g() + offset));
+                    });
                 }
             });
         }

@@ -369,8 +369,8 @@ internal sealed class SharedWords(KernelBuilder builder, uint variable, int leng
     /// <summary>Word <paramref name="index"/>.</summary>
     public Val this[Val index]
     {
-        get => new(builder, builder.Module.Value(SpirvOp.Load, builder.TypeOf(ScalarKind.UInt), Pointer(index)), ScalarKind.UInt);
-        set => builder.Module.Code(SpirvOp.Store, Pointer(index), value.AsUInt().Id);
+        get => new(builder, builder.OrderedLoad(builder.TypeOf(ScalarKind.UInt), Pointer(index)), ScalarKind.UInt);
+        set => builder.OrderedStore(Pointer(index), value.AsUInt().Id);
     }
 
     /// <summary>A pointer to word <paramref name="index"/> (where a cooperative matrix is loaded from).</summary>
