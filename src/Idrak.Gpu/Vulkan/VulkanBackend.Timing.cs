@@ -158,6 +158,10 @@ internal sealed unsafe partial class VulkanBackend
     // The L2 size in bytes (0 where it cannot be measured), measured once.
     private long _l2Bytes = -1;
 
+    // Whether a read of twice the L2 `l2` fits one storage this backend binds (a cold timing's read before each run, the
+    // busy check's calibration): else the timings are warm, as where no L2 is measured.
+    private bool FlushFits(long l2) => l2 > 0 && 2 * l2 / sizeof(float) < int.MaxValue && 2 * l2 <= MaxStorageBytes;
+
     /// <summary>
     /// The L2 size the tuner rotates past and flushes (bytes; 0 where none is measured): Vulkan does not report it, so it is
     /// measured once, on the device's timestamps: blocks of 1 MiB doubling to 256 MiB (at most an eighth of the device's
@@ -190,7 +194,7 @@ internal sealed unsafe partial class VulkanBackend
             return 0;
         }
 
-        long most = Math.Min(256L << 20, Math.Min((long)_physical.Properties.MaxStorageBufferRange, DeviceMemoryBytes / 8));
+        long most = Math.Min(256L << 20, Math.Min(MaxStorageBytes, DeviceMemoryBytes / 8));   // a block this backend binds
         if (most < 2L << 20)
         {
             return 0;

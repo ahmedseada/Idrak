@@ -368,7 +368,7 @@ internal sealed unsafe partial class VulkanBackend
         try
         {
             long l2 = L2Bytes;
-            if (l2 > 0 && 2 * l2 / sizeof(float) < int.MaxValue)
+            if (FlushFits(l2))
             {
                 try
                 {
@@ -635,7 +635,7 @@ internal sealed unsafe partial class VulkanBackend
     private float CalibrationTime()
     {
         long l2 = L2Bytes;
-        if (l2 <= 0 || 2 * l2 / sizeof(float) >= int.MaxValue)
+        if (!FlushFits(l2))
         {
             return float.NaN;
         }
