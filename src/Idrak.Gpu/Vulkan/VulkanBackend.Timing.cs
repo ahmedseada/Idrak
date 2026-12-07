@@ -161,9 +161,10 @@ internal sealed unsafe partial class VulkanBackend
     /// <summary>
     /// The L2 size the tuner rotates past and flushes (bytes; 0 where none is measured): Vulkan does not report it, so it is
     /// measured once, on the device's timestamps: blocks of 1 MiB doubling to 256 MiB (at most an eighth of the device's
-    /// memory) are read twice (the median of 5), and the second read of a block the L2 holds runs faster per byte than
-    /// one from memory; the L2 is the largest of the blocks from the smallest up that are all read again at least 1.5
-    /// times as fast per byte as the slower of the two largest.
+    /// memory) are read twice (the median of 9), and the second read of a block the L2 holds runs faster per byte than
+    /// one from memory; each block's bytes are rated by its time's step from the block half its size (a read's fixed cost
+    /// taken out), and the L2 is the largest of the blocks from 2 MiB up whose steps are all at least 1.5 times as fast
+    /// per byte as the slower of the two largest blocks' steps.
     /// </summary>
     internal long L2Bytes
     {
@@ -205,11 +206,28 @@ internal sealed unsafe partial class VulkanBackend
         try
         {
             block = Allocate((int)(sizes[^1] / sizeof(float)), zeroed: true);
+
+            // The clocks settled first (TuneTiming.Warm: the largest block read until its times settle): an idle device's
+            // first reads run at its lowest clocks, and the first block timed (1 MiB) then read again slower than the 2 MiB
+            // block's whole time, which ended the run of fast blocks before it began.
+            TuneTiming.Warm(() =>
+            {
+                WriteTimestamp(TimerStart, serial: true);
+                ReadThrough(block);
+                WriteTimestamp(TimerEnd, serial: false);
+                lock (_gate)
+                {
+                    SubmitAndWait();
+                }
+
+                return (float)Elapsed(TimerStart, TimerEnd);
+            });
+
             var perByte = new double[sizes.Count];
             for (int i = 0; i < sizes.Count; i++)
             {
                 int floats = (int)(sizes[i] / sizeof(float));
-                var times = new double[5];
+                var times = new double[9];                                 // (5 let one slow step end the run: 4 MiB's at 1088 ns a MiB once)
                 for (int r = 0; r < times.Length; r++)
                 {
                     ReadThrough(block, floats);                            // brings it into the L2 as far as it fits
@@ -225,15 +243,32 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 Array.Sort(times);
-                perByte[i] = times[2] / sizes[i];
+                perByte[i] = times[4] / sizes[i];
             }
 
-            // From memory: the slower of the two largest blocks' rates; the L2: the run of blocks from the smallest read again
-            // at least 1.5 times as fast per byte (a block timed slow by other work on the device ends the run, never
-            // stretches it).
-            double memory = Math.Max(perByte[^1], perByte[^2]);
+            // A read's time is a fixed cost (its dispatch and the timestamps' barrier: about 6.5 us on this machine's
+            // vulkan:0, against 0.4 us a MiB from the L2) plus its bytes' cost, so a small block's whole time per byte is
+            // mostly the fixed cost (1 MiB read again ran 4.6 times slower per byte than 256 MiB from memory) and no block was
+            // ever found faster. Each block's own bytes are rated by the step from the block half its size (the fixed cost
+            // taken out): (time[i] - time[i - 1]) / (size[i] - size[i - 1]). From memory: the slower of the two largest
+            // blocks' steps; the L2: the run of blocks from 2 MiB up whose step is at least 1.5 times as fast (a block timed
+            // slow by other work on the device ends the run, never stretches it).
+            var step = new double[sizes.Count];
+            for (int i = 1; i < sizes.Count; i++)
+            {
+                step[i] = (perByte[i] * sizes[i] - perByte[i - 1] * sizes[i - 1]) / (sizes[i] - sizes[i - 1]);
+            }
+
+            double memory = Math.Max(step[^1], step[^2]);
+            if (LogTuning)
+            {
+                Console.Error.WriteLine("idrak tune L2 probe (ns a MiB: the second read's whole time, its step from the block before): " + string.Join(", ",
+                    sizes.Select((s, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{s >> 20} MiB {perByte[i] * 1e6 * (1 << 20):F1} / {(i == 0 ? "-" : (step[i] * 1e6 * (1 << 20)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture))}"))));
+            }
+
             long l2 = 0;
-            for (int i = 0; i < sizes.Count - 2 && perByte[i] * 1.5 < memory; i++)
+            for (int i = 1; i < sizes.Count - 2 && step[i] > 0 && step[i] * 1.5 < memory; i++)
             {
                 l2 = sizes[i];
             }
