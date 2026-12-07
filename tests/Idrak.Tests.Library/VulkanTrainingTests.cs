@@ -306,12 +306,16 @@ internal abstract partial class Tests
         var x = Enumerable.Range(0, 48 * 12).Select(_ => r.NextSingle() * 2 - 1).ToArray();
         var t = Enumerable.Range(0, 48 * 5).Select(i => i % 5 == i / 5 % 5 ? 1f : 0f).ToArray();
 
-        // Losses of 8 steps on a device; fallbacks (by operation) counted over the training steps on Vulkan.
+        // Losses of 8 steps on a device; fallbacks (by operation) counted over the training steps on Vulkan. The ReLU comes
+        // before the batch norm: a Linear straight into a batch norm has its bias, and the layer norm's shift before it,
+        // taken out by the batch's mean, so their gradients are rounding noise (1e-9 against 1e-1), whose signs no two
+        // devices share and which AdamW's normalized steps turn into ±lr a step (1e-2 apart after 8 steps); every parameter
+        // here has a gradient of its own.
         (float[] Losses, float[][] Weights) Train(Device d, ConcurrentDictionary<string, long>? fallbacks)
         {
             using var model = new Sequential(
                 new Linear(12, 40, device: d, random: new Random(5)), new GELU(), new LayerNorm(40, device: d),
-                new Linear(40, 24, device: d, random: new Random(6)), new BatchNorm(24, device: d), new ReLU(),
+                new Linear(40, 24, device: d, random: new Random(6)), new ReLU(), new BatchNorm(24, device: d),
                 new Linear(24, 5, device: d, random: new Random(7)));
             model.Train();
             using Optimizer optimizer = new AdamW(model.Parameters(), 1e-2f, weightDecay: 0.05f);
