@@ -352,20 +352,19 @@ internal sealed unsafe partial class VulkanBackend
             return true;
         }
 
-        // x as int8 digits (XDigitFormat), written once for every row, then the passes over them.
+        // x as int8 digits (XDigitFormat), written once for every row (or by the kernel that wrote x: DigitsOf), then the
+        // passes over them.
         var narrow = reader.Narrow!;
         bool mins = reader.MinStep > 0;
         var format = new XDigitFormat(lane, mins ? narrow.Chunk : 0);
-        var digits = Allocate((int)format.DigitWords(m, k), zeroed: false);
-        var scales = Allocate((int)format.ScaleCount(m, k), zeroed: false);
-        var sums = mins ? Allocate((int)format.SumCount(m, k), zeroed: false) : null;
+        if (DigitsOf(x, m, k, format) is not { } rounded)
+        {
+            return false;
+        }
+
+        var (digits, scales, sums) = rounded;
         try
         {
-            if (!XDigits(x, digits, scales, sums, m, k, format))
-            {
-                return false;
-            }
-
             Span<byte> b = stackalloc byte[24];
             for (int first = 0; first < m; first += rowClass)
             {

@@ -115,67 +115,102 @@ internal static partial class VulkanKernels
                 (values[4 * q], values[4 * q + 1], values[4 * q + 2], values[4 * q + 3]) = (a.AsFloat(), b.AsFloat(), c.AsFloat(), d.AsFloat());
             }
 
-            var most = k.Abs(values[0]);
-            for (int i = 1; i < values.Length; i++)
-            {
-                most = k.Max(most, k.Abs(values[i]));
-            }
-
-            var zero = most.Eq(0);
-            var inverse = k.Select(zero, k.Float(0f), ExactQuotient(k, k.Float(127f), most));
-            scales[block] = k.Select(zero, k.Float(0f), ExactQuotient(k, most, k.Float(127f)));
-
-            // The digits of each value, packed four to a word a digit; each digit's sum over each chunk (int32).
-            int chunks = format.Chunk > 0 ? XDigitFormat.Block / format.Chunk : 0;
-            var chunkSums = new Val?[format.Digits, Math.Max(1, chunks)];
-            var words = new Val?[format.Digits, XDigitFormat.Block / 4];
-            for (int i = 0; i < values.Length; i++)
-            {
-                var rest = k.MulRounded(values[i], inverse);
-                for (int dg = 0; dg < format.Digits; dg++)
-                {
-                    var digit = k.Clamp(k.RoundEven(rest), k.Float(-127f), k.Float(127f));
-                    var integer = digit.ToInt();
-                    var lane = (integer & 0xFF).AsUInt();
-                    int w = i / 4, shift = 8 * (i % 4);
-                    words[dg, w] = words[dg, w] is { } before ? before | (lane << shift) : lane;
-                    if (chunks > 0)
-                    {
-                        int c = i / format.Chunk;
-                        chunkSums[dg, c] = chunkSums[dg, c] is { } sum ? sum + integer : integer;
-                    }
-
-                    if (dg + 1 < format.Digits)
-                    {
-                        rest = k.MulRounded(k.AddRounded(rest, -digit), k.Float(254f));
-                    }
-                }
-            }
-
-            for (int dg = 0; dg < format.Digits; dg++)
-            {
-                var at = (((dg * rows + row) * cols + j0) >> 2);
-                for (int w = 0; w < XDigitFormat.Block / 4; w++)
-                {
-                    digits[at + w] = words[dg, w]!.Value;
-                }
-            }
-
-            if (sums is not null)
-            {
-                for (int c = 0; c < chunks; c++)
-                {
-                    var sum = chunkSums[format.Digits - 1, c]!.Value.ToFloat();
-                    for (int dg = format.Digits - 2; dg >= 0; dg--)
-                    {
-                        sum = k.AddRounded(chunkSums[dg, c]!.Value.ToFloat(), ExactQuotient(k, sum, k.Float(254f)));
-                    }
-
-                    sums[(row * cols + j0) / format.Chunk + c] = sum;
-                }
-            }
+            XBlock(k, format, values, digits, scales, sums, row, rows, cols, j0, block);
         }, k.GridStrideX);
 
         return k.Build();
+    }
+
+    /// <summary>
+    /// The storages a writer of x writes its digits into, after its own (<see cref="XDigitFormat"/>): digits, scales, and
+    /// sums where the format keeps them.
+    /// </summary>
+    internal sealed record XDigitBindings(Buf Digits, Buf Scales, Buf? Sums)
+    {
+        /// <summary>Declares the three (or two) bindings, in that order.</summary>
+        public static XDigitBindings Declare(KernelBuilder k, XDigitFormat format) =>
+            new(k.Buffer("digits"), k.Buffer("scales"), format.Chunk > 0 ? k.Buffer("sums") : null);
+    }
+
+    /// <summary>
+    /// A block of 32 values a writer of x computed and wrote (in <paramref name="local"/> from <paramref name="offset"/>),
+    /// rounded in <paramref name="format"/> and written as the standalone kernel does (<see cref="XBlock"/>, the same
+    /// code): row <paramref name="row"/> of <paramref name="rows"/>, columns <paramref name="j0"/> to j0 + 31 of
+    /// <paramref name="cols"/>.
+    /// </summary>
+    internal static void XBlockOf(KernelBuilder k, XDigitFormat format, SharedArray local, int offset, XDigitBindings to, Val row, Val rows, Val cols, Val j0)
+    {
+        var values = new Val[XDigitFormat.Block];
+        for (int q = 0; q < values.Length; q++)
+        {
+            values[q] = local[k.Int(offset + q)];
+        }
+
+        XBlock(k, format, values, to.Digits, to.Scales, to.Sums, row, rows, cols, j0, (row * cols + j0) / XDigitFormat.Block);
+    }
+
+    // One block of 32 values of x [rows, cols] rounded in `format` and written: row `row`, first column `j0`, its scale at
+    // `block` (row · cols / 32 + j0 / 32). The standalone kernel's body and every writer's: one rounding.
+    private static void XBlock(KernelBuilder k, XDigitFormat format, Val[] values, Buf digits, Buf scales, Buf? sums, Val row, Val rows, Val cols, Val j0, Val block)
+    {
+        var most = k.Abs(values[0]);
+        for (int i = 1; i < values.Length; i++)
+        {
+            most = k.Max(most, k.Abs(values[i]));
+        }
+
+        var zero = most.Eq(0);
+        var inverse = k.Select(zero, k.Float(0f), ExactQuotient(k, k.Float(127f), most));
+        scales[block] = k.Select(zero, k.Float(0f), ExactQuotient(k, most, k.Float(127f)));
+
+        // The digits of each value, packed four to a word a digit; each digit's sum over each chunk (int32).
+        int chunks = format.Chunk > 0 ? XDigitFormat.Block / format.Chunk : 0;
+        var chunkSums = new Val?[format.Digits, Math.Max(1, chunks)];
+        var words = new Val?[format.Digits, XDigitFormat.Block / 4];
+        for (int i = 0; i < values.Length; i++)
+        {
+            var rest = k.MulRounded(values[i], inverse);
+            for (int dg = 0; dg < format.Digits; dg++)
+            {
+                var digit = k.Clamp(k.RoundEven(rest), k.Float(-127f), k.Float(127f));
+                var integer = digit.ToInt();
+                var lane = (integer & 0xFF).AsUInt();
+                int w = i / 4, shift = 8 * (i % 4);
+                words[dg, w] = words[dg, w] is { } before ? before | (lane << shift) : lane;
+                if (chunks > 0)
+                {
+                    int c = i / format.Chunk;
+                    chunkSums[dg, c] = chunkSums[dg, c] is { } sum ? sum + integer : integer;
+                }
+
+                if (dg + 1 < format.Digits)
+                {
+                    rest = k.MulRounded(k.AddRounded(rest, -digit), k.Float(254f));
+                }
+            }
+        }
+
+        for (int dg = 0; dg < format.Digits; dg++)
+        {
+            var at = (((dg * rows + row) * cols + j0) >> 2);
+            for (int w = 0; w < XDigitFormat.Block / 4; w++)
+            {
+                digits[at + w] = words[dg, w]!.Value;
+            }
+        }
+
+        if (sums is not null)
+        {
+            for (int c = 0; c < chunks; c++)
+            {
+                var sum = chunkSums[format.Digits - 1, c]!.Value.ToFloat();
+                for (int dg = format.Digits - 2; dg >= 0; dg--)
+                {
+                    sum = k.AddRounded(chunkSums[dg, c]!.Value.ToFloat(), ExactQuotient(k, sum, k.Float(254f)));
+                }
+
+                sums[(row * cols + j0) / format.Chunk + c] = sum;
+            }
+        }
     }
 }

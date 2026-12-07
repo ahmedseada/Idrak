@@ -279,10 +279,11 @@ internal static partial class VulkanKernels
     /// y = x · inv · (gain[c] + offset) per row; the gain float32 words (<paramref name="gains"/> null: the catalog's
     /// rms_norm_affine) or a stored type's blocks read through its reader (VulkanKernels.Gains.cs).
     /// </summary>
-    internal static SpirvKernel RmsNormAffine(string name, bool narrow, VulkanReader? gains)
+    internal static SpirvKernel RmsNormAffine(string name, bool narrow, VulkanReader? gains, XDigitFormat? format = null)
     {
         var k = new KernelBuilder(name, Block);
         var (x, gain, y) = (k.Buffer("x"), k.Buffer("gain"), k.Buffer("y"));
+        var to = format is null ? null : XDigitBindings.Declare(k, format);
         var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
         var w = new RowWork(k, narrow);
         var read = GainRead.Of(k, gains);
@@ -291,16 +292,23 @@ internal static partial class VulkanKernels
             var o = r * cols;
             var sum = w.RowSumOfSquares(cols, j => x[o + j]);
             var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
-            read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = x[o + j] * scale * (g() + offset));
+            if (format is null)
+            {
+                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = x[o + j] * scale * (g() + offset));
+                return;
+            }
+
+            DigitColumns(k, w, read, gains, format, to!, gain, r, rows, cols, (j, g) => x[o + j] * scale * (g() + offset), y, o);
         });
         return k.Build();
     }
 
     /// <summary>sum = a + b; y = RMS-normalized sum · (gain[c] + offset) per row; the gain as <see cref="RmsNormAffine"/>'s.</summary>
-    internal static SpirvKernel AddRmsNormAffine(string name, bool narrow, VulkanReader? gains)
+    internal static SpirvKernel AddRmsNormAffine(string name, bool narrow, VulkanReader? gains, XDigitFormat? format = null)
     {
         var k = new KernelBuilder(name, Block);
         var (a, b, sum, gain, y) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("sum"), k.Buffer("gain"), k.Buffer("y"));
+        var to = format is null ? null : XDigitBindings.Declare(k, format);
         var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
         var w = new RowWork(k, narrow);
         var read = GainRead.Of(k, gains);
@@ -314,9 +322,47 @@ internal static partial class VulkanKernels
                 return s;
             });
             var scale = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
-            read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = sum[o + j] * scale * (g() + offset));
+            if (format is null)
+            {
+                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = sum[o + j] * scale * (g() + offset));
+                return;
+            }
+
+            DigitColumns(k, w, read, gains, format, to!, gain, r, rows, cols, (j, g) => sum[o + j] * scale * (g() + offset), y, o);
         });
         return k.Build();
+    }
+
+    /// <summary>
+    /// The columns a writer of x rounds as it writes it take: whole units of this many (a block of 32 values, or the
+    /// gain's pattern blocks where they are longer: a whole number of both).
+    /// </summary>
+    internal static int DigitUnit(VulkanReader? gains) => gains is null ? XDigitFormat.Block : (int)Lcm(XDigitFormat.Block, gains.PatternValues);
+
+    private static long Lcm(long a, long b) => a / (long)System.Numerics.BigInteger.GreatestCommonDivisor(a, b) * b;
+
+    // A norm's output row written a unit of DigitUnit columns at a time (this invocation's units: all of them narrow, or
+    // every width-th), each value as the norm writes it (`value`, the gain read as the norm reads it) kept in registers and
+    // each block of 32 of them rounded as x's digits (XBlockOf: the standalone kernel's rounding). Row r of [rows, cols].
+    private static void DigitColumns(KernelBuilder k, RowWork w, GainRead read, VulkanReader? gains, XDigitFormat format, XDigitBindings to, Buf gain, Val r,
+        Val rows, Val cols, Func<Val, Func<Val>, Val> value, Buf y, Val o)
+    {
+        int unit = DigitUnit(gains);
+        var local = k.LocalArray(unit);
+        w.Columns(cols / unit, u =>
+        {
+            var start = u * unit;
+            read.Each(gain, () => start, k.Int(unit), (n, body) => k.For(k.Int(0), n, 1, body), (j, g) =>
+            {
+                var v = value(j, g);
+                y[o + j] = v;
+                local[j - start] = v;
+            });
+            for (int at = 0; at < unit; at += XDigitFormat.Block)
+            {
+                XBlockOf(k, format, local, at, to, r, rows, cols, start + at);
+            }
+        });
     }
 
     /// <summary>

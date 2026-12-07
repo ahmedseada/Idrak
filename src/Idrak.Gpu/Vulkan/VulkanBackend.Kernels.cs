@@ -519,6 +519,11 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
+        if (GatedRounded(gate, up, y, n, kind))
+        {
+            return;                                                        // x's digits written too, for the product after it (VulkanBackend.Writers.cs)
+        }
+
         if (!Fit(gate, up, y))
         {
             base.GatedActivationKernel(gate, up, y, n, kind);
@@ -674,6 +679,11 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         // A gain kept as stored: its type read in registers (VulkanBackend.Gains.cs), else the host's norm.
         Span<byte> b = stackalloc byte[16];
         var push = new Push(b).I(rows).I(cols).F(eps).F(offset).Bytes;
+        if (NormRounded(WriteNorm, gain, [x, gain, y], y, rows, cols, push))
+        {
+            return;                                                        // x's digits written too, for the product after it (VulkanBackend.Writers.cs)
+        }
+
         if (StoredOperand(gain) ? !StoredGainRows(StoredNorm.Affine, gain, "rms_norm_affine", rows, cols, [x, gain, y], push) : !Fit(x, gain, y))
         {
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
@@ -690,6 +700,11 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     {
         Span<byte> p = stackalloc byte[16];
         var push = new Push(p).I(rows).I(cols).F(eps).F(offset).Bytes;
+        if (NormRounded(WriteAddNorm, gain, [a, b, sum, gain, y], y, rows, cols, push))
+        {
+            return;                                                        // x's digits written too, for the product after it (VulkanBackend.Writers.cs)
+        }
+
         if (StoredOperand(gain) ? !StoredGainRows(StoredNorm.AddAffine, gain, "add_rms_norm_affine", rows, cols, [a, b, sum, gain, y], push) : !Fit(a, b, sum, gain, y))
         {
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
@@ -1215,8 +1230,11 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         {
             storages[^1] = part;
             RunAt(kernel, width, RowGroups(rows), (uint)splits, 1, storages, push, subgroups);
-            Span<byte> c = stackalloc byte[12];
-            Grid("attention_combine", (long)rows * dim, [part, y], new Push(c).I(rows).I(splits).I(dim).Bytes);
+            if (!CombineRounded(part, y, rows, splits, dim))               // x's digits written too where a product after it takes them
+            {
+                Span<byte> c = stackalloc byte[12];
+                Grid("attention_combine", (long)rows * dim, [part, y], new Push(c).I(rows).I(splits).I(dim).Bytes);
+            }
         }
         finally
         {

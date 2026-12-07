@@ -432,16 +432,14 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
-        var digits = Allocate((int)format.DigitWords(m, k), zeroed: false);
-        var scales = Allocate((int)format.ScaleCount(m, k), zeroed: false);
-        var sums = mins ? Allocate((int)format.SumCount(m, k), zeroed: false) : null;
+        if (DigitsOf(x, m, k, format) is not { } rounded)                 // (or the digits the kernel that wrote x wrote)
+        {
+            return false;
+        }
+
+        var (digits, scales, sums) = rounded;
         try
         {
-            if (!XDigits(x, digits, scales, sums, m, k, format))
-            {
-                return false;
-            }
-
             Span<byte> bytes = stackalloc byte[16];
             var push = new Push(bytes).I(m).I(n).I(k).U((uint)rowBytes).Bytes;
             if (sums is null)

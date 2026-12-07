@@ -35,6 +35,9 @@ internal enum VulkanForm
     /// <summary>The few-row fused passes over stored weights.</summary>
     Fused,
 
+    /// <summary>The norms over a stored gain that round x for the product after them as they write it.</summary>
+    Writers,
+
     /// <summary>The number of forms.</summary>
     Count,
 }
