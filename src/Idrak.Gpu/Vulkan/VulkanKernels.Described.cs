@@ -1309,9 +1309,21 @@ internal static partial class VulkanKernels
     /// a workgroup's rows all of one weight (each weight's rows in whole workgroups, the workgroups in the weights' order),
     /// the same body over that weight and its output, so each output is exactly what its own dispatch at this group gives.
     /// </para>
+    /// <para>
+    /// <paramref name="gated"/> (2 products, the gate's and the up's of equal rows): each workgroup's rows of both weights,
+    /// each by the same body, the two outputs written and hidden = act(gate) · up beside them (a binding after the outputs;
+    /// push constant activation last: 0 SiLU, 1 tanh GELU, else ReLU), act and up's side as the gated_activation kernel
+    /// computes them on the outputs' float32 values.
+    /// </para>
     /// </remarks>
-    internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1)
+    internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1,
+        bool gated = false)
     {
+        if (gated && products != 2)
+        {
+            throw new ArgumentOutOfRangeException(nameof(products), products, "The gated pass reads 2 weights.");
+        }
+
         var narrow = digits > 0 ? reader.Narrow is { Lanes: true } lanes ? lanes : throw new ArgumentException("No integer lane: " + (reader.NarrowReason ?? "its chunks, vectors or digits"), nameof(reader)) : null;
         if (products is < 1 or > 3 || products > 1 && digits > 0)
         {
@@ -1320,7 +1332,7 @@ internal static partial class VulkanKernels
 
         bool mins = narrow is not null && reader.MinStep > 0;
         var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture,
-            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}"), width);
+            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}"), width);
         var x = narrow is null ? k.Buffer("x") : k.Buffer("digits");
         var xScales = narrow is null ? null : k.Buffer("scales");
         var xSums = mins ? k.Buffer("sums") : null;
@@ -1337,6 +1349,7 @@ internal static partial class VulkanKernels
             ys[p] = k.Buffer(products == 1 ? "y" : $"y{p}");
         }
 
+        var hidden = gated ? k.Buffer("hidden") : null;
         var m = k.PushInt("m");
         for (int p = 0; p < products; p++)
         {
@@ -1347,6 +1360,7 @@ internal static partial class VulkanKernels
         var rowBytes = k.PushUInt("row_bytes");
         var blocks = k.PushInt("blocks");
         var first = k.PushInt("first");
+        Val? activation = gated ? k.PushInt("activation") : null;
         var kind = reader.Wide ? ScalarKind.Double : ScalarKind.Float;
         var tables = reader.Tables(k, k.LocalX, width);
         int rowsPer = width / group;
@@ -1355,10 +1369,20 @@ internal static partial class VulkanKernels
         var lane = k.LocalX % group;
         var slot = k.LocalX / group;
         var rows = k.Min(m - first, k.Int(rowClass));
-        if (products == 1)
+        if (products == 1 || gated)
         {
             var groups = (ns[0] + (rowsPer - 1)) / rowsPer;
-            k.For(k.GroupX, groups, g => Rows(g, ws[0], ys[0], ns[0]), k.GroupsX);
+            k.For(k.GroupX, groups, g =>
+            {
+                if (gated)
+                {
+                    Gated(g);
+                }
+                else
+                {
+                    Rows(g, ws[0], ys[0], ns[0]);
+                }
+            }, k.GroupsX);
         }
         else
         {
@@ -1390,6 +1414,48 @@ internal static partial class VulkanKernels
         void Rows(Val g, Buf w, Buf y, Val n)
         {
             var row = g * rowsPer + slot;
+            var totals = Totals(row, w, n);
+            k.If(lane.Eq(0) & (row < n), () =>
+            {
+                for (int r = 0; r < rowClass; r++)
+                {
+                    int rr = r;
+                    k.If(k.Int(rr) < rows, () => y[(first + rr) * n + row] = Narrowed(totals[rr]));
+                }
+            });
+        }
+
+        // Workgroup g's rows of the gate's and the up's weights, their outputs and act(gate) · up.
+        void Gated(Val g)
+        {
+            var row = g * rowsPer + slot;
+            var gate = Totals(row, ws[0], ns[0]);
+            var up = Totals(row, ws[1], ns[0]);
+            k.If(lane.Eq(0) & (row < ns[0]), () =>
+            {
+                for (int r = 0; r < rowClass; r++)
+                {
+                    int rr = r;
+                    k.If(k.Int(rr) < rows, () =>
+                    {
+                        var at = (first + rr) * ns[0] + row;
+                        var (gateValue, upValue) = (Narrowed(gate[rr]), Narrowed(up[rr]));
+                        ys[0][at] = gateValue;
+                        ys[1][at] = upValue;
+                        var (acted, _) = Activation(k, gateValue, activation!.Value, slope: false);
+                        var (upSide, _) = UpSide(k, upValue, activation!.Value, slope: false);
+                        hidden![at] = acted.V * upSide.V;
+                    });
+                }
+            });
+        }
+
+        // A total as the float32 an output holds.
+        Val Narrowed(Val total) => total.Kind == ScalarKind.Float ? total : k.Convert(total, ScalarKind.Float);
+
+        // The sums of weight w's row `row` (n rows) with each row of x of the pass, returned to every lane of its group.
+        Val[] Totals(Val row, Buf w, Val n)
+        {
             var acc = new Var[rowClass];
             for (int r = 0; r < rowClass; r++)
             {
@@ -1483,14 +1549,7 @@ internal static partial class VulkanKernels
                 k.Barrier();
             }
 
-            k.If(lane.Eq(0) & (row < n), () =>
-            {
-                for (int r = 0; r < rowClass; r++)
-                {
-                    int rr = r;
-                    k.If(k.Int(rr) < rows, () => y[(first + rr) * n + row] = totals[rr].Kind == ScalarKind.Float ? totals[rr] : k.Convert(totals[rr], ScalarKind.Float));
-                }
-            });
+            return totals;
         }
     }
 

@@ -12,8 +12,92 @@ internal abstract partial class Tests
     [
         ("vulkan fused heads: every lane of the queries' and keys' norms with the rotation (a workgroup a head at each width and reduction, a team of a subgroup's lanes a head at each width) gives the CPU's heads (norms or none, every pair or some, interleaved or not, values copied, a cache at a position with padded rows) within the sums' rounding, the same bits on every run", VulkanHeadRowLanes),
         ("vulkan strided copy: views of floats and of a type's codes of 1, 2, 4 and 8 bytes (permutations, slices at an offset, broadcasts, steps, one element) are copied on the device as the CPU copies them, bit for bit, with no host copy", VulkanStridedCopy),
+        ("vulkan fused passes: the gate/up pair's gated pass over stored weights (SiLU, tanh GELU, ReLU) at each group gives the gate's and the up's outputs the bits of their own rows dispatches there and act(gate) · up the gated_activation kernel's bits on them (1 to 8 rows); the measured pass the bits of one of its lanes, and StoredEpilogueFused says what it measured", VulkanStoredGated),
         ("vulkan fused passes: a group of 2 or 3 stored weights sharing x (types of blocks starting on words and not, a float of 2 bytes) in one dispatch at each group gives each output the bits of the rows lane's own dispatch at that group (1 to 8 rows, rows not filling a workgroup), and the measured group gives the bits of one of its lanes", VulkanStoredGroups),
     ];
+
+    // StoredMatMulGatedPairKernel's lanes (VulkanBackend.Many.cs): each gated pass at a group against the rows lane's own
+    // dispatches at that group and the gated_activation kernel on their outputs; the composed lane and the measured pass.
+    internal static void VulkanStoredGated(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own lanes (not on {device})");
+            return;
+        }
+
+        var random = new Random(61);
+        int cases = 0;
+        const int K = 512, N = 72;
+        foreach (var type in new[] { "q4_k", "q4_0", "float16" }.Select(name => BuiltInTypes.All.Types.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))))
+        {
+            if (type is null || !backend.Reads(type.Description))
+            {
+                continue;
+            }
+
+            foreach (int m in new[] { 1, 5 })
+            {
+                using var noGrad = Autograd.NoGrad();
+                using var x = Tensor.From([.. Enumerable.Range(0, m * K).Select(_ => (float)(random.NextDouble() * 2 - 1))], [m, K], device);
+                var weights = new[] { 0, 1 }.Select(_ => Tensor.Stored(type, [.. Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() - 0.5))], [N, K], device)).ToArray();
+                var made = new List<Tensor>(weights);
+                Tensor Zeros()
+                {
+                    var t = Tensor.Zeros([m, N], device);
+                    made.Add(t);
+                    return t;
+                }
+
+                try
+                {
+                    var (gate, up, hidden, ownGate, ownUp, ownHidden) = (Zeros(), Zeros(), Zeros(), Zeros(), Zeros(), Zeros());
+                    var pair = new[] { (weights[0].Storage, gate.Storage, N), (weights[1].Storage, up.Storage, N) };
+                    static bool Same(Tensor a, Tensor b) => a.ToArray().AsSpan().SequenceEqual(b.ToArray());
+                    foreach (int activation in new[] { 0, 1, 2 })
+                    {
+                        string what = $"{type.Name}, {m} rows, activation {activation}";
+                        for (int g = 0; g < VulkanKernels.DescribedGroups.Length; g++)
+                        {
+                            Check(backend.StoredGatedLane(1 + g, activation, x.Storage, m, K, pair, hidden.Storage), $"{what}: the gated pass at group {VulkanKernels.DescribedGroups[g]} runs");
+                            backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K);
+                            backend.StoredRowsLane(g, x.Storage, weights[1].Storage, ownUp.Storage, m, N, K);
+                            device.Backend.GatedActivation(ownGate.Storage, ownUp.Storage, ownHidden.Storage, m * N, activation);
+                            Check(Same(gate, ownGate) && Same(up, ownUp) && Same(hidden, ownHidden),
+                                $"{what}, group {VulkanKernels.DescribedGroups[g]}: the outputs and act(gate) · up have the bits of the rows dispatches and the gated_activation kernel");
+                            cases++;
+                        }
+
+                        Check(backend.StoredGatedLane(0, activation, x.Storage, m, K, pair, hidden.Storage), $"{what}: the composed lane runs");
+                        var composed = hidden.ToArray();
+                        Check(device.Backend.StoredMatMulGatedPair(activation, x.Storage, m, K, pair, hidden.Storage), $"{what}: the measured pass runs");
+                        bool asComposed = hidden.ToArray().AsSpan().SequenceEqual(composed);
+                        bool asFused = Enumerable.Range(0, VulkanKernels.DescribedGroups.Length).Any(g =>
+                        {
+                            backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K);
+                            backend.StoredRowsLane(g, x.Storage, weights[1].Storage, ownUp.Storage, m, N, K);
+                            device.Backend.GatedActivation(ownGate.Storage, ownUp.Storage, ownHidden.Storage, m * N, activation);
+                            return Same(hidden, ownHidden);
+                        });
+                        Check(asComposed || asFused, $"{what}: the measured pass gives the bits of one of its lanes");
+                        var said = device.Backend.StoredEpilogueFused(0, activation, type.Description, m, N, K);
+                        Check(said is not null || !VulkanBackend.Autotune, $"{what}: StoredEpilogueFused says what was measured ({said?.ToString() ?? "nothing"})");
+                        Check(device.Backend.StoredEpilogueFused(1, 0, type.Description, m, N, K) == false, $"{what}: no fused residual and norm");
+                    }
+                }
+                finally
+                {
+                    foreach (var t in made)
+                    {
+                        t.Dispose();
+                    }
+                }
+            }
+        }
+
+        Check(cases >= 2 * 2 * 3 * 4, $"only {cases} gated passes checked");
+        Console.WriteLine($"  {cases} gated passes: the rows dispatches' and the gated_activation kernel's bits");
+    }
 
     // StoredMatMulManyKernel's lanes (VulkanBackend.Many.cs): each one dispatch at a group against the rows lane's own
     // dispatches at that group, the split lane against each product's measured lane, and the measured group against both.

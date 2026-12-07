@@ -8,13 +8,21 @@ namespace Idrak.Gpu.Vulkan;
 // with products: each workgroup's rows all of one weight, the same body), so each output is exactly as the rows lane's own
 // dispatch at that group computes it. Measured once a shape against the products dispatched one by one (each by its own
 // measured lane, the default), as CUDA's CudaBackend.Many.cs measures its group's one launch against the split launches.
-// The grouped kernels are held in the type plan's Fused slot, made together the first time a group reads the type.
+// The gate/up pair's fused pass (the rows lane's gated variant: both weights' rows and act(gate) · up in one dispatch) is
+// measured the same way against the group then the gated_activation kernel. The grouped and gated kernels are held in the
+// type plan's Fused slot, made together the first time a group reads the type.
 internal sealed partial class VulkanBackend
 {
     // A group's lanes: each product by its own measured lane, then the rows lane's one dispatch at a group's place (+ 1).
     private const int ManySplit = 0;
 
-    /// <summary>One type's grouped rows kernels on a device: [weights - 2, group place, rows class place]; null where a kernel's workgroup memory passes the device's.</summary>
+    // The grouped kernels' kinds: 2 weights, 3 weights, the gate/up pair with its activation (GroupedGated).
+    private const int GroupedGated = 4;
+
+    /// <summary>
+    /// One type's grouped rows kernels on a device: [kind (weights - 2, or the gated pair), group place, rows class place];
+    /// null where a kernel's workgroup memory passes the device's.
+    /// </summary>
     private sealed class GroupedKernels(VulkanKernel?[] kernels)
     {
         public VulkanKernel? this[int products, int groupAt, int classAt] => kernels[((products - 2) * 4 + groupAt) * 4 + classAt];
@@ -25,8 +33,8 @@ internal sealed partial class VulkanBackend
     private GroupedKernels MakeGrouped(VulkanReader reader)
     {
         bool aligned = reader.PatternBytes % 4 == 0;
-        var kernels = new VulkanKernel?[2 * 4 * 4];
-        for (int products = 2; products <= 3; products++)
+        var kernels = new VulkanKernel?[3 * 4 * 4];
+        for (int products = 2; products <= GroupedGated; products++)
         {
             for (int groupAt = 0; groupAt < VulkanKernels.DescribedGroups.Length; groupAt++)
             {
@@ -34,7 +42,8 @@ internal sealed partial class VulkanBackend
                 bool subgroups = Limits.SubgroupReductions && group <= Limits.Butterfly;
                 for (int classAt = 0; classAt < VulkanKernels.DescribedRowClasses.Length; classAt++)
                 {
-                    var built = VulkanKernels.DescribedRows(reader, group, VulkanKernels.DescribedRowClasses[classAt], aligned, subgroups, DescribedWidth, digits: 0, products);
+                    var built = VulkanKernels.DescribedRows(reader, group, VulkanKernels.DescribedRowClasses[classAt], aligned, subgroups, DescribedWidth, digits: 0,
+                        products == GroupedGated ? 2 : products, gated: products == GroupedGated);
                     kernels[((products - 2) * 4 + groupAt) * 4 + classAt] = built.SharedBytes > Limits.SharedBytes ? null
                         : new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
                 }
@@ -187,6 +196,97 @@ internal sealed partial class VulkanBackend
 
         return true;
     }
+
+    // ------------------------------------------------------------------ the fused epilogues
+
+    // The fused epilogues are candidates, not defaults (as CUDA's): the gate/up pair's products then act(gate) · up as a pass
+    // of its own (0: the group's measured lane, then the gated_activation kernel) against the rows lane's gated pass at each
+    // group (1 + its place), measured once a shape on the real operands. The residual and norm (kind 1) has no fused pass
+    // here: its norm needs the whole of each row's outputs, which one dispatch of the rows lane spreads over workgroups.
+    public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
+    {
+        if (kind != 0 || m is <= 0 or > 8 || ReaderOf(description) is not { } reader || k % reader.PatternValues != 0)
+        {
+            return false;
+        }
+
+        var key = EpilogueKey(reader, detail, m, n, k);
+        return TryTuned(key, out int lane) && Array.IndexOf(ManyCandidates(k / reader.PatternValues), lane) >= 0 ? lane != ManySplit : null;
+    }
+
+    public override bool StoredMatMulGatedPairKernel(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
+        Storage hidden)
+    {
+        if (products.Length != 2 || products[0].Columns != products[1].Columns || activation is < 0 or > 2
+            || !ManyShape(x, m, k, products, out var reader, out long rowBytes, out int blocks) || hidden.Length < (long)m * products[0].Columns || !Fit(hidden))
+        {
+            return false;                                                  // the caller composes
+        }
+
+        var array = products.ToArray();
+        int n = array[0].Columns;
+        var candidates = ManyCandidates(blocks);
+        var key = EpilogueKey(reader, activation, m, n, k);
+        if (!TryTuned(key, out int lane) || Array.IndexOf(candidates, lane) < 0)
+        {
+            lane = ManySplit;
+            if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
+            {
+                lane = TuneWithScratch(key, candidates, ManySplit, [x, array[0].Values, array[1].Values, array[0].Output, array[1].Output, hidden], 0b111000,
+                    (candidate, bound) => RunGated(candidate, activation, reader, bound[0], m, k,
+                        [(bound[1], bound[3], n), (bound[2], bound[4], n)], bound[5], rowBytes, blocks));
+            }
+        }
+
+        return RunGated(lane, activation, reader, x, m, k, array, hidden, rowBytes, blocks)
+            || RunGated(ManySplit, activation, reader, x, m, k, array, hidden, rowBytes, blocks);
+    }
+
+    // The epilogue's key: route variant 6100 + the activation, m, n, k and the description's key number.
+    private static VulkanTuneKey EpilogueKey(VulkanReader reader, int activation, int m, int n, int k) =>
+        new(VulkanTuneOp.ProductRoute, 6100 + activation, m, n, k, 0, 0, VulkanTypePlan.Of(reader.Description).KeyNumber);
+
+    // Runs the gate/up pair's lane: ManySplit the group (its own measured lane) then gated_activation, 1 + a group's place
+    // the rows lane's gated pass there; false where its kernel is not made here.
+    private bool RunGated(int lane, int activation, VulkanReader reader, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products,
+        Storage hidden, long rowBytes, int blocks)
+    {
+        int n = products[0].Columns;
+        if (lane == ManySplit)
+        {
+            if (!StoredMatMulManyKernel(x, m, k, products))
+            {
+                return false;
+            }
+
+            GatedActivation(products[0].Output, products[1].Output, hidden, m * n, activation);
+            return true;
+        }
+
+        int groupAt = lane - 1, classAt = RowClassAt(m);
+        var kernels = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Fused, () => MakeGrouped(reader));
+        if ((uint)groupAt >= (uint)VulkanKernels.DescribedGroups.Length || kernels[GroupedGated, groupAt, classAt] is not { } kernel)
+        {
+            return false;
+        }
+
+        int rowClass = VulkanKernels.DescribedRowClasses[classAt];
+        int rowsPer = DescribedWidth / VulkanKernels.DescribedGroups[groupAt];
+        uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
+        Span<byte> b = stackalloc byte[36];
+        for (int first = 0; first < m; first += rowClass)
+        {
+            Dispatch(kernel, groups, 1, 1, [x, products[0].Values, products[1].Values, products[0].Output, products[1].Output, hidden],
+                new Push(b).I(m).I(n).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).I(activation).Bytes);
+        }
+
+        return true;
+    }
+
+    /// <summary>Tests: the gate/up pair's lane run directly (0 the group then gated_activation, 1 + a group's place the gated pass there), not measured; false where it does not run here.</summary>
+    internal bool StoredGatedLane(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden) =>
+        products.Length == 2 && ManyShape(x, m, k, products, out var reader, out long rowBytes, out int blocks)
+        && RunGated(lane, activation, reader, x, m, k, products, hidden, rowBytes, blocks);
 
     /// <summary>Tests: a group's lane run directly (0 each product by its own lane, 1 + a group's place the one dispatch there), not measured; false where it does not run here.</summary>
     internal bool StoredManyLane(int lane, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products) =>
