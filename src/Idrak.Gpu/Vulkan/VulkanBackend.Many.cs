@@ -77,7 +77,7 @@ internal sealed partial class VulkanBackend
         var array = products.ToArray();
         var candidates = ManyCandidates(blocks);
         var key = ManyKey(reader, m, k, array);
-        if (!TryTuned(key, out int choice) || !ManyOffered(choice))
+        if (!TryTuned(key, out int choice) || !FusedLane(choice))
         {
             choice = ManySplit;
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
@@ -150,10 +150,6 @@ internal sealed partial class VulkanBackend
 
         return candidates;
     }
-
-    // Whether `lane` (a stored choice) is one ManyCandidates offers: the split (0) or 1 + a group's place, every one of
-    // them whatever the formula's group, so a range check (nothing searched for).
-    private static bool ManyOffered(int lane) => (uint)lane <= (uint)VulkanKernels.DescribedGroups.Length;
 
     // A group's key: the rows lane's route variant 6000 + the weights' count, m, each weight's rows (the third 0 for a
     // pair), k and the description's key number.
@@ -229,8 +225,12 @@ internal sealed partial class VulkanBackend
         }
 
         var key = kind == 0 ? EpilogueKey(reader, detail, m, n, k) : AddNormKey(reader, m, n, k);
-        return TryTuned(key, out int lane) && ManyOffered(lane) ? lane != ManySplit : null;
+        return TryTuned(key, out int lane) && FusedLane(lane) ? lane != ManySplit : null;
     }
+
+    // Whether a stored choice is one of a fused pass's lanes (ManyCandidates: ManySplit, or 1 + a group's place), from the
+    // choice itself (an older one is measured again).
+    private static bool FusedLane(int lane) => (uint)lane <= (uint)VulkanKernels.DescribedGroups.Length;
 
     // The one-word count of the residual and norm pass's finished workgroups (zero between dispatches: the last workgroup
     // sets it back), made zeroed the first time the pass runs outside a graph's recording.
@@ -246,7 +246,7 @@ internal sealed partial class VulkanBackend
 
         var candidates = ManyCandidates(blocks);
         var key = AddNormKey(reader, m, n, k);
-        if (!TryTuned(key, out int lane) || !ManyOffered(lane))
+        if (!TryTuned(key, out int lane) || !FusedLane(lane))
         {
             lane = ManySplit;
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
@@ -330,7 +330,7 @@ internal sealed partial class VulkanBackend
         int n = array[0].Columns;
         var candidates = ManyCandidates(blocks);
         var key = EpilogueKey(reader, activation, m, n, k);
-        if (!TryTuned(key, out int lane) || !ManyOffered(lane))
+        if (!TryTuned(key, out int lane) || !FusedLane(lane))
         {
             lane = ManySplit;
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
