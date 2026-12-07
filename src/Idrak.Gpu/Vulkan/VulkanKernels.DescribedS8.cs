@@ -18,12 +18,14 @@ internal readonly record struct S8Spec(VulkanKernels.CoopShape Shape, int Width,
 // digits its gate asks for (XDigitFormat, written once a call by the digit kernel). A workgroup computes 64 rows of x by 64
 // rows of W as four 32 × 32 subgroup blocks (any number of subgroups takes them in rounds). k a block of 32 values a step:
 // x's digits staged as they are written (A, row-major), W's 32 code bytes of each row staged as stored (B, a row of W a
-// column: no wider copy of a weight anywhere), each row's and each column's factors staged beside them (x's block scale, W's
-// scales' product read from its block in registers; with minimums, W's minimums' product and x's scale times its chunk
-// sum); each digit's products into an int32 matrix of its own, the digits joined as 254 · s₁ + s₂ (int32), the join made
-// float32 and stored to workgroup memory, where each output adds it times x's block scale (over 254 for two digits) and
-// W's scales' product (less, or plus where the minimums are added, W's minimums' product times x's scale and chunk sum)
-// into its float32 sum in registers. Rows past m and n are zeros, staged so: nothing is read past a storage.
+// column: no wider copy of a weight anywhere), each row of x's factors staged beside them (its block scale; with minimums,
+// its scale times its chunk sum); each digit's products into an int32 matrix of its own, the digits joined as
+// 254 · s₁ + s₂ (int32), the join made float32 and stored to workgroup memory, where each output adds it times x's block
+// scale (over 254 for two digits) and W's scales' product (less, or plus where the minimums are added, W's minimums'
+// product times x's scale and chunk sum) into its float32 sum in registers. W's factors are never held in memory: each
+// invocation reads its outputs' columns' (one, or two where the workgroup is narrower than 64) from their stored blocks
+// and makes them float32 in registers (DescribedBlock.ScaleProduct, MinProduct), as the products of the block are made.
+// Rows past m and n are zeros, staged so: nothing is read past a storage.
 internal static partial class VulkanKernels
 {
     /// <summary>The int8-matrix lane's kernel name.</summary>
@@ -62,9 +64,7 @@ internal static partial class VulkanKernels
         var ws = k.SharedWords("ws", Edge * Stride);
         var staged = k.Shared("staged", Edge * Edge);
         var xsc = k.Shared("xsc", Edge);
-        var wsc = k.Shared("wsc", Edge);
         var xsum = mins ? k.Shared("xsum", Edge) : null;
-        var wmin = mins ? k.Shared("wmin", Edge) : null;
         var tables = reader.Tables(k, k.LocalX, width);
         uint aType = k.MatrixType(M, K, MatrixUse.A, MatrixComponent.SByte), bType = k.MatrixType(K, N, MatrixUse.B, MatrixComponent.SByte);
         uint intType = k.MatrixType(M, N, MatrixUse.Accumulator, MatrixComponent.Int), floatType = k.MatrixType(M, N, MatrixUse.Accumulator, MatrixComponent.Float);
@@ -76,6 +76,18 @@ internal static partial class VulkanKernels
         for (int e = 0; e < each; e++)
         {
             outs[e] = k.Local(0f);
+        }
+
+        // The columns of W an invocation's outputs fall in (output e's: e modulo their count), each W's factors in registers.
+        int columns = Math.Max(1, Edge / width);
+        var (wScale, wMin) = (new Var[columns], new Var[mins ? columns : 0]);
+        for (int j = 0; j < columns; j++)
+        {
+            wScale[j] = k.Local(0f);
+            if (mins)
+            {
+                wMin[j] = k.Local(0f);
+            }
         }
 
         rowsOf.Body(m0, () =>
@@ -132,28 +144,23 @@ internal static partial class VulkanKernels
                         ws[c * Stride + j] = word.V;
                     });
 
-                    // W's factors of the block, each row's read from its stored block in registers.
-                    k.For(tid, k.Int(Edge), width, c =>
+                    // W's factors of the block for this invocation's columns, each read from its row's stored block in registers.
+                    for (int j = 0; j < columns; j++)
                     {
-                        var row = n0 + c;
-                        var (scale, min) = (k.Local(0f), k.Local(0f));
+                        var row = n0 + ((tid + j * width) & (Edge - 1));
+                        var (scale, min) = (wScale[j], mins ? wMin[j] : null);
                         k.If(row < n, () =>
                         {
                             var start = row.ToUInt() * rowBytes + block.ToUInt() * k.UInt((uint)patternBytes);
                             var words = new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt(), (start & 3).AsInt(), ((start + k.UInt((uint)(patternBytes - 1))) >> 2).AsInt());
                             var decoded = new DescribedBlock(reader, words, tables);
                             scale.V = decoded.ScaleProduct(XDigitFormat.Block * run) ?? k.Float(1f);
-                            if (decoded.MinProduct(XDigitFormat.Block * run) is { } product)
+                            if (min is not null)
                             {
-                                min.V = product;
+                                min.V = decoded.MinProduct(XDigitFormat.Block * run)!.Value;
                             }
                         });
-                        wsc[c] = scale.V;
-                        if (wmin is not null)
-                        {
-                            wmin[c] = min.V;
-                        }
-                    });
+                    }
 
                     k.Barrier();
 
@@ -196,11 +203,11 @@ internal static partial class VulkanKernels
                     for (int e = 0; e < each; e++)
                     {
                         var l = tid + e * width;
-                        var (r, c) = (l >> 6, l & (Edge - 1));
-                        var term = k.MulRounded(k.MulRounded(staged[l], xsc[r]), wsc[c]);
-                        if (wmin is not null)
+                        var r = l >> 6;
+                        var term = k.MulRounded(k.MulRounded(staged[l], xsc[r]), wScale[e % columns].V);
+                        if (xsum is not null)
                         {
-                            var shifted = k.MulRounded(wmin[c], xsum![r]);
+                            var shifted = k.MulRounded(wMin[e % columns].V, xsum[r]);
                             term = reader.Description.MinsAdded ? k.AddRounded(term, shifted) : k.AddRounded(term, -shifted);
                         }
 

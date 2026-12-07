@@ -482,7 +482,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             int digits = kernels.Reader?.Narrow?.Digits ?? 0;
             return string.Create(CultureInfo.InvariantCulture,
-                $"described lane, int8 matrices (W's codes as stored, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a block, its factors after through workgroup memory; {s8.Shape}, workgroups of {s8.Width})");
+                $"described lane, int8 matrices (W's codes as stored, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a block made float32 through workgroup memory, its factors after in registers; {s8.Shape}, workgroups of {s8.Width})");
         }
 
         if (lane == Coop2Lane && kernels.Coop2Spec is { } coop2)
