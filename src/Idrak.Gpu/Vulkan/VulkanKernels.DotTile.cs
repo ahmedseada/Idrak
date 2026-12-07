@@ -25,21 +25,24 @@ internal static partial class VulkanKernels
     /// <summary>
     /// The integer-dot tile of a reader with an int8 reading (<see cref="VulkanReader.Narrow"/> whose <see cref="NarrowReading.Lanes"/>
     /// holds) in shape <paramref name="shape"/> (<see cref="DotTileRows"/>), x as <see cref="NarrowReading.Digits"/> int8 digits.
-    /// Bindings digits, scales (sums where the description has minimums), w, y; push constants m, n, k, the row's bytes.
+    /// Bindings digits, scales (sums where the description has minimums), w, y (offsets grouped); push constants m (grouped:
+    /// x's rows, its digits' planes), n, k, the row's bytes (grouped: the expert); <paramref name="grouped"/>: over one
+    /// expert's rows (<see cref="ProductRows"/>).
     /// </summary>
-    internal static SpirvKernel DotTile(VulkanReader reader, int shape)
+    internal static SpirvKernel DotTile(VulkanReader reader, int shape, bool grouped = false)
     {
         var narrow = reader.Narrow is { Lanes: true } lanes ? lanes : throw new ArgumentException("No integer lane: " + (reader.NarrowReason ?? "its chunks, vectors or digits"), nameof(reader));
         bool mins = reader.MinStep > 0;
         int digits = narrow.Digits, tm = DotTileRows[shape], rows = 4 * tm, chunk = narrow.Chunk, stride = DecodeStride(reader);
         int pattern = reader.PatternValues, patternBytes = reader.PatternBytes, blockWords = (patternBytes + 3) / 4, parts = XDigitFormat.Block / chunk;
         const int Columns = DecodeTileColumns, Threads = 256, BlockWords = XDigitFormat.Block / 4;
-        var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture, $"described_dot_tile_{reader.Description.KeyNumber:x8}_{rows}x{Columns}_d{digits}"), Threads);
+        var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture, $"described_dot_tile_{reader.Description.KeyNumber:x8}_{rows}x{Columns}_d{digits}{(grouped ? "_experts" : "")}"), Threads);
         var (xDigits, xScales) = (k.Buffer("digits"), k.Buffer("scales"));
         var xSums = mins ? k.Buffer("sums") : null;
         var (w, y) = (k.Buffer("w"), k.Buffer("y"));
         var (m, n, depth) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
         var rowBytes = k.PushUInt("row_bytes");
+        var rowsOf = ProductRows.Of(k, m, grouped);
         var ws = k.SharedWords("ws", Columns * stride);
         var xd = k.SharedWords("xd", digits * rows * BlockWords);
         var xsc = k.Shared("xsc", rows);
@@ -55,6 +58,8 @@ internal static partial class VulkanKernels
             sums[i] = k.Local(0f);
         }
 
+        rowsOf.Body(m0, () =>
+        {
         k.For(k.Int(0), depth / pattern, 1, block =>
         {
             // W's 64 pattern blocks as stored (as the decode tile stages them).
@@ -84,13 +89,13 @@ internal static partial class VulkanKernels
                 {
                     var (d, r, j) = (l / (rows * BlockWords), (l / BlockWords) % rows, l % BlockWords);
                     var value = k.Local(k.UInt(0));
-                    k.If(m0 + r < m, () => value.V = xDigits.UInt(((d * m + m0 + r) * depth + at) / 4 + j));
+                    k.If(m0 + r < rowsOf.Count, () => value.V = xDigits.UInt(((d * m + rowsOf.Row(m0 + r)) * depth + at) / 4 + j));
                     xd[l] = value.V;
                 });
                 k.For(tid, k.Int(rows), Threads, r =>
                 {
                     var value = k.Local(0f);
-                    k.If(m0 + r < m, () => value.V = xScales[(m0 + r) * (depth / XDigitFormat.Block) + at / XDigitFormat.Block]);
+                    k.If(m0 + r < rowsOf.Count, () => value.V = xScales[rowsOf.Row(m0 + r) * (depth / XDigitFormat.Block) + at / XDigitFormat.Block]);
                     xsc[r] = value.V;
                 });
                 if (xSums is not null)
@@ -99,7 +104,7 @@ internal static partial class VulkanKernels
                     {
                         var (r, c) = (l / parts, l % parts);
                         var value = k.Local(0f);
-                        k.If(m0 + r < m, () => value.V = xSums[(m0 + r) * (depth / chunk) + at / chunk + c]);
+                        k.If(m0 + r < rowsOf.Count, () => value.V = xSums[rowsOf.Row(m0 + r) * (depth / chunk) + at / chunk + c]);
                         xsum![l] = value.V;
                     });
                 }
@@ -164,8 +169,9 @@ internal static partial class VulkanKernels
         {
             var (r, c) = (m0 + ty * tm + i, n0 + tx);
             var sum = sums[i];
-            k.If((r < m) & (c < n), () => y[r * n + c] = sum.V);
+            k.If((r < rowsOf.Count) & (c < n), () => y[rowsOf.Row(r) * n + c] = sum.V);
         }
+        });
 
         return k.Build();
     }

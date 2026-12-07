@@ -222,18 +222,18 @@ internal sealed unsafe partial class VulkanBackend
             into[count++] = PromptTermLane;
         }
 
-        bool s8 = !experts && S8Takes(kernels, k);
+        bool s8 = S8Takes(kernels, k);
         if (s8)
         {
             into[count++] = S8Lane;
         }
 
-        if (!experts && Coop2Takes(kernels, k))
+        if (Coop2Takes(kernels, k))
         {
             into[count++] = Coop2Lane;
         }
 
-        if (!experts && !s8 && DotTileTakes(kernels, k))
+        if (!s8 && DotTileTakes(kernels, k))
         {
             for (int shape = 0; shape < kernels.DotTiles.Length; shape++)
             {

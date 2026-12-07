@@ -11,14 +11,25 @@ namespace Idrak.Gpu.Vulkan;
 // (VulkanKernels.ProductRows: the same lanes, a dispatch an expert, its grid for the most rows an expert may have, a
 // workgroup past its expert's rows ending at once). The lane is a measured choice a shape (VulkanTuneOp.ProductRoute 8000,
 // keyed by the rows an expert may have, n, k, the candidates, the experts and the description's number), its candidates
-// those StoredMatMul has at the shape, in its order. The gate/up pair: the gates' products into a kept scratch, the ups'
+// those StoredMatMul has at the shape, in its order (the int8 lanes write x's rows as their digits once, every expert's
+// rows read from them). The gate/up pair: the gates' products into a kept scratch, the ups'
 // into the hidden rows, then the gated activation over them (each expert's rows its own products', as the contract asks).
 // Every expert's weight of one description; anything else the host's.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>A type's prompt kernels over one expert's rows (its plan's <see cref="VulkanForm.Experts"/> slot), lane for lane as <see cref="PromptKernels"/>.</summary>
-    internal sealed class ExpertKernels(VulkanKernel?[] tiles, VulkanKernel?[] decodeTiles, VulkanKernel? terms)
+    internal sealed class ExpertKernels(VulkanKernel?[] tiles, VulkanKernel?[] decodeTiles, VulkanKernel? terms, VulkanKernel?[] dotTiles, VulkanKernel? s8,
+        VulkanKernel? coop2)
     {
+        /// <summary>The integer-dot tile's grouped kernels by shape.</summary>
+        public VulkanKernel?[] DotTiles => dotTiles;
+
+        /// <summary>The int8-matrix lane's grouped kernel.</summary>
+        public VulkanKernel? S8 => s8;
+
+        /// <summary>The cooperative_matrix2 int8 lane's grouped kernel.</summary>
+        public VulkanKernel? Coop2 => coop2;
+
         /// <summary>The float tile's grouped kernels by shape.</summary>
         public VulkanKernel?[] Tiles => tiles;
 
@@ -126,7 +137,7 @@ internal sealed unsafe partial class VulkanBackend
                 lane = candidates[0];
                 if (CanTune)
                 {
-                    lane = MeasureExperts(key, candidates[..count].ToArray(), prompt, grouped, x, offsets, weights, y, most, k, n);
+                    lane = MeasureExperts(key, candidates[..count].ToArray(), prompt, grouped, x, offsets, weights, y, rows, most, k, n);
                     ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
                         $"described ({description.Values} values in {description.Bytes} bytes) {most}x{k}->{n}, {weights.Length} experts' products, at most {most} rows an expert"),
                         $"{PromptName(lane, prompt)} (of {count} lanes)");
@@ -134,13 +145,13 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
-        return RunExperts(lane, prompt, grouped, x, offsets, weights, y, most, k, n);
+        return RunExperts(lane, prompt, grouped, x, offsets, weights, y, rows, most, k, n);
     }
 
     // Measures the lanes over the experts, y replaced by scratch. Kept apart so the usual calls make no closure.
     private int MeasureExperts(VulkanTuneKey key, int[] candidates, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y,
-        int most, int k, int n) =>
-        TuneWithScratch(key, candidates, candidates[0], [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], most, k, n));
+        int rows, int most, int k, int n) =>
+        TuneWithScratch(key, candidates, candidates[0], [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n));
 
     // Every prompt lane's kernel made over one expert's rows, for the lanes the type's prompt kernels have.
     private static ExpertKernels MakeExpertKernels(PromptKernels prompt)
@@ -159,37 +170,64 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var terms = prompt.TermSpec is { } spec ? Kernel(VulkanKernels.PromptTerms(spec with { Grouped = true }), defaultSubgroupSize: true) : null;
-        return new ExpertKernels(tiles, decodeTiles, terms);
+        var dotTiles = new VulkanKernel?[prompt.DotTiles.Length];
+        for (int shape = 0; shape < dotTiles.Length; shape++)
+        {
+            dotTiles[shape] = prompt.DotTiles[shape] is null || prompt.Reader is not { } reader ? null
+                : Kernel(VulkanKernels.DotTile(reader, shape, grouped: true), defaultSubgroupSize: false);
+        }
+
+        var s8 = prompt is { S8Spec: { } s8Spec, Reader: { } s8Reader } ? Kernel(VulkanKernels.S8Tile(s8Reader, s8Spec with { Grouped = true }), defaultSubgroupSize: true) : null;
+        var coop2 = prompt is { Coop2Spec: { } coop2Spec, Reader: { } coop2Reader }
+            ? Kernel(VulkanKernels.Coop2Tile(coop2Reader, coop2Spec with { Grouped = true }), defaultSubgroupSize: true) : null;
+        return new ExpertKernels(tiles, decodeTiles, terms, dotTiles, s8, coop2);
     }
 
-    // One lane over every expert: a dispatch an expert, its grid for `most` rows.
-    private bool RunExperts(int lane, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y, int most, int k, int n)
+    // One lane over every expert: a dispatch an expert, its grid for `most` rows (the lanes over x's int8 digits: x's `rows`
+    // written as its digits once, every expert's rows read from them).
+    private bool RunExperts(int lane, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y, int rows, int most, int k, int n)
     {
+        if ((uint)(lane - DotTileLane) < (uint)grouped.DotTiles.Length)
+        {
+            return DotTileTakes(prompt, k) && ExpertsOnDigits(grouped.DotTiles[lane - DotTileLane], 4 * VulkanKernels.DotTileRows[lane - DotTileLane], VulkanKernels.DecodeTileColumns,
+                prompt.Reader!, x, offsets, weights, y, rows, most, k, n);
+        }
+
+        if (lane == S8Lane)
+        {
+            return S8Takes(prompt, k) && ExpertsOnDigits(grouped.S8, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock, prompt.Reader!, x, offsets, weights, y, rows, most, k, n);
+        }
+
+        if (lane == Coop2Lane)
+        {
+            return Coop2Takes(prompt, k) && ExpertsOnDigits(grouped.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, prompt.Reader!, x, offsets, weights, y, rows, most, k, n);
+        }
+
         VulkanKernel? kernel;
-        int rows, columns;
+        int tileRows, columns;
         uint rowBytes = 0;
         bool decode = false;
         if (lane == PromptTermLane)
         {
-            (kernel, rows, columns) = (grouped.Terms, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock);
+            (kernel, tileRows, columns) = (grouped.Terms, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock);
         }
         else if ((uint)(lane - DecodeTileLane) < (uint)grouped.DecodeTiles.Length && prompt.Reader is { } reader && k % reader.PatternValues == 0)
         {
             int shape = lane - DecodeTileLane;
-            (kernel, rows, columns) = (grouped.DecodeTiles[shape], 4 * VulkanKernels.DecodeTileRows[shape], VulkanKernels.DecodeTileColumns);
+            (kernel, tileRows, columns) = (grouped.DecodeTiles[shape], 4 * VulkanKernels.DecodeTileRows[shape], VulkanKernels.DecodeTileColumns);
             (rowBytes, decode) = ((uint)((long)k / reader.Description.UnitValues * reader.Description.UnitBytes), true);
         }
         else if ((uint)(lane - PromptTileLane) < (uint)grouped.Tiles.Length)
         {
             int shape = lane - PromptTileLane;
-            (kernel, rows, columns) = (grouped.Tiles[shape], VulkanKernels.PromptTiles[shape].Rows, VulkanKernels.PromptTiles[shape].Columns);
+            (kernel, tileRows, columns) = (grouped.Tiles[shape], VulkanKernels.PromptTiles[shape].Rows, VulkanKernels.PromptTiles[shape].Columns);
         }
         else
         {
             return false;
         }
 
-        long groupsX = (n + (long)columns - 1) / columns, groupsY = (most + (long)rows - 1) / rows;
+        long groupsX = (n + (long)columns - 1) / columns, groupsY = (most + (long)tileRows - 1) / tileRows;
         if (kernel is null || groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY)
         {
             return false;
@@ -208,5 +246,85 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         return true;
+    }
+
+    /// <summary>The lanes the experts' products of a description have at depth <paramref name="k"/> (their measured choice's candidates), for a check to run each.</summary>
+    internal int ExpertWays(TypeDescription description, int k)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        return PromptOf(description) is { Any: true } prompt ? AddPrompt(prompt, k, candidates, experts: true) : 0;
+    }
+
+    /// <summary>Runs lane <paramref name="way"/> of the experts' products (<see cref="ExpertWays"/>): its name, or null where it does not run here.</summary>
+    internal string? ExpertWay(int way, Storage x, Storage offsets, Storage[] weights, Storage y, int rows, int most, int k, int n)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        if (!ExpertsTaken(x, offsets, weights, y, rows, most, k, n) || PromptOf(weights[0].Description!) is not { } prompt || way < 0
+            || way >= AddPrompt(prompt, k, candidates, experts: true))
+        {
+            return null;
+        }
+
+        var grouped = Kept(VulkanTypePlan.Of(weights[0].Description!)).Form(VulkanForm.Experts, () => MakeExpertKernels(prompt));
+        return RunExperts(candidates[way], prompt, grouped, x, offsets, weights, y, rows, most, k, n) ? PromptName(candidates[way], prompt) : null;
+    }
+
+    // An int8 lane over every expert (`tileRows` of x by `tileColumns` of W a workgroup, the grid for `most` rows): x's rows
+    // written in XDigitFormat once (the digits the type's gate asks for, the chunk sums where the description has minimums)
+    // into storages of the call, then a dispatch an expert over them (m pushed as x's rows: the digits' planes). False where
+    // its kernel is not made here, its grid passes the device's workgroup counts or a row's bytes pass 32-bit offsets.
+    private bool ExpertsOnDigits(VulkanKernel? kernel, int tileRows, int tileColumns, VulkanReader reader, Storage x, Storage offsets, Storage[] weights, Storage y,
+        int rows, int most, int k, int n)
+    {
+        long groupsX = (n + (long)tileColumns - 1) / tileColumns, groupsY = (most + (long)tileRows - 1) / tileRows;
+        long rowBytes = (long)k / reader.Description.UnitValues * reader.Description.UnitBytes;
+        var narrow = reader.Narrow!;
+        bool mins = reader.MinStep > 0;
+        var format = new XDigitFormat(narrow.Digits, mins ? narrow.Chunk : 0);
+        if (kernel is null || groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY || rowBytes * n > uint.MaxValue || format.DigitWords(rows, k) > int.MaxValue)
+        {
+            return false;
+        }
+
+        foreach (var w in weights)
+        {
+            if (rowBytes * n > w.Length * 4L)
+            {
+                return false;
+            }
+        }
+
+        var digits = Allocate((int)format.DigitWords(rows, k), zeroed: false);
+        var scales = Allocate((int)format.ScaleCount(rows, k), zeroed: false);
+        var sums = mins ? Allocate((int)format.SumCount(rows, k), zeroed: false) : null;
+        try
+        {
+            if (!XDigits(x, digits, scales, sums, rows, k, format))
+            {
+                return false;
+            }
+
+            Span<byte> bytes = stackalloc byte[20];
+            for (int e = 0; e < weights.Length; e++)
+            {
+                var push = new Push(bytes).I(rows).I(n).I(k).U((uint)rowBytes).I(e).Bytes;
+                if (sums is null)
+                {
+                    DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [digits, scales, weights[e], y, offsets], push);
+                }
+                else
+                {
+                    DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [digits, scales, sums, weights[e], y, offsets], push);
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            digits.Release();
+            scales.Release();
+            sums?.Release();
+        }
     }
 }

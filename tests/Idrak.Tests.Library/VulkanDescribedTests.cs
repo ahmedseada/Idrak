@@ -13,7 +13,141 @@ internal abstract partial class Tests
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
         ("vulkan described: the reader's reads at a run-time position (Int8At, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
+        ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
     ];
+
+    internal static void VulkanExpertLanes(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        
+        var random = new Random(31);
+        var ran = new List<string>();
+        const int Experts = 3, Rows = 40, Most = 27, N = 72;
+        int[] offsets = [0, 13, 13, 40];
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            if (type.Native == NativeKind.Float32 || backend.ReaderOf(type.Description) is not { } reader)
+            {
+                continue;
+            }
+
+            int k = (512 + reader.PatternValues - 1) / reader.PatternValues * reader.PatternValues;
+            int ways = backend.ExpertWays(type.Description, k);
+            if (ways == 0)
+            {
+                continue;
+            }
+
+            var xs = new float[Rows * k];
+            for (int i = 0; i < xs.Length; i++)
+            {
+                xs[i] = (float)(random.NextDouble() * 2 - 1);
+            }
+
+            var made = new List<Storage>();
+            Storage Made(Storage s)
+            {
+                made.Add(s);
+                return s;
+            }
+
+            try
+            {
+                var xV = Made(backend.Allocate(xs.Length, zeroed: false));
+                backend.Upload(xs, xV);
+                var offsetWords = System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(offsets.AsSpan());
+                var offV = Made(backend.Allocate(Idrak.Abstraction.Types.I32.Type, offsets.Length, zeroed: false));
+                backend.Upload(offsetWords, offV);
+                var weightsV = new Storage[Experts];
+                var exact = new double[Rows * N];
+                for (int e = 0; e < Experts; e++)
+                {
+                    long bytes = type.ByteCount((long)N * k);
+                    var stored = new byte[(bytes + 3) / 4 * 4];
+                    if (type.Unwritable is null)
+                    {
+                        var values = new float[N * k];
+                        for (int i = 0; i < values.Length; i++)
+                        {
+                            values[i] = (float)(random.NextDouble() * 2 - 1);
+                        }
+
+                        type.Write(values, stored.AsSpan(0, (int)bytes));
+                    }
+                    else
+                    {
+                        random.NextBytes(stored.AsSpan(0, (int)bytes));
+                    }
+
+                    var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan());
+                    weightsV[e] = Made(backend.Allocate(type, (long)N * k, zeroed: false));
+                    backend.Upload(words, weightsV[e]);
+                    var w = new double[(long)N * k];
+                    type.Read(stored.AsSpan(0, (int)bytes), w);
+                    for (int r = offsets[e]; r < offsets[e + 1]; r++)
+                    {
+                        for (int c = 0; c < N; c++)
+                        {
+                            double sum = 0;
+                            for (int j = 0; j < k; j++)
+                            {
+                                sum += xs[r * k + j] * w[(long)c * k + j];
+                            }
+
+                            exact[r * N + c] = sum;
+                        }
+                    }
+                }
+
+                var yV = Made(backend.Allocate(Rows * N, zeroed: true));
+                double gate = ProductPrecision.Gate(type.Description);
+                var got = new float[Rows * N];
+                for (int way = 0; way < ways; way++)
+                {
+                    backend.Upload(new float[Rows * N], yV);
+                    string? name = backend.ExpertWay(way, xV, offV, weightsV, yV, Rows, Most, k, N);
+                    Check(name is not null, $"{type.Name}: expert lane {way} of {ways} ran");
+                    backend.Download(yV, got);
+                    double worst = 0;
+                    for (int r = 0; r < Rows; r++)
+                    {
+                        double err2 = 0, exact2 = 0;
+                        for (int c = 0; c < N; c++)
+                        {
+                            double e = exact[r * N + c];
+                            if (!double.IsFinite(e) || Math.Abs(e) > 1e30)
+                            {
+                                continue;
+                            }
+
+                            err2 += (got[r * N + c] - e) * (got[r * N + c] - e);
+                            exact2 += e * e;
+                        }
+
+                        worst = Math.Max(worst, exact2 > 0 ? Math.Sqrt(err2 / exact2) : err2 > 0 ? double.PositiveInfinity : 0);
+                    }
+
+                    Check(worst <= gate, $"{type.Name}: expert lane {way} ({name}): a row's relative error {worst:E2} against the float64 product (the gate {gate:E2})");
+                }
+
+                ran.Add($"{type.Name} ({ways})");
+            }
+            finally
+            {
+                foreach (var s in made)
+                {
+                    s.Release();
+                }
+            }
+        }
+
+        Console.WriteLine($"    {device}: experts' lanes run for {ran.Count} types (lanes each): {string.Join(", ", ran)}");
+    }
 
     internal static void VulkanDescribedAt(Device device)
     {
