@@ -596,7 +596,7 @@ internal static partial class PtxKernels
         if (stored is not null)
         {
             p.AppendLine("    .reg .b32 %vab<4>;");
-            p.AppendLine(StoredRegisters);
+            p.AppendLine(StoredRegisters(stored.Value));
         }
 
         p.AppendLine("    .reg .u32 " + string.Join(", ", ConvScalars.Select(s => $"%s_{s}")) + ";");

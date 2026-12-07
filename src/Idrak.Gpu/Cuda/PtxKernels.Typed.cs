@@ -94,7 +94,7 @@ internal sealed partial class DescribedPlan
         /// <summary>IEEE 754's binary16 (float16).</summary>
         Half,
 
-        /// <summary>A code of at most 8 bits through a table of its numbers (in shared memory).</summary>
+        /// <summary>A code through a table of its numbers (at most 8 bits: held in its narrowest exact form, CodeHeld; 9 to 16: the module's global array).</summary>
         Table,
 
         /// <summary>float32 as stored.</summary>
@@ -131,10 +131,11 @@ internal sealed partial class DescribedPlan
 
     /// <summary>
     /// A scale or minimum of the description: how its bits read, its table (a <see cref="Read.Table"/>; a vector factor's
-    /// every entry's values), its bits, whether a signed integer, its bias, whether a minimum, and its width (values an entry
-    /// gives: more than 1, a vector factor, its value read for each value apart from the group's product).
+    /// every entry's values), its bits, whether a signed integer, its bias, whether a minimum, its width (values an entry
+    /// gives: more than 1, a vector factor, its value read for each value apart from the group's product), and its table
+    /// as the kernels hold it (<see cref="HeldTable"/>: its narrowest exact form).
     /// </summary>
-    internal sealed record Factor(Read Read, double[]? Table, int Bits, bool Signed, double Bias, bool Min, int Width = 1);
+    internal sealed record Factor(Read Read, double[]? Table, int Bits, bool Signed, double Bias, bool Min, int Width = 1, HeldTable? Held = null);
 
     /// <summary>Each thread's offset of its values' place in their codebook entry from thread 0's ([t]); and of each factor's ([q][t]).</summary>
     public int[] WithinDeltas { get; private set; } = new int[4];
@@ -269,7 +270,8 @@ internal sealed partial class DescribedPlan
                 return null;
             }
 
-            factors.Add(new Factor(factorRead.Value, factorTable, scale.Type.Bits, scale.Type.Kind == NumberKind.Integer && scale.Type.Signed, scale.Bias, min, scale.Type.Width));
+            factors.Add(new Factor(factorRead.Value, factorTable, scale.Type.Bits, scale.Type.Kind == NumberKind.Integer && scale.Type.Signed, scale.Bias, min, scale.Type.Width,
+                factorTable is null ? null : HeldTable.Of(scale.Type, factorTable)));
         }
 
         if (factors.Any(f => f.Width > 1 && f.Min))
@@ -388,6 +390,7 @@ internal sealed partial class DescribedPlan
         var plan = new DescribedPlan(d, Canonical(d), read, table, patternValues, (int)patternBytes, deltaBytes, deltaShifts, slots, [.. groups], [.. factors]);
         (plan.WithinDeltas, plan.FactorWithinDeltas) = (withinDeltas, factorWithinDeltas);
         plan.MakeBook();
+        plan.MakeHeld();
         plan.MakeExact();
         plan.MakePermute();
         plan.NarrowReason = plan.Narrow(groupOf);
@@ -803,9 +806,10 @@ internal sealed partial class DescribedPlan
     public uint[]? BookWords { get; private set; }
 
     /// <summary>
-    /// Whether the code's table is read from the module's global array (a code of 9 to 16 bits: its float32 copy in every
-    /// block's shared memory would pass what a block may take, and a block would copy far more than it reads), else from
-    /// each block's shared copy (a code of 8 bits or fewer: measured faster there).
+    /// Whether the code's table is read from the module's global array (a code of 9 to 16 bits: a copy in every block's
+    /// shared memory would pass what a block may take, and a block would copy far more than it reads), else as
+    /// <see cref="CodeHeld"/> holds it (a code of 8 bits or fewer: in registers, or a block's shared copy of its
+    /// narrowest exact form).
     /// </summary>
     public bool BookGlobal => CodeTable is not null && Description.Code.Bits > 8;
 
@@ -1031,11 +1035,12 @@ internal static partial class PtxKernels
 
     /// <summary>
     /// How a rows product kernel reads the codes and takes x: <see cref="Float"/> the default (each code's number by its
-    /// kind, a table's from the shared copy; x as it is), <see cref="Decode"/> the same numbers decoded four at a time by
-    /// one instruction (an e2m1 pair by cvt.rn.bf16x2.e2m1x2, else a table of int8s by byte permutes: DescribedPlan.
-    /// PermuteBytes; x as it is), <see cref="Dot"/> the integer lane's int8s (DescribedPlan.NarrowFields) against x's int8
-    /// digits a block of 32 by dp4a (x as DescribedQuant rounds it, DescribedPlan.XDigits digits). The latter two are the
-    /// generation lanes' (few rows: their own module, DescribedGenerationModule), each a measured candidate.
+    /// kind, a table's as the plan holds it: DescribedPlan.CodeHeld; x as it is), <see cref="Decode"/> the same numbers
+    /// decoded four at a time by one instruction (an e2m1 pair by cvt.rn.bf16x2.e2m1x2, else a table of int8s by byte
+    /// permutes: DescribedPlan.PermuteBytes; x as it is), <see cref="Dot"/> the integer lane's int8s (DescribedPlan.
+    /// NarrowFields) against x's int8 digits a block of 32 by dp4a (x as DescribedQuant rounds it, DescribedPlan.XDigits
+    /// digits). The latter two are the generation lanes' (few rows: their own module, DescribedGenerationModule), each a
+    /// measured candidate.
     /// </summary>
     internal enum RowsForm : byte
     {
@@ -1336,9 +1341,9 @@ internal static partial class PtxKernels
 
     internal static string DescribedWidenName(DescribedPlan p, int align, bool pairs) => DescribedModuleName(p, align, pairs) + "_widen";
 
-    // The factors' tables in shared memory (each factor's, 4 bytes an entry), 16-byte aligned; the code's table is the
-    // module's global array (described_book), read where it is.
-    private static int DescribedTablesBytes(DescribedPlan p) => (4 * ((p.BookGlobal ? 0 : p.CodeTable?.Length ?? 0) + p.Factors.Sum(f => f.Table?.Length ?? 0)) + 15) / 16 * 16;
+    // The tables a block copies into shared memory (DescribedPlan.TableWords: each held in its narrowest exact form), 16-byte
+    // aligned; a 9 to 16-bit code's table is the module's global array (described_book), read where it is.
+    private static int DescribedTablesBytes(DescribedPlan p) => (4 * p.TableWords.Length + 15) / 16 * 16;
 
     // A staged row of `bytes` bytes from an offset a multiple of `align`: whole 16-byte chunks from the window's start (the
     // offset at most 16 - align), 8 bytes past the last (a load wider than a field), an odd number of 16-byte units (8 rows'
@@ -1621,14 +1626,15 @@ internal static partial class PtxKernels
         return ([.. kernels], sb.ToString());
     }
 
-    // A module's shared memory and the plan's tables: the factors' tables (and the code's where it lives in shared memory)
-    // as one constant array a block copies, and the code's table in its narrowest exact form where it is read through the
-    // cache (described_book: no copy of it a block). Returns the constant array's words.
+    // A module's shared memory and the plan's tables: the tables a block copies (DescribedPlan.TableWords: the code's and
+    // the factors' held in shared memory, each in its narrowest exact form) as one constant array, and a 9 to 16-bit code's
+    // table in its narrowest exact form where it is read through the cache (described_book: no copy of it a block). Returns
+    // the constant array's words.
     private static int DescribedModuleTables(StringBuilder sb, DescribedPlan p)
     {
         sb.AppendLine();
         sb.AppendLine(".extern .shared .align 16 .b8 described_smem[];");
-        var words = (p.BookGlobal ? Array.Empty<double>() : p.CodeTable ?? []).Concat(p.Factors.SelectMany(f => f.Table ?? [])).Select(v => BitConverter.SingleToUInt32Bits((float)v)).ToArray();
+        var words = p.TableWords;
         if (words.Length > 0)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $".const .align 4 .b32 described_tables[{words.Length}] = {{{string.Join(", ", words.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
@@ -1951,8 +1957,9 @@ internal static partial class PtxKernels
             return number;
         }
 
-        // The number of bits `bits` read as `read` (float32; float64 for a wide read).
-        private string Number(string bits, DescribedPlan.Read read, int width, string? table, bool book = false)
+        // The number of bits `bits` read as `read` (float32; float64 for a wide read); a table's through `held` (its numbers'
+        // narrowest exact form) and its shared copy at `table`, or the global array at `table` (`book`).
+        private string Number(string bits, DescribedPlan.Read read, int width, string? table, DescribedPlan.HeldTable? held, bool book = false)
         {
             string f;
             switch (read)
@@ -1991,7 +1998,7 @@ internal static partial class PtxKernels
                     e.L($"cvt.f32.f16 {f}, {h};");
                     return f;
                 case DescribedPlan.Read.Table:
-                    return book ? BookEntry(bits, table!) : SharedEntry(bits, table!);
+                    return book ? BookEntry(bits, table!) : HeldEntry(bits, held!, table);
                 case DescribedPlan.Read.WideSigned or DescribedPlan.Read.WideUnsigned:
                     f = e.G();
                     e.L($"cvt.rn.f64.{(read == DescribedPlan.Read.WideSigned ? "s32" : "u32")} {f}, {bits};");
@@ -2238,7 +2245,8 @@ internal static partial class PtxKernels
                     bits = extended;
                 }
 
-                string number = place is { } at ? Entry(bits, factor.Width, at, factorWithin?[q], factorTables[q]!, book: false) : Number(bits, factor.Read, factor.Bits, factorTables[q]);
+                string number = place is { } at ? Entry(bits, factor.Width, at, factorWithin?[q], factorTables[q], factor.Held, book: false)
+                    : Number(bits, factor.Read, factor.Bits, factorTables[q], factor.Held);
                 if (factor.Bias != 0)
                 {
                     string biased = e.F();
@@ -2250,9 +2258,15 @@ internal static partial class PtxKernels
             }
         }
 
-        // A codebook's value: entry `bits`'s value at `place` (+ the thread's offset `delta`) of its `width`, from `table`.
-        private string Entry(string bits, int width, int place, string? delta, string table, bool book = true)
+        // A codebook's value: entry `bits`'s value at `place` (+ the thread's offset `delta`) of its `width`, from `table` (the
+        // global array's, `book`) or as `held` holds it.
+        private string Entry(string bits, int width, int place, string? delta, string? table, DescribedPlan.HeldTable? held, bool book = true)
         {
+            if (!book && held is { Held: DescribedPlan.Held.Signs })
+            {
+                return SignEntry(bits, place, delta, held, table);
+            }
+
             string index = e.B();
             e.L($"mad.lo.u32 {index}, {bits}, {width}, {place};");
             if (delta is not null)
@@ -2260,7 +2274,84 @@ internal static partial class PtxKernels
                 e.L($"add.u32 {index}, {index}, {delta};");
             }
 
-            return book ? BookEntry(index, table) : SharedEntry(index, table);
+            return book ? BookEntry(index, table!) : HeldEntry(index, held!, table);
+        }
+
+        // Entry `index`'s number of a table held as `held` (DescribedPlan.HeldTable: its narrowest exact form), in float32:
+        // float32 words or int8s from its shared copy at `table` (a 32-bit shared address), an int8 of words in registers
+        // picked by a byte permute, or a float's bits made by arithmetic; an int8 made float32 exactly (WholeLines).
+        private string HeldEntry(string index, DescribedPlan.HeldTable held, string? table)
+        {
+            string f;
+            switch (held.Held)
+            {
+                case DescribedPlan.Held.Floats:
+                    return SharedEntry(index, table!);
+                case DescribedPlan.Held.Bytes:
+                    string address = e.B(), value = e.B();
+                    e.L($"add.u32 {address}, {index}, {table};");
+                    e.L($"ld.shared.s8 {value}, [{address}];");
+                    return Whole(value, held.Shift);
+                case DescribedPlan.Held.Permute:
+                    string picked = e.B(), selector = e.B(), other = e.B(), high = e.P();
+                    string[] words = [e.B(), e.B(), e.B(), e.B()];
+                    foreach (string line in PermuteLines(held.Bytes!, index, picked, words, selector, other, high))
+                    {
+                        e.L($"{line}");
+                    }
+
+                    return Whole(picked, held.Shift);
+                default:
+                    f = e.F();
+                    string bits = e.B(), sign = e.B(), fix = e.P();
+                    foreach (string line in FloatBitsLines(held, index, f, bits, sign, fix))
+                    {
+                        e.L($"{line}");
+                    }
+
+                    return f;
+            }
+        }
+
+        // An int8 in a 32-bit register (sign extended) times 2^-shift in float32, exactly.
+        private string Whole(string value, int shift)
+        {
+            string scratch = e.B(), f = e.F();
+            foreach (string line in WholeLines(value, f, shift, scratch))
+            {
+                e.L($"{line}");
+            }
+
+            return f;
+        }
+
+        // A codebook of signs' value (DescribedPlan.Held.Signs): bit `place` (+ the thread's offset `delta`) of entry `bits`'s
+        // mask (the code itself where every entry's mask is its code, else its byte of the shared copy at `table`) as float32's
+        // sign of 1: the table's ±1 exactly.
+        private string SignEntry(string bits, int place, string? delta, DescribedPlan.HeldTable held, string? table)
+        {
+            string mask = bits;
+            if (held.Masks is not null)
+            {
+                string address = e.B();
+                mask = e.B();
+                e.L($"add.u32 {address}, {bits}, {table};");
+                e.L($"ld.shared.u8 {mask}, [{address}];");
+            }
+
+            string at = place.ToString(CultureInfo.InvariantCulture);
+            if (delta is not null)
+            {
+                at = e.B();
+                e.L($"add.u32 {at}, {delta}, {place};");
+            }
+
+            string bit = e.B(), word = e.B(), f = e.F();
+            e.L($"bfe.u32 {bit}, {mask}, {at}, 1;");
+            e.L($"shl.b32 {word}, {bit}, 31;");
+            e.L($"or.b32 {word}, {word}, 1065353216;");                        // 0x3F800000: 1
+            e.L($"mov.b32 {f}, {word};");
+            return f;
         }
 
         // A factor table's number `index` in float32, from its shared copy at `table` (a 32-bit shared address).
@@ -2419,8 +2510,8 @@ internal static partial class PtxKernels
             }
             else
             {
-                number = plan.Description.Code.Width > 1 ? Entry(code, plan.Description.Code.Width, slot.Within, within, codeTable!, plan.BookGlobal)
-                    : Number(code, plan.CodeRead, plan.Description.Code.Bits, codeTable, plan.BookGlobal);
+                number = plan.Description.Code.Width > 1 ? Entry(code, plan.Description.Code.Width, slot.Within, within, codeTable, plan.CodeHeld, plan.BookGlobal)
+                    : Number(code, plan.CodeRead, plan.Description.Code.Bits, codeTable, plan.CodeHeld, plan.BookGlobal);
             }
 
             return Factored(slot, number);
@@ -2500,16 +2591,19 @@ internal static partial class PtxKernels
         e.L($"bar.sync 0;");
     }
 
-    // The tables' addresses: the code's global array (a 64-bit register), then each factor's in shared memory (null where
-    // it has none).
+    // The tables' addresses: the code's (its shared copy's, a 32-bit register, or the global array's, a 64-bit one), then
+    // each factor's shared copy's; null where a table has none (none, or its numbers made in registers: DescribedPlan.Held).
     private static (string? Code, string?[] Factors) DescribedTableBases(DescribedEmit e, DescribedPlan p, string smem)
     {
-        int at = 0;
         string? code = null;
-        if (p.CodeTable is { } table && !p.BookGlobal)
+        if (p.CodeTableAt == 0)
         {
             code = smem;
-            at += 4 * table.Length;
+        }
+        else if (p.CodeTableAt > 0)
+        {
+            code = e.B();
+            e.L($"add.u32 {code}, {smem}, {p.CodeTableAt};");
         }
         else if (p.BookGlobal)
         {
@@ -2520,11 +2614,10 @@ internal static partial class PtxKernels
         var factors = new string?[p.Factors.Length];
         for (int q = 0; q < p.Factors.Length; q++)
         {
-            if (p.Factors[q].Table is { } own)
+            if (p.FactorTableAt[q] >= 0)
             {
                 factors[q] = e.B();
-                e.L($"add.u32 {factors[q]}, {smem}, {at};");
-                at += 4 * own.Length;
+                e.L($"add.u32 {factors[q]}, {smem}, {p.FactorTableAt[q]};");
             }
         }
 

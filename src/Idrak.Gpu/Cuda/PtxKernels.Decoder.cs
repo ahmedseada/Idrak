@@ -248,7 +248,7 @@ internal static partial class PtxKernels
             add.u64 %rd7, {offset}, %b_gain;
             {when}ld.global.f32 {target}, [%rd7];
             """;
-        string? Registers(string? own) => stored is null ? own : own is null ? StoredGainRegisters : own + "\n" + StoredGainRegisters;
+        string? Registers(string? own) => stored is not { } read ? own : own is null ? StoredGainRegisters(read) : own + "\n" + StoredGainRegisters(read);
         void Block(string name, string[] pointers, (string Type, string Name)[] scalars, string text, string? registers = null) =>
             RowBlock(sb, name, pointers, scalars, text, registers: Registers(registers));
         void Warps(string name, string[] pointers, (string Type, string Name)[] scalars, string text, string? registers = null) =>
@@ -668,8 +668,8 @@ internal static partial class PtxKernels
     /// <param name="Bytes">Bytes a value takes.</param>
     /// <param name="Read">How its bits make a number.</param>
     /// <param name="Offset">The code offset added to it.</param>
-    /// <param name="Table">A code's float32 number by the code (a code of at most 8 bits through its table), else null.</param>
-    internal readonly record struct ElementGain(int Bytes, DescribedPlan.Read Read, double Offset, float[]? Table = null);
+    /// <param name="Table">A code of at most 8 bits read through its table: the table in its narrowest exact form (a float's bits by arithmetic, int8s, else float32 words), else null.</param>
+    internal readonly record struct ElementGain(int Bytes, DescribedPlan.Read Read, double Offset, DescribedPlan.HeldTable? Table = null);
 
     /// <summary>The module of <see cref="StoredGainNorms"/> for the type of <paramref name="description"/>: named by the description's key number.</summary>
     internal static string StoredGainNormsName(TypeDescription description) =>
@@ -696,13 +696,7 @@ internal static partial class PtxKernels
         sb.AppendLine(".address_size 64");
         sb.AppendLine();
         sb.AppendLine(".extern .shared .align 4 .b8 norm_chunks[];");
-        if (read.Table is { } table)
-        {
-            // A code's number by the code: the type's constant, the module's own (never a copy of the stored values).
-            sb.Append(CultureInfo.InvariantCulture, $".global .align 4 .b32 stored_gain_table[{table.Length}] = {{");
-            sb.AppendJoin(", ", table.Select(v => string.Create(CultureInfo.InvariantCulture, $"0x{BitConverter.SingleToUInt32Bits(v):X8}")));
-            sb.AppendLine("};");
-        }
+        StoredTable(sb, "stored_gain_table", read);
 
         RegisterNorm(sb, "rms_norm_affine_f32", residual: false, stored: read);
         RegisterNorm(sb, "rms_norm_affine_f32", residual: false, vector: true, stored: read);
@@ -731,8 +725,10 @@ internal static partial class PtxKernels
         return (GainRowsName(p, align, pairs), sb.ToString());
     }
 
-    // The registers StoredGainLoads' reads take: the loaded bits, a 16-bit half, an address, the table's address and its offset.
-    private const string StoredGainRegisters = "    .reg .b32 %gsb;\n    .reg .b16 %gsh;\n    .reg .b64 %gsw, %gst, %gsx;";
+    // The registers StoredGainLoads' reads take: the loaded bits, a 16-bit half, an address, the table's address and its
+    // offset; a float's bit arithmetic's two words and predicate (DescribedPlan.Held.Bits).
+    private static string StoredGainRegisters(ElementGain read) => "    .reg .b32 %gsb;\n    .reg .b16 %gsh;\n    .reg .b64 %gsw, %gst, %gsx;"
+        + (read.Table is { Held: DescribedPlan.Held.Bits } ? "\n    .reg .b32 %gsc, %gsd;\n    .reg .pred %gsq;" : "");
 
     // A row kernel's body (NormRopeKernels') with each float32 gain load (`add.u64 %rd7, <col · 4>, %b_gain;` then a
     // load of %rd7 into a float register, predicated or not) replaced by the element's read of the same column: its own
@@ -756,10 +752,7 @@ internal static partial class PtxKernels
         switch (read.Read)
         {
             case DescribedPlan.Read.Table:
-                s.Append("mov.u64 %gst, stored_gain_table;\n");
-                s.Append("mul.wide.u32 %gsx, %gsb, 4;\n");
-                s.Append("add.u64 %gst, %gst, %gsx;\n");
-                s.Append(inv, $"{when}ld.global.nc.f32 {target}, [%gst];");
+                s.Append(TableElement(read.Table!, "stored_gain_table", "%gsb", target, "%gst", "%gsx", "%gsc", "%gsd", "%gsq", when));
                 break;
             case DescribedPlan.Read.Signed:
                 s.Append(inv, $"{when}cvt.rn.f32.s32 {target}, %gsb;");
@@ -835,6 +828,11 @@ internal static partial class PtxKernels
             sb.AppendLine(inv, $"    .reg .b32 %gb<{U}>;");
             sb.AppendLine(inv, $"    .reg .b16 %gh<{U}>;");
             sb.AppendLine("    .reg .b64 %gw;");
+            if (stored.Value.Table is { Held: DescribedPlan.Held.Bits })
+            {
+                sb.AppendLine("    .reg .b32 %gsc, %gsd;");
+                sb.AppendLine("    .reg .pred %gsq;");
+            }
         }
 
         if (quant)
@@ -977,10 +975,7 @@ internal static partial class PtxKernels
             switch (element.Read)
             {
                 case DescribedPlan.Read.Table:
-                    b.AppendLine("mov.u64 %gw, stored_gain_table;");
-                    b.AppendLine(inv, $"mul.wide.u32 %rd15, %gb{u}, 4;");
-                    b.AppendLine("add.u64 %gw, %gw, %rd15;");
-                    b.AppendLine(inv, $"ld.global.nc.f32 %g{u}, [%gw];");
+                    b.AppendLine(TableElement(element.Table!, "stored_gain_table", $"%gb{u}", $"%g{u}", "%gw", "%rd15", "%gsc", "%gsd", "%gsq"));
                     break;
                 case DescribedPlan.Read.Signed:
                     b.AppendLine(inv, $"cvt.rn.f32.s32 %g{u}, %gb{u};");
@@ -1287,10 +1282,10 @@ internal sealed partial class DescribedPlan
 
         if (read == Read.Table)
         {
-            // A code of at most 8 bits through its numbers, each exact in float32 (an 8-bit float's), no code offset.
-            float[]? table = d.Code.Bits <= 8 && d.CodeOffset == 0 && numbers is not null && numbers.All(v => (double)(float)v == v || double.IsNaN(v))
-                ? [.. numbers.Select(v => (float)v)] : null;
-            return table is null ? null : new PtxKernels.ElementGain(d.Bytes, read, 0, table);
+            // A code of at most 8 bits through its numbers, each exact in float32 (an 8-bit float's), no code offset: the
+            // table in its narrowest exact form.
+            bool exact = d.Code.Bits <= 8 && d.CodeOffset == 0 && numbers is not null && numbers.All(v => (double)(float)v == v || double.IsNaN(v));
+            return exact && HeldTable.Of(d.Code, numbers!) is { Held: Held.Floats or Held.Bytes or Held.Bits } held ? new PtxKernels.ElementGain(d.Bytes, read, 0, held) : null;
         }
 
         bool wholeOffset = d.CodeOffset == Math.Round(d.CodeOffset) && Math.Abs(d.CodeOffset) < 1 << 23;     // n + offset exact in float32

@@ -41,14 +41,19 @@ internal static partial class PtxKernels
     /// adds.
     /// </summary>
     internal static bool StoredFilters(ElementGain read) =>
-        read.Offset == 0 && (read.Read != DescribedPlan.Read.Table || read.Table is [var zero, ..] && BitConverter.SingleToUInt32Bits(zero) == 0);
+        read.Offset == 0 && (read.Read != DescribedPlan.Read.Table || read.Table is { } held && BitConverter.SingleToUInt32Bits((float)held.Numbers[0]) == 0);
 
-    // The registers of an element read: its bits, a 16-bit float's half, a table entry's address and the table's.
-    private const string StoredRegisters = """
+    // The registers of an element read: its bits, a 16-bit float's half, a table entry's address and the table's; a float's
+    // bit arithmetic's two words and predicate (DescribedPlan.Held.Bits).
+    private static string StoredRegisters(ElementGain read) => """
             .reg .b32 %eb;
             .reg .b16 %eh;
             .reg .u64 %et, %etb;
-        """;
+        """ + (read.Table is { Held: DescribedPlan.Held.Bits } ? """
+
+            .reg .b32 %ebs, %ebt;
+            .reg .pred %ebq;
+        """ : "");
 
     /// <summary>
     /// The kernels over operands kept as stored in a per-element type (<paramref name="read"/>): each made by its float32
@@ -68,13 +73,7 @@ internal static partial class PtxKernels
             sb.AppendLine(".target sm_50");
             sb.AppendLine(".address_size 64");
             sb.AppendLine();
-            if (read.Table is { } table)
-            {
-                // A code's number by the code: the type's constant, the module's own (never a copy of the stored values).
-                sb.Append(inv, $".global .align 4 .b32 stored_table[{table.Length}] = {{");
-                sb.AppendJoin(", ", table.Select(v => string.Create(inv, $"0x{BitConverter.SingleToUInt32Bits(v):X8}")));
-                sb.AppendLine("};");
-            }
+            StoredTable(sb, "stored_table", read);
 
             AddRowVector(sb, read);
             BiasGelu(sb, read);
@@ -136,7 +135,7 @@ internal static partial class PtxKernels
             bra MM_TERM;
             MM_END:
             st.global.f32 [%a_c], %f1;
-            """, StoredRegisters);
+            """, StoredRegisters(read));
 
     // ------------------------------------------------------------------ an operand's read, passed to the kernels' generators
 
@@ -144,7 +143,7 @@ internal static partial class PtxKernels
     private static string ValueBytes(ElementGain? stored) => (stored?.Bytes ?? 4).ToString(CultureInfo.InvariantCulture);
 
     // The registers of an operand's element read (stored), or none (the float32 kernel).
-    private static string? ValueRegisters(ElementGain? stored) => stored is null ? null : StoredRegisters;
+    private static string? ValueRegisters(ElementGain? stored) => stored is { } read ? StoredRegisters(read) : null;
 
     // The load of an operand's value at `address` into float32 register `target`, under `guard`: the float32 kernel's own
     // word (stored null), or its stored bits made float32 by its element read.
@@ -197,10 +196,7 @@ internal static partial class PtxKernels
         switch (read.Read)
         {
             case DescribedPlan.Read.Table:
-                b.AppendLine(inv, $"{guard}mul.wide.u32 %et, %eb, 4;");
-                b.AppendLine(inv, $"{guard}mov.u64 %etb, stored_table;");
-                b.AppendLine(inv, $"{guard}add.u64 %et, %et, %etb;");
-                b.AppendLine(inv, $"{guard}ld.global.nc.f32 {target}, [%et];");
+                b.AppendLine(TableElement(read.Table!, "stored_table", "%eb", target, "%et", "%etb", "%ebs", "%ebt", "%ebq", guard));
                 break;
             case DescribedPlan.Read.Signed:
                 b.AppendLine(inv, $"{guard}cvt.rn.f32.s32 {target}, %eb;");
@@ -227,6 +223,57 @@ internal static partial class PtxKernels
         }
 
         return b.ToString();
+    }
+
+    // A per-element read's table (ElementGain.Table) as the module's own global array `name` in its narrowest exact form:
+    // its int8s, or float32 words where no narrower form holds its numbers; none where they are made by bit arithmetic. The
+    // type's constant, never a copy of the stored values.
+    private static void StoredTable(StringBuilder sb, string name, ElementGain read)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        switch (read.Table)
+        {
+            case { Held: DescribedPlan.Held.Floats } floats:
+                sb.Append(inv, $".global .align 4 .b32 {name}[{floats.Numbers.Length}] = {{");
+                sb.AppendJoin(", ", floats.Numbers.Select(v => string.Create(inv, $"0x{BitConverter.SingleToUInt32Bits((float)v):X8}")));
+                sb.AppendLine("};");
+                break;
+            case { Held: DescribedPlan.Held.Bytes } bytes:
+                sb.Append(inv, $".global .align 4 .b8 {name}[{bytes.Bytes!.Length}] = {{");
+                sb.AppendJoin(", ", bytes.Bytes.Select(v => ((byte)v).ToString(inv)));
+                sb.AppendLine("};");
+                break;
+        }
+    }
+
+    // The number of the code in 32-bit register `code` read through its table `held` (a per-element read's) into float32
+    // register `target`, each line under `guard`: the float32 word or the int8 (made float32 exactly) at the code in the
+    // module's array `table` (`address`, `offset`: 64-bit registers; the int8 loaded into `code`), or the float's bits by
+    // arithmetic (`bits`, `sign`: 32-bit registers, `fix` a predicate). No newline after the last line.
+    private static string TableElement(DescribedPlan.HeldTable held, string table, string code, string target, string address, string offset, string bits, string sign,
+        string fix, string guard = "")
+    {
+        var inv = CultureInfo.InvariantCulture;
+        switch (held.Held)
+        {
+            case DescribedPlan.Held.Floats:
+                return string.Create(inv, $"""
+                    {guard}mul.wide.u32 {offset}, {code}, 4;
+                    {guard}mov.u64 {address}, {table};
+                    {guard}add.u64 {address}, {address}, {offset};
+                    {guard}ld.global.nc.f32 {target}, [{address}];
+                    """);
+            case DescribedPlan.Held.Bytes:
+                return string.Create(inv, $"""
+                    {guard}cvt.u64.u32 {offset}, {code};
+                    {guard}mov.u64 {address}, {table};
+                    {guard}add.u64 {address}, {address}, {offset};
+                    {guard}ld.global.nc.s8 {code}, [{address}];
+
+                    """) + string.Join("\n", WholeLines(code, target, held.Shift, code, guard));
+            default:
+                return string.Join("\n", FloatBitsLines(held, code, target, bits, sign, fix, guard));
+        }
     }
 
     // The load of a stored operand's element at `address` (a [register] of its byte address) into float32 register
