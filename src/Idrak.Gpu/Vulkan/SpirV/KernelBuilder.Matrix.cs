@@ -119,6 +119,12 @@ internal sealed partial class KernelBuilder
         _m.Code(SpirvOp.Store, total, _m.Value(integer ? SpirvOp.IAdd : SpirvOp.FAdd, type, a, b));
     }
 
+    /// <summary>a + b, element by element, of two matrix values of <paramref name="type"/> (int32 components where <paramref name="integer"/>).</summary>
+    public uint MatrixSum(uint type, uint a, uint b, bool integer = false) => _m.Value(integer ? SpirvOp.IAdd : SpirvOp.FAdd, type, a, b);
+
+    /// <summary>a · b, element by element, of two matrix values of <paramref name="type"/> (int32 components where <paramref name="integer"/>).</summary>
+    public uint MatrixTimes(uint type, uint a, uint b, bool integer = false) => _m.Value(integer ? SpirvOp.IMul : SpirvOp.FMul, type, a, b);
+
     /// <summary>local = local · scalar (a float32 accumulator times a float: OpMatrixTimesScalar).</summary>
     public void MatrixScale(uint local, uint type, Val scalar)
     {

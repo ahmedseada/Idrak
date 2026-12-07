@@ -136,10 +136,52 @@ internal sealed class VulkanReader
 
         MinStep = step;
         (Narrow, NarrowReason) = NarrowOf(this);
+        CodeBytes = CodeBytesOf(this);
     }
 
     /// <summary>The integer lanes' reading (each value's code as an int8, dot products with x's int8 digits), or null (<see cref="NarrowReason"/>).</summary>
     public NarrowReading? Narrow { get; }
+
+    /// <summary>
+    /// Where the codes lie where they are their own int8s as stored (the int8 reading's identity map at Shift 0: one plane
+    /// of 8-bit two's complement codes, no code offset) and each run of 32 values' codes is 32 bytes in a row: the first
+    /// byte of run c (values 32c to 32c + 31) from the pattern block's first byte; null where the codes are not so (a lane
+    /// that multiplies the stored bytes as they are, int8 matrices, reads only such a type).
+    /// </summary>
+    public int[]? CodeBytes { get; }
+
+    // The first byte of each run of 32 values' codes, where every code is its int8 as stored and the runs' bytes are
+    // consecutive: from the description's field places alone.
+    private static int[]? CodeBytesOf(VulkanReader r)
+    {
+        var d = r.Description;
+        if (r.Narrow is not { Map: NarrowMap.Identity, Shift: 0 } || d.Planes.Count != 1 || d.Planes[0].Bits != 8 || r.PatternValues % 32 != 0)
+        {
+            return null;
+        }
+
+        var starts = new int[r.PatternValues / 32];
+        for (int c = 0; c < starts.Length; c++)
+        {
+            int first = r.Field(32 * c, 0).Bit;
+            if (first % 8 != 0)
+            {
+                return null;
+            }
+
+            for (int u = 1; u < 32; u++)
+            {
+                if (r.Field(32 * c + u, 0).Bit != first + 8 * u)
+                {
+                    return null;
+                }
+            }
+
+            starts[c] = first / 8;
+        }
+
+        return starts;
+    }
 
     /// <summary>Why the integer lanes do not read the description, or null where they do.</summary>
     public string? NarrowReason { get; }
