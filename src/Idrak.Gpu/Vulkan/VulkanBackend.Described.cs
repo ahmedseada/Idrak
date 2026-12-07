@@ -313,9 +313,13 @@ internal sealed unsafe partial class VulkanBackend
             choice = candidates[0];
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
             {
+                // A decoding step's product (at most 8 rows): timed replayed over copies of the weight rotated past the L2,
+                // as a step reads it, a tie re-timed in that replay; where no replay can be made (no graphs, no timestamps,
+                // no room for the copies), the tie re-timed inside the real pass, this product asking its lane once a use
+                // (CUDA's MeasureRouted likewise).
                 var saved = new[] { x, weight, y };
                 choice = TuneWithScratch(key, candidates, candidates[0], saved, 1UL << 2,
-                    (candidate, bound) => RunProduct(candidate, reader, bound[0], bound[1], bound[2], m, n, k, rowBytes, blocks));
+                    (candidate, bound) => RunProduct(candidate, reader, bound[0], bound[1], bound[2], m, n, k, rowBytes, blocks), rotated: 1UL << 1, inPass: true);
             }
         }
 

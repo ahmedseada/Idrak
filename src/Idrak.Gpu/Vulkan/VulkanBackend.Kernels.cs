@@ -223,9 +223,12 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // Tune with the storages a candidate writes (bit i of `writes`: storage i) replaced by scratch storages of their
     // lengths, so measuring leaves the caller's storages as they were (an in-place kernel reads its input and writes the
     // scratch). `rotated` (bit i: storage i, read only): a decoding-sized choice's weights, timed replayed over copies of
-    // them rotated past the L2 (VulkanReplay), as a step reads them.
+    // them rotated past the L2 (VulkanReplay), as a step reads them; `replayOf`, where the weights are not among
+    // `storages` (a mixture's experts' weights), makes that replay from the bound storages (the scratch in place of the
+    // written ones). `inPass`: a choice its caller asks once a use (a stored product's lane at its dispatch), a tie of its
+    // cold timing re-timed inside the real pass (Tune's inPass).
     private int TuneWithScratch(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Storage[] storages, ulong writes,
-        Action<int, Storage[]> run, ulong rotated = 0)
+        Action<int, Storage[]> run, ulong rotated = 0, bool inPass = false, Func<Storage[], VulkanReplay>? replayOf = null)
     {
         int[] candidateList = candidates.ToArray();
         int chosen = fallback;
@@ -243,9 +246,9 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 bound[i] = (writes & (1UL << i)) != 0 ? scratch[i] : storages[i];
             }
 
-            VulkanReplay? replay = null;
+            VulkanReplay? replay = replayOf?.Invoke(bound);
             rotated &= ~writes;
-            if (rotated != 0)
+            if (replay is null && rotated != 0)
             {
                 var at = Enumerable.Range(0, storages.Length).Where(i => (rotated & (1UL << i)) != 0).ToArray();
                 replay = new VulkanReplay([.. at.Select(i => bound[i])], (c, operands) =>
@@ -260,7 +263,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 });
             }
 
-            chosen = Tune(key, candidateList, fallback, c => run(c, bound), replay);
+            chosen = Tune(key, candidateList, fallback, c => run(c, bound), replay, inPass);
         });
         return chosen;
     }

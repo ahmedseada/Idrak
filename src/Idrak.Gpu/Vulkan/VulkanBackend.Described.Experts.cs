@@ -148,10 +148,14 @@ internal sealed unsafe partial class VulkanBackend
         return RunExperts(lane, prompt, grouped, x, offsets, weights, y, rows, most, k, n);
     }
 
-    // Measures the lanes over the experts, y replaced by scratch. Kept apart so the usual calls make no closure.
+    // Measures the lanes over the experts, y replaced by scratch. Kept apart so the usual calls make no closure. At most 8
+    // rows an expert (a decoding step's): timed replayed over copies of the experts' weights rotated past the L2, a tie
+    // re-timed in that replay (CUDA's experts likewise); more, cold.
     private int MeasureExperts(VulkanTuneKey key, int[] candidates, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y,
         int rows, int most, int k, int n) =>
-        TuneWithScratch(key, candidates, candidates[0], [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n));
+        TuneWithScratch(key, candidates, candidates[0], [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n),
+            replayOf: most > DecodeRows ? null
+                : s => new VulkanReplay(weights, (lane, copies) => RunExperts(lane, prompt, grouped, s[0], s[1], copies, s[2], rows, most, k, n)));
 
     // Every prompt lane's kernel made over one expert's rows, for the lanes the type's prompt kernels have.
     private static ExpertKernels MakeExpertKernels(PromptKernels prompt)

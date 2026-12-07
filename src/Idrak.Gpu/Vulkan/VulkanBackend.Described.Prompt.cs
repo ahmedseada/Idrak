@@ -311,8 +311,10 @@ internal sealed unsafe partial class VulkanBackend
         new(VulkanTuneOp.ProductRoute, 6000, m <= 8 ? m : TuneSizes.Class(m), n, k, count, 0, VulkanTypePlan.Of(description).KeyNumber);
 
     // Measures the lanes on the real operands, y replaced by scratch. Kept apart so the product's usual calls make no closure.
+    // A tie of the cold timing is re-timed inside the real pass (Tune's inPass): PromptProduct asks its lane once a
+    // product, at its dispatch (StoredProductRounding asks it only from the proof).
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
-        TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k));
+        TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true);
 
     // One prompt lane's product; false where its grid passes the device's workgroup counts.
     private bool RunPrompt(int lane, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k)
