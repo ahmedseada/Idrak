@@ -137,6 +137,101 @@ internal sealed class VulkanReader
         MinStep = step;
         (Narrow, NarrowReason) = NarrowOf(this);
         CodeBytes = CodeBytesOf(this);
+        (PlaceWords, _places) = PlacesOf(description);
+    }
+
+    /// <summary>
+    /// The listed field places (<see cref="CodePlane.Places"/>) as a read at a run-time position takes them, in their
+    /// narrowest exact form: each field's place a number, 8 · its byte + its shift (a plane of digits: its digit), int8s
+    /// four to a word where every place of the plane is below 256, else 16-bit numbers two to a word, plane after plane;
+    /// none where no plane lists its places. A kernel holds them in workgroup memory (<see cref="PlaceTables"/>).
+    /// </summary>
+    public uint[] PlaceWords { get; }
+
+    // By plane: its listed places' first word in PlaceWords and the bits of each (0: a plane placed by its arithmetic).
+    private readonly (int At, int Bits)[] _places;
+
+    // The listed places of every plane, narrowest first (8 bits where they fit, else 16).
+    private static (uint[], (int, int)[]) PlacesOf(TypeDescription d)
+    {
+        var words = new List<uint>();
+        var layout = new (int, int)[d.Planes.Count];
+        for (int p = 0; p < d.Planes.Count; p++)
+        {
+            if (d.Planes[p].Places is not { } places)
+            {
+                continue;
+            }
+
+            int bits = places.All(f => 8 * f.Byte + f.Shift < 256) ? 8 : 16, per = 32 / bits;
+            var own = new uint[(places.Count + per - 1) / per];
+            for (int v = 0; v < places.Count; v++)
+            {
+                own[v / per] |= (uint)(8 * places[v].Byte + places[v].Shift) << (bits * (v % per));
+            }
+
+            layout[p] = (words.Count, bits);
+            words.AddRange(own);
+        }
+
+        return ([.. words], layout);
+    }
+
+    /// <summary>
+    /// The kernel's workgroup copy of <see cref="PlaceWords"/> (its own constant words copied by its invocations, then a
+    /// barrier); null where no plane lists its places. Uniform control flow only: at the kernel's start.
+    /// </summary>
+    public SharedWords? PlaceTables(KernelBuilder k, Val lane, int invocations)
+    {
+        if (PlaceWords.Length == 0)
+        {
+            return null;
+        }
+
+        var shared = k.SharedWords("places", PlaceWords.Length);
+        uint constants = k.Module.ConstantWords(PlaceWords);
+        uint pointer = k.Module.TypePointer(StorageClass.Private, k.TypeOf(ScalarKind.UInt));
+        k.For(lane, k.Int(PlaceWords.Length), invocations, i =>
+            shared[i] = new Val(k, k.Module.Value(SpirvOp.Load, k.TypeOf(ScalarKind.UInt), k.Module.Value(SpirvOp.AccessChain, pointer, constants, i.Id)), ScalarKind.UInt));
+        k.Barrier();
+        return shared;
+    }
+
+    /// <summary>
+    /// <see cref="Field"/> at a run-time value <paramref name="u"/> of a pattern block (0 ≤ u &lt; the pattern's values):
+    /// plane <paramref name="p"/>'s field's first bit from the block's first byte (a plane of digits: its byte's first bit,
+    /// and the digit), by the plane's own arithmetic (its groups and stride, or its stream) or, for listed places, their
+    /// table in workgroup memory (<paramref name="places"/>: <see cref="PlaceTables"/>).
+    /// </summary>
+    public (Val Bit, Val? Digit) FieldAt(Val u, int p, SharedWords? places)
+    {
+        var d = Description;
+        var plane = d.Planes[p];
+        var at = u.AsUInt();
+        var value = at % d.Values / d.Code.Width;
+        Val place, shift;
+        if (plane.Places is not null)
+        {
+            var (first, bits) = _places[p];
+            int per = 32 / bits;
+            var k = u.Builder;
+            var entry = k.BitFieldUExtract(places![value / per + first], (value % per * bits).AsInt(), k.Int(bits));
+            (place, shift) = (entry >> 3, entry & 7);
+        }
+        else if (plane.Stream)
+        {
+            var bit = value * plane.Bits + 8 * plane.Offset;
+            (place, shift) = (bit >> 3, bit & 7);
+        }
+        else
+        {
+            int per = plane.Group * plane.Bits / 8, step = plane.Stride > 0 ? plane.Stride : per;
+            var w = value % plane.Group;
+            (place, shift) = (value / plane.Group * step + w % per + plane.Offset, w / per * plane.Bits);
+        }
+
+        var start = at / d.UnitValues * d.UnitBytes + at % d.UnitValues / d.Values * d.Bytes + place;
+        return plane.Radix != 0 ? (start * 8, shift) : (start * 8 + shift, null);
     }
 
     /// <summary>The integer lanes' reading (each value's code as an int8, dot products with x's int8 digits), or null (<see cref="NarrowReason"/>).</summary>
@@ -681,6 +776,46 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
         }
     }
 
+    /// <summary>
+    /// Word <paramref name="j"/> of the block at a run-time index (its bytes 4j to 4j + 3, joined as <see cref="Word"/> where
+    /// the block is not word-aligned), loaded at each call: what a read at a run-time position takes.
+    /// </summary>
+    public Val WordAt(Val j)
+    {
+        Val Raw(Val at)
+        {
+            var index = baseWord + at;
+            return load(lastWord is { } last ? k.Min(index, last) : index).AsUInt();
+        }
+
+        if (shiftBytes is not { } bytes)
+        {
+            return Raw(j);
+        }
+
+        var shift = (bytes * 8).AsUInt();
+        return Raw(j).ShiftRight(shift) | (Raw(j + 1) << 1).ShiftLeft(k.UInt(31) - shift);
+    }
+
+    /// <summary>Bits [<paramref name="bit"/>, + <paramref name="count"/>) of the block at a run-time first bit (count 1 to 32), as an unsigned integer.</summary>
+    public Val BitsAt(Val bit, int count)
+    {
+        var joined = JoinedAt(bit);
+        return count == 32 ? joined : joined & (int)((1u << count) - 1);
+    }
+
+    /// <summary>Bits [<paramref name="bit"/>, + <paramref name="count"/>) of the block, both at run time (count 0 to 32: none gives 0).</summary>
+    public Val BitsAt(Val bit, Val count) => k.BitFieldUExtract(JoinedAt(bit), k.Int(0), count.AsInt());
+
+    // The 32 bits from run-time bit `bit` of the block: its word's from the bit, the next word's above (s = 0: the second
+    // shifted out whole, in two steps).
+    private Val JoinedAt(Val bit)
+    {
+        var at = bit.AsUInt();
+        var (j, s) = ((at >> 5).AsInt(), at & 31);
+        return WordAt(j).ShiftRight(s) | (WordAt(j + 1) << 1).ShiftLeft(k.UInt(31) - s);
+    }
+
     /// <summary>Bits [<paramref name="bit"/>, + <paramref name="count"/>) of the block (count 1 to 32), as an unsigned integer.</summary>
     public Val Bits(int bit, int count)
     {
@@ -701,7 +836,14 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
 /// float32 (float64 for a wide reading). Each factor product is made once for the values it covers (an array by the
 /// value's place: nothing looked up); one straight-line region, as its words.
 /// </summary>
-internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, SharedWords? tables)
+/// <remarks>
+/// The reads at a run-time position (<see cref="Int8At"/>, <see cref="ScaleProductAt"/>, <see cref="MinProductAt"/>: a
+/// value whose place in the block a kernel knows only as it runs, as a per-element function's row) place each field by the
+/// description's arithmetic at run time (VulkanReader.FieldAt; listed places through <paramref name="places"/>, the
+/// kernel's copy of VulkanReader.PlaceTables) and give the reads at each compile-time position's numbers bit for bit;
+/// they load their words at each call (no straight-line region asked).
+/// </remarks>
+internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, SharedWords? tables, SharedWords? places = null)
 {
     // 1.5 · 2^23 as float32 bits and as a number: an integer v in [-2^22, 2^22) added to the bits is 1.5 · 2^23 + v.
     private const int MagicBits = 0x4B400000;
@@ -788,6 +930,151 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
                     : TableInt8(reader.Code.Words!, reader.Code.InRegisters ? null : tables, reader.Code.TableAt, index);
             }
         }
+    }
+
+    /// <summary>
+    /// <see cref="Int8"/> at a run-time value <paramref name="u"/> of the block (0 ≤ u &lt; the pattern's values): its code's
+    /// fields placed at run time, mapped as <see cref="Int8"/> maps them. Null where the codes are not exact int8s.
+    /// </summary>
+    public (Val Code, int Shift)? Int8At(Val u) => reader.Narrow is { } narrow ? (Int8CodeAt(CodeBitsAt(u), u, narrow), narrow.Shift) : null;
+
+    /// <summary><see cref="ScaleProduct"/> at a run-time value <paramref name="u"/> (each factor's field placed at run time), or null where the description has none.</summary>
+    public Val? ScaleProductAt(Val u) => reader.ScaleStep > 0 ? Widen(ProductAt(u, 0, reader.ScaleCount)) : null;
+
+    /// <summary><see cref="MinProduct"/> at a run-time value <paramref name="u"/>, or null where the description has none.</summary>
+    public Val? MinProductAt(Val u) => reader.MinStep > 0 ? Widen(ProductAt(u, reader.ScaleCount, reader.Factors.Length)) : null;
+
+    // A code's int8 as Int8Code maps it (a codebook's entry by the value's run-time place in it).
+    private Val Int8CodeAt(Val code, Val u, NarrowReading narrow)
+    {
+        var k = _k;
+        switch (narrow.Map)
+        {
+            case NarrowMap.Identity:
+                return k.BitFieldSExtract(code.AsInt(), 0, 8);
+            case NarrowMap.FlipOffset:
+                return (narrow.Flip == 0 ? code : code ^ narrow.Flip).AsInt() + narrow.Offset;
+            case NarrowMap.Table:
+                return TableInt8(narrow.Words!, null, -1, code);
+            default:
+            {
+                var n = reader.Description.Code;
+                var index = code * n.Width + u.AsUInt() % reader.Description.Values % n.Width;
+                return reader.Code.Read == NumberRead.Palette
+                    ? PaletteInt8(reader.Code, index)
+                    : TableInt8(reader.Code.Words!, reader.Code.InRegisters ? null : tables, reader.Code.TableAt, index);
+            }
+        }
+    }
+
+    // The code bits of run-time value u (its planes' fields joined, the first the lowest; a codebook's: its entry's index),
+    // codes of at most 32 bits. A digit's power of the radix picked among the plane's few (constants in registers).
+    private Val CodeBitsAt(Val u)
+    {
+        var k = _k;
+        var d = reader.Description;
+        Val? code = null;
+        int low = 0;
+        for (int p = 0; p < d.Planes.Count; p++)
+        {
+            var plane = d.Planes[p];
+            var (bit, digit) = reader.FieldAt(u, p, places);
+            Val field;
+            if (plane.Radix != 0)
+            {
+                Val power = k.UInt(1);
+                for (int i = 1, value = plane.Radix; i < plane.Digits; i++, value *= plane.Radix)
+                {
+                    power = k.Select(digit!.Value.Eq(i), k.UInt((uint)value), power);
+                }
+
+                var b = words.BitsAt(bit, 8);
+                field = (((b * power) & 0xFF) * plane.Radix) >> 8;
+            }
+            else
+            {
+                field = words.BitsAt(bit, plane.Bits);
+            }
+
+            code = code is { } before ? before | (low == 0 ? field : field << low) : low == 0 ? field : field << low;
+            low += plane.Bits;
+        }
+
+        return code!.Value;
+    }
+
+    // The product of factors [from, to) (those of one number each) covering run-time value u, in Product's order.
+    private Val ProductAt(Val u, int from, int to)
+    {
+        Val? product = null;
+        for (int q = from; q < to; q++)
+        {
+            if (reader.Factor(q).Type.Width > 1)
+            {
+                continue;
+            }
+
+            var factor = FactorValueAt(u, q);
+            product = product is { } before ? _k.MulRounded(Widen(before), Widen(factor)) : factor;
+        }
+
+        return product!.Value;
+    }
+
+    // Factor q's number for run-time value u (a factor of one number), its bias added.
+    private Val FactorValueAt(Val u, int q)
+    {
+        var scale = reader.Factor(q);
+        var number = Number(reader.Factors[q], (FactorBitsAt(u, q), null), 0);
+        return scale.Bias != 0 ? _k.AddRounded(number, _k.Constant(number.Kind, scale.Bias)) : number;
+    }
+
+    // Factor q's bits for run-time value u (VulkanReader.FactorPieces at run time): its index among the block's (or the
+    // group's) and its origin by the description's arithmetic; listed pieces each picked by the index among the factor's
+    // few (their place, bits and where they land: constants in registers), a piece an index lacks of no bits.
+    private Val FactorBitsAt(Val u, int q)
+    {
+        var k = _k;
+        var d = reader.Description;
+        var scale = reader.Factor(q);
+        var at = u.AsUInt();
+        bool shared = d.Shared(scale);
+        var index = (shared ? at % d.UnitValues : at % d.Values) / scale.Values;
+        var origin = at / d.UnitValues * d.UnitBytes;
+        if (!shared)
+        {
+            origin = origin + at % d.UnitValues / d.Values * d.Bytes;
+        }
+
+        if (scale.Pieces is not { } pieces)
+        {
+            return words.BitsAt((origin + scale.Offset) * 8 + index * scale.Type.Bits, scale.Type.Bits);
+        }
+
+        int slots = pieces.Max(own => own.Count);
+        Val? bits = null;
+        for (int j = 0; j < slots; j++)
+        {
+            Val place = k.UInt(0), count = k.UInt(0), lands = k.UInt(0);
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                var own = pieces[i];
+                int below = 0;
+                for (int t = 0; t < j && t < own.Count; t++)
+                {
+                    below += own[t].Bits;
+                }
+
+                var (bit, size) = j < own.Count ? (8 * own[j].Offset + own[j].Shift, own[j].Bits) : (0, 0);
+                var hit = index.Eq(i);
+                (place, count, lands) = (k.Select(hit, k.UInt((uint)bit), place), k.Select(hit, k.UInt((uint)size), count), k.Select(hit, k.UInt((uint)below), lands));
+            }
+
+            var piece = words.BitsAt(origin * 8 + place, count).ShiftLeft(lands);
+            bits = bits is { } before ? before | piece : piece;
+        }
+
+        return bits!.Value;
     }
 
     // Entry `index` of an int8 table (four to a word): in registers (`shared` null) or the kernel's workgroup words at `at`.

@@ -12,7 +12,123 @@ internal abstract partial class Tests
     [
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
+        ("vulkan described: the reader's reads at a run-time position (Int8At, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
     ];
+
+    internal static void VulkanDescribedAt(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        var random = new Random(29);
+        var compared = new List<string>();
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            if (type.Native == NativeKind.Float32 || backend.ReaderOf(type.Description) is not { } reader)
+            {
+                continue;
+            }
+
+            bool int8 = reader.Narrow is not null, scales = !reader.Wide && reader.ScaleStep > 0, mins = !reader.Wide && reader.MinStep > 0;
+            if (!int8 && !scales && !mins)
+            {
+                continue;
+            }
+
+            // Blocks of a row starting a byte past a word where the pattern block is not whole words (every byte offset met).
+            const int Blocks = 12;
+            int values = reader.PatternValues;
+            int shift = reader.PatternBytes % 4 == 0 ? 0 : 1;
+            var k = new KernelBuilder($"described_at_{type.Description.KeyNumber:x8}", 64);
+            var (w, exact, got) = (k.Buffer("w"), k.Buffer("exact"), k.Buffer("got"));
+            var tables = reader.Tables(k, k.LocalX, 64);
+            var places = reader.PlaceTables(k, k.LocalX, 64);
+            k.For(k.GlobalX, k.Int(Blocks), b =>
+            {
+                var start = (b * reader.PatternBytes + shift).AsUInt();
+                DescribedWords Words() => new(k, i => w.UInt(i), (start >> 2).AsInt(), (start & 3).AsInt(), ((start + k.UInt((uint)(reader.PatternBytes - 1))) >> 2).AsInt());
+                var block = new DescribedBlock(reader, Words(), tables, places);
+                for (int u = 0; u < values; u++)
+                {
+                    var at = (b * values + u) * 3;
+                    if (int8)
+                    {
+                        exact[at] = block.Int8(u)!.Value.Code.AsFloat();
+                    }
+
+                    if (scales)
+                    {
+                        exact[at + 1] = block.ScaleProduct(u)!.Value;
+                    }
+
+                    if (mins)
+                    {
+                        exact[at + 2] = block.MinProduct(u)!.Value;
+                    }
+                }
+
+                k.For(k.Int(0), k.Int(values), 1, u =>
+                {
+                    var runtime = new DescribedBlock(reader, Words(), tables, places);
+                    var at = (b * values + u) * 3;
+                    if (int8)
+                    {
+                        got[at] = runtime.Int8At(u)!.Value.Code.AsFloat();
+                    }
+
+                    if (scales)
+                    {
+                        got[at + 1] = runtime.ScaleProductAt(u)!.Value;
+                    }
+
+                    if (mins)
+                    {
+                        got[at + 2] = runtime.MinProductAt(u)!.Value;
+                    }
+                });
+            }, k.GridStrideX);
+            var built = k.Build();
+            var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+
+            long bytes = (long)Blocks * reader.PatternBytes + shift;
+            var stored = new byte[(bytes + 3) / 4 * 4];
+            random.NextBytes(stored);
+            var outputs = new float[Blocks * values * 3];
+            Storage[] made = [backend.Allocate(stored.Length / 4, zeroed: false), backend.Allocate(outputs.Length, zeroed: true), backend.Allocate(outputs.Length, zeroed: true)];
+            try
+            {
+                backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), made[0]);
+                kernel.Dispatch(backend, 1, 1, 1, made, []);
+                var (expected, read) = (new float[outputs.Length], new float[outputs.Length]);
+                backend.Download(made[1], expected);
+                backend.Download(made[2], read);
+                int differs = 0, first = -1;
+                for (int i = 0; i < read.Length; i++)
+                {
+                    if (BitConverter.SingleToUInt32Bits(read[i]) != BitConverter.SingleToUInt32Bits(expected[i]) && differs++ == 0)
+                    {
+                        first = i;
+                    }
+                }
+
+                Check(differs == 0, differs == 0 ? "" : $"{type.Name}: {differs} reads differ, the first value {first / 3 % values} of block {first / 3 / values} ({(first % 3 == 0 ? "int8" : first % 3 == 1 ? "scales' product" : "minimums' product")}): {BitConverter.SingleToUInt32Bits(read[first]):x8} against {BitConverter.SingleToUInt32Bits(expected[first]):x8}");
+            }
+            finally
+            {
+                foreach (var s in made)
+                {
+                    s.Release();
+                }
+            }
+
+            compared.Add($"{type.Name} ({string.Join("+", new[] { int8 ? "int8" : null, scales ? "scales" : null, mins ? "mins" : null }.Where(s => s is not null))})");
+        }
+
+        Console.WriteLine($"    {device}: {compared.Count} types' run-time reads compared: {string.Join(", ", compared)}");
+    }
 
     internal static void VulkanDescribedRows(Device device)
     {
