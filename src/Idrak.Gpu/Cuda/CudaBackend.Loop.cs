@@ -178,7 +178,7 @@ internal sealed unsafe partial class CudaBackend
             }
 
             // A step's time by the loop over a step's time by a launch each (each lane's two chunks added). The loop only
-            // where it is faster past the tie margin (TuneTiming.Tied's tie with a launch a step as the formula's choice):
+            // where it is faster past the tie margin (TuneTiming.Margin, a launch a step the established lane):
             // a tie stays with a launch a step, never with the fewer launches.
             float ratio = (_loopTimes[1] + _loopTimes[2]) / (_loopTimes[0] + _loopTimes[3]);
             int chosen = ratio < TuneTiming.Margin ? 1 : 0;

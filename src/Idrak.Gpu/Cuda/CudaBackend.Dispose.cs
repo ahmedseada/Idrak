@@ -105,6 +105,16 @@ internal sealed unsafe partial class CudaBackend
             }
 
             (_profileEvents, _tuneEvents, _loopEvents) = (default, default, default);
+            if (_passEvents is { } points)
+            {
+                foreach (var point in points)
+                {
+                    Note(cuEventDestroy(point), nameof(cuEventDestroy));
+                }
+
+                _passEvents = null;
+            }
+
             if (_gridBarrier != 0)
             {
                 Note(cuMemFree(_gridBarrier), nameof(cuMemFree));

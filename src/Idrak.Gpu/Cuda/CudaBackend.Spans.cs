@@ -495,6 +495,7 @@ internal sealed unsafe partial class CudaBackend
         {
             if (_tuned.TryGetValue(key, out int known))
             {
+                known = RecordValue(known);                                // a tie the pass re-times: its value now
                 return candidates.Contains(known) ? known : null;
             }
 

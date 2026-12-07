@@ -69,7 +69,7 @@ internal sealed unsafe partial class CudaBackend
 
             foreach (var (key, value) in _tuned)
             {
-                entries["t " + Format(key)] = value.ToString(CultureInfo.InvariantCulture);
+                entries["t " + Format(key)] = RecordValue(value).ToString(CultureInfo.InvariantCulture);
             }
 
             foreach (var (key, value) in _lent)
@@ -146,6 +146,7 @@ internal sealed unsafe partial class CudaBackend
             _lent = leader._lent;
             _persisted = leader._persisted ??= [];
             _measuring = leader._measuring;
+            (_retimes, _retimeKeys) = (leader._retimes, leader._retimeKeys);   // its ties' codes stand for rank 0's sets
             _imported = null;
             _leader = leader;
         }
@@ -167,6 +168,7 @@ internal sealed unsafe partial class CudaBackend
             _lent = [];
             _persisted = null;
             _measuring = new Lock();
+            (_retimes, _retimeKeys) = (new PassRetimes(), new TuneKey[PassRetimes.Capacity]);
             _imported = null;
             _leader = null;
         }
@@ -177,6 +179,14 @@ internal sealed unsafe partial class CudaBackend
     private Dictionary<TuneKey, int> OwnChoicesLocked()
     {
         var own = new Dictionary<TuneKey, int>(_tuned);
+        foreach (var (key, value) in _tuned)
+        {
+            if (PassRetimes.IsCode(value, out _))
+            {
+                own[key] = RecordValue(value);                             // a tie the pass re-times: its value now
+            }
+        }
+
         if (_imported is { } imported)
         {
             foreach (var (key, value) in imported)

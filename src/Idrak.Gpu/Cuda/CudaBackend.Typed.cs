@@ -451,7 +451,7 @@ internal sealed unsafe partial class CudaBackend
             replay = replay with { Prepare = c => functions.ForEach(f => OneCarveout(f, c)) };
         }
 
-        return Tune(carveKey, candidates, candidates[0], c => Under(c, run), cold: true, before: spacer, replay: replay);
+        return Tune(carveKey, candidates, candidates[0], c => Under(c, run), cold: true, before: spacer, replay: replay, inPass: true);
     }
 
     // Whether the split of the lane chosen at `key` is known (measured or read), and it.
@@ -2277,7 +2277,7 @@ internal sealed unsafe partial class CudaBackend
         var spacer = Spacer(x, m, k);
         var rounded = m <= PtxKernels.TypedGemvRows[^1] ? DotRounding(plan, candidates, x, m, k) : null;
         return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true, rounded), cold: true, before: spacer,
-            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true, rounded), spacer, m));
+            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true, rounded), spacer, m), inPass: true);
     }
 
     // One variant of the described lane's product (StoredRouted's candidates); `sized`: a rows lane in the sizes measured
