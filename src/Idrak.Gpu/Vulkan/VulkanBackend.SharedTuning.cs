@@ -69,7 +69,7 @@ internal sealed partial class VulkanBackend
 
             foreach (var (key, value) in _tuned)
             {
-                entries[Format(key)] = value.ToString(CultureInfo.InvariantCulture);
+                entries[Format(key)] = RecordValue(value).ToString(CultureInfo.InvariantCulture);
             }
 
             foreach (var (key, value) in _lent)
@@ -152,6 +152,7 @@ internal sealed partial class VulkanBackend
         {
             _tuned = leader._tuned;
             _lent = leader._lent;
+            (_retimes, _retimeKeys) = (leader._retimes, leader._retimeKeys);   // its ties' codes stand for rank 0's sets
             _tuningLoaded = true;
         }
 
@@ -171,6 +172,7 @@ internal sealed partial class VulkanBackend
         {
             _tuned = [];
             _lent = [];
+            (_retimes, _retimeKeys) = (new PassRetimes(), new VulkanTuneKey[PassRetimes.Capacity]);
             _leader = null;
             _imported = false;
         }

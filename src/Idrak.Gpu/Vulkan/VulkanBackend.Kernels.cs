@@ -219,9 +219,10 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // Tune with the storages a candidate writes (bit i of `writes`: storage i) replaced by scratch storages of their
     // lengths, so measuring leaves the caller's storages as they were (an in-place kernel reads its input and writes the
-    // scratch).
+    // scratch). `rotated` (bit i: storage i, read only): a decoding-sized choice's weights, timed replayed over copies of
+    // them rotated past the L2 (VulkanReplay), as a step reads them.
     private int TuneWithScratch(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Storage[] storages, ulong writes,
-        Action<int, Storage[]> run)
+        Action<int, Storage[]> run, ulong rotated = 0)
     {
         int[] candidateList = candidates.ToArray();
         int chosen = fallback;
@@ -239,7 +240,24 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 bound[i] = (writes & (1UL << i)) != 0 ? scratch[i] : storages[i];
             }
 
-            chosen = Tune(key, candidateList, fallback, c => run(c, bound));
+            VulkanReplay? replay = null;
+            rotated &= ~writes;
+            if (rotated != 0)
+            {
+                var at = Enumerable.Range(0, storages.Length).Where(i => (rotated & (1UL << i)) != 0).ToArray();
+                replay = new VulkanReplay([.. at.Select(i => bound[i])], (c, operands) =>
+                {
+                    var on = (Storage[])bound.Clone();
+                    for (int j = 0; j < at.Length; j++)
+                    {
+                        on[at[j]] = operands[j];
+                    }
+
+                    run(c, on);
+                });
+            }
+
+            chosen = Tune(key, candidateList, fallback, c => run(c, bound), replay);
         });
         return chosen;
     }
@@ -865,7 +883,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     {
         var pushed = push.ToArray();
         return TuneWithScratch(key, MatCandidates(m, n), fallback, [a, b, c], 1UL << 2,
-            (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, pushed));
+            (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, pushed), rotated: m <= DecodeRows ? 1UL << 1 : 0);
     }
 
     // At each candidate width: the small kernel (an invocation per output, any shape), the tiled one and the

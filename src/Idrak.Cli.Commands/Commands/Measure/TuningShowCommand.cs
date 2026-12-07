@@ -136,9 +136,12 @@ internal sealed class TuningShowCommand : Command
             : System.IO.Path.Combine(cacheFolder, "tuning", "cuda");
         yield return new Cache("cuda", cuda, cuda is not null && Directory.Exists(cuda) ? [.. Directory.GetFiles(cuda, "*.txt").Order(StringComparer.Ordinal)] : [], ReadCuda);
 
+        // Vulkan's file: IDRAK_VULKAN_TUNING_CACHE where set, else following IDRAK_TUNING_CACHE (a folder: vulkan-tuning.tsv in it).
         string? vulkanSetting = Environment.GetEnvironmentVariable("IDRAK_VULKAN_TUNING_CACHE");
-        string? vulkan = Off(vulkanSetting) ? null
-            : !string.IsNullOrEmpty(vulkanSetting) ? vulkanSetting
+        string? vulkan = !string.IsNullOrEmpty(vulkanSetting) ? (Off(vulkanSetting) ? null : vulkanSetting)
+            : Off(tuning) ? null
+            : cuda is not null && tuning is { Length: > 0 } && tuning is not "1" && !string.Equals(tuning, "true", StringComparison.OrdinalIgnoreCase)
+                ? System.IO.Path.Combine(cuda, "vulkan-tuning.tsv")
             : System.IO.Path.Combine(cacheFolder, "vulkan", "tuning.tsv");
         yield return new Cache("vulkan", vulkan, vulkan is not null && File.Exists(vulkan) ? [vulkan] : [], ReadVulkan);
 

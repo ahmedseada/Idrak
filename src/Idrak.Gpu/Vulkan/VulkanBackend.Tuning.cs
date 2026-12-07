@@ -17,7 +17,8 @@ namespace Idrak.Gpu.Vulkan;
 //
 // The cache is a tab-separated text file, one line per device, driver and choice (key, value, device name for people
 // reading it), in the library's cache folder (ComputeResources.CacheFolder: IDRAK_CACHE or ~/.cache/idrak) under
-// vulkan/; IDRAK_VULKAN_TUNING_CACHE names another file, or 0 keeps nothing.
+// vulkan/; it follows IDRAK_TUNING_CACHE as the other backends' choices do (0 keeps nothing, a folder holds
+// vulkan-tuning.tsv), and IDRAK_VULKAN_TUNING_CACHE, where set, names another file (or 0 keeps nothing) over it.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>A measured choice replaces the default only when this much faster (3%, as on CUDA).</summary>
@@ -68,17 +69,27 @@ internal sealed unsafe partial class VulkanBackend
     /// </summary>
     internal readonly record struct RuntimeMeasurement(double Pushed, double Sets, double Record, double Submit, double RoundTrip);
 
+    // The file as the settings name it: IDRAK_VULKAN_TUNING_CACHE where set (a path: the file; off: none), else as every
+    // backend's record follows IDRAK_TUNING_CACHE (off: none; a folder: vulkan-tuning.tsv in it, beside the CUDA, HIP and
+    // CPU choices), else <cache>/vulkan/tuning.tsv.
     internal static string? DefaultTuningCacheFile()
     {
         string? setting = Environment.GetEnvironmentVariable("IDRAK_VULKAN_TUNING_CACHE");
-        if (Idrak.Abstraction.Devices.TuningFiles.IsOff(setting))
+        if (!string.IsNullOrEmpty(setting))
+        {
+            return Idrak.Abstraction.Devices.TuningFiles.IsOff(setting) ? null : setting;
+        }
+
+        string? tuning = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");
+        if (Idrak.Abstraction.Devices.TuningFiles.IsOff(tuning))
         {
             return null;
         }
 
-        if (!string.IsNullOrEmpty(setting))
+        if (tuning?.Trim() is { Length: > 0 } folder && folder is not "1" && !folder.Equals("true", StringComparison.OrdinalIgnoreCase)
+            && !folder.Equals("on", StringComparison.OrdinalIgnoreCase))
         {
-            return setting;
+            return Path.Combine(folder, "vulkan-tuning.tsv");
         }
 
         return Path.Combine(ComputeResources.CacheFolder, "vulkan", "tuning.tsv");

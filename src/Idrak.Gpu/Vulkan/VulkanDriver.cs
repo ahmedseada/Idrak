@@ -361,6 +361,28 @@ internal static unsafe partial class VulkanDriver
     [LibraryImport(Library)]
     public static partial void vkCmdFillBuffer(IntPtr commandBuffer, ulong buffer, ulong offset, ulong size, uint data);
 
+    // Timestamps (the tuner's device times, VulkanBackend.Timing.cs).
+
+    public const uint StructureQueryPoolCreateInfo = 11, QueryTypeTimestamp = 2, StageBottomOfPipe = 0x2000, QueryResult64 = 0x1, QueryResultWait = 0x2;
+
+    [LibraryImport(Library)]
+    public static partial int vkCreateQueryPool(IntPtr device, VkQueryPoolCreateInfo* info, void* allocator, out ulong pool);
+
+    [LibraryImport(Library)]
+    public static partial void vkDestroyQueryPool(IntPtr device, ulong pool, void* allocator);
+
+    [LibraryImport(Library)]
+    public static partial void vkCmdResetQueryPool(IntPtr commandBuffer, ulong pool, uint first, uint count);
+
+    [LibraryImport(Library)]
+    public static partial void vkCmdWriteTimestamp(IntPtr commandBuffer, uint stage, ulong pool, uint query);
+
+    [LibraryImport(Library)]
+    public static partial int vkGetQueryPoolResults(IntPtr device, ulong pool, uint first, uint count, nuint dataSize, void* data, ulong stride, uint flags);
+
+    [LibraryImport(Library)]
+    public static partial int vkGetFenceStatus(IntPtr device, ulong fence);
+
     // Synchronization and submission.
 
     [LibraryImport(Library)]
@@ -581,6 +603,17 @@ internal unsafe struct VkPhysicalDeviceMemoryProperties
     public ulong HeapSize(int heap) => MemoryHeaps[2 * heap];
 
     public ulong HeapFlags(int heap) => MemoryHeaps[2 * heap + 1];
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct VkQueryPoolCreateInfo
+{
+    public uint SType;
+    public void* PNext;
+    public uint Flags;
+    public uint QueryType;
+    public uint QueryCount;
+    public uint PipelineStatistics;
 }
 
 [StructLayout(LayoutKind.Sequential)]

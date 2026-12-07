@@ -9,10 +9,15 @@ namespace Idrak.Gpu.Vulkan;
 
 // Choices no reported limit decides (how many ways to split k or the cached positions, which kernel variant of a
 // product, a row kernel's narrow or wide form) are measured on the device in use: the first time a shape needs one,
-// every candidate runs on the real inputs (writing scratch copies of the outputs), back to back and in turns over five
-// rounds, and the candidate with the lowest median time is kept. A formula from the device's limits is the default: it
-// is used while measuring is impossible (IDRAK_AUTOTUNE=0, or one measurement inside another), and a candidate
-// replaces it only when clearly faster (TuneMargin, 3%), so timing noise does not move the choice. Choices are kept for
+// every candidate runs on the real inputs (writing scratch copies of the outputs), timed on the device's timestamps
+// (VulkanBackend.Timing.cs) by CUDA's rule (TuneTiming): the clocks settled, pairs with the formula's choice over 24
+// rounds (12 replayed), the medians of their ratios compared. A decoding-sized choice is timed as a step runs it,
+// recorded and replayed over its weights rotated past the L2 (VulkanReplay); a prompt's cold, each run after a read of
+// twice the L2. A formula from the device's limits is the default: it is used while measuring is impossible
+// (IDRAK_AUTOTUNE=0, or one measurement inside another), and a candidate replaces it only when clearly faster (3%); the
+// candidates within 3% of the fastest with the fewest dispatches tie, and are re-timed head to head as they run (the
+// owner's tie rule): a prompt's inside the real pass where its caller asks it once a use (Tune's inPass: a stored
+// product's lane; VulkanBackend.Retime.cs), a decoding step's in its replay, the others where they are timed. Choices are kept for
 // the process and in the runtime's cache file (TuningCacheFile, per device and driver UUID and driver version, and per
 // kernel width and reductions), so later processes skip the measuring.
 
@@ -81,7 +86,7 @@ internal sealed unsafe partial class VulkanBackend
     private const double ScreenMargin = 0.5;
 
     // Bumped when kernels change what their variants mean, so stored choices of an older version are not used.
-    private const int TuningVersion = 5;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried
+    private const int TuningVersion = 6;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried; 6: device timestamps, cold and replayed timings, ties re-timed head to head
 
     // Not readonly: a cluster rank shares rank 0's table (VulkanBackend.SharedTuning.cs).
     private Dictionary<VulkanTuneKey, int> _tuned = [];
@@ -139,6 +144,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             _tuned.Clear();
             _lent.Clear();
+            _retimes.Clear();
             _tuningLoaded = true;
         }
     }
@@ -162,8 +168,9 @@ internal sealed unsafe partial class VulkanBackend
 
             long positions = ConvolutionShapes.Positions(key.A, key.D);
             double best = double.MaxValue;
-            foreach (var (known, choice) in _tuned)
+            foreach (var (known, stored) in _tuned)
             {
+                int choice = RecordValue(stored);                          // a tie the pass re-times: its value now
                 if (known.Op != key.Op || known.Variant != key.Variant || known.B != key.B || known.C != key.C || known.E != key.E || known.F != key.F
                     || !candidates.Contains(choice))
                 {
@@ -198,14 +205,57 @@ internal sealed unsafe partial class VulkanBackend
                 LoadTuning();
             }
 
-            return _tuned.TryGetValue(key, out value);
+            if (!_tuned.TryGetValue(key, out value))
+            {
+                return false;
+            }
+
+            if (PassRetimes.IsCode(value, out int index))
+            {
+                value = RetimedUseLocked(index);                           // a tie re-timed in the pass: its turn's lane
+            }
+
+            return true;
         }
     }
 
+    /// <summary>
+    /// How a decoding-sized measurement's candidates run in the replays that time them: <c>Run(candidate, operands)</c> on
+    /// <see cref="Rotated"/> or a copy of them in their order (rotated past the L2, so each run reads them from memory as a
+    /// step reads each layer's weights; what the runs read besides stays where the L2 holds it, as a step's activations).
+    /// </summary>
+    internal sealed record VulkanReplay(Storage[] Rotated, Action<int, Storage[]> Run);
+
+    // A product of at most this many rows is a decoding step's: its choices are timed replayed (CUDA's TypedGemvRows).
+    private const int DecodeRows = 8;
+
+    // Rounds of paired timings a replayed measurement takes: half the cold rounds (CUDA's measured rule, TuneTiming.Rounds).
+    private const int ReplayRounds = TuneTiming.Rounds / 2;
+
+    // GPU time a replay's recorded runs are sized to take (ms), and the most runs and copies of its rotated operands.
+    private const float ReplayMs = 0.15f;
+    private const int ReplayMaxRuns = 512, ReplayMaxCopies = 128;
+
+    /// <summary>Print every measurement (candidates, median time ratios to the formula's choice, the choice) to stderr (IDRAK_TUNE_LOG=1).</summary>
+    internal static bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
+
+    /// <summary>
+    /// Refuse a measurement made while the device was busy and measure it again (IDRAK_TUNE_BUSY=1; off by default), as
+    /// CUDA does: a read of twice the L2 timed as each measurement starts and ends against its idle time; past three times its
+    /// idle spread (at least 3 %) the choice is used in this process only and measured again, at most
+    /// <see cref="TuneTiming.BusyAttempts"/> times; at the start the device is kept reading until it is back within it, at
+    /// most 2 s (the clocks settle).
+    /// </summary>
+    internal static bool BusyCheck = Environment.GetEnvironmentVariable("IDRAK_TUNE_BUSY") is "1" or "true";
+
     // The fastest of `candidates` for `key`, measured now (callers look up known choices first, and measure again when a
     // stored one no longer fits); `fallback` (the formula's choice) while it cannot be measured. `run(candidate)` runs the
-    // operation with that choice writing only scratch storage.
-    private int Tune(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run)
+    // operation with that choice writing only scratch storage. `replay`: a decoding-sized choice, timed as a step runs it
+    // (recorded and replayed over its weights rotated past the L2); else timed cold (each run after a read of twice the
+    // L2), as a prompt's pass runs its products one after another, or warm where no L2 is measured. `inPass`: a tie of a
+    // cold timing is re-timed inside the real pass (VulkanBackend.Retime.cs), where the caller asks the choice once a use
+    // (a product's lane at its dispatch); elsewhere head to head where it is timed.
+    private int Tune(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay = null, bool inPass = false)
     {
         if (candidates.Length <= 1)
         {
@@ -220,7 +270,7 @@ internal sealed unsafe partial class VulkanBackend
         long began = TuningBegan();
         try
         {
-            return TuneTimed(key, candidates, fallback, run);
+            return TuneTimed(key, candidates, fallback, run, replay, inPass);
         }
         finally
         {
@@ -228,136 +278,379 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run)
+    // CUDA's tuner winner on the device's timestamps: a first run of each candidate outside the timing (its pipelines built,
+    // the choices it needs settled, its dispatches counted for the tie's fewest launches), the clocks settled
+    // (TuneTiming.Warm), then the candidates timed in pairs with the formula's choice (TuneTiming.Choose: 24 cold rounds, 12
+    // replayed), the 3 % tie set by launches, and lanes still tied re-timed head to head: a replayed choice's in its replay,
+    // a cold one's inside the real pass (PassRetimes), a warm one's where it is timed. Where the rounds would outlast
+    // ComputeResources.TuningBudget (a slow device, a large shape), one timed run each decides: the fastest when it takes at
+    // most ScreenMargin of the formula's choice's time, else the formula's.
+    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay, bool inPass)
     {
-        // The formula's choice first, once untimed (builds its pipelines) and once timed; then every other candidate the
-        // same way while ComputeResources.TuningBudget lasts (a slow formula's choice is where a faster one matters most,
-        // so it never stops the others being tried), unless the formula's choice alone takes half the budget (a slow
-        // device, a large shape: it is kept, and stored).
         Interlocked.Increment(ref _measurements);
         t_timing = true;
-        var list = candidates.ToArray();
-        double budget = ComputeResources.TuningBudget.TotalMilliseconds;
-        var spent = Stopwatch.StartNew();
-        double[] medians;
+        var all = candidates.ToArray();
         try
         {
-            int formulaAt = Array.IndexOf(list, fallback);
-            var once = new double[list.Length];
-            Array.Fill(once, double.MaxValue);
             KernelUnavailableException? refused = null;
-            // A candidate whose kernel the driver refuses is left out (VulkanBackend.Refusals.cs); all of them: the refusal.
-            bool Runs(int candidate)
+            var list = new List<int>(all.Length);
+            var launches = new List<int>(all.Length);
+            foreach (int candidate in all)
             {
+                long dispatched = Dispatches;
                 try
                 {
                     run(candidate);
-                    return true;
                 }
                 catch (KernelUnavailableException e)
                 {
-                    refused = e;
-                    return false;
+                    refused = e;                                           // left out (VulkanBackend.Refusals.cs)
+                    continue;
                 }
+
+                list.Add(candidate);
+                launches.Add((int)(Dispatches - dispatched));
             }
 
-            if (formulaAt >= 0 && !Runs(fallback))
+            if (list.Count == 0)
             {
-                formulaAt = -1;
+                throw refused!;                                            // every candidate refused: the caller's fallback
             }
 
-            if (formulaAt >= 0)
+            if (list.Count == 1)
             {
-                once[formulaAt] = TimeRuns(fallback, 1, run);
-                if (once[formulaAt] * 2 > budget)
-                {
-                    return Keep(key, fallback, list);
-                }
+                return Keep(key, list[0], all);
             }
 
-            // A first run of each candidate outside the timing (builds its pipelines and settles the choices it needs),
-            // then one timed run each, until the budget is spent (the rest are not tried); candidates over 1.5 times the
-            // fastest are dropped.
-            for (int c = 0; c < list.Length && spent.Elapsed.TotalMilliseconds <= budget; c++)
+            var timed = list.ToArray();
+            var counts = launches.ToArray();
+            double budget = ComputeResources.TuningBudget.TotalMilliseconds;
+            var once = timed.Select(c => TimeRuns(c, 1, run)).ToArray();
+            if (2 * TuneTiming.Rounds * once.Sum() > budget)
             {
-                if (c != formulaAt && list[c] != fallback && Runs(list[c]))
-                {
-                    once[c] = TimeRuns(list[c], 1, run);
-                }
+                int formulaAt = Array.IndexOf(timed, fallback), quickest = Array.IndexOf(once, once.Min());
+                return Keep(key, formulaAt < 0 || once[quickest] <= once[formulaAt] * ScreenMargin ? timed[quickest] : fallback, all);
             }
 
-            double best = once.Min();
-            if (best == double.MaxValue && refused is not null)
+            int chosen = fallback;
+            TuneTiming.Retried(attempt =>
             {
-                throw refused;                                             // every candidate refused: the caller's fallback
-            }
-
-            var kept = Enumerable.Range(0, list.Length).Where(c => once[c] <= 1.5 * best || c == formulaAt).ToArray();
-
-            // Each remaining candidate is timed as it runs in practice, several dispatches back to back (as many as take
-            // about 0.5 ms, at most 32); candidates take turns, five rounds, so a device still raising its clocks slows
-            // every candidate alike; the median of the five is kept. When the rounds would outlast the budget, the single
-            // runs decide: the fastest when it takes at most ScreenMargin of the formula's choice's time, else the formula's.
-            var repeats = kept.Select(c => Math.Clamp((int)Math.Ceiling(0.5 / Math.Max(once[c], 1e-3)), 1, 32)).ToArray();
-            double rounds = 5 * kept.Select((c, i) => once[c] * repeats[i]).Sum();
-            if (spent.Elapsed.TotalMilliseconds + rounds > budget)
-            {
-                int quickest = Array.IndexOf(once, best);
-                return Keep(key, formulaAt < 0 || best <= once[formulaAt] * ScreenMargin ? list[quickest] : fallback, list);
-            }
-
-            var times = kept.Select(_ => new double[5]).ToArray();
-            for (int round = 0; round < 5; round++)
-            {
-                for (int i = 0; i < kept.Length; i++)
-                {
-                    times[i][round] = TimeRuns(list[kept[i]], repeats[i], run) / repeats[i];
-                }
-            }
-
-            medians = new double[list.Length];
-            Array.Fill(medians, double.MaxValue);
-            for (int i = 0; i < kept.Length; i++)
-            {
-                medians[kept[i]] = times[i].Order().ElementAt(2);
-            }
+                CalibrateBefore();
+                chosen = (replay is not null ? MeasureReplayed(key, timed, counts, fallback, replay) : null) ?? MeasureCold(key, timed, counts, fallback, run, inPass);
+                return !_refusedNow;
+            }, BusyCheck ? TuneTiming.BusyAttempts : 1);
+            return chosen;
         }
         finally
         {
             t_timing = false;
         }
-
-        int fastest = 0;
-        for (int c = 1; c < medians.Length; c++)
-        {
-            if (medians[c] < medians[fastest])
-            {
-                fastest = c;
-            }
-        }
-
-        int chosen = list[fastest];
-        int formula = Array.IndexOf(list, fallback);
-        if (formula >= 0 && medians[formula] < double.MaxValue && medians[fastest] >= medians[formula] * TuneMargin)
-        {
-            chosen = fallback;                                             // within the noise of the formula's choice
-        }
-
-        return Keep(key, chosen, list);
     }
 
-    // Milliseconds of `count` back-to-back runs of one candidate: the queue drained before and after, timed on the host.
-    private double TimeRuns(int candidate, int count, Action<int> run)
+    // Times `list` cold (each run alone after a read of twice the L2; warm where no L2 is measured or there is no room for
+    // the read) and keeps the choice; a tie of a cold timing is re-timed inside the real pass.
+    private int MeasureCold(VulkanTuneKey key, int[] list, int[] launches, int fallback, Action<int> run, bool pass)
     {
-        Synchronize();
-        var watch = Stopwatch.StartNew();
-        for (int i = 0; i < count; i++)
+        Storage? flush = null;
+        try
         {
-            run(candidate);
+            long l2 = L2Bytes;
+            if (l2 > 0 && 2 * l2 / sizeof(float) < int.MaxValue)
+            {
+                try
+                {
+                    flush = Allocate((int)(2 * l2 / sizeof(float)), zeroed: true);
+                }
+                catch (Exception e) when (e is OutOfMemoryException or ResourceLimitExceededException)
+                {
+                    flush = null;                                          // warm timings
+                }
+            }
+
+            var repeats = list.Select(c => Math.Clamp((int)Math.Ceiling(0.2 / Math.Max(TimeRuns(c, 1, run, flush), 1e-3)), 1, flush is null ? 16 : 4)).ToArray();
+            TuneTiming.Warm(() =>
+            {
+                double pass = 0;
+                foreach (int c in list)
+                {
+                    pass += TimeRuns(c, 1, run, flush);
+                }
+
+                return (float)pass;
+            });
+
+            bool inPass = pass && flush is not null;
+            var tied = new List<int>();
+            var medians = LogTuning ? new float[list.Length] : null;
+            int chosen = list[TuneTiming.Choose(list, fallback, i => (float)(TimeRuns(list[i], repeats[i], run, flush) / repeats[i]), medians: medians,
+                launches: i => launches[i], tied: tied, retime: !inPass)];
+            return KeepMeasured(key, list, launches, fallback, chosen, medians, tied, inPass, flush is not null ? "cold L2" : "warm");
+        }
+        finally
+        {
+            flush?.Release();
+        }
+    }
+
+    // Times `list` as a step runs it: each candidate's runs over the rotated operands' copies recorded into a graph (enough
+    // to take about ReplayMs, at least one on each copy) and replayed whole between two timestamps; a tie re-timed head to
+    // head in these replays. Null where the device records no graphs, has no timestamps or no room for the copies.
+    private int? MeasureReplayed(VulkanTuneKey key, int[] list, int[] launches, int fallback, VulkanReplay replay)
+    {
+        if (!SupportsGraphs || !DeviceTimestamps || RotationCopies(replay.Rotated) is not { } copies)
+        {
+            return null;
         }
 
-        Synchronize();
-        return watch.Elapsed.TotalMilliseconds;
+        var graphs = (IGraphCaptureBackend)this;
+        var recorded = new (IntPtr Executable, IntPtr Graph, List<Storage> Owned, int Runs)[list.Length];
+        try
+        {
+            for (int c = 0; c < list.Length; c++)
+            {
+                int candidate = list[c];
+                double once = TimeRuns(candidate, 1, k => replay.Run(k, copies[0]));
+                int runs = (int)Math.Clamp(Math.Ceiling(ReplayMs / Math.Max(once, 1e-4)), 1, ReplayMaxRuns);
+                runs = Math.Min(ReplayMaxRuns, (runs + copies.Length - 1) / copies.Length * copies.Length);
+                graphs.BeginCapture();
+                try
+                {
+                    for (int r = 0; r < runs; r++)
+                    {
+                        replay.Run(candidate, copies[r % copies.Length]);
+                    }
+                }
+                catch
+                {
+                    graphs.AbortCapture().ForEach(s => s.Release());
+                    throw;
+                }
+
+                var (executable, graph, owned) = graphs.EndCapture();
+                recorded[c] = (executable, graph, owned, runs);
+            }
+
+            float Time(int c)
+            {
+                WriteTimestamp(TimerStart, serial: true);
+                graphs.ReplayGraph(recorded[c].Executable);
+                WriteTimestamp(TimerEnd, serial: false);
+                lock (_gate)
+                {
+                    SubmitAndWait();
+                }
+
+                return (float)(Elapsed(TimerStart, TimerEnd) / recorded[c].Runs);
+            }
+
+            TuneTiming.Warm(() =>
+            {
+                float pass = 0;
+                for (int c = 0; c < list.Length; c++)
+                {
+                    pass += Time(c) * recorded[c].Runs;
+                }
+
+                return pass;
+            });
+
+            var tied = new List<int>();
+            var medians = LogTuning ? new float[list.Length] : null;
+            int chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, launches: i => launches[i], tied: tied)];
+            return KeepMeasured(key, list, launches, fallback, chosen, medians, tied, inPass: false,
+                $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}");
+        }
+        finally
+        {
+            foreach (var r in recorded)
+            {
+                if (r.Executable != IntPtr.Zero)
+                {
+                    graphs.DestroyGraph(r.Executable, r.Graph);
+                    r.Owned.ForEach(s => s.Release());
+                }
+            }
+
+            for (int c = 1; c < copies.Length; c++)
+            {
+                foreach (var copy in copies[c])
+                {
+                    copy.Release();
+                }
+            }
+        }
+    }
+
+    // The rotated operands and their copies ([copy][operand], copy 0 the operands themselves), as many sets as pass twice
+    // the L2 with the operands (at most ReplayMaxCopies; one where they pass it alone or no L2 is measured): each copy the
+    // operand's words as stored (a typed operand keeps its type), nothing widened. Null where there is no room for them.
+    private Storage[][]? RotationCopies(Storage[] operands)
+    {
+        long words = 0;
+        foreach (var o in operands)
+        {
+            words += o.Length;
+        }
+
+        long twice = 2 * L2Bytes / sizeof(float);
+        int count = operands.Length == 0 || words == 0 ? 1 : (int)Math.Clamp((twice + words - 1) / words, 1, ReplayMaxCopies);
+        var copies = new Storage[count][];
+        copies[0] = operands;
+        try
+        {
+            for (int c = 1; c < count; c++)
+            {
+                copies[c] = new Storage[operands.Length];
+                for (int i = 0; i < operands.Length; i++)
+                {
+                    var o = operands[i];
+                    var copy = Allocate(o.Length, zeroed: false);
+                    copies[c][i] = copy;
+                    lock (_gate)
+                    {
+                        RecordCopy(BlockOf(o), 0, BlockOf(copy), 0, (long)o.Length * sizeof(float));
+                    }
+
+                    if (o.Typed)
+                    {
+                        copy.SetType(o.Type, o.ElementCount);
+                    }
+                }
+            }
+
+            return copies;
+        }
+        catch (Exception e) when (e is OutOfMemoryException or ResourceLimitExceededException)
+        {
+            for (int c = 1; c < count; c++)
+            {
+                foreach (var copy in copies[c] ?? [])
+                {
+                    copy?.Release();
+                }
+            }
+
+            return null;
+        }
+    }
+
+    // Keeps a measured choice and logs it (IDRAK_TUNE_LOG). `tied`: the tie set's indices in `list`; re-timed inside the real
+    // pass where `inPass` (the record holds the set's code until the pass decides; `chosen`, the fastest cold median, runs and
+    // is stored until then), else re-timed head to head already (`chosen` its winner). A measurement made while the device
+    // was busy (IDRAK_TUNE_BUSY) is used in this process only and measured again.
+    private int KeepMeasured(VulkanTuneKey key, int[] list, int[] launches, int fallback, int chosen, float[]? medians, List<int> tied, bool inPass, string how)
+    {
+        string? busy = CalibrateAfter();
+        _refusedNow = busy is not null;
+        int kept = chosen;
+        bool retimed = false;
+        if (busy is not null)
+        {
+            lock (_tuned)
+            {
+                _lent[key] = chosen;
+            }
+        }
+        else if (inPass && tied.Count > 1 && OpenRetime(key, [.. tied.Select(i => list[i])]) is int code)
+        {
+            lock (_tuned)
+            {
+                _tuned[key] = code;
+            }
+
+            SaveTuning(key, chosen);
+            retimed = true;
+        }
+        else
+        {
+            kept = Keep(key, chosen, list);
+        }
+
+        if (LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): ") +
+                (medians is null ? "" : string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}"))) + $" (time / formula {fallback}'s)") +
+                ", launches " + string.Join(" ", launches) +
+                (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} {(retimed ? "re-timed in the pass" : inPass ? "kept by the fastest median (no place to re-time it)" : "re-timed head to head")}" : "") +
+                (busy is null ? "" : $"; busy: {busy}, attempt again") + $" -> {kept}");
+        }
+
+        return kept;
+    }
+
+    // ------------------------------------------------------------------ busy device (IDRAK_TUNE_BUSY)
+
+    private readonly KeptScratch _calibration = new();
+    private float _calibrationIdle = float.NaN, _calibrationLimit, _calibrationStart = float.NaN;
+    private bool _refusedNow;
+
+    private void CalibrateBefore()
+    {
+        if (!BusyCheck)
+        {
+            return;
+        }
+
+        var waited = Stopwatch.StartNew();
+        float start = CalibrationTime();
+        while (TuneTiming.Busy(start, start, _calibrationIdle, _calibrationLimit) && waited.Elapsed.TotalMilliseconds < 2000)
+        {
+            start = CalibrationTime();
+        }
+
+        _calibrationStart = start;
+    }
+
+    // The reason the device was busy during the measurement now kept, or null (always null without IDRAK_TUNE_BUSY).
+    private string? CalibrateAfter()
+    {
+        if (!BusyCheck)
+        {
+            return null;
+        }
+
+        float end = CalibrationTime(), start = float.IsNaN(_calibrationStart) ? end : _calibrationStart;
+        _calibrationStart = float.NaN;
+        return TuneTiming.Busy(start, end, _calibrationIdle, _calibrationLimit)
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"calibration {start:F1} us at the start, {end:F1} at the end against {_calibrationIdle:F1} idle (past +{100 * _calibrationLimit:F1} %)")
+            : null;
+    }
+
+    // A read of twice the L2 timed (us; the median of 3), the idle time and limit measured at the first call (the median
+    // and spread of 9 after the warm-up); NaN where no L2 is measured.
+    private float CalibrationTime()
+    {
+        long l2 = L2Bytes;
+        if (l2 <= 0 || 2 * l2 / sizeof(float) >= int.MaxValue)
+        {
+            return float.NaN;
+        }
+
+        var block = _calibration.Get(this, (int)(2 * l2 / sizeof(float)));
+        float Once() => 1000f * (float)TimeRuns(0, 1, _ => ReadThrough(block));
+        if (float.IsNaN(_calibrationIdle))
+        {
+            TuneTiming.Warm(() => Once() / 1000f);
+            var idle = new float[9];
+            for (int i = 0; i < idle.Length; i++)
+            {
+                idle[i] = Once();
+            }
+
+            Array.Sort(idle);
+            _calibrationIdle = idle[4];
+            _calibrationLimit = Math.Max(3f * (idle[^1] - idle[0]) / idle[4], 0.03f);
+        }
+
+        var times = new float[3];
+        for (int i = 0; i < times.Length; i++)
+        {
+            times[i] = Once();
+        }
+
+        Array.Sort(times);
+        return times[1];
     }
 
     // Candidate counts 1, 2, 4, … up to `max`.

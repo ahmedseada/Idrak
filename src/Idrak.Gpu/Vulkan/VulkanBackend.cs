@@ -978,6 +978,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         lock (_gate)
         {
             SubmitAndWait();
+            FreeTimestamps();
             lock (_pool)
             {
                 foreach (var (_, bucket) in _pool)
