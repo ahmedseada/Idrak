@@ -120,4 +120,113 @@ internal static partial class VulkanKernels
         });
         return k.Build();
     }
+
+    /// <summary>
+    /// <c>norm_rope_heads</c> with a team of <paramref name="team"/> invocations a head (consecutive lanes of one subgroup:
+    /// a power of two no larger than the device's smallest subgroup), <paramref name="width"/> / team heads a workgroup:
+    /// the same bindings, push constants and math as the workgroup a head, its rows one team each. Each lane sums the
+    /// squares of the values j ≡ lane (mod team) in order, then the team's xor butterfly (KernelBuilder.TeamSum): a fixed
+    /// order of its own (the workgroup a head sums over the workgroup's lanes, so the two lanes may differ in the last
+    /// bit; the device measures which runs, VulkanBackend.Fused.cs). A team's row is staged in its own slice of workgroup
+    /// memory and ordered by subgroup barriers: the workgroup's rows advance together (a uniform trip count), a team past
+    /// the last row skipping the work between the barriers.
+    /// </summary>
+    internal static SpirvKernel NormRopeHeadsTeams(int width, int team)
+    {
+        if (team <= 0 || (team & (team - 1)) != 0 || width % team != 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(team), team, $"A power of two dividing the width ({width}).");
+        }
+
+        int teams = width / team;
+        var k = new KernelBuilder("norm_rope_heads_teams", width);
+        var (q, key, value) = (k.Buffer("q"), k.Buffer("k"), k.Buffer("v"));
+        var (gainQ, gainK) = (k.Buffer("gainQ"), k.Buffer("gainK"));
+        var (cos, sin, positions, position) = (k.Buffer("cos"), k.Buffer("sin"), k.Buffer("positions"), k.Buffer("position"));
+        var (yq, yk, yv) = (k.Buffer("yq"), k.Buffer("yk"), k.Buffer("yv"));
+        var (rows1, rows2, heads, kvHeads, steps) = (k.PushInt("rows1"), k.PushInt("rows2"), k.PushInt("heads"), k.PushInt("kvHeads"), k.PushInt("steps"));
+        var (cols, half, interleaved, flags) = (k.PushInt("cols"), k.PushInt("half"), k.PushInt("interleaved"), k.PushInt("flags"));
+        var (capacity, stride) = (k.PushInt("capacity"), k.PushInt("stride"));
+        var (epsQ, offsetQ, epsK, offsetK) = (k.PushFloat("epsQ"), k.PushFloat("offsetQ"), k.PushFloat("epsK"), k.PushFloat("offsetK"));
+        var row = k.Shared("row", teams * NormRopeMaxCols);
+        var lane = k.LocalX % team;
+        var slot = k.LocalX / team;
+        var first = slot * NormRopeMaxCols;                               // this team's row in workgroup memory
+        var (normed, cached) = ((flags & 1).Ne(0), (flags & 4).Ne(0));
+        var pairs = interleaved.Ne(0);
+        var start = k.Local(k.Int(0));
+        k.If(cached, () => start.V = position[k.Int(0)].ToInt());
+        var all = rows1 + 2 * rows2;
+        k.For(k.GroupX, (all + (teams - 1)) / teams, block =>
+        {
+            var at = block * teams + slot;
+            var active = at < all;
+            var segment = k.Select(at < rows1, k.Int(0), k.Select(at < rows1 + rows2, k.Int(1), k.Int(2)));
+            var r = at - k.Select(segment.Eq(0), k.Int(0), k.Select(segment.Eq(1), rows1, rows1 + rows2));
+            var perStep = k.Select(segment.Eq(0), heads, kvHeads);
+            var (h, t) = (r % perStep, r / perStep);
+            var (s, b) = (t % steps, t / steps);
+            var norm = normed & (segment < 2);
+            var query = segment.Eq(0);
+            var shift = k.Select(query, offsetQ, offsetK);
+            var turned = k.Select(segment < 2, half, k.Int(0));
+            var scale = k.Local(1f);
+            k.If(active, () =>
+            {
+                var squares = k.Local(0f);
+                k.For(lane, cols, team, j =>
+                {
+                    var x = k.Local(ScalarKind.Float);
+                    k.If(segment.Eq(0), () => x.V = q[r * cols + j], () => k.If(segment.Eq(1), () => x.V = key[r * cols + j], () => x.V = value[r * cols + j]));
+                    row[first + j] = x.V;
+                    squares.V = k.Fma(x.V, x.V, squares.V);
+                });
+                var total = k.TeamSum(squares.V, team);
+                scale.V = k.Select(norm, 1f / k.Sqrt(total / cols.ToFloat() + k.Select(query, epsQ, epsK)), k.Float(1f));
+            });
+            k.SubgroupBarrier();                                          // the team's row staged
+
+            // (gain[j] + offset), or 1 without a norm.
+            Val Gain(Val j)
+            {
+                var g = k.Local(1f);
+                k.If(norm, () => k.If(query, () => g.V = gainQ[j] + shift, () => g.V = gainK[j] + shift));
+                return g.V;
+            }
+
+            k.If(active, () =>
+            {
+                k.For(lane, turned, team, p =>
+                {
+                    var position = positions[s].ToInt();
+                    var i = k.Select(pairs, 2 * p, p);
+                    var j = k.Select(pairs, 2 * p + 1, p + half);
+                    var a = row[first + i] * scale.V * Gain(i);
+                    var c = row[first + j] * scale.V * Gain(j);
+                    var co = cos[position * half + p];
+                    var si = sin[position * half + p];
+                    row[first + i] = k.Fma(a, co, -(c * si));
+                    row[first + j] = k.Fma(c, co, a * si);
+                });
+                k.For(lane, cols - 2 * turned, team, e =>
+                {
+                    var j = 2 * turned + e;
+                    row[first + j] = row[first + j] * scale.V * Gain(j);
+                });
+            });
+            k.SubgroupBarrier();                                          // the row normalized and turned
+            k.If(active, () => k.If(query, () =>
+            {
+                var output = ((b * heads + h) * steps + s) * cols;
+                k.For(lane, cols, team, j => yq[output + j] = row[first + j]);
+            }, () =>
+            {
+                var output = ((b * kvHeads + h) * capacity + start.V + s) * stride;
+                var isKey = segment.Eq(1);
+                k.For(lane, cols, team, j => k.If(isKey, () => yk[output + j] = row[first + j], () => yv[output + j] = row[first + j]));
+            }));
+            k.SubgroupBarrier();                                          // the row read before the next one is staged
+        }, k.GroupsX);
+        return k.Build();
+    }
 }

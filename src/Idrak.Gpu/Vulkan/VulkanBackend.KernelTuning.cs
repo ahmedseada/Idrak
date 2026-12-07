@@ -69,6 +69,12 @@ internal enum VulkanTuneOp : byte
     /// (<see cref="TypeDescription.KeyNumber"/>), the others the shape.
     /// </summary>
     ProductRoute,
+
+    /// <summary>
+    /// The attention heads' norms and rotation (Backend.NormRopeHeads, VulkanBackend.Fused.cs): a workgroup a head (at a
+    /// width, its reductions in subgroups or not) or a team of a subgroup's lanes a head (at a width: its heads a workgroup).
+    /// </summary>
+    HeadRows,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>

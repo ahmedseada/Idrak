@@ -174,6 +174,14 @@ internal sealed class KernelsDumpCommand : Command
             lines.Add(half.ToString());
         }
 
+        // Kernels a backend holds as its own objects (made from their generators, never looked up by name), at a width of
+        // 256 (the heads' team lane: four teams of 32).
+        foreach (var held in new[] { VulkanKernels.NormRopeHeadsTeams(256, 32) })
+        {
+            paths.Add(WriteWords(Path.Combine(folder, held.Name + ".spv"), held.Words));
+            lines.Add(held.ToString());
+        }
+
         string contracts = Path.Combine(folder, "kernels.txt");
         File.WriteAllLines(contracts, lines);
         paths.Add(contracts);

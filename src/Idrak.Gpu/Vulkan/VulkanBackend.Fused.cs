@@ -54,13 +54,123 @@ internal sealed partial class VulkanBackend
             .F(epsQ).F(offsetQ).F(epsK).F(offsetK).Bytes;
         if (halfCache)
         {
+            // The float16 cache's pass (norm_rope_heads_h, a workgroup a head): the team lane below writes float32 slots.
             DispatchKernel(HalfKernel(VulkanKernels.HalfForm.NormRopeHeads, Width, Limits.SubgroupReductions), RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
-        }
-        else
-        {
-            Run("norm_rope_heads", RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
+            return true;
         }
 
+        // A row is one head: a workgroup a head (the device's width first, then its other widths and reductions) against a
+        // team of a subgroup's lanes a head (its heads a workgroup), measured once per head size, row count class and
+        // rotation order. Every run writes the outputs (and cache slots) the final run writes again.
+        int rows = rows1 + 2 * rows2, formula = WithWidth(Width, 0);
+        var key = new VulkanTuneKey(VulkanTuneOp.HeadRows, 0, cols, TuneSizes.Class(rows), interleaved ? 1 : 0);
+        int[] candidates = HeadRowCandidates;
+        int choice;
+        if (HeadRowsLane is int forced)
+        {
+            choice = forced;
+        }
+        else if (!TryTuned(key, out choice) || Array.IndexOf(candidates, choice) < 0)
+        {
+            choice = CanTune ? MeasureHeadRows(key, candidates, formula, rows, operands, push) : formula;
+        }
+
+        RunHeadRows(choice, rows, operands, push);
         return true;
+    }
+
+    /// <summary>Tests: runs the heads' pass (NormRopeHeads) by this candidate of <see cref="HeadRowCandidates"/>, unmeasured; null: measured.</summary>
+    internal static int? HeadRowsLane { get; set; }
+
+    // The heads' pass by a team of a subgroup's lanes a head (bit 22 of a choice: VulkanKernels.NormRopeHeadsTeams).
+    private const int HeadTeams = 1 << 22;
+
+    /// <summary>
+    /// The heads' pass's candidates (choices: WithWidth(width, flags)): a workgroup a head at the device's width with its
+    /// reductions (the default, first), then the other widths and reductions; then, where the device has subgroup shuffles,
+    /// a team of the butterfly's lanes a head at one, two, four and eight teams a workgroup (within its limits).
+    /// </summary>
+    internal int[] HeadRowCandidates => _headRowCandidates ??= MakeHeadRowCandidates();
+
+    private int[]? _headRowCandidates;
+
+    private int[] MakeHeadRowCandidates()
+    {
+        var list = new List<int> { WithWidth(Width, 0) };
+        foreach (int width in CandidateWidths)
+        {
+            foreach (int reduction in ReductionFlags)
+            {
+                if (width != Width || reduction != 0)
+                {
+                    list.Add(WithWidth(width, reduction));
+                }
+            }
+        }
+
+        int team = Limits.Butterfly;
+        if (Limits.SubgroupReductions && team >= 4)
+        {
+            for (int teams = 1; teams <= HeadTeamWidths; teams *= 2)
+            {
+                int width = team * teams;
+                if (width <= Limits.MaxInvocations && width <= Limits.MaxSizeX && 4L * teams * VulkanKernels.NormRopeMaxCols <= Limits.SharedBytes)
+                {
+                    list.Add(WithWidth(width, HeadTeams));
+                }
+            }
+        }
+
+        return [.. list];
+    }
+
+    // Teams a workgroup of the team lanes, at most (a power of two: one kernel a power below it, _headTeams).
+    private const int HeadTeamWidths = 8;
+
+    // The team lanes' kernels by log2 of their teams a workgroup, each made the first time it runs.
+    private readonly VulkanKernel?[] _headTeams = new VulkanKernel?[4];
+
+    // The heads' pass by candidate `choice` (HeadRowCandidates).
+    private void RunHeadRows(int choice, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
+    {
+        int width = WidthOf(choice);
+        if ((choice & HeadTeams) == 0)
+        {
+            RunAt("norm_rope_heads", width, RowGroups(rows), 1, 1, operands, push, SubgroupsOf(choice));
+            return;
+        }
+
+        int teams = width / Limits.Butterfly;
+        DispatchKernel(HeadTeamsKernel(teams), RowGroups((rows + teams - 1L) / teams), 1, 1, operands, push);
+    }
+
+    // The team lane of `teams` heads a workgroup (VulkanKernels.NormRopeHeadsTeams), made the first time.
+    private VulkanKernel HeadTeamsKernel(int teams)
+    {
+        int at = BitOperations.Log2((uint)teams);
+        if (Volatile.Read(ref _headTeams[at]) is { } made)
+        {
+            return made;
+        }
+
+        lock (_headTeams)
+        {
+            if (_headTeams[at] is not { } kernel)
+            {
+                var built = VulkanKernels.NormRopeHeadsTeams(teams * Limits.Butterfly, Limits.Butterfly);
+                kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes);
+                Volatile.Write(ref _headTeams[at], kernel);
+            }
+
+            return kernel;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int MeasureHeadRows(VulkanTuneKey key, int[] candidates, int formula, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
+    {
+        var saved = operands.ToArray();
+        var pushed = push.ToArray();
+        return Tune(key, candidates, formula, choice => RunHeadRows(choice, rows, saved, pushed));
     }
 }
