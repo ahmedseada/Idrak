@@ -658,26 +658,35 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (!Fit(x, gain, y) || StoredOperand(gain))
+        // A gain kept as stored: its type read in registers (VulkanBackend.Gains.cs), else the host's norm.
+        Span<byte> b = stackalloc byte[16];
+        var push = new Push(b).I(rows).I(cols).F(eps).F(offset).Bytes;
+        if (StoredOperand(gain) ? !StoredGainRows(StoredNorm.Affine, gain, "rms_norm_affine", rows, cols, [x, gain, y], push) : !Fit(x, gain, y))
         {
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
             return;
         }
 
-        Span<byte> b = stackalloc byte[16];
-        Rows("rms_norm_affine", rows, cols, [x, gain, y], new Push(b).I(rows).I(cols).F(eps).F(offset).Bytes);
+        if (!StoredOperand(gain))
+        {
+            Rows("rms_norm_affine", rows, cols, [x, gain, y], push);
+        }
     }
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (!Fit(a, b, sum, gain, y) || StoredOperand(gain))
+        Span<byte> p = stackalloc byte[16];
+        var push = new Push(p).I(rows).I(cols).F(eps).F(offset).Bytes;
+        if (StoredOperand(gain) ? !StoredGainRows(StoredNorm.AddAffine, gain, "add_rms_norm_affine", rows, cols, [a, b, sum, gain, y], push) : !Fit(a, b, sum, gain, y))
         {
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
             return;
         }
 
-        Span<byte> p = stackalloc byte[16];
-        Rows("add_rms_norm_affine", rows, cols, [a, b, sum, gain, y], new Push(p).I(rows).I(cols).F(eps).F(offset).Bytes);
+        if (!StoredOperand(gain))
+        {
+            Rows("add_rms_norm_affine", rows, cols, [a, b, sum, gain, y], push);
+        }
     }
 
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)

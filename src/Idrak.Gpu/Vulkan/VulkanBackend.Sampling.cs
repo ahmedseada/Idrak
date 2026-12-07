@@ -96,29 +96,48 @@ internal sealed partial class VulkanBackend
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
-        if (!Fit(x, gain, cos, sin, positions, y) || StoredOperand(gain))
+        // A gain kept as stored: its type read in registers (VulkanBackend.Gains.cs), else the host's pass.
+        Span<byte> b = stackalloc byte[32];
+        var push = new Push(b).I(rows).I(cols).F(eps).F(offset).I(heads).I(steps).I(half).B(interleaved).Bytes;
+        if (StoredOperand(gain)
+            ? !StoredGainRows(StoredNorm.Rope, gain, "rms_norm_rope", rows, cols, [x, gain, y, cos, sin, positions], push, half, interleaved)
+            : !Fit(x, gain, cos, sin, positions, y))
         {
             base.RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
             return;
         }
 
-        Span<byte> b = stackalloc byte[32];
-        Rows("rms_norm_rope", rows, cols, [x, gain, y, cos, sin, positions],
-            new Push(b).I(rows).I(cols).F(eps).F(offset).I(heads).I(steps).I(half).B(interleaved).Bytes);
+        if (!StoredOperand(gain))
+        {
+            Rows("rms_norm_rope", rows, cols, [x, gain, y, cos, sin, positions], push);
+        }
     }
 
     public override void RmsNormRopePairKernel(Storage x, Storage gain, Storage y, int rows1, float eps, float offset, int heads,
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
     {
-        if (!Fit(x, gain, y, x2, gain2, y2, cos, sin, positions) || StoredOperand(gain) || StoredOperand(gain2))
+        Span<byte> b = stackalloc byte[48];
+        var push = new Push(b).I(rows1).I(cols).F(eps).F(offset).I(heads).I(rows2).F(eps2).F(offset2).I(heads2).I(steps).I(half).B(interleaved).Bytes;
+        if (StoredOperand(gain) || StoredOperand(gain2))
+        {
+            // Gains of one stored type: one pass reading it in registers; two types (or one stored): each tensor's pass on its own.
+            if (!Equals(gain.Description, gain2.Description)
+                || !StoredGainRows(StoredNorm.RopePair, gain, "rms_norm_rope_pair", rows1 + rows2, cols, [x, gain, y, x2, gain2, y2, cos, sin, positions], push, half, interleaved))
+            {
+                RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows1, cols, eps, offset, heads, steps, half, interleaved);
+                RmsNormRopeKernel(x2, gain2, cos, sin, positions, y2, rows2, cols, eps2, offset2, heads2, steps, half, interleaved);
+            }
+
+            return;
+        }
+
+        if (!Fit(x, gain, y, x2, gain2, y2, cos, sin, positions))
         {
             base.RmsNormRopePairKernel(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
             return;
         }
 
-        Span<byte> b = stackalloc byte[48];
-        Rows("rms_norm_rope_pair", rows1 + rows2, cols, [x, gain, y, x2, gain2, y2, cos, sin, positions],
-            new Push(b).I(rows1).I(cols).F(eps).F(offset).I(heads).I(rows2).F(eps2).F(offset2).I(heads2).I(steps).I(half).B(interleaved).Bytes);
+        Rows("rms_norm_rope_pair", rows1 + rows2, cols, [x, gain, y, x2, gain2, y2, cos, sin, positions], push);
     }
 }

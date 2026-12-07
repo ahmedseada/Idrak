@@ -191,44 +191,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y = x · inv · (gain[c] + offset) per row.
-        yield return (Named("rms_norm_affine"), () =>
-        {
-            var k = new KernelBuilder(Named("rms_norm_affine"), Block);
-            var (x, gain, y) = (k.Buffer("x"), k.Buffer("gain"), k.Buffer("y"));
-            var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
-            var w = new RowWork(k, narrow);
-            w.Each(rows, r =>
-            {
-                var o = r * cols;
-                var sum = w.RowSumOfSquares(cols, j => x[o + j]);
-                var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
-                w.Columns(cols, j => y[o + j] = x[o + j] * scale * (gain[j] + offset));
-            });
-            return k.Build();
-        });
-
-        // sum = a + b; y = RMS-normalized sum · (gain[c] + offset) per row.
-        yield return (Named("add_rms_norm_affine"), () =>
-        {
-            var k = new KernelBuilder(Named("add_rms_norm_affine"), Block);
-            var (a, b, sum, gain, y) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("sum"), k.Buffer("gain"), k.Buffer("y"));
-            var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
-            var w = new RowWork(k, narrow);
-            w.Each(rows, r =>
-            {
-                var o = r * cols;
-                var squares = w.RowSumOfSquares(cols, j =>
-                {
-                    var s = a[o + j] + b[o + j];
-                    sum[o + j] = s;
-                    return s;
-                });
-                var scale = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
-                w.Columns(cols, j => y[o + j] = sum[o + j] * scale * (gain[j] + offset));
-            });
-            return k.Build();
-        });
+        yield return (Named("rms_norm_affine"), () => RmsNormAffine(Named("rms_norm_affine"), narrow, gains: null));
+        yield return (Named("add_rms_norm_affine"), () => AddRmsNormAffine(Named("add_rms_norm_affine"), narrow, gains: null));
 
         // y[r] = index of the largest element of row r (the first one on ties), as a float.
         yield return (Named("arg_max"), () =>
@@ -312,6 +276,50 @@ internal static partial class VulkanKernels
     }
 
     // y = (x - mean) / sqrt(var + eps) · gamma + beta per row (mean first, then the variance about it, as the CPU).
+    /// <summary>
+    /// y = x · inv · (gain[c] + offset) per row; the gain float32 words (<paramref name="gains"/> null: the catalog's
+    /// rms_norm_affine) or a stored type's blocks read through its reader (VulkanKernels.Gains.cs).
+    /// </summary>
+    internal static SpirvKernel RmsNormAffine(string name, bool narrow, VulkanReader? gains)
+    {
+        var k = new KernelBuilder(name, Block);
+        var (x, gain, y) = (k.Buffer("x"), k.Buffer("gain"), k.Buffer("y"));
+        var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
+        var w = new RowWork(k, narrow);
+        var read = GainRead.Of(k, gains);
+        w.Each(rows, r =>
+        {
+            var o = r * cols;
+            var sum = w.RowSumOfSquares(cols, j => x[o + j]);
+            var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
+            read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = x[o + j] * scale * (g() + offset));
+        });
+        return k.Build();
+    }
+
+    /// <summary>sum = a + b; y = RMS-normalized sum · (gain[c] + offset) per row; the gain as <see cref="RmsNormAffine"/>'s.</summary>
+    internal static SpirvKernel AddRmsNormAffine(string name, bool narrow, VulkanReader? gains)
+    {
+        var k = new KernelBuilder(name, Block);
+        var (a, b, sum, gain, y) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("sum"), k.Buffer("gain"), k.Buffer("y"));
+        var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
+        var w = new RowWork(k, narrow);
+        var read = GainRead.Of(k, gains);
+        w.Each(rows, r =>
+        {
+            var o = r * cols;
+            var squares = w.RowSumOfSquares(cols, j =>
+            {
+                var s = a[o + j] + b[o + j];
+                sum[o + j] = s;
+                return s;
+            });
+            var scale = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
+            read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = sum[o + j] * scale * (g() + offset));
+        });
+        return k.Build();
+    }
+
     private static SpirvKernel LayerNorm(string name, bool stats, bool narrow)
     {
         var k = new KernelBuilder(name, Block);

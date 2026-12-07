@@ -60,7 +60,9 @@ internal abstract partial class Tests
                     static bool Same(Tensor a, Tensor b) => a.ToArray().AsSpan().SequenceEqual(b.ToArray());
                     // CUDA reads every type its described lane reads on the device (a type of blocks through its plan, the
                     // rest a value at a time): the device's float32 gain's bits, nothing through the host.
-                    bool onDevice = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.CudaBackend.DescribedReason(type.Description) is null;
+                    // Vulkan reads every type its reader reads there in rows of whole pattern blocks (VulkanBackend.Gains.cs).
+                    bool onDevice = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.CudaBackend.DescribedReason(type.Description) is null
+                        || device.Backend is Idrak.Gpu.Vulkan.VulkanBackend vulkan && vulkan.ReadsGain(type.Description, cols);
                     foreach (float offset in new[] { 0f, 1f })
                     {
                         using var trace = Idrak.Abstraction.Operations.Kernels.Trace(device.Backend);
@@ -119,7 +121,11 @@ internal abstract partial class Tests
             using var q = Tensor.From(Values(rows1 * Cols, -2, 4), [rows1, Cols], device);
             using var k = Tensor.From(Values(rows2 * Cols, -2, 4), [rows2, Cols], device);
             using var v = Tensor.From(Values(rows2 * Cols, -2, 4), [rows2, Cols], device);
-            bool inRegisters = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.DescribedPlan.ElementRead(type.Description) is not null;
+            // The heads' pass reads a stored gain in registers on the CPU and CUDA; Vulkan's norms read it (one tensor and the
+            // pair) where its reader reads the type in whole pattern blocks of the rows and the rotated pairs, and its heads'
+            // pass declines it (its caller then composes those).
+            bool headsInRegisters = device.Type == DeviceType.Cpu || device.Kind is "cuda" && Idrak.Gpu.Cuda.DescribedPlan.ElementRead(type.Description) is not null;
+            bool inRegisters = headsInRegisters;
             float worst = 0;
             bool Same(Tensor a, Tensor b, string what)
             {
@@ -133,6 +139,7 @@ internal abstract partial class Tests
 
             foreach (bool interleaved in new[] { false, true })
             {
+                inRegisters = headsInRegisters || device.Backend is Idrak.Gpu.Vulkan.VulkanBackend vulkan && vulkan.ReadsGain(type.Description, Cols, Half, interleaved);
                 using var y = Tensor.Empty([rows1, Cols], device, track: false);
                 using var expected = Tensor.Empty([rows1, Cols], device, track: false);
                 backend.RmsNormRope(q.Storage, storedQ.Storage, cos.Storage, sin.Storage, positions.Storage, y.Storage, rows1, Cols, 1e-6f, 1f, Heads, Steps, Half, interleaved);
@@ -165,12 +172,12 @@ internal abstract partial class Tests
                     Same(yv, ev, "NormRopeHeads' values");
                 }
 
-                Check(heads == headsExpected || !inRegisters, $"{type.Name}: the heads' pass over the stored gains {(heads ? "ran" : "did not run")}, over the float32 gains {(headsExpected ? "ran" : "did not")}");
+                Check(heads == headsExpected || !headsInRegisters, $"{type.Name}: the heads' pass over the stored gains {(heads ? "ran" : "did not run")}, over the float32 gains {(headsExpected ? "ran" : "did not")}");
             }
 
             if (inRegisters)
             {
-                fused++;
+                fused++;                                                         // the last rotation order's reading
             }
             else
             {
@@ -178,7 +185,7 @@ internal abstract partial class Tests
             }
         }
 
-        Check(fused > 3 || device.Type != DeviceType.Cpu && device.Kind is not "cuda", $"only {fused} types read in registers");
+        Check(fused > 3 || device.Type != DeviceType.Cpu && device.Kind is not ("cuda" or "vulkan"), $"only {fused} types read in registers");
         Console.WriteLine($"  {fused} stored gains' types in the fused passes (the float32 gain's bits), {composed} composed");
     }
 

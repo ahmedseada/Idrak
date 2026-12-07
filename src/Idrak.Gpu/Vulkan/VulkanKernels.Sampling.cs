@@ -480,8 +480,9 @@ internal static partial class VulkanKernels
     // RMS normalization with gain of each row (a head's vector), then the rotary embedding with sign 1 (Backend.RmsNormRope:
     // normalized = x · inv · (gain + offset); y = rope(normalized) on the first 2·half dimensions, normalized beyond). Rows
     // are batch·steps·heads; row r's position is positions[r / heads % steps]. The pair variant takes rows1 rows of x and
-    // then rows2 of x2 (each with its own gain, eps, offset and heads per step) in one dispatch.
-    private static SpirvKernel NormRope(string name, bool pair, bool narrow)
+    // then rows2 of x2 (each with its own gain, eps, offset and heads per step) in one dispatch. The gains float32 words
+    // (`gains` null: the catalog's kernels) or a stored type's blocks read through its reader (VulkanKernels.Gains.cs).
+    internal static SpirvKernel NormRope(string name, bool pair, bool narrow, VulkanReader? gains = null)
     {
         var k = new KernelBuilder(name, Block);
         var (x, gain, y) = (k.Buffer("x"), k.Buffer("gain"), k.Buffer("y"));
@@ -492,18 +493,18 @@ internal static partial class VulkanKernels
         var (steps, half, interleaved) = (k.PushInt("steps"), k.PushInt("half"), k.PushInt("interleaved"));
         var w = new RowWork(k, narrow);
         var pairs = interleaved.Ne(0);
+        var read = GainRead.Of(k, gains);
 
         void Row(Buf xs, Buf g, Buf ys, Val r, Val epsilon, Val shift, Val perStep)
         {
             var o = r * cols;
             var scale = 1f / k.Sqrt(w.RowSumOfSquares(cols, j => xs[o + j]) / cols.ToFloat() + epsilon);
             var position = positions[r / perStep % steps].ToInt();
-            w.Columns(half, p =>
+            read.Pairs(g, half, pairs, w.Columns, (p, pair) =>
             {
-                var i = k.Select(pairs, 2 * p, p);
-                var j = k.Select(pairs, 2 * p + 1, p + half);
-                var a = xs[o + i] * scale * (g[i] + shift);
-                var b = xs[o + j] * scale * (g[j] + shift);
+                var (i, j, gi, gj) = pair();
+                var a = xs[o + i] * scale * (gi() + shift);
+                var b = xs[o + j] * scale * (gj() + shift);
                 var c = cos[position * half + p];
                 var s = sin[position * half + p];
                 ys[o + i] = k.Fma(a, c, -(b * s));
@@ -511,11 +512,7 @@ internal static partial class VulkanKernels
             });
 
             // Dimensions past the rotated ones: normalized only.
-            w.Columns(cols - 2 * half, q =>
-            {
-                var j = 2 * half + q;
-                ys[o + j] = xs[o + j] * scale * (g[j] + shift);
-            });
+            read.Each(g, () => 2 * half, cols - 2 * half, w.Columns, (j, gv) => ys[o + j] = xs[o + j] * scale * (gv() + shift));
         }
 
         w.Each(pair ? rows + rows2 : rows, r =>
