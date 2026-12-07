@@ -13,7 +13,9 @@ namespace Idrak.Gpu.Vulkan;
 // and the term lane on the device's matrix units where the device reports the matrices' kind (float16 matrices for float16
 // codes: IDRAK_VULKAN_HIDE coop.f16; bfloat16 for bfloat16 and float32 codes: coop.bf16), x in the terms the type's gate
 // asks for. Any other type the reader reads (VulkanReader: ReaderOf): the decode tile (x exact, the values decoded in
-// registers by the reader) in each of its shapes, k a whole number of its pattern blocks. The rows lane of the few-row
+// registers by the reader) in each of its shapes, k a whole number of its pattern blocks; where its codes read as int8s
+// the integer lanes take (VulkanReader.Narrow) and the device has integer dot products (IDRAK_VULKAN_HIDE dot), the
+// integer-dot tile (VulkanKernels.DotTile.cs: x as the int8 digits its gate asks for) in each of its shapes. The rows lane of the few-row
 // products (VulkanBackend.Described.cs) in passes of 8 rows, x exact, is the last candidate (a fallback). The lanes are
 // candidates in that order (the exact lanes first), measured once a shape on the real operands (VulkanTuneOp.ProductRoute
 // 6000, keyed by the rows' class, n, k, the candidates' count and the description's key number), the measured choice kept. Each type's kernels are made at once, the first time a backend of
@@ -26,7 +28,7 @@ internal sealed unsafe partial class VulkanBackend
     /// shapes and term lane, or another type's decode tile shapes.
     /// </summary>
     internal sealed class PromptKernels(PlainFloat kind, VulkanKernel?[] tiles, VulkanKernel? terms, TermLaneForm? termForm, VulkanReader? reader = null,
-        VulkanKernel?[]? decodeTiles = null, TermSpec? termSpec = null)
+        VulkanKernel?[]? decodeTiles = null, TermSpec? termSpec = null, VulkanKernel?[]? dotTiles = null)
     {
         /// <summary>The term lane's kernel's spec (its grouped variant is made from it), or null.</summary>
         public TermSpec? TermSpec => termSpec;
@@ -40,8 +42,14 @@ internal sealed unsafe partial class VulkanBackend
         /// <summary>The decode tile in each shape of <see cref="VulkanKernels.DecodeTileRows"/> (null where its workgroup memory passes the device's).</summary>
         public VulkanKernel?[] DecodeTiles => decodeTiles ?? [];
 
+        /// <summary>
+        /// The integer-dot tile in each shape of <see cref="VulkanKernels.DotTileRows"/> (none where the reader has no int8
+        /// reading the integer lanes take; null where its workgroup memory passes the device's).
+        /// </summary>
+        public VulkanKernel?[] DotTiles => dotTiles ?? [];
+
         /// <summary>Whether any lane reads the type here.</summary>
-        public bool Any => tiles.Any(t => t is not null) || terms is not null || DecodeTiles.Any(t => t is not null);
+        public bool Any => tiles.Any(t => t is not null) || terms is not null || DecodeTiles.Any(t => t is not null) || DotTiles.Any(t => t is not null);
 
         /// <summary>The float tile in each shape of <see cref="VulkanKernels.PromptTiles"/> (null where its workgroup memory passes the device's).</summary>
         public VulkanKernel?[] Tiles => tiles;
@@ -54,8 +62,8 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The prompt lanes' numbers (apart from the few-row lanes' choices, below 64): the float tile's shapes, the decode
-    // tile's, the term lane, and the few-row rows lane in passes of 8 at its formula's group.
-    private const int PromptTileLane = 100, DecodeTileLane = 108, PromptTermLane = 116, PromptRowsLane = 124, PromptLanesMost = 32;
+    // tile's, the integer-dot tile's, the term lane, and the few-row rows lane in passes of 8 at its formula's group.
+    private const int PromptTileLane = 100, DecodeTileLane = 108, DotTileLane = 112, PromptTermLane = 116, PromptRowsLane = 124, PromptLanesMost = 32;
 
     // The type's prompt kernels on this device, made the first time; null where the reader does not read the description
     // here (ReaderOf: its needs, or this device's proof refused it) or the described lane has no plan of it.
@@ -84,7 +92,16 @@ internal sealed unsafe partial class VulkanBackend
                 decodeTiles[shape] = VulkanKernels.DecodeTileShared(reader, shape) <= Limits.SharedBytes ? Kernel(VulkanKernels.DecodeTile(reader, shape), defaultSubgroupSize: false) : null;
             }
 
-            return new PromptKernels(kind, [], null, null, reader, decodeTiles);
+            // The integer-dot tile where the codes read as int8s the integer lanes take (it runs only where this backend
+            // enables integer dot products).
+            var dotTiles = new VulkanKernel?[reader.Narrow is { Lanes: true } ? VulkanKernels.DotTileRows.Length : 0];
+            for (int shape = 0; shape < dotTiles.Length; shape++)
+            {
+                var spirv = VulkanKernels.DotTile(reader, shape);
+                dotTiles[shape] = spirv.SharedBytes <= Limits.SharedBytes ? Kernel(spirv, defaultSubgroupSize: false) : null;
+            }
+
+            return new PromptKernels(kind, [], null, null, reader, decodeTiles, dotTiles: dotTiles);
         }
 
         var tiles = new VulkanKernel?[VulkanKernels.PromptTiles.Length];
@@ -119,9 +136,10 @@ internal sealed unsafe partial class VulkanBackend
         new(spirv.Words, spirv.Bindings, spirv.PushBytes, spirv.Name, spirv.Writes) { DefaultSubgroupSize = defaultSubgroupSize };
 
     // The prompt lanes taking a shape, in order: the float tile's shapes or the decode tile's (k a whole number of the
-    // reader's pattern blocks) (exact), the term lane where this backend enables its matrices' kind, then (`rows`) the
-    // few-row rows lane in passes of 8 (k a whole number of pattern blocks).
-    private int AddPrompt(PromptKernels kernels, int k, Span<int> into, bool rows = true)
+    // reader's pattern blocks) (exact), the term lane where this backend enables its matrices' kind, the integer-dot tile's
+    // shapes where it enables integer dot products (IDRAK_VULKAN_HIDE dot; k a whole number of pattern blocks), then the
+    // few-row rows lane in passes of 8 (k a whole number of pattern blocks); `experts`: the lanes made over one expert's rows.
+    private int AddPrompt(PromptKernels kernels, int k, Span<int> into, bool experts = false)
     {
         int count = 0;
         for (int shape = 0; shape < kernels.Tiles.Length; shape++)
@@ -146,7 +164,18 @@ internal sealed unsafe partial class VulkanBackend
             into[count++] = PromptTermLane;
         }
 
-        if (rows && kernels.Reader is { } read && k > 0 && k % read.PatternValues == 0)
+        if (!experts && DotTileTakes(kernels, k))
+        {
+            for (int shape = 0; shape < kernels.DotTiles.Length; shape++)
+            {
+                if (kernels.DotTiles[shape] is not null)
+                {
+                    into[count++] = DotTileLane + shape;
+                }
+            }
+        }
+
+        if (!experts && kernels.Reader is { } read && k > 0 && k % read.PatternValues == 0)
         {
             into[count++] = PromptRowsLane;
         }
@@ -210,6 +239,11 @@ internal sealed unsafe partial class VulkanBackend
                 && RunProduct(ProductCandidates(shaped, blocks)[0], shaped, x, weight, y, m, n, k, rowBytes, blocks);
         }
 
+        if ((uint)(lane - DotTileLane) < (uint)kernels.DotTiles.Length)
+        {
+            return DotTileTakes(kernels, k) && RunDotTile(kernels.DotTiles[lane - DotTileLane], 4 * VulkanKernels.DotTileRows[lane - DotTileLane], kernels.Reader!, x, weight, y, m, n, k);
+        }
+
         Span<byte> bytes = stackalloc byte[16];
         var push = new Push(bytes).I(m).I(n).I(k);
         VulkanKernel? kernel;
@@ -244,6 +278,59 @@ internal sealed unsafe partial class VulkanBackend
         return true;
     }
 
+    // Whether the integer-dot tile takes the shape here: its kernels made (an int8 reading the integer lanes take), integer
+    // dot products enabled (IDRAK_VULKAN_HIDE dot), k a whole number of pattern blocks (so of x's blocks of 32).
+    private bool DotTileTakes(PromptKernels kernels, int k) =>
+        kernels.DotTiles.Length > 0 && Has(VulkanFeatures.Dot) && kernels.Reader is { } reader && k > 0 && k % reader.PatternValues == 0;
+
+    // The integer-dot tile's product (`rows` of x a workgroup): x written as its int8 digits (XDigitFormat: the digits the
+    // type's gate asks for, the chunk sums where the description has minimums) into storages of the call, then the tile
+    // over them. False where its kernel is not made here, its grid passes the device's workgroup counts or a row's bytes
+    // pass 32-bit offsets.
+    private bool RunDotTile(VulkanKernel? kernel, int rows, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        long groupsX = (n + (long)VulkanKernels.DecodeTileColumns - 1) / VulkanKernels.DecodeTileColumns, groupsY = (m + (long)rows - 1) / rows;
+        long rowBytes = (long)k / reader.Description.UnitValues * reader.Description.UnitBytes;
+        var narrow = reader.Narrow!;
+        bool mins = reader.MinStep > 0;
+        var format = new XDigitFormat(narrow.Digits, mins ? narrow.Chunk : 0);
+        if (kernel is null || groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY || rowBytes * n > uint.MaxValue || rowBytes * n > weight.Length * 4L
+            || x.Length < (long)m * k || y.Length < (long)m * n || format.DigitWords(m, k) > int.MaxValue)
+        {
+            return false;
+        }
+
+        var digits = Allocate((int)format.DigitWords(m, k), zeroed: false);
+        var scales = Allocate((int)format.ScaleCount(m, k), zeroed: false);
+        var sums = mins ? Allocate((int)format.SumCount(m, k), zeroed: false) : null;
+        try
+        {
+            if (!XDigits(x, digits, scales, sums, m, k, format))
+            {
+                return false;
+            }
+
+            Span<byte> bytes = stackalloc byte[16];
+            var push = new Push(bytes).I(m).I(n).I(k).U((uint)rowBytes).Bytes;
+            if (sums is null)
+            {
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [digits, scales, weight, y], push);
+            }
+            else
+            {
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [digits, scales, sums, weight, y], push);
+            }
+
+            return true;
+        }
+        finally
+        {
+            digits.Release();
+            scales.Release();
+            sums?.Release();
+        }
+    }
+
     // A lane's name, for the proof and the route listing.
     private static string PromptName(int lane, PromptKernels kernels)
     {
@@ -259,6 +346,13 @@ internal sealed unsafe partial class VulkanBackend
                 $"described lane, {kind} matrices (W {(form.WTerms == 1 ? "as stored" : $"as {form.WTerms} exact {kind} terms")}, x as {form.XTerms} {kind} terms{(form.Half ? " in its row's power-of-two scale" : "")}; block sums)");
         }
 
+        if ((uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length)
+        {
+            int digits = kernels.Reader?.Narrow?.Digits ?? 0;
+            return string.Create(CultureInfo.InvariantCulture,
+                $"described lane, integer-dot tile (x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32, the codes as int8s in registers, 4x8-bit dot products, factors after; {4 * VulkanKernels.DotTileRows[lane - DotTileLane]} x {VulkanKernels.DecodeTileColumns} tiles)");
+        }
+
         if (lane >= DecodeTileLane)
         {
             return string.Create(CultureInfo.InvariantCulture,
@@ -272,7 +366,9 @@ internal sealed unsafe partial class VulkanBackend
 
     // How a lane takes x.
     private static XRounding PromptRounding(int lane, PromptKernels kernels) =>
-        lane == PromptTermLane && kernels.TermForm is { } form ? form.Rounding : XRounding.Exact;
+        lane == PromptTermLane && kernels.TermForm is { } form ? form.Rounding
+        : (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length && kernels.Reader?.Narrow is { } narrow ? new XRounding(XForm.Int8Blocks, narrow.Digits)
+        : XRounding.Exact;
 
     // The prompt lanes that take the shape (its measured choice's candidates), for a proof to run each.
     private int PromptWays(TypeDescription description, int k)

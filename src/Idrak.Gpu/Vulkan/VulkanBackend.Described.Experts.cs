@@ -110,7 +110,7 @@ internal sealed unsafe partial class VulkanBackend
         var prompt = PromptOf(description)!;
         var grouped = Kept(VulkanTypePlan.Of(description)).Form(VulkanForm.Experts, () => MakeExpertKernels(prompt));
         Span<int> candidates = stackalloc int[PromptLanesMost];
-        int count = AddPrompt(prompt, k, candidates, rows: false);
+        int count = AddPrompt(prompt, k, candidates, experts: true);
         if (count == 0)
         {
             return false;
