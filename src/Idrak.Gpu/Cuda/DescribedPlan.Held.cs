@@ -9,7 +9,8 @@ namespace Idrak.Gpu.Cuda;
 // kind, a per-element read): in its narrowest exact form, read from the description alone and made float32 in registers
 // where a value is read. A float's code by bit arithmetic (no table); int8s at a power of two picked by a byte permute
 // from words in registers (16 entries at most) or read from a shared copy of the bytes; a codebook of signs as each
-// entry's mask (none where the mask is the code); float32 words only where no narrower form holds every number exactly.
+// entry's mask (none where the mask is the code); float16s, else int16s at a power of two, two bytes a number; float32
+// words only where no narrower form holds every number exactly.
 internal sealed partial class DescribedPlan
 {
     /// <summary>How a table's numbers are held (<see cref="HeldTable"/>).</summary>
@@ -29,11 +30,20 @@ internal sealed partial class DescribedPlan
 
         /// <summary>A codebook of ±1: each entry's mask (bit i set: value i is −1) in a shared copy, a byte an entry, or none where every entry's mask is its code.</summary>
         Signs,
+
+        /// <summary>float16s in a shared copy, two bytes a number: every number one exactly, not every one an int8 at a power of two.</summary>
+        Halves,
+
+        /// <summary>int16s (each number · 2^Shift) in a shared copy, two bytes a number: every number one exactly, not every one a float16.</summary>
+        Shorts,
     }
 
     // The most ranges of codes the bit arithmetic of a float sets by selection (an infinity's, a NaN's, a code without a
     // subnormal); a float with more is held otherwise.
     private const int MostFixes = 8;
+
+    // The most fraction bits an int16 table's numbers take (2^-24 the smallest step: every int16 · 2^-s a normal float32).
+    private const int MostShortShift = 24;
 
     /// <summary>
     /// A table of numbers (a code's or a factor's, <see cref="Read.Table"/>) in its narrowest exact form: every number it
@@ -58,7 +68,10 @@ internal sealed partial class DescribedPlan
         /// <summary><see cref="Held.Permute"/>, <see cref="Held.Bytes"/>: each number · 2^<see cref="Shift"/> as an int8.</summary>
         public sbyte[]? Bytes { get; private init; }
 
-        /// <summary>The power of two that makes the numbers whole int8s.</summary>
+        /// <summary><see cref="Held.Halves"/>: each number's float16 bits; <see cref="Held.Shorts"/>: each number · 2^<see cref="Shift"/> as an int16's bits.</summary>
+        public ushort[]? Halfwords { get; private init; }
+
+        /// <summary>The power of two that makes the numbers whole int8s (<see cref="Held.Shorts"/>: whole int16s).</summary>
         public int Shift { get; private init; }
 
         /// <summary><see cref="Held.Signs"/>: each entry's mask (bit i set: value i is −1); null where every entry's mask is its code.</summary>
@@ -120,7 +133,38 @@ internal sealed partial class DescribedPlan
                 }
             }
 
+            // float16s: each number's float32 that of a float16 (an infinity and a signed zero as they are; no NaN, whose bits
+            // a conversion need not keep).
+            if (numbers.All(v => !double.IsNaN(v) && BitConverter.SingleToUInt32Bits((float)(Half)(float)v) == BitConverter.SingleToUInt32Bits((float)v)))
+            {
+                ushort[] halves = [.. numbers.Select(v => BitConverter.HalfToUInt16Bits((Half)(float)v))];
+                return new HeldTable(Held.Halves, numbers, width) { Halfwords = halves, Image = ImageOf(halves) };
+            }
+
+            // int16s at a power of two: each number int16 · 2^-s exactly (float32 holds it: at most 15 bits from 2^-s on).
+            for (int s = 0; s <= MostShortShift; s++)
+            {
+                if (numbers.All(v => double.IsFinite(v) && !(v == 0 && double.IsNegative(v)) && Math.ScaleB(v, s) == Math.Round(Math.ScaleB(v, s))
+                    && Math.ScaleB(v, s) is >= short.MinValue and <= short.MaxValue))
+                {
+                    ushort[] shorts = [.. numbers.Select(v => (ushort)(short)Math.ScaleB(v, s))];
+                    return new HeldTable(Held.Shorts, numbers, width) { Halfwords = shorts, Shift = s, Image = ImageOf(shorts) };
+                }
+            }
+
             return new HeldTable(Held.Floats, numbers, width) { Image = [.. numbers.SelectMany(v => BitConverter.GetBytes(BitConverter.SingleToUInt32Bits((float)v)))] };
+        }
+
+        // Two bytes a number, the low byte first (a shared copy's image).
+        private static byte[] ImageOf(ushort[] halfwords)
+        {
+            var image = new byte[2 * halfwords.Length];
+            for (int i = 0; i < halfwords.Length; i++)
+            {
+                (image[2 * i], image[2 * i + 1]) = ((byte)halfwords[i], (byte)(halfwords[i] >> 8));
+            }
+
+            return image;
         }
 
         // A float of at most 8 exponent bits by bit arithmetic: its sign to bit 31, its exponent and mantissa under float32's

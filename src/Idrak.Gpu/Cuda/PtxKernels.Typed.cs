@@ -782,7 +782,7 @@ internal sealed partial class DescribedPlan
         }
 
         // A table of the codes' numbers (a codebook's entries, Width numbers an index) of up to 16 bits, read from the
-        // module's own global array (its narrowest exact form: BookBytes or BookWords), never staged.
+        // module's own global array (its narrowest exact form: BookBytes, BookHalfwords or BookWords), never staged.
         if (n.Bits > 16 || n.Width > 1 && n.Table is null)
         {
             return null;
@@ -794,15 +794,25 @@ internal sealed partial class DescribedPlan
 
     /// <summary>
     /// The code table's numbers as the module's global array holds them (null without a table): int8s where every number
-    /// times 2^<see cref="BookShift"/> is whole within int8 (the narrowest exact form); else null, the table's float32
-    /// words held (<see cref="BookWords"/>).
+    /// times 2^<see cref="BookShift"/> is whole within int8 (the narrowest exact form); else null, the table's float16s or
+    /// int16s held (<see cref="BookHalfwords"/>), else its float32 words (<see cref="BookWords"/>).
     /// </summary>
     public sbyte[]? BookBytes { get; private set; }
 
-    /// <summary>The power of two that makes the table's numbers whole int8s (<see cref="BookBytes"/>): each number is its int8 · 2^-BookShift.</summary>
+    /// <summary>The power of two that makes the table's numbers whole int8s (<see cref="BookBytes"/>), or whole int16s (<see cref="BookHalfwords"/> of int16s): each number is its integer · 2^-BookShift.</summary>
     public int BookShift { get; private set; }
 
-    /// <summary>The code table's float32 words where its numbers are not whole int8s at a power of two (null otherwise).</summary>
+    /// <summary>
+    /// The code table's two bytes a number where its numbers are not whole int8s at a power of two but each is a float16
+    /// (<see cref="BookHalves"/>: its float16 bits) or an int16 at a power of two (each number · 2^<see cref="BookShift"/>
+    /// as an int16's bits); null otherwise.
+    /// </summary>
+    public ushort[]? BookHalfwords { get; private set; }
+
+    /// <summary>Whether <see cref="BookHalfwords"/> are float16s (else int16s).</summary>
+    public bool BookHalves { get; private set; }
+
+    /// <summary>The code table's float32 words where no narrower form holds its numbers exactly (null otherwise).</summary>
     public uint[]? BookWords { get; private set; }
 
     /// <summary>
@@ -894,7 +904,8 @@ internal sealed partial class DescribedPlan
         : NarrowRadix is not null ? "a plane of digits is read by the integer lanes alone"
         : !Admits(new XRounding(XForm.Int8Blocks, Math.Max(1, XDigits))) ? "x's int8 digits do not pass the type's gate" : null;
 
-    // The table's narrowest exact form (BookBytes, else BookWords), where it is read from global memory.
+    // The table's narrowest exact form (BookBytes, else BookHalfwords as HeldTable holds a table's float16s or int16s, else
+    // BookWords), where it is read from global memory.
     private void MakeBook()
     {
         if (CodeTable is not { } table || !BookGlobal)
@@ -910,6 +921,12 @@ internal sealed partial class DescribedPlan
                 (BookBytes, BookShift) = ([.. scaled.Select(v => (sbyte)v)], s);
                 return;
             }
+        }
+
+        if (HeldTable.Of(Description.Code, table) is { Held: Held.Halves or Held.Shorts } halfwords)
+        {
+            (BookHalfwords, BookHalves, BookShift) = (halfwords.Halfwords, halfwords.Held == Held.Halves, halfwords.Shift);
+            return;
         }
 
         BookWords = [.. table.Select(v => BitConverter.SingleToUInt32Bits((float)v))];
@@ -1644,6 +1661,10 @@ internal static partial class PtxKernels
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b8 described_book[{book.Length}] = {{{string.Join(", ", book.Select(v => ((byte)v).ToString(CultureInfo.InvariantCulture)))}}};");
         }
+        else if (p.BookHalfwords is { } halfwords)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b16 described_book[{halfwords.Length}] = {{{string.Join(", ", halfwords.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
+        }
         else if (p.BookWords is { } bookWords)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $".global .align 16 .b32 described_book[{bookWords.Length}] = {{{string.Join(", ", bookWords.Select(w => w.ToString(CultureInfo.InvariantCulture)))}}};");
@@ -2278,8 +2299,9 @@ internal static partial class PtxKernels
         }
 
         // Entry `index`'s number of a table held as `held` (DescribedPlan.HeldTable: its narrowest exact form), in float32:
-        // float32 words or int8s from its shared copy at `table` (a 32-bit shared address), an int8 of words in registers
-        // picked by a byte permute, or a float's bits made by arithmetic; an int8 made float32 exactly (WholeLines).
+        // float32 words, float16s, int16s or int8s from its shared copy at `table` (a 32-bit shared address), an int8 of words
+        // in registers picked by a byte permute, or a float's bits made by arithmetic; an int8 or int16 made float32 exactly
+        // (WholeLines), a float16 by its conversion (exact).
         private string HeldEntry(string index, DescribedPlan.HeldTable held, string? table)
         {
             string f;
@@ -2292,6 +2314,22 @@ internal static partial class PtxKernels
                     e.L($"add.u32 {address}, {index}, {table};");
                     e.L($"ld.shared.s8 {value}, [{address}];");
                     return Whole(value, held.Shift);
+                case DescribedPlan.Held.Halves or DescribedPlan.Held.Shorts:
+                    string at = e.B();
+                    e.L($"shl.b32 {at}, {index}, 1;");
+                    e.L($"add.u32 {at}, {at}, {table};");
+                    if (held.Held == DescribedPlan.Held.Shorts)
+                    {
+                        string whole = e.B();
+                        e.L($"ld.shared.s16 {whole}, [{at}];");
+                        return Whole(whole, held.Shift);
+                    }
+
+                    string half = e.H();
+                    f = e.F();
+                    e.L($"ld.shared.b16 {half}, [{at}];");
+                    e.L($"cvt.f32.f16 {f}, {half};");
+                    return f;
                 case DescribedPlan.Held.Permute:
                     string picked = e.B(), selector = e.B(), other = e.B(), high = e.P();
                     string[] words = [e.B(), e.B(), e.B(), e.B()];
@@ -2313,7 +2351,7 @@ internal static partial class PtxKernels
             }
         }
 
-        // An int8 in a 32-bit register (sign extended) times 2^-shift in float32, exactly.
+        // An int8 or int16 in a 32-bit register (sign extended) times 2^-shift in float32, exactly.
         private string Whole(string value, int shift)
         {
             string scratch = e.B(), f = e.F();
@@ -2365,11 +2403,36 @@ internal static partial class PtxKernels
         }
 
         // The code table's number `index` in float32, read where the module's global array holds it (`book`, a 64-bit
-        // address) through the cache: an int8 times 2^-BookShift, or a float32 word.
+        // address) through the cache: an int8 or int16 times 2^-BookShift, a float16, or a float32 word.
         private string BookEntry(string index, string book)
         {
             string wide = e.W(), address = e.W(), f = e.F();
             e.L($"cvt.u64.u32 {wide}, {index};");
+            if (plan.BookHalfwords is not null)
+            {
+                e.L($"shl.b64 {wide}, {wide}, 1;");
+                e.L($"add.u64 {address}, {wide}, {book};");
+                if (plan.BookHalves)
+                {
+                    string h = e.H();
+                    e.L($"ld.global.nc.b16 {h}, [{address}];");
+                    e.L($"cvt.f32.f16 {f}, {h};");
+                    return f;
+                }
+
+                string whole = e.B();
+                e.L($"ld.global.nc.s16 {whole}, [{address}];");
+                e.L($"cvt.rn.f32.s32 {f}, {whole};");
+                if (plan.BookShift != 0)
+                {
+                    string scaled = e.F();
+                    e.L($"mul.rn.f32 {scaled}, {f}, {DescribedEmit.Immediate(Math.ScaleB(1.0, -plan.BookShift), false)};");
+                    f = scaled;
+                }
+
+                return f;
+            }
+
             if (plan.BookBytes is not null)
             {
                 string b = e.B();

@@ -196,7 +196,7 @@ internal static partial class PtxKernels
         switch (read.Read)
         {
             case DescribedPlan.Read.Table:
-                b.AppendLine(TableElement(read.Table!, "stored_table", "%eb", target, "%et", "%etb", "%ebs", "%ebt", "%ebq", guard));
+                b.AppendLine(TableElement(read.Table!, "stored_table", "%eb", target, "%et", "%etb", "%ebs", "%ebt", "%ebq", "%eh", guard));
                 break;
             case DescribedPlan.Read.Signed:
                 b.AppendLine(inv, $"{guard}cvt.rn.f32.s32 {target}, %eb;");
@@ -226,8 +226,8 @@ internal static partial class PtxKernels
     }
 
     // A per-element read's table (ElementGain.Table) as the module's own global array `name` in its narrowest exact form:
-    // its int8s, or float32 words where no narrower form holds its numbers; none where they are made by bit arithmetic. The
-    // type's constant, never a copy of the stored values.
+    // its int8s, its float16s or int16s, or float32 words where no narrower form holds its numbers; none where they are made
+    // by bit arithmetic. The type's constant, never a copy of the stored values.
     private static void StoredTable(StringBuilder sb, string name, ElementGain read)
     {
         var inv = CultureInfo.InvariantCulture;
@@ -243,15 +243,21 @@ internal static partial class PtxKernels
                 sb.AppendJoin(", ", bytes.Bytes.Select(v => ((byte)v).ToString(inv)));
                 sb.AppendLine("};");
                 break;
+            case { Held: DescribedPlan.Held.Halves or DescribedPlan.Held.Shorts } halfwords:
+                sb.Append(inv, $".global .align 4 .b16 {name}[{halfwords.Halfwords!.Length}] = {{");
+                sb.AppendJoin(", ", halfwords.Halfwords.Select(v => v.ToString(inv)));
+                sb.AppendLine("};");
+                break;
         }
     }
 
     // The number of the code in 32-bit register `code` read through its table `held` (a per-element read's) into float32
-    // register `target`, each line under `guard`: the float32 word or the int8 (made float32 exactly) at the code in the
-    // module's array `table` (`address`, `offset`: 64-bit registers; the int8 loaded into `code`), or the float's bits by
-    // arithmetic (`bits`, `sign`: 32-bit registers, `fix` a predicate). No newline after the last line.
+    // register `target`, each line under `guard`: the float32 word, the float16 (loaded into 16-bit register `half`) or the
+    // int16 or int8 (loaded into `code`; each made float32 exactly) at the code in the module's array `table` (`address`,
+    // `offset`: 64-bit registers), or the float's bits by arithmetic (`bits`, `sign`: 32-bit registers, `fix` a predicate).
+    // No newline after the last line.
     private static string TableElement(DescribedPlan.HeldTable held, string table, string code, string target, string address, string offset, string bits, string sign,
-        string fix, string guard = "")
+        string fix, string half, string guard = "")
     {
         var inv = CultureInfo.InvariantCulture;
         switch (held.Held)
@@ -269,6 +275,22 @@ internal static partial class PtxKernels
                     {guard}mov.u64 {address}, {table};
                     {guard}add.u64 {address}, {address}, {offset};
                     {guard}ld.global.nc.s8 {code}, [{address}];
+
+                    """) + string.Join("\n", WholeLines(code, target, held.Shift, code, guard));
+            case DescribedPlan.Held.Halves:
+                return string.Create(inv, $"""
+                    {guard}mul.wide.u32 {offset}, {code}, 2;
+                    {guard}mov.u64 {address}, {table};
+                    {guard}add.u64 {address}, {address}, {offset};
+                    {guard}ld.global.nc.b16 {half}, [{address}];
+                    {guard}cvt.f32.f16 {target}, {half};
+                    """);
+            case DescribedPlan.Held.Shorts:
+                return string.Create(inv, $"""
+                    {guard}mul.wide.u32 {offset}, {code}, 2;
+                    {guard}mov.u64 {address}, {table};
+                    {guard}add.u64 {address}, {address}, {offset};
+                    {guard}ld.global.nc.s16 {code}, [{address}];
 
                     """) + string.Join("\n", WholeLines(code, target, held.Shift, code, guard));
             default:

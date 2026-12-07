@@ -752,7 +752,7 @@ internal static partial class PtxKernels
         switch (read.Read)
         {
             case DescribedPlan.Read.Table:
-                s.Append(TableElement(read.Table!, "stored_gain_table", "%gsb", target, "%gst", "%gsx", "%gsc", "%gsd", "%gsq", when));
+                s.Append(TableElement(read.Table!, "stored_gain_table", "%gsb", target, "%gst", "%gsx", "%gsc", "%gsd", "%gsq", "%gsh", when));
                 break;
             case DescribedPlan.Read.Signed:
                 s.Append(inv, $"{when}cvt.rn.f32.s32 {target}, %gsb;");
@@ -975,7 +975,7 @@ internal static partial class PtxKernels
             switch (element.Read)
             {
                 case DescribedPlan.Read.Table:
-                    b.AppendLine(TableElement(element.Table!, "stored_gain_table", $"%gb{u}", $"%g{u}", "%gw", "%rd15", "%gsc", "%gsd", "%gsq"));
+                    b.AppendLine(TableElement(element.Table!, "stored_gain_table", $"%gb{u}", $"%g{u}", "%gw", "%rd15", "%gsc", "%gsd", "%gsq", $"%gh{u}"));
                     break;
                 case DescribedPlan.Read.Signed:
                     b.AppendLine(inv, $"cvt.rn.f32.s32 %g{u}, %gb{u};");
@@ -1285,7 +1285,7 @@ internal sealed partial class DescribedPlan
             // A code of at most 8 bits through its numbers, each exact in float32 (an 8-bit float's), no code offset: the
             // table in its narrowest exact form.
             bool exact = d.Code.Bits <= 8 && d.CodeOffset == 0 && numbers is not null && numbers.All(v => (double)(float)v == v || double.IsNaN(v));
-            return exact && HeldTable.Of(d.Code, numbers!) is { Held: Held.Floats or Held.Bytes or Held.Bits } held ? new PtxKernels.ElementGain(d.Bytes, read, 0, held) : null;
+            return exact && HeldTable.Of(d.Code, numbers!) is { Held: Held.Floats or Held.Bytes or Held.Bits or Held.Halves or Held.Shorts } held ? new PtxKernels.ElementGain(d.Bytes, read, 0, held) : null;
         }
 
         bool wholeOffset = d.CodeOffset == Math.Round(d.CodeOffset) && Math.Abs(d.CodeOffset) < 1 << 23;     // n + offset exact in float32
