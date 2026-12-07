@@ -278,6 +278,11 @@ internal sealed unsafe partial class VulkanBackend : Backend
         DecodeAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.DecodeAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         TiledAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.TiledAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         SpanAttentionHeadDim = VulkanKernels.AttentionMaxDim,              // VulkanBackend.Spans.cs
+
+        // No operation here reads a view where it is (none of the CPU's strided products, attention or cache writes has a
+        // kernel): so no view is made, as on CUDA, and a permutation is copied on the device when it is made. Listing the
+        // CPU's would send each of those operations to the host (a read back, which a recorded graph refuses).
+        StridedInputs = new BackendCapabilities { FewRows = 0, DecodeAttentionHeadDim = 0, TiledAttentionHeadDim = 0 }.StridedInputs,   // the default: none
     };
 
     /// <summary>The number of usable Vulkan devices (0 when there is no loader or driver).</summary>

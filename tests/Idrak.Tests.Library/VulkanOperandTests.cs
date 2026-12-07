@@ -4,13 +4,14 @@
 using Idrak;
 using Idrak.Gpu.Vulkan;
 
-// Vulkan's operands, norms and fused passes (VulkanBackend.Fused.cs): each lane against the CPU's results, on the Vulkan
-// device itself.
+// Vulkan's operands, norms and fused passes (VulkanBackend.Fused.cs, VulkanBackend.Strided.cs): each lane against the
+// CPU's results, on the Vulkan device itself.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanOperandGroup =
     [
         ("vulkan fused heads: every lane of the queries' and keys' norms with the rotation (a workgroup a head at each width and reduction, a team of a subgroup's lanes a head at each width) gives the CPU's heads (norms or none, every pair or some, interleaved or not, values copied, a cache at a position with padded rows) within the sums' rounding, the same bits on every run", VulkanHeadRowLanes),
+        ("vulkan strided copy: views of floats and of a type's codes of 1, 2, 4 and 8 bytes (permutations, slices at an offset, broadcasts, steps, one element) are copied on the device as the CPU copies them, bit for bit, with no host copy", VulkanStridedCopy),
     ];
 
     // NormRopeHeads by each candidate the device measures (VulkanBackend.HeadRowCandidates, forced by HeadRowsLane) against
@@ -102,5 +103,79 @@ internal abstract partial class Tests
 
         Check(teams > 0 || !backend.Limits.SubgroupReductions, "the device has subgroup shuffles, yet no team lane is a candidate");
         Console.WriteLine($"  {candidates.Length} lanes ({teams} a team a head), {cases} lane and shape cases: the CPU's heads");
+    }
+
+    // StridedCopy of views on the device against the CPU's copy of the same view of the same bytes.
+    internal static void VulkanStridedCopy(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own kernel (not on {device})");
+            return;
+        }
+
+        var random = new Random(59);
+        IElementType?[] types = [null, Idrak.Abstraction.Types.I8.Type, Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.U32.Type, Idrak.Abstraction.Types.F64.Type];
+        (int[] Shape, long[] Strides, long Offset)[] views =
+        [
+            ([4, 5, 6], [30, 6, 1], 0),                                          // as stored
+            ([6, 5, 4], [1, 6, 30], 0),                                          // a permutation
+            ([2, 3, 4], [30, 6, 1], 37),                                         // a slice at an offset
+            ([3, 4, 6], [0, 6, 1], 2),                                           // a broadcast
+            ([7, 2], [3, 50], 1),                                                // steps
+            ([2, 3, 2, 2, 2, 2], [60, 20, 10, 5, 2, 1], 0),                     // six dimensions
+            ([], [], 41),                                                        // one element
+            ([13], [9], 3),
+        ];
+        long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+        int copies = 0;
+        foreach (var type in types)
+        {
+            int size = type is null ? 4 : (int)type.ByteCount(1);
+            const int Elements = 120;
+            var bytes = new byte[Elements * size];
+            random.NextBytes(bytes);
+            var words = new float[(bytes.Length + 3) / 4];
+            Buffer.BlockCopy(bytes, 0, words, 0, bytes.Length);
+            foreach (var (shape, strides, offset) in views)
+            {
+                int total = shape.Aggregate(1, (a, b) => a * b);
+
+                // y's bytes after the copy on `on` (y's words past the view's set beforehand, so a kept tail shows).
+                byte[] Copied(Device on)
+                {
+                    var b = on.Backend;
+                    var x = type is null ? b.Allocate(words.Length, zeroed: true) : b.Allocate(type, Elements, zeroed: true);
+                    var y = type is null ? b.Allocate(total, zeroed: true) : b.Allocate(type, total, zeroed: true);
+                    try
+                    {
+                        b.Upload(words.AsSpan(0, x.Length), x);
+                        var tail = Enumerable.Repeat(BitConverter.Int32BitsToSingle(0x5A5A5A5A), y.Length).ToArray();
+                        b.Upload(tail, y);
+                        b.StridedCopy(x, offset, shape, strides, y);
+                        var back = new float[y.Length];
+                        b.Download(y, back);
+                        var result = new byte[4 * back.Length];
+                        Buffer.BlockCopy(back, 0, result, 0, result.Length);
+                        return result;
+                    }
+                    finally
+                    {
+                        x.Release();
+                        y.Release();
+                    }
+                }
+
+                var host = Copied(Device.Cpu);
+                var vulkan = Copied(device);
+                Check(host.AsSpan(0, total * size).SequenceEqual(vulkan.AsSpan(0, total * size)),
+                    $"{type?.Name ?? "floats"}: the view [{string.Join(", ", shape)}] by [{string.Join(", ", strides)}] at {offset} differs from the CPU's copy");
+                copies++;
+            }
+        }
+
+        long hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+        Check(hostCalls == 0, $"{hostCalls} strided copies took the host's path");
+        Console.WriteLine($"  {copies} views copied as the CPU copies them, no host copy");
     }
 }
