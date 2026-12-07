@@ -101,6 +101,14 @@ public interface IHalfKeyValueBackend
     bool SupportsHalfKeyValues(int dim);
 
     /// <summary>
+    /// Why the device would not hold one float16 cache tensor of <paramref name="words"/> four-byte elements for head size
+    /// <paramref name="dim"/> (no kernels for the head size, a storage larger than its kernels bind), or null where it
+    /// would. Asked when a cache's format is chosen (<see cref="Generation.KeyValueLayouts.ChosenAt"/>), so a cache
+    /// the device cannot attend over is never made. Default: as <see cref="SupportsHalfKeyValues"/>.
+    /// </summary>
+    string? HalfKeyValueRefusal(int dim, long words) => SupportsHalfKeyValues(dim) ? null : $"no float16 key/value cache of head size {dim} here";
+
+    /// <summary>
     /// Rounds keys and values [heads, steps, dim] (float32) to float16 into the caches [heads, capacity, dim / 2 elements]
     /// at slots position[0] + s (slots past the capacity are not written).
     /// </summary>

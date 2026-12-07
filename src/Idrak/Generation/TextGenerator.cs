@@ -103,7 +103,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             var device = Device;
             if (_layout is not { } kept || kept.Device != device)
             {
-                _layout = kept = (KeyValueLayouts.Chosen(CacheLayout ?? KeyValueLayouts.For(CacheFormat), Attention.Layers), device);
+                _layout = kept = (KeyValueLayouts.ChosenAt(CacheLayout ?? KeyValueLayouts.For(CacheFormat), Attention.Layers, ContextLength), device);
             }
 
             return kept.Layout;
@@ -115,7 +115,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     /// <summary>
     /// The layout this generator's key/value caches are made with: <see cref="CacheLayout"/>, else the layout of
     /// <see cref="CacheFormat"/>, <see cref="KeyValueFormat.Auto"/> chosen by the precision gate over the model's attention
-    /// layers (<see cref="KeyValueLayouts.Chosen"/>) once for the device they are on and kept: what a cache, a memory
+    /// layers (<see cref="KeyValueLayouts.ChosenAt"/>) once for the device they are on and kept: what a cache, a memory
     /// estimate or a score over the cache takes.
     /// </summary>
     public IKeyValueLayout ChosenCacheLayout => Layout;
@@ -739,8 +739,9 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             : [];
         using var sampler = CreateSampler(new SamplerRequest(Device, rows, SampledVocabulary(), limit + 1, 1, options) { Tokenizer = Tokenizer });   // no penalties here
         // Rows of different lengths need a cache whose format attends from per-row starts (IRowStartsLayout: float32);
-        // another format decodes them in float32.
-        var batchLayout = !padded || Layout is IRowStartsLayout ? Layout : KeyValueLayouts.For(KeyValueFormat.Float32);
+        // another format decodes them in float32, as a batch whose caches the device would not hold in the format.
+        var batchLayout = (!padded || Layout is IRowStartsLayout) && KeyValueLayouts.Holds(Layout, Attention.Layers, (long)rows * (promptLength + limit))
+            ? Layout : KeyValueLayouts.For(KeyValueFormat.Float32);
         using var decoding = new DecodingContext(Device, rows, promptLength + limit, batchLayout)
         {
             LastPositionOnly = true, Cancellation = cancellationToken, SlidingWindowSteps = padded ? 0 : SlidingSteps(promptLength),

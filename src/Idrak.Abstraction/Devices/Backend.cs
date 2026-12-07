@@ -2137,6 +2137,12 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool SupportsHalfKeyValues(int dim) => _half is { } own && own.SupportsHalfKeyValues(dim);
 
+    /// <summary>
+    /// Why this device would not hold one float16 key/value cache tensor of <paramref name="words"/> four-byte elements for
+    /// head size <paramref name="dim"/> (<see cref="IHalfKeyValueBackend.HalfKeyValueRefusal"/>), or null where it would.
+    /// </summary>
+    public string? HalfKeyValueRefusal(int dim, long words) => _half is { } own ? own.HalfKeyValueRefusal(dim, words) : $"{Name} holds no float16 key/value cache";
+
     // The device's own kernels over a float16 cache, or null (the float16 layout's operations reach them through this).
     internal IHalfKeyValueBackend? HalfKeyValues => _half;
 

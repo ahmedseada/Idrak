@@ -315,6 +315,11 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// </remarks>
     bool IAttentionCacheInfo.CachesHalf => HalfGate(Key) && HalfGate(Value) && Key.Device.Backend.SupportsHalfKeyValues(HeadDim);
 
+    /// <inheritdoc />
+    /// <remarks>The key projection's device asked for one cache tensor of its key/value heads (keys and values alike) at two values a word.</remarks>
+    string? IAttentionCacheInfo.HalfCacheRefusal(long positions) =>
+        HeadDim % 2 != 0 ? $"head size {HeadDim} is odd (two values a word)" : Key.Device.Backend.HalfKeyValueRefusal(HeadDim, KvHeads * positions * (HeadDim / 2));
+
     // Whether one float16 rounding of what `projection` makes passes the precision gate of its stored weight's type.
     private static bool HalfGate(Linear projection) =>
         projection.Stored?.Storage.Description is { } description && ProductPrecision.Passes(description, new XRounding(XForm.Float16, 1));

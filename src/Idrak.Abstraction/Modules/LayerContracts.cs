@@ -63,6 +63,13 @@ public interface IAttentionCacheInfo
     /// </summary>
     bool CachesHalf => false;
 
+    /// <summary>
+    /// Why the device this layer's weights are on would not hold its float16 cache of <paramref name="positions"/> positions
+    /// for each of its key/value heads (a context's capacity times its sequences), or null where it would
+    /// (<see cref="Devices.Backend.HalfKeyValueRefusal"/>). Default: null.
+    /// </summary>
+    string? HalfCacheRefusal(long positions) => null;
+
     /// <summary>Whether <paramref name="backend"/> attends for this layer from each row's own start (prompts of different lengths decoded in one batch).</summary>
     bool SupportsRows(Backend backend);
 

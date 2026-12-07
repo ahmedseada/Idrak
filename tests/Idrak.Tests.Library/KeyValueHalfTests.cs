@@ -675,6 +675,105 @@ internal abstract partial class Tests
         }
     }
 
+    // A float16 cache the device would not hold (Vulkan: a storage larger than its kernels bind, here a binding range
+    // lowered for the test) is never chosen: auto takes float32 for caches of that size, and the float16 layout asked
+    // for is refused when the generator chooses its layout, naming why, rather than mid-generation; the float32 cache past
+    // one binding still runs (through the host).
+    internal static void KeyValueHalfBinding(Device device)
+    {
+        if (!OnVulkan(device) || !device.Backend.SupportsHalfKeyValues(64))
+        {
+            Skip($"{device}: the binding range is Vulkan's (and the device holds a float16 cache)");
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        var lines = new List<string>();
+        long saved = backend.LimitStorageRange(64 << 10);                        // 64 KiB a binding
+        try
+        {
+            // A layer of 2 key/value heads of size 64: 100 positions are 6,400 words (25.6 KB), 1,000 are 64,000 (256 KB).
+            var layer = new HalfLayer(2, 64, positions => device.Backend.HalfKeyValueRefusal(64, 2 * positions * 32));
+            string? refused = layer.HalfCacheRefusal(1000);
+            Check(layer.HalfCacheRefusal(100) is null && refused is not null, $"refusal at 100 positions: {layer.HalfCacheRefusal(100) ?? "none"}; at 1000: {refused ?? "none"}");
+            lines.Add($"1000 positions: {refused}");
+            var auto = KeyValueLayouts.For(KeyValueFormat.Auto);
+            var float16 = KeyValueLayouts.For(KeyValueFormat.Float16);
+            Check(KeyValueLayouts.ChosenAt(auto, [layer], 100) == float16, "auto caches float16 where the device holds the cache");
+            Check(KeyValueLayouts.ChosenAt(auto, [layer], 1000) == KeyValueLayouts.For(KeyValueFormat.Float32), "auto caches float32 where the device would not hold the float16 cache");
+            Check(KeyValueLayouts.Chosen(auto, [layer]) == float16, "auto without the caches' size decides by the gate alone");
+            Check(KeyValueLayouts.ChosenAt(float16, [layer], 100) == float16, "float16 asked for where the device holds it");
+            Check(!KeyValueLayouts.Holds(float16, [layer], 1000) && KeyValueLayouts.Holds(KeyValueLayouts.For(KeyValueFormat.Float32), [layer], 1000),
+                "a batch's caches past the binding: float16 not held, float32 held");
+            try
+            {
+                KeyValueLayouts.ChosenAt(float16, [layer], 1000);
+                Check(false, "float16 asked for past the binding is refused when the layout is chosen");
+            }
+            catch (NotSupportedException e)
+            {
+                lines.Add($"float16 asked for, 1000 positions: {e.Message}");
+                Check(e.Message.Contains("binds", StringComparison.Ordinal), $"the refusal names the binding: {e.Message}");
+            }
+
+            // A decoder on the device: 2 key/value heads of size 8 at 64 positions are 512 words (2 KB) a layer, past a
+            // 1 KiB binding.
+            backend.LimitStorageRange(1 << 10);
+            var letters = new CharTokenizer("abcdefghijklmnopqrstuvwxyz .");
+            var spec = new DecoderSpec
+            {
+                Vocabulary = letters.VocabularySize, Dim = 16, Layers = 2, Heads = 2, KvHeads = 2, HeadDim = 8, FfDim = 24, MaxPositions = 64,
+                Rope = new RopeSettings(500f), NormEpsilon = 1e-5f,
+            };
+            using var model = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 1 });
+            var forced = new TextGenerator(model, letters, 64) { CacheFormat = KeyValueFormat.Float16, KeepCache = false };
+            try
+            {
+                _ = forced.ChosenCacheLayout;
+                Check(false, "a decoder's float16 cache past the binding is refused when the generator chooses its layout");
+            }
+            catch (NotSupportedException e)
+            {
+                lines.Add($"decoder, float16 asked for: {e.Message}");
+            }
+
+            var floats = new TextGenerator(model, letters, 64) { CacheFormat = KeyValueFormat.Float32, KeepCache = false };
+            long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+            var result = floats.Generate("abc", new GenerationOptions { NumPredict = 4, Temperature = 0f, Seed = 1 });
+            long host = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+            lines.Add($"decoder, float32 cache past the binding: {result.Stats.GeneratedTokens} tokens, {host} host calls");
+            Check(result.Stats.GeneratedTokens > 0, "the float32 cache past one binding runs (through the host)");
+        }
+        finally
+        {
+            backend.LimitStorageRange(saved);
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, lines);
+        }
+    }
+
+    // A layer that would cache float16 (its gate passes), refused past a size by `refusal`.
+    private sealed class HalfLayer(int kvHeads, int headDim, Func<long, string?> refusal) : IAttentionCacheInfo
+    {
+        public int KvHeads => kvHeads;
+
+        public int HeadDim => headDim;
+
+        public int? SlidingWindow => null;
+
+        public bool CachesHalf => true;
+
+        public string? HalfCacheRefusal(long positions) => refusal(positions);
+
+        public bool SupportsRows(Backend backend) => false;
+
+        public bool SupportsPacking() => false;
+
+        public bool SupportsSpans() => false;
+    }
+
     // Attention in float64 of q [heads, rows, dim] over k, v [kvHeads, keyRows, dim] (query head h reads key/value head
     // h / (heads / kvHeads)): row i of head h over the slots range(h, i) = [first, end), its scores scale · q·k capped to
     // cap · tanh(s / cap), plus bias(h, i, slot); a row of no slots gets zeros.

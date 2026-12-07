@@ -347,19 +347,41 @@ public static class KeyValueLayouts
     /// (<see cref="IAttentionCacheInfo.CachesHalf"/>: one float16 rounding of what its key and value projections make passes
     /// the gate of their weights' types, from the types' descriptions, and its device holds such a cache), else float32.
     /// </summary>
-    public static IKeyValueLayout Chosen(IKeyValueLayout layout, IEnumerable<IAttentionCacheInfo> layers)
+    public static IKeyValueLayout Chosen(IKeyValueLayout layout, IEnumerable<IAttentionCacheInfo> layers) => ChosenAt(layout, layers, 0);
+
+    /// <summary>
+    /// <see cref="Chosen"/> for caches of <paramref name="positions"/>
+    /// positions for each key/value head (a context's capacity times its sequences; 0: not known): auto chooses float16
+    /// only where every layer's device would also hold such a cache (<see cref="IAttentionCacheInfo.HalfCacheRefusal"/>:
+    /// a storage its kernels bind, say), else float32; a float16 layout asked for is refused here, naming why, where one
+    /// would not be held (rather than when a step first writes it).
+    /// </summary>
+    /// <exception cref="NotSupportedException">The float16 layout is asked for and a layer's device would not hold its cache.</exception>
+    public static IKeyValueLayout ChosenAt(IKeyValueLayout layout, IEnumerable<IAttentionCacheInfo> layers, long positions)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(layers);
         if (!ReferenceEquals(layout, AutoChoice))
         {
+            if (positions > 0 && ReferenceEquals(layout, BuiltIn[(int)KeyValueFormat.Float16]))
+            {
+                foreach (var layer in layers)
+                {
+                    if (layer.HalfCacheRefusal(positions) is { } reason)
+                    {
+                        throw new NotSupportedException($"A float16 key/value cache of {positions} positions: {reason}; cache float32 there (KeyValueFormat.Float32, "
+                            + "IDRAK_KV_CACHE_TYPE=float32, or auto).");
+                    }
+                }
+            }
+
             return layout;
         }
 
         bool any = false;
         foreach (var layer in layers)
         {
-            if (!layer.CachesHalf)
+            if (!layer.CachesHalf || positions > 0 && layer.HalfCacheRefusal(positions) is not null)
             {
                 return BuiltIn[(int)KeyValueFormat.Float32];
             }
@@ -368,6 +390,31 @@ public static class KeyValueLayouts
         }
 
         return BuiltIn[(int)(any ? KeyValueFormat.Float16 : KeyValueFormat.Float32)];
+    }
+
+    /// <summary>
+    /// Whether <paramref name="layout"/> holds caches of <paramref name="positions"/> positions for each key/value head of
+    /// every layer: a format other than the built-in float16 does, float16 where no layer's device refuses such a cache
+    /// (<see cref="IAttentionCacheInfo.HalfCacheRefusal"/>).
+    /// </summary>
+    public static bool Holds(IKeyValueLayout layout, IEnumerable<IAttentionCacheInfo> layers, long positions)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(layers);
+        if (!ReferenceEquals(layout, BuiltIn[(int)KeyValueFormat.Float16]))
+        {
+            return true;
+        }
+
+        foreach (var layer in layers)
+        {
+            if (layer.HalfCacheRefusal(positions) is not null)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Whether the built-in formats' tiled pass over `cache` writes q's output token-major on q's device: q [rows, group ·
