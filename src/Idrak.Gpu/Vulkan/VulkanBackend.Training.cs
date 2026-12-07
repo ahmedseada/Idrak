@@ -135,15 +135,20 @@ internal sealed partial class VulkanBackend
 
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
-        if (!Fit(x, scale ?? x, shift ?? x, y) || StoredOperand(scale) || StoredOperand(shift))
+        int flags = (scale is null ? 0 : 1) | (shift is null ? 0 : 2) | (accumulate ? 4 : 0);
+        Span<byte> b = stackalloc byte[16];
+        var push = new Push(b).I(n).I(Math.Max(groups, 1)).I(Math.Max(inner, 1)).I(flags).Bytes;
+        int stored = (StoredOperand(scale) ? 1 : 0) | (StoredOperand(shift) ? 2 : 0);
+        if (stored != 0 ? !StoredGroupScaleShift(stored, scale, shift, n, [x, scale ?? x, shift ?? x, y], push) : !Fit(x, scale ?? x, shift ?? x, y))
         {
-            base.GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);
+            base.GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);   // a stored operand not read here: the host's
             return;
         }
 
-        int flags = (scale is null ? 0 : 1) | (shift is null ? 0 : 2) | (accumulate ? 4 : 0);
-        Span<byte> b = stackalloc byte[16];
-        Grid("group_scale_shift", n, [x, scale ?? x, shift ?? x, y], new Push(b).I(n).I(Math.Max(groups, 1)).I(Math.Max(inner, 1)).I(flags).Bytes);
+        if (stored == 0)
+        {
+            Grid("group_scale_shift", n, [x, scale ?? x, shift ?? x, y], push);
+        }
     }
 
     // ------------------------------------------------------------------ column sums and products with a bias

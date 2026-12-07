@@ -362,15 +362,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // c[r, j] = a[r, j] + v[j] over n = rows · cols elements.
-        yield return ("add_row_vector", () =>
-        {
-            var k = new KernelBuilder("add_row_vector", Block);
-            var (a, v, c) = (k.Buffer("a"), k.Buffer("v"), k.Buffer("c"));
-            var (n, cols) = (k.PushInt("n"), k.PushInt("cols"));
-            Grid(k, n, i => c[i] = a[i] + v[i % cols]);
-            return k.Build();
-        });
+        yield return ("add_row_vector", () => AddRowVector("add_row_vector", null));
 
         // y[j] += Σ_r x[r, j]: one invocation per column. TODO(tuning): split the rows across a workgroup for few columns.
         yield return ("sum_rows", () =>
@@ -416,15 +408,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[i] = gelu(x[i] + bias[i % cols]).
-        yield return ("bias_gelu", () =>
-        {
-            var k = new KernelBuilder("bias_gelu", Block);
-            var (x, bias, y) = (k.Buffer("x"), k.Buffer("bias"), k.Buffer("y"));
-            var (n, cols) = (k.PushInt("n"), k.PushInt("cols"));
-            Grid(k, n, i => y[i] = Gelu(k, x[i] + bias[i % cols]));
-            return k.Build();
-        });
+        yield return ("bias_gelu", () => BiasGelu("bias_gelu", null));
 
         // y = act(gate) · up; kind 0 = SiLU, 1 = GELU (tanh), 3 = tanh(gate) · sigmoid(up), anything else = ReLU (uniform branches on the push constant).
         yield return ("gated_activation", () =>

@@ -21,10 +21,11 @@ internal static partial class VulkanKernels
 
         /// <summary>
         /// The reads of a kernel over <paramref name="reader"/>'s type (null: float32 words): the reader's tables copied to
-        /// workgroup memory by all of the kernel's invocations first (call at the kernel's start, in uniform control flow).
+        /// workgroup memory by all of the kernel's invocations first (call at the kernel's start, in uniform control flow;
+        /// a workgroup of rows: its invocations in order, row by row).
         /// </summary>
         public static GainRead Of(KernelBuilder k, VulkanReader? reader) =>
-            new(k, reader, reader?.Tables(k, k.LocalX, k.LocalSizeX));
+            new(k, reader, reader?.Tables(k, k.LocalSizeY > 1 ? k.LocalY * k.LocalSizeX + k.LocalX : k.LocalX, k.LocalSizeX * k.LocalSizeY));
 
         /// <summary>
         /// Columns [start, start + count) of <paramref name="gain"/>, spread by <paramref name="loop"/> (a row's columns over its
@@ -103,6 +104,99 @@ internal static partial class VulkanKernels
             }));
         }
 
+        /// <summary>
+        /// Value <paramref name="index"/> of <paramref name="operand"/>: float32 words read there; a stored type of one value a
+        /// unit (<see cref="ReadsElements"/>): that unit's value decoded in registers from its own bytes alone (never a word
+        /// past the unit's last).
+        /// </summary>
+        public Val Element(Buf operand, Val index)
+        {
+            if (_reader is not { } reader)
+            {
+                return operand[index];
+            }
+
+            var k = _k;
+            int bytes = reader.Description.UnitBytes;
+            var start = index.AsUInt() * k.UInt((uint)bytes);
+            var words = bytes % 4 == 0
+                ? new DescribedWords(k, w => operand.UInt(w), (start >> 2).AsInt())
+                : new DescribedWords(k, w => operand.UInt(w), (start >> 2).AsInt(), (start & 3).AsInt(), ((start + k.UInt((uint)(bytes - 1))) >> 2).AsInt());
+            return new DescribedBlock(reader, words, _tables).Value(0);
+        }
+
+        /// <summary>
+        /// The elements i &lt; <paramref name="n"/> of rows of <paramref name="cols"/> plus a row vector (add_row_vector,
+        /// bias_gelu), spread by <paramref name="loop"/>: body(i, v's value at i % cols). Float32 words or a type of one value a
+        /// unit: an item an element (v read where the body asks); else an item a pattern block of a row (cols whole blocks),
+        /// its values decoded together.
+        /// </summary>
+        public void RowVector(Buf v, Val n, Val cols, Action<Val, Action<Val>> loop, Action<Val, Func<Val>> body)
+        {
+            if (_reader is not { } reader || ReadsElements(reader))
+            {
+                loop(n, i => body(i, () => Element(v, i % cols)));
+                return;
+            }
+
+            int values = reader.PatternValues;
+            loop(n / values, t =>
+            {
+                var blocks = cols / values;
+                var row = t / blocks;
+                var first = (t - row * blocks) * values;
+                var block = Block(v, first);
+                var o = row * cols + first;
+                for (int u = 0; u < values; u++)
+                {
+                    var value = block.Value(u);
+                    body(o + u, () => value);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Columns [0, <paramref name="count"/>) of several operands read together (a layer norm's gain and shift), spread by
+        /// <paramref name="loop"/>: body(j, each operand's value at j). Operand q is float32 words where
+        /// <paramref name="stored"/>[q] is false, else the reader's type. Float32 words alone, or a type of one value a unit: an
+        /// item a column; else an item a pattern block (count whole blocks), each stored operand's block decoded together.
+        /// </summary>
+        public void Columns(Buf[] operands, bool[] stored, Val count, Action<Val, Action<Val>> loop, Action<Val, Func<Val>[]> body)
+        {
+            if (_reader is not { } reader || ReadsElements(reader))
+            {
+                loop(count, j => body(j, [.. operands.Select((operand, q) => (Func<Val>)(() => stored[q] ? Element(operand, j) : operand[j]))]));
+                return;
+            }
+
+            int values = reader.PatternValues;
+            loop(count / values, b =>
+            {
+                var first = b * values;
+                var blocks = operands.Select((operand, q) => stored[q] ? Block(operand, first) : null).ToArray();
+                for (int u = 0; u < values; u++)
+                {
+                    var j = first + u;
+                    var read = new Func<Val>[operands.Length];
+                    for (int q = 0; q < operands.Length; q++)
+                    {
+                        if (blocks[q] is { } block)
+                        {
+                            var value = block.Value(u);
+                            read[q] = () => value;
+                        }
+                        else
+                        {
+                            var operand = operands[q];
+                            read[q] = () => operand[j];
+                        }
+                    }
+
+                    body(j, read);
+                }
+            });
+        }
+
         // The pattern block whose first value is `first` (a multiple of the pattern's values): its words from the storage,
         // joined where the block does not start on a whole word, never a word past the block's last.
         private DescribedBlock Block(Buf gain, Val first)
@@ -132,6 +226,17 @@ internal static partial class VulkanKernels
 
         return half < 0 || (interleaved ? values % 2 == 0 && 2 * half % values == 0 : half % values == 0);
     }
+
+    /// <summary>Whether <paramref name="reader"/>'s type is read a value at a time (<see cref="GainRead.Element"/>): one value a unit, float32 values.</summary>
+    internal static bool ReadsElements(VulkanReader reader) => !reader.Wide && reader.Description.UnitValues == 1;
+
+    /// <summary>
+    /// Whether a row vector or a row's operands (<see cref="GainRead.RowVector"/>, <see cref="GainRead.Columns"/>) of
+    /// <paramref name="reader"/>'s type are read over rows of <paramref name="cols"/>: a value at a time, or whole pattern
+    /// blocks a row.
+    /// </summary>
+    internal static bool ReadsRows(VulkanReader reader, int cols) =>
+        cols > 0 && (ReadsElements(reader) || !reader.Wide && reader.PatternValues > 0 && cols % reader.PatternValues == 0);
 
     /// <summary>A generator's kernel built at <paramref name="width"/>, its reductions finished by a subgroup butterfly of <paramref name="butterfly"/> (0: workgroup memory alone).</summary>
     internal static SpirvKernel BuiltAt(Func<SpirvKernel> generator, int width, int butterfly)

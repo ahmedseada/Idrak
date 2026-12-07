@@ -114,6 +114,9 @@ internal sealed partial class KernelBuilder
     /// <summary>Workgroup width.</summary>
     public int LocalSizeX => _localX;
 
+    /// <summary>Workgroup height.</summary>
+    public int LocalSizeY => _localY;
+
     /// <summary>Whether this kernel's reductions finish in subgroups (see <see cref="t_butterfly"/>).</summary>
     public bool Subgroups => _butterfly > 0;
 

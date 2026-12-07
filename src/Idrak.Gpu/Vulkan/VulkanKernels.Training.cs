@@ -214,25 +214,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y (+)= x · scale[g] + shift[g]; flags bit 0: a scale (else 1), bit 1: a shift (else 0), bit 2: accumulate.
-        yield return ("group_scale_shift", () =>
-        {
-            var k = new KernelBuilder("group_scale_shift", Block);
-            var (x, scale, shift, y) = (k.Buffer("x"), k.Buffer("scale"), k.Buffer("shift"), k.Buffer("y"));
-            var (n, groups, inner, flags) = (k.PushInt("n"), k.PushInt("groups"), k.PushInt("inner"), k.PushInt("flags"));
-            var (scaled, shifted, accumulate) = ((flags & 1).Ne(0), (flags & 2).Ne(0), (flags & 4).Ne(0));
-            Grid(k, n, i =>
-            {
-                var g = i / inner % groups;
-                var sc = k.Local(1f);
-                var sh = k.Local(0f);
-                k.If(scaled, () => sc.V = scale[g]);
-                k.If(shifted, () => sh.V = shift[g]);
-                var v = k.Fma(x[i], sc.V, sh.V);
-                k.If(accumulate, () => y[i] = y[i] + v, () => y[i] = v);
-            });
-            return k.Build();
-        });
+        yield return ("group_scale_shift", () => GroupScaleShift("group_scale_shift", null, 0));
 
         // c[i] = bias[i % cols] (the bias rows a product then adds itself to).
         yield return ("broadcast_rows", () =>

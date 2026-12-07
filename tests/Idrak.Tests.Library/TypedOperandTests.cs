@@ -12,6 +12,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] TypedOperandGroup =
     [
         ("typed operands: an RMS norm's gain kept as stored in every built-in type is read through its type where the norm reads it (alone, after a residual addition, with an offset): its float32 values' bits, on every device", StoredGainsInNorms),
+        ("typed operands: a bias (added, and under gelu) and a layer norm's gain and shift (both, either) kept as stored in every built-in type are read through their type where the operation reads it (Vulkan: a value at a time, or a row's pattern blocks): their float32 values' bits, on every device", StoredRowOperands),
         ("typed operands: the queries' and keys' norms with the rotation over gains kept as stored (one tensor, the pair, the heads' pass) read each gain through its type: the float32 gain's bits where the pass reads the type in registers", StoredGainsInNormRope),
         ("typed operands: the queries' and keys' norm and rotation (RmsNormRope, and NormRopeHeads into a cache) over gains kept as stored in every built-in type of one value a block read each gain value through its type where the norm uses it: the float32 gains' bits, on the CPU", StoredGainsInHeadNorms),
         ("typed operands: the element-wise and row operations, the sums, Copy2D, ArgMax and the float32 product read an input of every built-in type through its type a chunk at a time (rows across its units, past two chunks): the same bits as on its values as float32", TypedInputsReadThroughTheirTypes),
@@ -90,6 +91,71 @@ internal abstract partial class Tests
 
         Check(checkedTypes > 10, $"only {checkedTypes} type and width pairs checked");
         Console.WriteLine($"  {checkedTypes} stored gains: the float32 gain's bits");
+    }
+
+    // Every built-in type a bias or a layer norm's gain and shift can be written as: x + the bias, gelu of it, and the layer
+    // norm over a stored gain and shift (both of one type, or one beside float32's words) give bit for bit the same
+    // operations over the same values as float32, for rows of whole pattern blocks and not, few rows and many. Vulkan reads
+    // every type its reader reads a value at a time (one value a unit), or in rows of whole pattern blocks: no host call.
+    internal static void StoredRowOperands(Device device)
+    {
+        var random = new Random(37);
+        int checkedTypes = 0, read = 0;
+        foreach (var type in BuiltInTypes.All.Types.Where(t => t.Unwritable is null && !CpuBackend.WideValues(t) && t.Native != NativeKind.Float32))
+        {
+            foreach (int cols in new[] { 512, 72 })
+            {
+                if (type.ByteCount(2L * cols) != 2 * type.ByteCount(cols) || type.Description.Values > cols || cols % type.Description.Values != 0)
+                {
+                    continue;
+                }
+
+                float[] Draw(int n, double low, double high) => [.. Enumerable.Range(0, n).Select(_ => (float)(low + random.NextDouble() * (high - low)))];
+                using var bias = Tensor.Stored(type, Draw(cols, -1.5, 1.5), [cols], device);
+                using var gamma = Tensor.Stored(type, Draw(cols, -0.5, 1.5), [cols], device);
+                using var beta = Tensor.Stored(type, Draw(cols, -1, 1), [cols], device);
+                using var biasValues = Tensor.From(bias.ToArray(), [cols], device);
+                using var gammaValues = Tensor.From(gamma.ToArray(), [cols], device);
+                using var betaValues = Tensor.From(beta.ToArray(), [cols], device);
+                using var biasHost = Tensor.From(bias.ToArray(), [cols], Device.Cpu);
+                using var gammaHost = Tensor.From(gamma.ToArray(), [cols], Device.Cpu);
+                using var betaHost = Tensor.From(beta.ToArray(), [cols], Device.Cpu);
+                bool onDevice = device.Type == DeviceType.Cpu || device.Backend is Idrak.Gpu.Vulkan.VulkanBackend vulkan && vulkan.ReadsRowOperand(type.Description, cols);
+                foreach (int rows in new[] { 1, 5 })
+                {
+                    var xs = Draw(rows * cols, -2, 2);
+                    using var noGrad = Autograd.NoGrad();
+                    using var x = Tensor.From(xs, [rows, cols], device);
+                    using var hx = Tensor.From(xs, [rows, cols], Device.Cpu);
+                    static bool Same(Tensor a, Tensor b) => a.ToArray().AsSpan().SequenceEqual(b.ToArray());
+                    foreach (var (what, op) in new (string, Func<Tensor, Tensor?, Tensor?, Tensor?, Tensor>)[]
+                    {
+                        ("x + a stored bias", (t, v, _, _) => t + v!),
+                        ("gelu(x + a stored bias)", (t, v, _, _) => t.BiasGelu(v!)),
+                        ("layer norm, stored gain and shift", (t, _, g, b) => t.LayerNormFused(g!, b!, 1e-5f)),
+                    })
+                    {
+                        foreach (int kept in what.StartsWith("layer", StringComparison.Ordinal) ? new[] { 3, 1, 2 } : new[] { 3 })
+                        {
+                            using var trace = Idrak.Abstraction.Operations.Kernels.Trace(device.Backend);
+                            using var got = op(x, bias, (kept & 1) != 0 ? gamma : gammaValues, (kept & 2) != 0 ? beta : betaValues);
+                            long hostCalls = trace.HostCallsByOperation.Values.Sum();
+                            using var expected = op(x, biasValues, gammaValues, betaValues);
+                            using var host = op(hx, biasHost, gammaHost, betaHost);
+                            string name = $"{type.Name}: [{rows}, {cols}] {what}{(kept == 3 ? "" : kept == 1 ? " (the gain alone)" : " (the shift alone)")}";
+                            Check(Same(got, expected) || !onDevice && Same(got, host), $"{name}: the float32 values' bits");
+                            Check(!onDevice || device.Type == DeviceType.Cpu || hostCalls == 0, $"{name}: read on the device ({hostCalls} host calls)");
+                            read += onDevice && device.Type != DeviceType.Cpu ? 1 : 0;
+                        }
+                    }
+                }
+
+                checkedTypes++;
+            }
+        }
+
+        Check(checkedTypes > 10 && (device.Backend is not Idrak.Gpu.Vulkan.VulkanBackend || read > 0), $"only {checkedTypes} type and width pairs checked, {read} operations on the device");
+        Console.WriteLine($"  {checkedTypes} stored biases, gains and shifts: the float32 values' bits{(device.Type == DeviceType.Cpu ? "" : $" ({read} operations read on the device)")}");
     }
 
     // The queries' and keys' norms with the rotation over gains kept as stored (RmsNormRope, RmsNormRopePair and the heads'

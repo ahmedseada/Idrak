@@ -3,7 +3,8 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// The norms over a gain kept as stored in a type of its own (RmsNormAffine, AddRmsNormAffine, RmsNormRope and its pair):
+// The norms over a gain kept as stored in a type of its own (RmsNormAffine, AddRmsNormAffine, RmsNormRope and its pair;
+// LayerNormFused over a stored gain, shift or both of one type):
 // the float32 kernels' generators with the gain read through the type's reader (VulkanKernels.Gains.cs), so each output is
 // the float32 gain's bits; the kernels held in the type's plan (its Norms slot on this device). A type the reader does not
 // read here, rows not of whole pattern blocks, or a float64 gain stay the host's norm (never a wider copy). The heads' pass
@@ -17,6 +18,15 @@ internal sealed partial class VulkanBackend
         AddAffine,
         Rope,
         RopePair,
+
+        /// <summary>The layer norm (layer_norm) over a stored gain and shift of one type.</summary>
+        LayerNorm,
+
+        /// <summary>The layer norm over a stored gain, the shift float32's words.</summary>
+        LayerNormGain,
+
+        /// <summary>The layer norm over a stored shift, the gain float32's words.</summary>
+        LayerNormShift,
     }
 
     /// <summary>
@@ -35,11 +45,13 @@ internal sealed partial class VulkanBackend
 
     // The stored-gain norm `norm` over `storages` (its float32 kernel's bindings and push constants): the float32 kernel's
     // measured form at the shape (narrow or a workgroup a row: the same bits either way, RowWork), else its formula's.
-    // False where it does not run here (the host's then).
+    // False where it does not run here (the host's then). The layer norms read their operands a value at a time or a row's
+    // pattern blocks (GainRead.Columns); the others a row's pattern blocks.
     private bool StoredGainRows(StoredNorm norm, Storage gain, string float32Kernel, int rows, int cols, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push,
         int half = -1, bool interleaved = false)
     {
-        if (rows <= 0 || ReaderOf(gain.Description) is not { } reader || !VulkanKernels.GainBlocks(reader, cols, half, interleaved) || !Fit(storages))
+        if (rows <= 0 || ReaderOf(gain.Description) is not { } reader || !Fit(storages)
+            || !(norm >= StoredNorm.LayerNorm ? VulkanKernels.ReadsRows(reader, cols) : VulkanKernels.GainBlocks(reader, cols, half, interleaved)))
         {
             return false;
         }
@@ -64,7 +76,7 @@ internal sealed partial class VulkanBackend
     private StoredNormKernels MakeStoredNorms(VulkanReader reader)
     {
         int butterfly = Limits.SubgroupReductions ? Math.Min(Width, Limits.Butterfly) : 0;
-        var kernels = new VulkanKernel?[4, 3];
+        var kernels = new VulkanKernel?[7, 3];
         string type = reader.Description.KeyNumber.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
         for (int form = 0; form < 3; form++)
         {
@@ -80,6 +92,12 @@ internal sealed partial class VulkanBackend
             kernels[(int)StoredNorm.AddAffine, form] = Made(VulkanKernels.BuiltAt(() => VulkanKernels.AddRmsNormAffine("add_rms_norm_affine" + tail, narrow, reader), Width, finish));
             kernels[(int)StoredNorm.Rope, form] = Made(VulkanKernels.BuiltAt(() => VulkanKernels.NormRope("rms_norm_rope" + tail, pair: false, narrow, reader), Width, finish));
             kernels[(int)StoredNorm.RopePair, form] = Made(VulkanKernels.BuiltAt(() => VulkanKernels.NormRope("rms_norm_rope_pair" + tail, pair: true, narrow, reader), Width, finish));
+            for (int stored = 1; stored <= 3; stored++)
+            {
+                int kept = stored;
+                var layerNorm = stored == 3 ? StoredNorm.LayerNorm : stored == 1 ? StoredNorm.LayerNormGain : StoredNorm.LayerNormShift;
+                kernels[(int)layerNorm, form] = Made(VulkanKernels.BuiltAt(() => VulkanKernels.LayerNorm($"layer_norm{tail}_{kept}", stats: false, narrow, reader, kept), Width, finish));
+            }
         }
 
         return new StoredNormKernels(kernels);

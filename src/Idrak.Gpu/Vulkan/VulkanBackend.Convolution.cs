@@ -38,12 +38,17 @@ internal sealed partial class VulkanBackend
 
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
-        // Filters or a bias kept as stored: the host's convolution, which reads them through their type in registers (the
-        // operands moved as stored, never widened; its own stored read is the next phase's).
+        // Filters kept as stored (and a bias of their type, or float32's): read through their type (StoredConvolution), else
+        // the host's convolution, which reads them through their type in registers (the operands moved as stored, never
+        // widened).
         if (StoredOperand(weight) || StoredOperand(bias))
         {
-            using var h = new HostCall(this, nameof(Convolution));
-            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
+            if (!StoredConvolution(x, weight, bias, y, in g, filters, groups, activation))
+            {
+                using var h = new HostCall(this, nameof(Convolution));
+                Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
+            }
+
             return;
         }
 
@@ -70,9 +75,14 @@ internal sealed partial class VulkanBackend
     {
         if (StoredOperand(weight))
         {
-            // Filters kept as stored: the host's, which reads them through their type in registers (never widened).
-            using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
-            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
+            // Filters kept as stored: read through their type (StoredConvolutionInput), else the host's, which reads them
+            // through their type in registers (never widened).
+            if (!StoredConvolutionInput(dy, weight, dx, in g, filters, groups))
+            {
+                using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
+                Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
+            }
+
             return;
         }
 
@@ -112,6 +122,100 @@ internal sealed partial class VulkanBackend
         }
 
         RunConvolutionWeight(choice, storages, g, filters, groups);
+    }
+
+    // The forward pass over filters kept as stored (a bias of their type, float32's or none): the type's kernel of the
+    // shape's measured or formula's choice (StoredConvolutionVariant). False where it does not run here.
+    private bool StoredConvolution(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
+    {
+        bool storedBias = StoredOperand(bias);
+        if (!StoredOperand(weight) || storedBias && !Equals(weight.Description, bias!.Description) || ReaderOf(weight.Description) is not { } reader
+            || !VulkanKernels.ReadsElements(reader) || !ConvFits(in g, filters, groups) || !Fit(x, weight, bias ?? weight, y))
+        {
+            return false;
+        }
+
+        int variant = StoredConvolutionVariant(ConvolutionShapes.Forward, in g, filters, groups, activation);
+        if (variant < 0)
+        {
+            return false;
+        }
+
+        var kernel = StoredOperandsOf(reader).Filters(input: false, storedBias, variant)!;
+        Span<byte> b = stackalloc byte[ConvPushBytes];
+        var push = ConvPush(b, g, filters, groups, (bias is null ? 0 : 1) | (int)activation << 1, 1);
+        if (variant == ConvDepthwise)
+        {
+            DispatchKernel(kernel, GridGroups((long)g.N * filters * g.OH * g.OW), 1, 1, [x, weight, bias ?? weight, y], push);
+        }
+        else
+        {
+            var (rows, columns, batch) = ConvProduct(ConvolutionShapes.Forward, in g, filters, groups);
+            StoredConvolutionProduct(kernel, variant, rows, columns, batch, [x, weight, bias ?? weight, y], push);
+        }
+
+        return true;
+    }
+
+    // The input gradient over filters kept as stored, as StoredConvolution.
+    private bool StoredConvolutionInput(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
+    {
+        if (ReaderOf(weight.Description) is not { } reader || !VulkanKernels.ReadsElements(reader) || !ConvFits(in g, filters, groups) || !Fit(dy, weight, dx))
+        {
+            return false;
+        }
+
+        int variant = StoredConvolutionVariant(ConvolutionShapes.Input, in g, filters, groups, ConvActivation.None);
+        if (variant < 0)
+        {
+            return false;
+        }
+
+        var kernel = StoredOperandsOf(reader).Filters(input: true, bias: false, variant)!;
+        Span<byte> b = stackalloc byte[ConvPushBytes];
+        var push = ConvPush(b, g, filters, groups, 0, 1);
+        if (variant == ConvDepthwise)
+        {
+            DispatchKernel(kernel, GridGroups((long)g.N * g.C * g.H * g.W), 1, 1, [dy, weight, dx], push);
+        }
+        else
+        {
+            var (rows, columns, batch) = ConvProduct(ConvolutionShapes.Input, in g, filters, groups);
+            StoredConvolutionProduct(kernel, variant, rows, columns, batch, [dy, weight, dx], push);
+        }
+
+        return true;
+    }
+
+    // The kernel a pass over stored filters runs (ConvBlocked, ConvTile or ConvDepthwise; -1: none fits), from the float32
+    // pass's measured or formula's choice at the shape: every choice gives the same bits (one order a pass), so the stored
+    // filters' kernels exist at the device's width alone, and the composed path is the formula's implicit product.
+    private int StoredConvolutionVariant(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation)
+    {
+        Span<int> buffer = stackalloc int[ConvCandidatesMost];
+        var candidates = ConvCandidates(pass, in g, filters, groups, buffer);
+        int variant = ConvChoice(pass, in g, filters, groups, activation, candidates, out _, out _) & 15;
+        if (variant == ConvDepthwise)
+        {
+            return ConvDepthwise;
+        }
+
+        var (rows, columns, _) = ConvProduct(pass, in g, filters, groups);
+        int tile = VulkanKernels.MatSide(Width), block = tile * VulkanKernels.MatPer;
+        bool blocked = MatFits(block, rows, columns), tiled = MatFits(tile, rows, columns);
+        if (blocked && (variant == ConvBlocked || variant != ConvTile && rows >= block / 2 && columns >= block / 2))
+        {
+            return ConvBlocked;
+        }
+
+        return tiled ? ConvTile : blocked ? ConvBlocked : -1;
+    }
+
+    // Dispatches a stored-filter implicit product at the device's width, as RunConvProduct.
+    private void StoredConvolutionProduct(VulkanKernel kernel, int variant, int rows, int columns, int batch, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    {
+        int edge = VulkanKernels.MatSide(Width) * (variant == ConvBlocked ? VulkanKernels.MatPer : 1);
+        DispatchKernel(kernel, (uint)((columns + edge - 1) / edge), (uint)((rows + edge - 1) / edge), (uint)Math.Clamp(batch, 1, Limits.MaxGroupsZ), storages, push);
     }
 
     // Measuring each pass, kept apart from the operations so their usual calls make no closure.

@@ -372,10 +372,15 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
-        if (!Fit(a, v, c) || StoredOperand(v))
+        if (StoredOperand(v) ? !StoredRowVector(a, v, c, rows, cols, gelu: false) : !Fit(a, v, c))
         {
             base.AddRowVectorKernel(a, v, c, rows, cols);
             return;
+        }
+
+        if (StoredOperand(v))
+        {
+            return;                                                         // a bias kept as stored, read through its type
         }
 
         Span<byte> b = stackalloc byte[8];
@@ -494,10 +499,15 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
     {
-        if (!Fit(x, bias, y) || StoredOperand(bias))
+        if (StoredOperand(bias) ? !StoredRowVector(x, bias, y, n / Math.Max(1, cols), cols, gelu: true) : !Fit(x, bias, y))
         {
             base.BiasGeluKernel(x, bias, y, n, cols);
             return;
+        }
+
+        if (StoredOperand(bias))
+        {
+            return;                                                         // a bias kept as stored, read through its type
         }
 
         Span<byte> b = stackalloc byte[8];
@@ -691,14 +701,30 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
-        if (!Fit(x, gamma, beta, y) || StoredOperand(gamma) || StoredOperand(beta))
+        // A gain or shift kept as stored (both of one type where both are): read through its type (VulkanBackend.Gains.cs),
+        // else the host's norm.
+        Span<byte> b = stackalloc byte[12];
+        var push = new Push(b).I(rows).I(cols).F(eps).Bytes;
+        var (storedGain, storedShift) = (StoredOperand(gamma), StoredOperand(beta));
+        if (storedGain || storedShift)
+        {
+            var norm = storedGain ? storedShift ? StoredNorm.LayerNorm : StoredNorm.LayerNormGain : StoredNorm.LayerNormShift;
+            if (norm == StoredNorm.LayerNorm && !Equals(gamma.Description, beta.Description)
+                || !StoredGainRows(norm, storedGain ? gamma : beta, "layer_norm", rows, cols, [x, gamma, beta, y], push))
+            {
+                base.LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
+            }
+
+            return;
+        }
+
+        if (!Fit(x, gamma, beta, y))
         {
             base.LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
             return;
         }
 
-        Span<byte> b = stackalloc byte[12];
-        Rows("layer_norm", rows, cols, [x, gamma, beta, y], new Push(b).I(rows).I(cols).F(eps).Bytes);
+        Rows("layer_norm", rows, cols, [x, gamma, beta, y], push);
     }
 
     public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
@@ -853,10 +879,16 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
-        // A B kept as stored (a recurrent layer's weights): the host's product, which reads it in registers (never widened).
-        if (!Fit(a, b, c) || StoredOperand(b))
+        // A B kept as stored (a recurrent layer's weights): read through its type (VulkanBackend.Operands.cs), else the
+        // host's product, which reads it in registers (never widened).
+        if (StoredOperand(b) ? !StoredBatchedMatMul(a, b, c, batch, m, n, k, transA, transB, beta) : !Fit(a, b, c))
         {
             base.BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);
+            return;
+        }
+
+        if (StoredOperand(b))
+        {
             return;
         }
 

@@ -275,7 +275,6 @@ internal static partial class VulkanKernels
         yield return (Named("layer_norm_train"), () => LayerNorm(Named("layer_norm_train"), stats: true, narrow));
     }
 
-    // y = (x - mean) / sqrt(var + eps) · gamma + beta per row (mean first, then the variance about it, as the CPU).
     /// <summary>
     /// y = x · inv · (gain[c] + offset) per row; the gain float32 words (<paramref name="gains"/> null: the catalog's
     /// rms_norm_affine) or a stored type's blocks read through its reader (VulkanKernels.Gains.cs).
@@ -320,13 +319,21 @@ internal static partial class VulkanKernels
         return k.Build();
     }
 
-    private static SpirvKernel LayerNorm(string name, bool stats, bool narrow)
+    /// <summary>
+    /// y = (x - mean) / sqrt(var + eps) · gamma + beta per row (mean first, then the variance about it, as the CPU; stats: each row's mean and 1 / sqrt(var + eps) kept too); gamma
+    /// and beta float32 words (<paramref name="reader"/> null: the catalog's layer_norm), or where <paramref name="stored"/>
+    /// has bit 0 (gamma) or bit 1 (beta) the reader's type, read through it (VulkanKernels.Gains.cs).
+    /// </summary>
+    internal static SpirvKernel LayerNorm(string name, bool stats, bool narrow, VulkanReader? reader = null, int stored = 0)
     {
         var k = new KernelBuilder(name, Block);
         var (x, gamma, beta, y) = (k.Buffer("x"), k.Buffer("gamma"), k.Buffer("beta"), k.Buffer("y"));
         var statistics = stats ? k.Buffer("stats") : null;
         var (rows, cols, eps) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"));
         var w = new RowWork(k, narrow);
+        var read = GainRead.Of(k, reader);
+        Buf[] operands = [gamma, beta];
+        bool[] kept = [(stored & 1) != 0, (stored & 2) != 0];
         w.Each(rows, r =>
         {
             var o = r * cols;
@@ -343,7 +350,7 @@ internal static partial class VulkanKernels
                 });
             }
 
-            w.Columns(cols, j => y[o + j] = k.AddRounded(k.MulRounded(k.MulRounded(x[o + j] - mean, inv), gamma[j]), beta[j]));
+            read.Columns(operands, kept, cols, w.Columns, (j, g) => y[o + j] = k.AddRounded(k.MulRounded(k.MulRounded(x[o + j] - mean, inv), g[0]()), g[1]()));
         });
         return k.Build();
     }

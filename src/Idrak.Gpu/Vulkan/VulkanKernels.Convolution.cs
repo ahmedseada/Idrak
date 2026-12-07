@@ -93,88 +93,12 @@ internal static partial class VulkanKernels
         // Depthwise (one input channel per group, M = F / C filters a channel): an invocation per output sums its window,
         // rows then columns, from +0 by fused multiply-adds (the forward product's order), adds the bias and applies the
         // activation.
-        yield return ("conv_depthwise", () =>
-        {
-            var k = new KernelBuilder("conv_depthwise", Block);
-            var (x, w, bias, y) = (k.Buffer("x"), k.Buffer("w"), k.Buffer("bias"), k.Buffer("y"));
-            var g = ConvPushes(k);
-            Grid(k, g.N * g.F * g.OH * g.OW, o =>
-            {
-                var ow = o % g.OW;
-                var t = o / g.OW;
-                var oh = t % g.OH;
-                var nf = t / g.OH;
-                var f = nf % g.F;
-                var n = nf / g.F;
-                var c = f / (g.F / g.C);
-                var plane = (n * g.C + c) * g.H;
-                var acc = k.Local(0f);
-                k.For(k.Int(0), g.KH, 1, i =>
-                {
-                    var ih = oh * g.SH - g.PH + i * g.DH;
-                    k.If((ih >= 0) & (ih < g.H), () =>
-                    {
-                        var row = (plane + ih) * g.W;
-                        k.For(k.Int(0), g.KW, 1, j =>
-                        {
-                            var iw = ow * g.SW - g.PW + j * g.DW;
-                            k.If((iw >= 0) & (iw < g.W), () => acc.V = k.Fma(w[(f * g.KH + i) * g.KW + j], x[row + iw], acc.V));
-                        });
-                    });
-                });
-                var v = acc.V + k.Select((g.Flags & 1).Ne(0), bias[f], k.Float(0f));
-                y[o] = Activated(k, v, g.Flags >> 1);
-            });
-            return k.Build();
-        });
+        yield return ("conv_depthwise", () => ConvDepthwise("conv_depthwise", null, 0));
 
         // dx[n, c, ih, iw] += the windows covering the element, kh then kw descending (col2im's order), each window's sum
         // over the channel's filters in order from +0 by fused multiply-adds, added to dx in turn (the input gradient's
         // order): an invocation per input element.
-        yield return ("conv_depthwise_backward_input", () =>
-        {
-            var k = new KernelBuilder("conv_depthwise_backward_input", Block);
-            var (dy, w, dx) = (k.Buffer("dy"), k.Buffer("w"), k.Buffer("dx"));
-            var g = ConvPushes(k);
-            Grid(k, g.N * g.C * g.H * g.W, idx =>
-            {
-                var iw = idx % g.W;
-                var t = idx / g.W;
-                var ih = t % g.H;
-                var nc = t / g.H;
-                var c = nc % g.C;
-                var n = nc / g.C;
-                var perChannel = g.F / g.C;
-                var acc = k.Local(dx[idx]);
-                k.For(k.Int(0), g.KH, 1, u =>
-                {
-                    var i = g.KH - 1 - u;
-                    var th = ih + g.PH - i * g.DH;
-                    var oh = th / g.SH;
-                    k.If((th >= 0) & (th % g.SH).Eq(0) & (oh < g.OH), () =>
-                    {
-                        k.For(k.Int(0), g.KW, 1, v =>
-                        {
-                            var j = g.KW - 1 - v;
-                            var tw = iw + g.PW - j * g.DW;
-                            var ow = tw / g.SW;
-                            k.If((tw >= 0) & (tw % g.SW).Eq(0) & (ow < g.OW), () =>
-                            {
-                                var window = k.Local(0f);
-                                k.For(k.Int(0), perChannel, 1, m =>
-                                {
-                                    var f = c * perChannel + m;
-                                    window.V = k.Fma(w[(f * g.KH + i) * g.KW + j], dy[((n * g.F + f) * g.OH + oh) * g.OW + ow], window.V);
-                                });
-                                acc.V = acc.V + window.V;
-                            });
-                        });
-                    });
-                });
-                dx[idx] = acc.V;
-            });
-            return k.Build();
-        });
+        yield return ("conv_depthwise_backward_input", () => ConvDepthwiseInput("conv_depthwise_backward_input", null));
 
         // dweight[f, i, j] += Σ_{n, oh, ow} dy[n, f, oh, ow] · x[n, f / M, ih, iw] in the weight gradient's order: a
         // workgroup per weight; the positions in leaves of ConvLeaf, invocation t walking leaves [t · per, (t + 1) · per)
@@ -369,6 +293,116 @@ internal static partial class VulkanKernels
         return r.V;
     }
 
+    /// <summary>
+    /// Depthwise (one input channel per group, M = F / C filters a channel): an invocation per output sums its window, rows
+    /// then columns, from +0 by fused multiply-adds (the forward product's order), adds the bias and applies the activation.
+    /// The filters and the bias float32 words, or where <paramref name="stored"/> has bit 0 (the filters) or bit 1 (the bias)
+    /// the reader's type of one value a unit, read a value at a time.
+    /// </summary>
+    internal static SpirvKernel ConvDepthwise(string name, VulkanReader? reader, int stored)
+    {
+        var k = new KernelBuilder(name, Block);
+        var (x, w, bias, y) = (k.Buffer("x"), k.Buffer("w"), k.Buffer("bias"), k.Buffer("y"));
+        var g = ConvPushes(k);
+        var read = GainRead.Of(k, reader);
+        Val Filter(Buf filters, Val index) => (stored & 1) != 0 ? read.Element(filters, index) : filters[index];
+        Grid(k, g.N * g.F * g.OH * g.OW, o =>
+        {
+            var ow = o % g.OW;
+            var t = o / g.OW;
+            var oh = t % g.OH;
+            var nf = t / g.OH;
+            var f = nf % g.F;
+            var n = nf / g.F;
+            var c = f / (g.F / g.C);
+            var plane = (n * g.C + c) * g.H;
+            var acc = k.Local(0f);
+            k.For(k.Int(0), g.KH, 1, i =>
+            {
+                var ih = oh * g.SH - g.PH + i * g.DH;
+                k.If((ih >= 0) & (ih < g.H), () =>
+                {
+                    var row = (plane + ih) * g.W;
+                    k.For(k.Int(0), g.KW, 1, j =>
+                    {
+                        var iw = ow * g.SW - g.PW + j * g.DW;
+                        k.If((iw >= 0) & (iw < g.W), () => acc.V = k.Fma(Filter(w, (f * g.KH + i) * g.KW + j), x[row + iw], acc.V));
+                    });
+                });
+            });
+            var v = acc.V + ConvBias(k, read, stored, bias, f, g.Flags);
+            y[o] = Activated(k, v, g.Flags >> 1);
+        });
+        return k.Build();
+    }
+
+    /// <summary>
+    /// The depthwise input gradient: dx[n, c, ih, iw] += the windows covering the element, kh then kw descending (col2im's
+    /// order), each window's sum over the channel's filters in order from +0 by fused multiply-adds, added to dx in turn (the
+    /// input gradient's order): an invocation per input element. The filters float32 words (<paramref name="reader"/> null)
+    /// or the reader's type of one value a unit, read a value at a time.
+    /// </summary>
+    internal static SpirvKernel ConvDepthwiseInput(string name, VulkanReader? reader)
+    {
+        var k = new KernelBuilder(name, Block);
+        var (dy, w, dx) = (k.Buffer("dy"), k.Buffer("w"), k.Buffer("dx"));
+        var g = ConvPushes(k);
+        var read = GainRead.Of(k, reader);
+        Grid(k, g.N * g.C * g.H * g.W, idx =>
+        {
+            var iw = idx % g.W;
+            var t = idx / g.W;
+            var ih = t % g.H;
+            var nc = t / g.H;
+            var c = nc % g.C;
+            var n = nc / g.C;
+            var perChannel = g.F / g.C;
+            var acc = k.Local(dx[idx]);
+            k.For(k.Int(0), g.KH, 1, u =>
+            {
+                var i = g.KH - 1 - u;
+                var th = ih + g.PH - i * g.DH;
+                var oh = th / g.SH;
+                k.If((th >= 0) & (th % g.SH).Eq(0) & (oh < g.OH), () =>
+                {
+                    k.For(k.Int(0), g.KW, 1, v =>
+                    {
+                        var j = g.KW - 1 - v;
+                        var tw = iw + g.PW - j * g.DW;
+                        var ow = tw / g.SW;
+                        k.If((tw >= 0) & (tw % g.SW).Eq(0) & (ow < g.OW), () =>
+                        {
+                            var window = k.Local(0f);
+                            k.For(k.Int(0), perChannel, 1, m =>
+                            {
+                                var f = c * perChannel + m;
+                                window.V = k.Fma(read.Element(w, (f * g.KH + i) * g.KW + j), dy[((n * g.F + f) * g.OH + oh) * g.OW + ow], window.V);
+                            });
+                            acc.V = acc.V + window.V;
+                        });
+                    });
+                });
+            });
+            dx[idx] = acc.V;
+        });
+        return k.Build();
+    }
+
+    // The bias of filter f where flags bit 0 says there is one, else +0: the catalog's (stored 0) reads it as a select of
+    // the bias binding's word (the weight's when there is none); a stored kernel only where there is one (its bias binding
+    // may be a stored weight of fewer words), through the reader where `stored` has bit 1.
+    private static Val ConvBias(KernelBuilder k, GainRead read, int stored, Buf bias, Val f, Val flags)
+    {
+        if (stored == 0)
+        {
+            return k.Select((flags & 1).Ne(0), bias[f], k.Float(0f));
+        }
+
+        var value = k.Local(0f);
+        k.If((flags & 1).Ne(0), () => value.V = (stored & 2) != 0 ? read.Element(bias, f) : bias[f]);
+        return value.V;
+    }
+
     // The push constants of the convolution kernels, in the order they declare them.
     private readonly record struct ConvGeometryPush(Val N, Val C, Val H, Val W, Val KH, Val KW, Val SH, Val SW, Val PH, Val PW, Val OH, Val OW,
         Val DH, Val DW, Val F, Val G, Val Flags, Val Splits, Val Chunk);
@@ -382,17 +416,27 @@ internal static partial class VulkanKernels
 
     // One pass of the convolution as a product: its buffers, its batch count, and per batch entry the product's rows,
     // columns, range of the sum, its operands and where each output goes.
-    private abstract class ConvPass
+    private abstract class ConvPass(VulkanReader? reader = null, int stored = 0)
     {
         protected KernelBuilder K = null!;
         protected ConvGeometryPush G;
+
+        // The filters' and the bias's reads: float32 words (the catalog's), or where Stored has bit 0 (the filters) or bit 1
+        // (the bias) the reader's type of one value a unit, a value at a time.
+        protected GainRead Read = null!;
+
+        protected int Stored => stored;
 
         public void Declare(KernelBuilder k)
         {
             K = k;
             Buffers(k);
             G = ConvPushes(k);
+            Read = GainRead.Of(k, reader);
         }
+
+        // Filter value `index` of `w`.
+        protected Val Filter(Buf w, Val index) => (stored & 1) != 0 ? Read.Element(w, index) : w[index];
 
         protected abstract void Buffers(KernelBuilder k);
 
@@ -433,7 +477,7 @@ internal static partial class VulkanKernels
     }
 
     // y = conv(x, w) + bias, activated.
-    private sealed class ForwardPass : ConvPass
+    private sealed class ForwardPass(VulkanReader? reader = null, int stored = 0) : ConvPass(reader, stored)
     {
         private Buf _x = null!, _w = null!, _bias = null!, _y = null!;
         private Val _n, _q, _fg, _cg, _patch;
@@ -457,7 +501,7 @@ internal static partial class VulkanKernels
 
         public override Val SumEnd => _patch;
 
-        public override Val A(Val row, Val kk) => _w[(_q * _fg + row) * _patch + kk];
+        public override Val A(Val row, Val kk) => Filter(_w, (_q * _fg + row) * _patch + kk);
 
         public override (Val, Func<Val>) B(Val kk, Val column)
         {
@@ -474,7 +518,7 @@ internal static partial class VulkanKernels
         public override void Store(Val row, Val column, Val value)
         {
             var f = _q * _fg + row;
-            var v = value + K.Select((G.Flags & 1).Ne(0), _bias[f], K.Float(0f));
+            var v = value + ConvBias(K, Read, Stored, _bias, f, G.Flags);
             _y[(_n * G.F + f) * (G.OH * G.OW) + column] = Activated(K, v, G.Flags >> 1);
         }
     }
@@ -483,7 +527,7 @@ internal static partial class VulkanKernels
     // the filters, then the folded windows, Backend.Convolution.cs and col2im): segment s is window r = KH·KW - 1 - s
     // (kh, kw descending, as col2im walks oh and ow ascending), its terms the group's filters f, dx then each covering
     // window's sum in turn.
-    private sealed class InputPass : ConvPass
+    private sealed class InputPass(VulkanReader? reader = null) : ConvPass(reader, reader is null ? 0 : 1)
     {
         private Buf _dy = null!, _w = null!, _dx = null!;
         private Val _n, _q, _fg, _cg, _patch;
@@ -528,7 +572,7 @@ internal static partial class VulkanKernels
         public override Val A(Val row, Val kk)
         {
             var (r, f) = Term(kk);
-            return _w[(_q * _fg + f) * _patch + row * (G.KH * G.KW) + r];
+            return Filter(_w, (_q * _fg + f) * _patch + row * (G.KH * G.KW) + r);
         }
 
         public override (Val, Func<Val>) B(Val kk, Val column)
@@ -613,6 +657,18 @@ internal static partial class VulkanKernels
     //
     // Workgroup memory: tileA[kk · (T + 1) + r] and tileB[kk · (T + 1) + col] are written only between the barrier ending
     // the previous step's reads and the barrier before this step's reads, each element by exactly one invocation.
+    /// <summary>
+    /// The convolution's forward pass (<paramref name="input"/> false) or input gradient over filters kept as
+    /// <paramref name="reader"/>'s type of one value a unit (the forward pass's bias too where <paramref name="stored"/> has
+    /// bit 1), register-blocked or tiled (<paramref name="blocked"/>): the catalog's products with the filters read a value
+    /// at a time, so each output adds the float32 filters' terms in their order.
+    /// </summary>
+    internal static SpirvKernel StoredConvolution(string name, VulkanReader reader, bool input, bool blocked, int stored = 1)
+    {
+        ConvPass pass = input ? new InputPass(reader) : new ForwardPass(reader, stored);
+        return blocked ? ConvGemmBlocked(name, pass) : ConvGemmTile(name, pass);
+    }
+
     private static SpirvKernel ConvGemmBlocked(string name, ConvPass pass)
     {
         int side = MatSide(Block), threads = side * side, Per = MatPer, tileEdge = Per * side, stride = tileEdge + 1;

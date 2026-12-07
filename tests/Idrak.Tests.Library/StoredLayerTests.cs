@@ -30,7 +30,7 @@ internal abstract partial class Tests
     internal static void StoredOperandsInLayers(Device device)
     {
         var random = new Random(23);
-        int checkedTypes = 0, onDevice = 0;
+        int checkedTypes = 0, onDevice = 0, vulkanOps = 0;
         foreach (var type in BuiltInTypes.All.Types.Where(t => t.Unwritable is null && !CpuBackend.WideValues(t) && t.Native != NativeKind.Float32 && t.Description.UnitValues == 1))
         {
             using var noGrad = Autograd.NoGrad();
@@ -60,20 +60,44 @@ internal abstract partial class Tests
                 }
 
                 // The device's result over the stored operands against its result over their float32 values, or the host's
-                // where the device reads the stored type on the host.
-                void Same(Func<Tensor> stored, Tensor expected, Func<Tensor> host, string what)
+                // where the device reads the stored type on the host. Vulkan reads a bias, a layer norm's gain and shift, a
+                // group's scale and shift and a convolution's filters through their type where its reader reads it a value at
+                // a time (`vulkanReads`): there the float32 values' bits with no host call.
+                void Same(Func<Tensor> stored, Tensor expected, Func<Tensor> host, string what, bool vulkanReads = false)
                 {
                     long before = device.Backend.HostCalls;
                     var got = stored();
-                    hostCalls += device.Backend.HostCalls - before;
+                    long calls = device.Backend.HostCalls - before;
+                    hostCalls += calls;
                     made.AddRange([got, expected]);
+                    if (vulkanReads && device.Backend is Idrak.Gpu.Vulkan.VulkanBackend vulkan && vulkan.ReadsOperand(type.Description))
+                    {
+                        vulkanOps++;
+                        Check(SameBits(got, expected) && calls == 0, $"{type.Name}: {what}: on Vulkan {(SameBits(got, expected) ? "" : "not the float32 operands' bits, ")}{calls} host calls");
+                        return;
+                    }
+
                     if (SameBits(got, expected))
                     {
                         return;
                     }
 
                     var onHost = On(host());
-                    Check(device.Type != DeviceType.Cpu && SameBits(got, onHost), $"{type.Name}: {what}: not the float32 operands' bits");
+                    string Differ()
+                    {
+                        float[] g = got.ToArray(), e = expected.ToArray(), h = onHost.ToArray();
+                        for (int i = 0; i < g.Length; i++)
+                        {
+                            if (BitConverter.SingleToInt32Bits(g[i]) != BitConverter.SingleToInt32Bits(e[i]))
+                            {
+                                return $" (element {i}: {BitConverter.SingleToInt32Bits(g[i]):x8}, expected {BitConverter.SingleToInt32Bits(e[i]):x8}, the host's {BitConverter.SingleToInt32Bits(h[i]):x8})";
+                            }
+                        }
+
+                        return "";
+                    }
+
+                    Check(device.Type != DeviceType.Cpu && SameBits(got, onHost), $"{type.Name}: {what}: not the float32 operands' bits{Differ()}");
                 }
 
                 foreach (int cols in new[] { 37, 512 })
@@ -85,14 +109,14 @@ internal abstract partial class Tests
                     var bias = Kept(Draw(cols, -1.5, 1.5), [cols]);
                     var gamma = Kept(Draw(cols, -0.5, 1.5), [cols]);
                     var beta = Kept(Draw(cols, -1, 1), [cols]);
-                    Same(() => x + bias.Stored, x + bias.Values, () => hx + bias.Host, $"[{Rows}, {cols}] + a stored bias");
-                    Same(() => x.BiasGelu(bias.Stored), x.BiasGelu(bias.Values), () => hx.BiasGelu(bias.Host), $"[{Rows}, {cols}] gelu(x + a stored bias)");
+                    Same(() => x + bias.Stored, x + bias.Values, () => hx + bias.Host, $"[{Rows}, {cols}] + a stored bias", vulkanReads: true);
+                    Same(() => x.BiasGelu(bias.Stored), x.BiasGelu(bias.Values), () => hx.BiasGelu(bias.Host), $"[{Rows}, {cols}] gelu(x + a stored bias)", vulkanReads: true);
                     Same(() => x.LayerNormFused(gamma.Stored, beta.Stored, 1e-5f), x.LayerNormFused(gamma.Values, beta.Values, 1e-5f),
-                        () => hx.LayerNormFused(gamma.Host, beta.Host, 1e-5f), $"[{Rows}, {cols}] layer norm, stored gain and shift");
+                        () => hx.LayerNormFused(gamma.Host, beta.Host, 1e-5f), $"[{Rows}, {cols}] layer norm, stored gain and shift", vulkanReads: true);
                     Same(() => x.LayerNormFused(gamma.Stored, beta.Values, 1e-5f), x.LayerNormFused(gamma.Values, beta.Values, 1e-5f),
-                        () => hx.LayerNormFused(gamma.Host, beta.Host, 1e-5f), $"[{Rows}, {cols}] layer norm, stored gain");
+                        () => hx.LayerNormFused(gamma.Host, beta.Host, 1e-5f), $"[{Rows}, {cols}] layer norm, stored gain", vulkanReads: true);
                     Same(() => x.LayerNormFused(gamma.Values, beta.Stored, 1e-5f), x.LayerNormFused(gamma.Values, beta.Values, 1e-5f),
-                        () => hx.LayerNormFused(gamma.Host, beta.Host, 1e-5f), $"[{Rows}, {cols}] layer norm, stored shift");
+                        () => hx.LayerNormFused(gamma.Host, beta.Host, 1e-5f), $"[{Rows}, {cols}] layer norm, stored shift", vulkanReads: true);
                 }
 
                 // A group's scale and shift: [2, 5, 7] by channel.
@@ -103,15 +127,15 @@ internal abstract partial class Tests
                     var scale = Kept(Draw(5, 0.25, 2), [5]);
                     var shift = Kept(Draw(5, -1, 1), [5]);
                     Same(() => x.GroupAffine(scale.Values, shift.Stored, 5, 7), x.GroupAffine(scale.Values, shift.Values, 5, 7),
-                        () => hx.GroupAffine(scale.Host, shift.Host, 5, 7), "a group's stored shift");
+                        () => hx.GroupAffine(scale.Host, shift.Host, 5, 7), "a group's stored shift", vulkanReads: true);
                     Same(() => x.GroupAffine(scale.Stored, shift.Stored, 5, 7), x.GroupAffine(scale.Values, shift.Values, 5, 7),
-                        () => hx.GroupAffine(scale.Host, shift.Host, 5, 7), "a group's stored scale and shift");
+                        () => hx.GroupAffine(scale.Host, shift.Host, 5, 7), "a group's stored scale and shift", vulkanReads: true);
                     Same(() => x.GroupAffine(scale.Stored, null, 5, 7), x.GroupAffine(scale.Values, null, 5, 7),
-                        () => hx.GroupAffine(scale.Host, null, 5, 7), "a group's stored scale");
+                        () => hx.GroupAffine(scale.Host, null, 5, 7), "a group's stored scale", vulkanReads: true);
                 }
 
                 // Convolutions: over time (dilated), depthwise, grouped, and 2-D with stride; no bias, a float32 bias, a stored
-                // one; with and without an activation. On CUDA each implicit kernel forced in turn (the same sum's order).
+                // one; with and without an activation. On CUDA and Vulkan each implicit kernel forced in turn (the same sum's order).
                 foreach (var (n, c, h, w, f, kh, kw, sh, sw, ph, pw, dh, dw, groups) in new[]
                 {
                     (2, 6, 1, 17, 8, 1, 3, 1, 1, 0, 2, 1, 2, 1), (2, 6, 1, 19, 6, 1, 5, 1, 1, 0, 2, 1, 1, 6), (1, 6, 1, 15, 4, 1, 3, 1, 1, 0, 1, 1, 1, 2),
@@ -131,7 +155,7 @@ internal abstract partial class Tests
                         {
                             Tensor? Bias(int kind, bool host) => kind switch { 0 => null, 1 => host ? convBias.Host : convBias.Values, _ => host ? convBias.Host : convBias.Stored };
                             string what = $"convolution {c}->{f} {h}x{w} k{kh}x{kw} s{sh} d{dh}x{dw} g{groups}, bias {biasKind}, {activation}";
-                            foreach (int? path in device.Type == DeviceType.Cuda ? new int?[] { 1, 2, 3 } : new int?[] { null })
+                            foreach (int? path in device.Type is DeviceType.Cuda || device.Kind is "vulkan" ? new int?[] { 1, 2, 3 } : new int?[] { null })
                             {
                                 if (path == 3 && groups != c)
                                 {
@@ -140,14 +164,14 @@ internal abstract partial class Tests
 
                                 try
                                 {
-                                    CudaBackend.ConvolutionPath = path;
+                                    (CudaBackend.ConvolutionPath, Idrak.Gpu.Vulkan.VulkanBackend.ConvolutionPath) = (path, path);
                                     Same(() => x.Convolution(filters.Stored, Bias(biasKind, false), g, groups, activation),
                                         x.Convolution(filters.Values, biasKind == 2 ? convBias.Values : Bias(biasKind, false), g, groups, activation),
-                                        () => hx.Convolution(filters.Host, Bias(biasKind, true), g, groups, activation), $"{what}, path {path}");
+                                        () => hx.Convolution(filters.Host, Bias(biasKind, true), g, groups, activation), $"{what}, path {path}", vulkanReads: true);
                                 }
                                 finally
                                 {
-                                    CudaBackend.ConvolutionPath = null;
+                                    (CudaBackend.ConvolutionPath, Idrak.Gpu.Vulkan.VulkanBackend.ConvolutionPath) = (null, null);
                                 }
                             }
                         }
@@ -158,7 +182,7 @@ internal abstract partial class Tests
                     var y = On(Tensor.From(ys, [n, f, g.OH, g.OW], device));
                     var hy = On(Tensor.From(ys, [n, f, g.OH, g.OW], Device.Cpu));
                     var upBias = Kept(Draw(c, -1, 1), [c]);
-                    foreach (int? path in device.Type == DeviceType.Cuda ? new int?[] { 1, 2, 3 } : new int?[] { null })
+                    foreach (int? path in device.Type is DeviceType.Cuda || device.Kind is "vulkan" ? new int?[] { 1, 2, 3 } : new int?[] { null })
                     {
                         if (path == 3 && groups != c)
                         {
@@ -167,14 +191,39 @@ internal abstract partial class Tests
 
                         try
                         {
-                            CudaBackend.ConvolutionPath = path;
+                            (CudaBackend.ConvolutionPath, Idrak.Gpu.Vulkan.VulkanBackend.ConvolutionPath) = (path, path);
                             Same(() => y.ConvolutionTranspose(filters.Stored, upBias.Stored, g, groups), y.ConvolutionTranspose(filters.Values, upBias.Values, g, groups),
-                                () => hy.ConvolutionTranspose(filters.Host, upBias.Host, g, groups), $"transposed convolution {f}->{c} k{kh}x{kw} s{sw} g{groups}, path {path}");
+                                () => hy.ConvolutionTranspose(filters.Host, upBias.Host, g, groups), $"transposed convolution {f}->{c} k{kh}x{kw} s{sw} g{groups}, path {path}", vulkanReads: true);
                         }
                         finally
                         {
-                            CudaBackend.ConvolutionPath = null;
+                            (CudaBackend.ConvolutionPath, Idrak.Gpu.Vulkan.VulkanBackend.ConvolutionPath) = (null, null);
                         }
+                    }
+                }
+
+                // A product over a B kept as stored (a recurrent layer's weights), [k, n] and transposed [n, k], two in a batch,
+                // with beta 0 and 1: the float32 values' bits where the device reads the type (each output's terms in order).
+                foreach (bool transB in new[] { false, true })
+                {
+                    const int Batch = 2, M = 3, K = 37, N = 20;
+                    var bs = Draw(Batch * K * N, -1, 1);
+                    var b = Kept(bs, transB ? [Batch, N, K] : [Batch, K, N]);
+                    var a = On(Tensor.From(Draw(Batch * M * K, -1, 1), [Batch, M, K], device));
+                    foreach (float beta in new[] { 0f, 1f })
+                    {
+                        var start = Draw(Batch * M * N, -1, 1);
+                        var got = On(Tensor.From(start, [Batch, M, N], device));
+                        var expected = On(Tensor.From(start, [Batch, M, N], device));
+                        long before = device.Backend.HostCalls;
+                        device.Backend.BatchedMatMul(a.Storage, b.Stored.Storage, got.Storage, Batch, M, N, K, false, transB, beta);
+                        long calls = device.Backend.HostCalls - before;
+                        device.Backend.BatchedMatMul(a.Storage, b.Values.Storage, expected.Storage, Batch, M, N, K, false, transB, beta);
+                        bool reads = device.Backend is Idrak.Gpu.Vulkan.VulkanBackend vulkan && vulkan.ReadsOperand(type.Description);
+                        float apart = Relative(expected.ToArray(), got.ToArray());
+                        Check(reads ? SameBits(got, expected) && calls == 0 : apart <= 1e-5f,
+                            $"{type.Name}: a product over a stored B{(transB ? "ᵀ" : "")}, beta {beta}: {apart:E3} of the peak apart, {calls} host calls");
+                        vulkanOps += reads ? 1 : 0;
                     }
                 }
 
@@ -222,7 +271,15 @@ internal abstract partial class Tests
                     var xs = Draw(2 * 5 * Inputs, -1, 1);
                     var gx = On(Tensor.From(xs, [2, 5, Inputs], device));
                     long before = device.Backend.HostCalls;
-                    var got = On(keptGru.Forward(gx));
+                    Tensor got;
+                    using (var trace = Idrak.Abstraction.Operations.Kernels.Trace(device.Backend))
+                    {
+                        got = On(keptGru.Forward(gx));
+                        long products = trace.HostCallsByOperation.GetValueOrDefault("BatchedMatMul");
+                        Check(device.Backend is not Idrak.Gpu.Vulkan.VulkanBackend vulkan || !vulkan.ReadsOperand(type.Description) || products == 0,
+                            $"{type.Name}: a GRU's stored weights read by Vulkan's product ({products} products through the host)");
+                    }
+
                     hostCalls += device.Backend.HostCalls - before;
                     var expected = On(plainGru.Forward(gx));
                     float apart = Relative(expected.ToArray(), got.ToArray());
@@ -243,7 +300,9 @@ internal abstract partial class Tests
         }
 
         Check(checkedTypes >= 8 && (device.Type != DeviceType.Cuda || onDevice >= 4), $"only {checkedTypes} types checked, {onDevice} on the device");
-        Console.WriteLine($"  {checkedTypes} types: stored biases, norms, groups and filters give the float32 values' bits{(device.Type == DeviceType.Cuda ? $" ({onDevice} read by the device's own kernels)" : "")}");
+        Check(device.Backend is not Idrak.Gpu.Vulkan.VulkanBackend || vulkanOps >= 8 * 8, $"only {vulkanOps} stored operations read by Vulkan's own kernels");
+        Console.WriteLine($"  {checkedTypes} types: stored biases, norms, groups and filters give the float32 values' bits{(device.Type == DeviceType.Cuda ? $" ({onDevice} read by the device's own kernels)" : "")}"
+            + (device.Backend is Idrak.Gpu.Vulkan.VulkanBackend ? $" ({vulkanOps} operations read by Vulkan's own kernels, no host call)" : ""));
     }
 
     internal static void StoredModelsSpeak(Device device)
