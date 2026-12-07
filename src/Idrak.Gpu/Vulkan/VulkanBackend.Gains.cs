@@ -39,7 +39,7 @@ internal sealed partial class VulkanBackend
     {
         public VulkanKernel? this[StoredNorm norm, int form] => kernels[(int)norm, form];
 
-        /// <summary>The heads' pass (NormRopeHeads) over both gains of the type by candidate <paramref name="at"/> of HeadRowCandidates; null where the type is not read a value at a time.</summary>
+        /// <summary>The heads' pass (NormRopeHeads) over both gains of the type by the candidate whose place (HeadSlot) is <paramref name="at"/>; null where the type is not read a value at a time.</summary>
         public VulkanKernel? Heads(int at) => (uint)at < (uint)heads.Length ? heads[at] : null;
     }
 
@@ -104,14 +104,14 @@ internal sealed partial class VulkanBackend
             }
         }
 
-        // The heads' pass, one kernel a candidate of the float32 pass (HeadRowCandidates), each as KernelAt and
-        // HeadTeamsKernel build the float32 one: the gains read a value at a time.
+        // The heads' pass, one kernel a candidate of the float32 pass (HeadRowCandidates) at the candidate's place (HeadSlot),
+        // each as KernelAt and HeadTeamsKernel build the float32 one: the gains read a value at a time.
         var candidates = HeadRowCandidates;
-        var heads = new VulkanKernel?[candidates.Length];
+        var heads = new VulkanKernel?[HeadSlots];
         for (int at = 0; VulkanKernels.ReadsElements(reader) && at < candidates.Length; at++)
         {
             int choice = candidates[at], width = WidthOf(choice);
-            heads[at] = (choice & HeadTeams) == 0
+            heads[HeadSlot(choice)] = (choice & HeadTeams) == 0
                 ? Made(VulkanKernels.BuiltAt(() => VulkanKernels.NormRopeHeads("norm_rope_heads_" + type, reader), width,
                     SubgroupsOf(choice) ? Math.Min(width, Limits.Butterfly) : 0))
                 : Made(VulkanKernels.NormRopeHeadsTeams(width, Limits.Butterfly, reader));

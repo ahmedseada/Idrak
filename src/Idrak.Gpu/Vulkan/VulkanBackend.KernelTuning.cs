@@ -301,6 +301,7 @@ internal sealed unsafe partial class VulkanBackend
             KernelUnavailableException? refused = null;
             var list = new List<int>(all.Length);
             var launches = new List<int>(all.Length);
+            int formulaAt = -1;                                            // the formula's choice's place in the list, as it is made
             foreach (int candidate in all)
             {
                 long dispatched = Dispatches;
@@ -314,6 +315,7 @@ internal sealed unsafe partial class VulkanBackend
                     continue;
                 }
 
+                formulaAt = candidate == fallback ? list.Count : formulaAt;
                 list.Add(candidate);
                 launches.Add((int)(Dispatches - dispatched));
             }
@@ -334,7 +336,12 @@ internal sealed unsafe partial class VulkanBackend
             var once = timed.Select(c => TimeRuns(c, 1, run)).ToArray();
             if (2 * TuneTiming.Rounds * once.Sum() > budget)
             {
-                int formulaAt = Array.IndexOf(timed, fallback), quickest = Array.IndexOf(once, once.Min());
+                int quickest = 0;                                          // the first of the quickest single runs
+                for (int i = 1; i < once.Length; i++)
+                {
+                    quickest = once[i] < once[quickest] ? i : quickest;
+                }
+
                 return Keep(key, formulaAt < 0 || once[quickest] <= once[formulaAt] * ScreenMargin ? timed[quickest] : fallback, all);
             }
 

@@ -104,7 +104,7 @@ internal sealed partial class VulkanBackend
     // RunHeadRows dispatches the float32 one; false where the type has none.
     private bool RunStoredHeads(StoredNormKernels stored, int choice, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
     {
-        if (stored.Heads(Array.IndexOf(HeadRowCandidates, choice)) is not { } kernel)
+        if (stored.Heads(HeadSlot(choice)) is not { } kernel)
         {
             return false;
         }
@@ -119,6 +119,14 @@ internal sealed partial class VulkanBackend
 
     // The heads' pass by a team of a subgroup's lanes a head (bit 22 of a choice: VulkanKernels.NormRopeHeadsTeams).
     private const int HeadTeams = 1 << 22;
+
+    // A heads' pass choice's place among the stored-gain kernels (StoredNormKernels.Heads), from the choice's own bits:
+    // its width's log2 (bits 24 and up), the team lane (HeadTeams) and reductions through workgroup memory (Plain). Every
+    // candidate of HeadRowCandidates has a place of its own; nothing is searched for.
+    private static int HeadSlot(int choice) => (((choice >> 24) & 31) << 2) | ((choice & HeadTeams) != 0 ? 2 : 0) | ((choice & Plain) != 0 ? 1 : 0);
+
+    // The places HeadSlot gives: four a width's log2.
+    private const int HeadSlots = 32 << 2;
 
     /// <summary>
     /// The heads' pass's candidates (choices: WithWidth(width, flags)): a workgroup a head at the device's width with its
