@@ -1303,20 +1303,46 @@ internal static partial class VulkanKernels
     /// chunk of 16 or 32 values' codes as int8s four to a word, 4×8-bit packed dot products with x's digit words (the second
     /// digit's sum joined as 254 · s₁ + s₂ in int32), the chunk's factors applied after: the scales' product times x's block
     /// scale, less the minimums' product times x's chunk sum.
+    /// <para>
+    /// With <paramref name="products"/> 2 or 3 (the rows lane): that many weights of the description sharing x in one
+    /// dispatch (bindings x, the weights, then their outputs; push constants m, each weight's rows, then k and the rest):
+    /// a workgroup's rows all of one weight (each weight's rows in whole workgroups, the workgroups in the weights' order),
+    /// the same body over that weight and its output, so each output is exactly what its own dispatch at this group gives.
+    /// </para>
     /// </remarks>
-    internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0)
+    internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1)
     {
         var narrow = digits > 0 ? reader.Narrow is { Lanes: true } lanes ? lanes : throw new ArgumentException("No integer lane: " + (reader.NarrowReason ?? "its chunks, vectors or digits"), nameof(reader)) : null;
+        if (products is < 1 or > 3 || products > 1 && digits > 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(products), products, "One weight, or 2 or 3 in the rows lane.");
+        }
+
         bool mins = narrow is not null && reader.MinStep > 0;
         var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture,
-            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}"), width);
+            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}"), width);
         var x = narrow is null ? k.Buffer("x") : k.Buffer("digits");
         var xScales = narrow is null ? null : k.Buffer("scales");
         var xSums = mins ? k.Buffer("sums") : null;
-        var w = k.Buffer("w");
-        var y = k.Buffer("y");
+        var ws = new Buf[products];
+        var ys = new Buf[products];
+        var ns = new Val[products];
+        for (int p = 0; p < products; p++)
+        {
+            ws[p] = k.Buffer(products == 1 ? "w" : $"w{p}");
+        }
+
+        for (int p = 0; p < products; p++)
+        {
+            ys[p] = k.Buffer(products == 1 ? "y" : $"y{p}");
+        }
+
         var m = k.PushInt("m");
-        var n = k.PushInt("n");
+        for (int p = 0; p < products; p++)
+        {
+            ns[p] = k.PushInt(products == 1 ? "n" : $"n{p}");
+        }
+
         var depth = k.PushInt("k");
         var rowBytes = k.PushUInt("row_bytes");
         var blocks = k.PushInt("blocks");
@@ -1329,8 +1355,39 @@ internal static partial class VulkanKernels
         var lane = k.LocalX % group;
         var slot = k.LocalX / group;
         var rows = k.Min(m - first, k.Int(rowClass));
-        var groups = (n + (rowsPer - 1)) / rowsPer;
-        k.For(k.GroupX, groups, g =>
+        if (products == 1)
+        {
+            var groups = (ns[0] + (rowsPer - 1)) / rowsPer;
+            k.For(k.GroupX, groups, g => Rows(g, ws[0], ys[0], ns[0]), k.GroupsX);
+        }
+        else
+        {
+            // Workgroup g's weight: the first whose workgroups (its rows over rowsPer, rounded up) reach past g.
+            var counts = ns.Select(count => (count + (rowsPer - 1)) / rowsPer).ToArray();
+            var total = counts[0];
+            for (int p = 1; p < products; p++)
+            {
+                total = total + counts[p];
+            }
+
+            k.For(k.GroupX, total, g => Weight(g, 0), k.GroupsX);
+
+            void Weight(Val g, int p)
+            {
+                if (p == products - 1)
+                {
+                    Rows(g, ws[p], ys[p], ns[p]);
+                    return;
+                }
+
+                k.If(g < counts[p], () => Rows(g, ws[p], ys[p], ns[p]), () => Weight(g - counts[p], p + 1));
+            }
+        }
+
+        return k.Build();
+
+        // Workgroup g's rows of weight w (n rows) into y.
+        void Rows(Val g, Buf w, Buf y, Val n)
         {
             var row = g * rowsPer + slot;
             var acc = new Var[rowClass];
@@ -1434,8 +1491,7 @@ internal static partial class VulkanKernels
                     k.If(k.Int(rr) < rows, () => y[(first + rr) * n + row] = totals[rr].Kind == ScalarKind.Float ? totals[rr] : k.Convert(totals[rr], ScalarKind.Float));
                 }
             });
-        }, k.GroupsX);
-        return k.Build();
+        }
     }
 
     // The integer lane's pattern block j of a weight row: each chunk of x's block of 32 values (or each half of it, where the

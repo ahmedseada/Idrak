@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+namespace Idrak.Gpu.Vulkan;
+
+// The grouped few-row products of stored weights (StoredMatMulManyKernel): 2 or 3 weights of one description sharing x
+// (queries, keys and values; gate and up) in one dispatch of the rows lane's grouped variant (VulkanKernels.DescribedRows
+// with products: each workgroup's rows all of one weight, the same body), so each output is exactly as the rows lane's own
+// dispatch at that group computes it. Measured once a shape against the products dispatched one by one (each by its own
+// measured lane, the default), as CUDA's CudaBackend.Many.cs measures its group's one launch against the split launches.
+// The grouped kernels are held in the type plan's Fused slot, made together the first time a group reads the type.
+internal sealed partial class VulkanBackend
+{
+    // A group's lanes: each product by its own measured lane, then the rows lane's one dispatch at a group's place (+ 1).
+    private const int ManySplit = 0;
+
+    /// <summary>One type's grouped rows kernels on a device: [weights - 2, group place, rows class place]; null where a kernel's workgroup memory passes the device's.</summary>
+    private sealed class GroupedKernels(VulkanKernel?[] kernels)
+    {
+        public VulkanKernel? this[int products, int groupAt, int classAt] => kernels[((products - 2) * 4 + groupAt) * 4 + classAt];
+    }
+
+    // Every grouped rows kernel of `reader`'s type (whether its rows' pattern blocks start on whole words follows from the
+    // type alone: a row is whole pattern blocks).
+    private GroupedKernels MakeGrouped(VulkanReader reader)
+    {
+        bool aligned = reader.PatternBytes % 4 == 0;
+        var kernels = new VulkanKernel?[2 * 4 * 4];
+        for (int products = 2; products <= 3; products++)
+        {
+            for (int groupAt = 0; groupAt < VulkanKernels.DescribedGroups.Length; groupAt++)
+            {
+                int group = VulkanKernels.DescribedGroups[groupAt];
+                bool subgroups = Limits.SubgroupReductions && group <= Limits.Butterfly;
+                for (int classAt = 0; classAt < VulkanKernels.DescribedRowClasses.Length; classAt++)
+                {
+                    var built = VulkanKernels.DescribedRows(reader, group, VulkanKernels.DescribedRowClasses[classAt], aligned, subgroups, DescribedWidth, digits: 0, products);
+                    kernels[((products - 2) * 4 + groupAt) * 4 + classAt] = built.SharedBytes > Limits.SharedBytes ? null
+                        : new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+                }
+            }
+        }
+
+        return new GroupedKernels(kernels);
+    }
+
+    /// <summary>Few rows (at most 8, the rows lane's classes): a group of stored weights' products may run in one dispatch.</summary>
+    public override bool StoredMatMulManyAvailable(int m) => m is > 0 and <= 8 && !KernelsOff;
+
+    public override bool StoredMatMulManyKernel(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        if (!ManyShape(x, m, k, products, out var reader, out long rowBytes, out int blocks))
+        {
+            return false;                                                  // the caller runs each product on its own
+        }
+
+        var array = products.ToArray();
+        var candidates = ManyCandidates(blocks);
+        var key = ManyKey(reader, m, k, array);
+        if (!TryTuned(key, out int choice) || Array.IndexOf(candidates, choice) < 0)
+        {
+            choice = ManySplit;
+            if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
+            {
+                var saved = new Storage[1 + 2 * array.Length];
+                saved[0] = x;
+                ulong writes = 0;
+                for (int p = 0; p < array.Length; p++)
+                {
+                    (saved[1 + p], saved[1 + array.Length + p]) = (array[p].Values, array[p].Output);
+                    writes |= 1UL << (1 + array.Length + p);
+                }
+
+                choice = TuneWithScratch(key, candidates, ManySplit, saved, writes,
+                    (candidate, bound) => RunMany(candidate, reader, bound[0], m, k, Bound(array, bound), rowBytes, blocks));
+            }
+        }
+
+        return RunMany(choice, reader, x, m, k, array, rowBytes, blocks) || RunMany(ManySplit, reader, x, m, k, array, rowBytes, blocks);
+
+        // The group with its weights and outputs as `bound` holds them (a measurement's scratch outputs).
+        static (Storage Values, Storage Output, int Columns)[] Bound((Storage Values, Storage Output, int Columns)[] group, Storage[] bound)
+        {
+            var result = new (Storage Values, Storage Output, int Columns)[group.Length];
+            for (int p = 0; p < group.Length; p++)
+            {
+                result[p] = (bound[1 + p], bound[1 + group.Length + p], group[p].Columns);
+            }
+
+            return result;
+        }
+    }
+
+    // Whether a group runs here: 2 or 3 weights of one description the reader reads, each a stored product this device
+    // takes (ProductShape), at most 8 rows; the reader, a row's bytes and its pattern blocks (the same for every weight).
+    private bool ManyShape(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, out VulkanReader reader,
+        out long rowBytes, out int blocks)
+    {
+        (reader, rowBytes, blocks) = (null!, 0, 0);
+        if (products.Length is < 2 or > 3 || m is <= 0 or > 8 || products[0].Values.Description is not { } description)
+        {
+            return false;
+        }
+
+        foreach (var (values, output, columns) in products)
+        {
+            if (!Equals(values.Description, description) || !ProductShape(x, values, output, m, columns, k, out reader, out rowBytes, out blocks))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // The group's candidates: each product by its own lane first (the default), then the one dispatch at the formula's
+    // group, then at the others.
+    private static int[] ManyCandidates(int blocks)
+    {
+        int formula = FormulaGroupAt(blocks);
+        var candidates = new int[1 + VulkanKernels.DescribedGroups.Length];
+        (candidates[0], candidates[1]) = (ManySplit, 1 + formula);
+        for (int g = 0, at = 2; g < VulkanKernels.DescribedGroups.Length; g++)
+        {
+            if (g != formula)
+            {
+                candidates[at++] = 1 + g;
+            }
+        }
+
+        return candidates;
+    }
+
+    // A group's key: the rows lane's route variant 6000 + the weights' count, m, each weight's rows (the third 0 for a
+    // pair), k and the description's key number.
+    private static VulkanTuneKey ManyKey(VulkanReader reader, int m, int k, (Storage Values, Storage Output, int Columns)[] products) =>
+        new(VulkanTuneOp.ProductRoute, 6000 + products.Length, m, products[0].Columns, products[1].Columns, products.Length > 2 ? products[2].Columns : 0, k,
+            VulkanTypePlan.Of(reader.Description).KeyNumber);
+
+    // Runs a group's lane: ManySplit each product by its own measured lane, 1 + a group's place the one dispatch there;
+    // false where its kernel is not made here.
+    private bool RunMany(int choice, VulkanReader reader, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, long rowBytes, int blocks)
+    {
+        if (choice == ManySplit)
+        {
+            foreach (var (values, output, columns) in products)
+            {
+                if (!StoredProduct(x, values, output, m, columns, k))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        int groupAt = choice - 1, classAt = RowClassAt(m);
+        var kernels = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Fused, () => MakeGrouped(reader));
+        if ((uint)groupAt >= (uint)VulkanKernels.DescribedGroups.Length || kernels[products.Length, groupAt, classAt] is not { } kernel)
+        {
+            return false;
+        }
+
+        int rowClass = VulkanKernels.DescribedRowClasses[classAt];
+        int rowsPer = DescribedWidth / VulkanKernels.DescribedGroups[groupAt];
+        long workgroups = 0;
+        var storages = new Storage[1 + 2 * products.Length];
+        storages[0] = x;
+        for (int p = 0; p < products.Length; p++)
+        {
+            workgroups += (products[p].Columns + rowsPer - 1) / rowsPer;
+            (storages[1 + p], storages[1 + products.Length + p]) = (products[p].Values, products[p].Output);
+        }
+
+        uint groups = (uint)Math.Clamp(workgroups, 1, Limits.MaxGroupsX);
+        Span<byte> b = stackalloc byte[4 * (5 + products.Length)];
+        for (int first = 0; first < m; first += rowClass)
+        {
+            var push = new Push(b).I(m);
+            foreach (var product in products)
+            {
+                push = push.I(product.Columns);
+            }
+
+            Dispatch(kernel, groups, 1, 1, storages, push.I(k).U((uint)rowBytes).I(blocks).I(first).Bytes);
+        }
+
+        return true;
+    }
+
+    /// <summary>Tests: a group's lane run directly (0 each product by its own lane, 1 + a group's place the one dispatch there), not measured; false where it does not run here.</summary>
+    internal bool StoredManyLane(int lane, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products) =>
+        ManyShape(x, m, k, products, out var reader, out long rowBytes, out int blocks) && RunMany(lane, reader, x, m, k, products, rowBytes, blocks);
+
+    /// <summary>Tests: a stored product by the rows lane at a group's place (x exact), not measured; false where it does not run here.</summary>
+    internal bool StoredRowsLane(int groupAt, Storage x, Storage weight, Storage y, int m, int n, int k) =>
+        ProductShape(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks) && RunProduct(LaneRows * 16 + groupAt, reader, x, weight, y, m, n, k, rowBytes, blocks);
+}

@@ -12,7 +12,84 @@ internal abstract partial class Tests
     [
         ("vulkan fused heads: every lane of the queries' and keys' norms with the rotation (a workgroup a head at each width and reduction, a team of a subgroup's lanes a head at each width) gives the CPU's heads (norms or none, every pair or some, interleaved or not, values copied, a cache at a position with padded rows) within the sums' rounding, the same bits on every run", VulkanHeadRowLanes),
         ("vulkan strided copy: views of floats and of a type's codes of 1, 2, 4 and 8 bytes (permutations, slices at an offset, broadcasts, steps, one element) are copied on the device as the CPU copies them, bit for bit, with no host copy", VulkanStridedCopy),
+        ("vulkan fused passes: a group of 2 or 3 stored weights sharing x (types of blocks starting on words and not, a float of 2 bytes) in one dispatch at each group gives each output the bits of the rows lane's own dispatch at that group (1 to 8 rows, rows not filling a workgroup), and the measured group gives the bits of one of its lanes", VulkanStoredGroups),
     ];
+
+    // StoredMatMulManyKernel's lanes (VulkanBackend.Many.cs): each one dispatch at a group against the rows lane's own
+    // dispatches at that group, the split lane against each product's measured lane, and the measured group against both.
+    internal static void VulkanStoredGroups(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own lanes (not on {device})");
+            return;
+        }
+
+        var random = new Random(59);
+        int cases = 0;
+        const int K = 512;
+        foreach (var type in new[] { "q4_k", "q8_0", "q4_0", "iq4_nl", "float16" }.Select(name => BuiltInTypes.All.Types.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))))
+        {
+            if (type is null || !backend.Reads(type.Description))
+            {
+                continue;
+            }
+
+            foreach (int[] widths in new[] { new[] { 96, 40 }, new[] { 64, 24, 136 } })
+            {
+                foreach (int m in new[] { 1, 3, 8 })
+                {
+                    using var noGrad = Autograd.NoGrad();
+                    using var x = Tensor.From([.. Enumerable.Range(0, m * K).Select(_ => (float)(random.NextDouble() * 2 - 1))], [m, K], device);
+                    var weights = widths.Select(n => Tensor.Stored(type, [.. Enumerable.Range(0, n * K).Select(_ => (float)(random.NextDouble() - 0.5))], [n, K], device)).ToArray();
+                    var outputs = widths.Select(n => Tensor.Zeros([m, n], device)).ToArray();
+                    var own = widths.Select(n => Tensor.Zeros([m, n], device)).ToArray();
+                    try
+                    {
+                        var group = widths.Select((n, p) => (weights[p].Storage, outputs[p].Storage, n)).ToArray();
+                        string what = $"{type.Name}, {widths.Length} weights, {m} rows";
+                        for (int g = 0; g < VulkanKernels.DescribedGroups.Length; g++)
+                        {
+                            Check(backend.StoredManyLane(1 + g, x.Storage, m, K, group), $"{what}: the one dispatch at group {VulkanKernels.DescribedGroups[g]} runs");
+                            for (int p = 0; p < widths.Length; p++)
+                            {
+                                Check(backend.StoredRowsLane(g, x.Storage, weights[p].Storage, own[p].Storage, m, widths[p], K), $"{what}: the rows lane at group {VulkanKernels.DescribedGroups[g]} runs");
+                                Check(outputs[p].ToArray().AsSpan().SequenceEqual(own[p].ToArray()), $"{what}, group {VulkanKernels.DescribedGroups[g]}: weight {p}'s output has the bits of its own dispatch");
+                            }
+
+                            cases++;
+                        }
+
+                        // The measured group: each output the bits of the split lane's or of its one dispatch's.
+                        Check(backend.StoredManyLane(0, x.Storage, m, K, group), $"{what}: the split lane runs");
+                        var split = outputs.Select(o => o.ToArray()).ToArray();
+                        Check(device.Backend.StoredMatMulMany(x.Storage, m, K, group), $"{what}: the measured group runs");
+                        bool asSplit = outputs.Select((o, p) => o.ToArray().AsSpan().SequenceEqual(split[p])).All(same => same);
+                        bool asOne = Enumerable.Range(0, VulkanKernels.DescribedGroups.Length).Any(g =>
+                        {
+                            for (int p = 0; p < widths.Length; p++)
+                            {
+                                backend.StoredRowsLane(g, x.Storage, weights[p].Storage, own[p].Storage, m, widths[p], K);
+                            }
+
+                            return outputs.Select((o, p) => o.ToArray().AsSpan().SequenceEqual(own[p].ToArray())).All(same => same);
+                        });
+                        Check(asSplit || asOne, $"{what}: the measured group gives the bits of one of its lanes");
+                    }
+                    finally
+                    {
+                        foreach (var t in weights.Concat(outputs).Concat(own))
+                        {
+                            t.Dispose();
+                        }
+                    }
+                }
+            }
+        }
+
+        Check(cases >= 4 * 3 * 2 * 3, $"only {cases} groups checked");
+        Console.WriteLine($"  {cases} groups: each output the bits of its own rows dispatch at the group");
+    }
 
     // NormRopeHeads by each candidate the device measures (VulkanBackend.HeadRowCandidates, forced by HeadRowsLane) against
     // the CPU's pass on the same operands.
