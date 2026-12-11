@@ -429,33 +429,39 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
             throw new NotSupportedException($"The forced cooperative lane over a float16 cache of head size {dim} is not offered on {Name}.");
         }
 
-        if (coop is null && coop2 is null)
+        bool windowed = variant.Window > 0 && variant.Window < capacity;
+        int span = windowed ? variant.Window : capacity;
+        bool blocks = HalfCoopLane != true && HalfCoop2Lane != true && AttentionSplits is null && BlocksOffered(rows, span, dim);   // the block lane (VulkanBackend.Blocks.cs)
+        if (coop is null && coop2 is null && !blocks)
         {
             Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
             return;
         }
 
-        bool windowed = variant.Window > 0 && variant.Window < capacity;
-        int span = windowed ? variant.Window : capacity;
-        int[] splits = HalfCoopSplits(rows, span, dim);
+        int[] splits = coop is null && coop2 is null ? [1] : HalfCoopSplits(rows, span, dim);
         int choice;
         if (HalfCoopLane == true || HalfCoop2Lane == true)
         {
             // As the SIMT kernel's forced splits: at most the shape's largest count.
             choice = (HalfCoop2Lane == true ? Coop2Choice : CoopChoice) + LargestPowerOfTwo(Math.Min(Math.Max(1, AttentionSplits ?? 1), splits[^1]));
         }
+        else if (BlocksLane == true && blocks)
+        {
+            choice = BlocksChoice;
+        }
         else
         {
-            // The lanes offered are in the key (8 · bits: 1 KHR, 2 cooperative_matrix2), so a choice measured without one is not kept.
-            int offered = (coop is null ? 0 : 1) | (coop2 is null ? 0 : 2);
+            // The lanes offered are in the key (8 · bits: 1 KHR, 2 cooperative_matrix2, 4 the block lane), so a choice
+            // measured without one is not kept.
+            int offered = (coop is null ? 0 : 1) | (coop2 is null ? 0 : 2) | (blocks ? 4 : 0);
             var key = new VulkanTuneKey(VulkanTuneOp.Attention, HalfDecodeLaneFormat + (windowed ? 3 : 0) + 8 * offered, TuneSizes.Class(rows),
                 TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
             int[] candidates = [0, .. coop is null ? Enumerable.Empty<int>() : splits.Select(s => CoopChoice + s),
-                .. coop2 is null ? Enumerable.Empty<int>() : splits.Select(s => Coop2Choice + s)];
+                .. coop2 is null ? Enumerable.Empty<int>() : splits.Select(s => Coop2Choice + s), .. blocks ? new[] { BlocksChoice } : Enumerable.Empty<int>()];
             // A stored choice is a candidate where it is the SIMT kernel (0) or an offered lane's base plus one of the split
             // counts (powers of two up to splits[^1]): computed, nothing searched for.
             int mostSplits = splits[^1];
-            if (!TryTuned(key, out choice) || !(choice == 0 || coop is not null && SplitOffered(choice - CoopChoice, mostSplits)
+            if (!TryTuned(key, out choice) || !(choice == 0 || blocks && choice == BlocksChoice || coop is not null && SplitOffered(choice - CoopChoice, mostSplits)
                 || coop2 is not null && SplitOffered(choice - Coop2Choice, mostSplits)))
             {
                 choice = 0;
@@ -485,11 +491,17 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         return chosen;
     }
 
-    // Runs decoding lane `choice`: 0 the SIMT kernel, 128 + s the KHR lane over s splits, 256 + s the cooperative_matrix2 lane.
+    // Runs decoding lane `choice`: 0 the SIMT kernel, 128 + s the KHR lane over s splits, 256 + s the cooperative_matrix2
+    // lane, BlocksChoice the block lane (the SIMT kernel where it does not run here).
     private void RunHalfDecodeLane(int choice, VulkanKernel? coop, VulkanKernel? coop2, Span<Storage> storages, int heads, int rowsPerHead, int steps,
         int capacity, int dim, float scale, AttentionVariant variant)
     {
-        if (choice < CoopChoice)
+        if (choice == BlocksChoice && RunBlocks(true, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+        {
+            return;
+        }
+
+        if (choice < CoopChoice || choice == BlocksChoice)
         {
             Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }

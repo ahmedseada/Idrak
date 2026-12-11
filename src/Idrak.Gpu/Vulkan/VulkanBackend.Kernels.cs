@@ -1100,7 +1100,10 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<Storage> storages = [q, keys, values, position, y];
-        Attend("attention_decode", 0, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        if (!DecodeFloatByBlocks(storages, heads, rowsPerHead, steps, capacity, dim, scale, variant))   // the block lane where measured faster
+        {
+            Attend("attention_decode", 0, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        }
     }
 
     // Dispatches an attention kernel (storages: its bindings, the position second to last, the output last): query rows ×

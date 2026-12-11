@@ -15,6 +15,7 @@ internal abstract partial class Tests
         ("vulkan fused passes: the gate/up pair's gated pass over stored weights (SiLU, tanh GELU, ReLU) at each group gives the gate's and the up's outputs the bits of their own rows dispatches there and act(gate) · up the gated_activation kernel's bits on them (1 to 8 rows); the measured pass the bits of one of its lanes, and StoredEpilogueFused says what it measured", VulkanStoredGated),
         ("vulkan fused passes: a group of 2 or 3 stored weights sharing x (types of blocks starting on words and not, a float of 2 bytes) in one dispatch at each group gives each output the bits of the rows lane's own dispatch at that group (1 to 8 rows, rows not filling a workgroup), and the measured group gives the bits of one of its lanes", VulkanStoredGroups),
         ("vulkan fused passes: a stored weight's product with its residual and RMS norm in one dispatch (the workgroups counting themselves, the last one normalizing) at each group gives y, residual + y and the norm the bits of the rows lane's own dispatch there then add_rms_norm_affine (1, 3 and 8 rows, rows wider than a workgroup), the same bits when run again, and the measured pass the bits of one of its lanes; without the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel) the caller composes", VulkanStoredAddNorm),
+        ("vulkan fused passes: decoding attention's block lane (blocks of 32 positions, a workgroup a row's block, the row's last workgroup merging them in the tree of their indices) over float32 and float16 caches (head sizes 64, 128 and 256; one row and grouped rows; capacities past several blocks; a window with a soft-cap) is within float32's rounding of the other decoding lanes, gives the same bits when run again (its counts back at zero), and is not offered without the Vulkan memory model", VulkanAttentionBlocks),
         ("vulkan x-rounding writers: the norms, the residual norms, the gated activation and the decoding attention's combine write x's int8 digits beside x where a product's int8 lane takes them, bit for bit as the standalone digit kernel rounds what they wrote (1 and 2 digits, chunk sums, a decoding step's rows and a prompt's), the norms over a gain kept in the type too; every way of the product after a norm gives the same bits whether x's digits come from the norm or from its own rounding; a product right after the norm that takes x exact leaves its digits unused: released, and the layout that made the norm write them forgotten", VulkanXRoundingWriters),
     ];
 
@@ -159,6 +160,106 @@ internal abstract partial class Tests
 
         Console.WriteLine(runs == 0 ? $"  no type here has an int8 lane of x on {device}: no writer"
             : $"  {runs} writer runs, {gains} norms over a stored gain and {ways} product ways after a norm: the standalone kernel's bits");
+    }
+
+    // Decoding attention's block lane (VulkanBackend.Blocks.cs) forced on, against the other lanes forced to run (the SIMT
+    // kernel, the float16 cache's cooperative lanes as measured), and run twice.
+    internal static void VulkanAttentionBlocks(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own lanes (not on {device})");
+            return;
+        }
+
+        var random = new Random(79);
+        bool model = backend.Has(VulkanFeatures.MemoryModel);
+        int cases = 0;
+        var halves = (Idrak.Abstraction.Devices.IHalfKeyValueBackend)backend;
+        float[] Values(int count, float scale) => [.. Enumerable.Range(0, count).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale)];
+        foreach (var (dim, heads, rowsPerHead, capacity, position, window) in new[] { (64, 2, 1, 300, 250, 0), (128, 8, 2, 160, 140, 0), (256, 2, 1, 90, 60, 0), (128, 1, 4, 520, 500, 100) })
+        {
+            int rows = heads * rowsPerHead, slots = heads * capacity;
+            var variant = new AttentionVariant(window, window > 0 ? 30f : 0f);
+            float scale = 1f / MathF.Sqrt(dim);
+            foreach (bool half in new[] { false, true })
+            {
+                using var noGrad = Autograd.NoGrad();
+                // A float16 cache: two values a word, rounded to float16 on the host.
+                float[] Cache()
+                {
+                    var values = Values(slots * dim, 1);
+                    if (!half)
+                    {
+                        return values;
+                    }
+
+                    var words = new float[slots * dim / 2];
+                    for (int w = 0; w < words.Length; w++)
+                    {
+                        uint low = BitConverter.HalfToUInt16Bits((Half)values[2 * w]), high = BitConverter.HalfToUInt16Bits((Half)values[2 * w + 1]);
+                        words[w] = BitConverter.UInt32BitsToSingle(low | high << 16);
+                    }
+
+                    return words;
+                }
+
+                var made = new List<Tensor> { Tensor.From(Values(rows * dim, 2), [rows * dim], device) };
+                var (keysValues, valuesValues) = (Cache(), Cache());
+                made.Add(Tensor.From(keysValues, [keysValues.Length], device));
+                made.Add(Tensor.From(valuesValues, [valuesValues.Length], device));
+                made.Add(Tensor.From([(float)position], [1], device));
+                made.AddRange(Enumerable.Range(0, 3).Select(_ => Tensor.Zeros([rows * dim], device)));
+                try
+                {
+                    var (q, keys, values, pos) = (made[0].Storage, made[1].Storage, made[2].Storage, made[3].Storage);
+                    float[] Run(bool lane, Tensor y)
+                    {
+                        VulkanBackend.BlocksLane = lane;
+                        try
+                        {
+                            if (half)
+                            {
+                                halves.AttentionDecodeHalf(q, keys, values, pos, y.Storage, heads, rowsPerHead, 1, capacity, dim, scale, variant);
+                            }
+                            else
+                            {
+                                backend.AttentionDecodeKernel(q, keys, values, pos, y.Storage, heads, rowsPerHead, 1, capacity, dim, scale, variant);
+                            }
+                        }
+                        finally
+                        {
+                            VulkanBackend.BlocksLane = null;
+                        }
+
+                        return y.ToArray();
+                    }
+
+                    string what = $"{(half ? "float16" : "float32")} cache, head size {dim}, {heads} heads × {rowsPerHead} rows, capacity {capacity}, position {position}{(window > 0 ? $", window {window}" : "")}";
+                    var (other, blocks, again) = (Run(false, made[4]), Run(true, made[5]), Run(true, made[6]));
+                    if (!model)
+                    {
+                        Check(blocks.Zip(other).All(p => BitConverter.SingleToInt32Bits(p.First) == BitConverter.SingleToInt32Bits(p.Second)), $"{what}: no block lane without the memory model");
+                        continue;
+                    }
+
+                    float most = other.Zip(blocks, (a, b) => MathF.Abs(a - b)).Max(), size = Math.Max(other.Max(MathF.Abs), 1f);
+                    Check(most <= 1e-5f * size, $"{what}: the block lane within float32's rounding of the other lanes (largest difference {most}, values to {size})");
+                    Check(blocks.Zip(again).All(p => BitConverter.SingleToInt32Bits(p.First) == BitConverter.SingleToInt32Bits(p.Second)), $"{what}: the same bits when run again");
+                    cases++;
+                }
+                finally
+                {
+                    foreach (var t in made)
+                    {
+                        t.Dispose();
+                    }
+                }
+            }
+        }
+
+        Check(!model || cases == 8, $"{cases} block lane cases of 8");
+        Console.WriteLine($"  {cases} block lane cases within float32's rounding of the other decoding lanes, the same bits run again");
     }
 
     // StoredMatMulAddRmsNormKernel's lanes (VulkanBackend.Many.cs): the fused pass at each group against the rows lane's own

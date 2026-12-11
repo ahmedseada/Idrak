@@ -31,7 +31,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         ("coop2", VulkanFeatures.Coop2), ("coop", VulkanFeatureSet.Cooperative),
         ("subgroups", VulkanFeatures.Subgroups), ("sizecontrol", VulkanFeatures.SizeControl), ("rte16", VulkanFeatures.Rte16), ("infnan", VulkanFeatures.InfNan),
         ("timestamps", VulkanFeatures.Timestamps), ("push", VulkanFeatures.Push), ("graphs", VulkanFeatures.Graphs), ("layout", VulkanFeatures.Layout),
-        ("memorymodel", VulkanFeatures.MemoryModel),
+        ("memorymodel", VulkanFeatures.MemoryModel), ("blocks", VulkanFeatures.AttentionBlocks),
     ];
 
     /// <summary>The setting of this process (read once).</summary>

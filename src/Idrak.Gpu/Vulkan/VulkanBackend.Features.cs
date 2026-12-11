@@ -93,6 +93,12 @@ internal enum VulkanFeatures : uint
     /// VK_KHR_vulkan_memory_model): workgroups of one dispatch ordering their storage-buffer accesses with each other.
     /// </summary>
     MemoryModel = 1 << 23,
+
+    /// <summary>
+    /// Decoding attention's block lane (VulkanBackend.Blocks.cs: the row's last workgroup merging its blocks), taken with
+    /// <see cref="MemoryModel"/> (every device has it; a name to turn it off).
+    /// </summary>
+    AttentionBlocks = 1 << 24,
 }
 
 /// <summary>The extensions the features' probe reads the device's listing for (each bit one name of <see cref="VulkanFeatureSet.ExtensionNames"/>).</summary>
@@ -214,7 +220,7 @@ internal sealed record VulkanFeatureSet
         bool v12 = api >= MakeVersion(1, 2), v13 = api >= MakeVersion(1, 3);
         bool Listed(VulkanExtensions e) => (listed & e) != 0;
         var available = VulkanFeatures.Storage16 | VulkanFeatures.Int16 | VulkanFeatures.Int64 | VulkanFeatures.Float64 | VulkanFeatures.Subgroups
-                        | VulkanFeatures.Timestamps | VulkanFeatures.Graphs;
+                        | VulkanFeatures.Timestamps | VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks;
         available |= v12 || Listed(VulkanExtensions.Storage8) ? VulkanFeatures.Storage8 : 0;
         available |= v12 || Listed(VulkanExtensions.Float16Int8) ? VulkanFeatures.Int8 | VulkanFeatures.Float16 : 0;
         available |= v13 || Listed(VulkanExtensions.IntegerDot) ? VulkanFeatures.Dot : 0;
@@ -450,7 +456,7 @@ internal sealed record VulkanFeatureSet
         f |= floats.RoundingModeRteFloat16 != 0 ? VulkanFeatures.Rte16 : 0;
         f |= floats.SignedZeroInfNanPreserveFloat32 != 0 ? VulkanFeatures.InfNan : 0;
         f |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
-        f |= VulkanFeatures.Graphs;
+        f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks;
         f |= layout.WorkgroupMemoryExplicitLayout != 0 ? VulkanFeatures.Layout : 0;
         f |= memoryModel.VulkanMemoryModel != 0 && memoryModel.VulkanMemoryModelDeviceScope != 0 ? VulkanFeatures.MemoryModel : 0;
 
