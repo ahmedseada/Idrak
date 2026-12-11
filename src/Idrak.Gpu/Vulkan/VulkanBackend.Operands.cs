@@ -58,12 +58,18 @@ internal sealed partial class VulkanBackend
         }
 
         // The convolutions: forward over stored filters (a float32 bias or none), over a stored bias too, and the input
-        // gradient; each register-blocked, tiled and depthwise.
+        // gradient; each register-blocked and tiled (their filters' tiles staged as stored: units whose size divides 4 or is
+        // a multiple of it) and depthwise.
         var filters = new VulkanKernel?[9];
         for (int at = 0; elements && at < 9; at++)
         {
             bool input = at >= 6;
             int stored = at >= 3 && !input ? 3 : 1, shape = at % 3;
+            if (shape != 2 && !VulkanKernels.StagesUnits(reader))
+            {
+                continue;
+            }
+
             string name = (input ? "conv_backward_input" : "conv_forward") + (shape == 0 ? "" : shape == 1 ? "_tile" : "_depthwise") + type + "_" + stored;
             filters[at] = Made(VulkanKernels.BuiltAt(() => shape == 2
                 ? input ? VulkanKernels.ConvDepthwiseInput(name, reader) : VulkanKernels.ConvDepthwise(name, reader, stored)

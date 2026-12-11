@@ -141,7 +141,11 @@ internal sealed partial class VulkanBackend
             return false;
         }
 
-        var kernel = StoredOperandsOf(reader).Filters(input: false, storedBias, variant)!;
+        if (StoredOperandsOf(reader).Filters(input: false, storedBias, variant) is not { } kernel)
+        {
+            return false;
+        }
+
         Span<byte> b = stackalloc byte[ConvPushBytes];
         var push = ConvPush(b, g, filters, groups, (bias is null ? 0 : 1) | (int)activation << 1, 1);
         if (variant == ConvDepthwise)
@@ -171,7 +175,11 @@ internal sealed partial class VulkanBackend
             return false;
         }
 
-        var kernel = StoredOperandsOf(reader).Filters(input: true, bias: false, variant)!;
+        if (StoredOperandsOf(reader).Filters(input: true, bias: false, variant) is not { } kernel)
+        {
+            return false;
+        }
+
         Span<byte> b = stackalloc byte[ConvPushBytes];
         var push = ConvPush(b, g, filters, groups, 0, 1);
         if (variant == ConvDepthwise)

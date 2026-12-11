@@ -33,6 +33,11 @@ namespace Idrak.Gpu.Vulkan;
 //                    them (chunk, a push constant), conv_split_reduce the splits' tree, then dweight + the total; unfolded
 //                    (conv_unfolded_weight) the same product over im2col's patches.
 //
+// Over filters kept as stored (StoredConvolution: a type of one value a unit), the products' left operand, the filters,
+// is staged as stored: each unit's bytes in workgroup words (StageStoredA), never a wider copy, each value decoded in
+// registers where the product reads it (the step's values outside the product +0, as the float32 tile stages them), so
+// each output takes the float32 filters' terms in the same order.
+//
 // The depthwise kernels take the same orders (terms outside the image are skipped: adding 0 · v to a sum that started
 // from +0 changes nothing). Push constants of every convolution kernel: N, C, H, W, KH, KW, SH, SW, PH, PW, OH, OW, DH, DW,
 // F, G, flags, splits, chunk (flags: 1 bias, activation · 2 for the forward kernels; chunk: positions per split of the
@@ -438,6 +443,32 @@ internal static partial class VulkanKernels
         // Filter value `index` of `w`.
         protected Val Filter(Buf w, Val index) => (stored & 1) != 0 ? Read.Element(w, index) : w[index];
 
+        // Whether the left operand is the filters kept as stored (Stored bit 0): its tile staged as their units' bytes
+        // (StageStoredA) and each value decoded in registers where the product reads it (StoredValue).
+        public bool StoredA => (stored & 1) != 0;
+
+        // The bytes of a unit of the filters' type (StoredA).
+        public int UnitBytes => reader!.Description.UnitBytes;
+
+        // The filters (a pass whose left operand is the filters).
+        protected virtual Buf Filters => throw new NotSupportedException();
+
+        // The filter the left operand at (row, kk) is (a pass whose left operand is the filters).
+        protected virtual Val FilterIndex(Val row, Val kk) => throw new NotSupportedException();
+
+        // Word j of the stored bytes of the left operand at (row, kk) for units of 4 bytes or a multiple; else its unit's
+        // bytes alone, the low 8 · UnitBytes bits (a unit whose size divides 4 lies within one word).
+        public Val StoredWord(Val row, Val kk, Val j)
+        {
+            int bytes = UnitBytes;
+            var start = FilterIndex(row, kk).AsUInt() * K.UInt((uint)bytes);
+            return bytes % 4 == 0 ? Filters.UInt((start >> 2) + j.AsUInt())
+                : Filters.UInt(start >> 2).ShiftRight((start & 3) << 3) & (int)((1u << (8 * bytes)) - 1);
+        }
+
+        // The left operand's value staged as stored at slot `slot` of `words` (StageStoredA), decoded in registers.
+        public Val StoredValue(SharedWords words, Val slot) => Read.ElementAt(i => words[i], slot.AsUInt() * K.UInt((uint)UnitBytes));
+
         protected abstract void Buffers(KernelBuilder k);
 
         // Whether the sum runs in the weight gradient's order (leaves in a pairwise tree, see the file's comment) rather
@@ -501,7 +532,11 @@ internal static partial class VulkanKernels
 
         public override Val SumEnd => _patch;
 
-        public override Val A(Val row, Val kk) => Filter(_w, (_q * _fg + row) * _patch + kk);
+        public override Val A(Val row, Val kk) => Filter(_w, FilterIndex(row, kk));
+
+        protected override Buf Filters => _w;
+
+        protected override Val FilterIndex(Val row, Val kk) => (_q * _fg + row) * _patch + kk;
 
         public override (Val, Func<Val>) B(Val kk, Val column)
         {
@@ -569,10 +604,14 @@ internal static partial class VulkanKernels
             return ((th >= 0) & (tw >= 0) & (th % G.SH).Eq(0) & (tw % G.SW).Eq(0) & (oh < G.OH) & (ow < G.OW), oh, ow);
         }
 
-        public override Val A(Val row, Val kk)
+        public override Val A(Val row, Val kk) => Filter(_w, FilterIndex(row, kk));
+
+        protected override Buf Filters => _w;
+
+        protected override Val FilterIndex(Val row, Val kk)
         {
             var (r, f) = Term(kk);
-            return Filter(_w, (_q * _fg + f) * _patch + row * (G.KH * G.KW) + r);
+            return (_q * _fg + f) * _patch + row * (G.KH * G.KW) + r;
         }
 
         public override (Val, Func<Val>) B(Val kk, Val column)
@@ -656,17 +695,54 @@ internal static partial class VulkanKernels
     // The register-blocked tiling of batched_matmul over a convolution pass (see the file's comment).
     //
     // Workgroup memory: tileA[kk · (T + 1) + r] and tileB[kk · (T + 1) + col] are written only between the barrier ending
-    // the previous step's reads and the barrier before this step's reads, each element by exactly one invocation.
+    // the previous step's reads and the barrier before this step's reads, each element by exactly one invocation (stored
+    // filters: tileA's words, each word by one invocation).
     /// <summary>
     /// The convolution's forward pass (<paramref name="input"/> false) or input gradient over filters kept as
     /// <paramref name="reader"/>'s type of one value a unit (the forward pass's bias too where <paramref name="stored"/> has
-    /// bit 1), register-blocked or tiled (<paramref name="blocked"/>): the catalog's products with the filters read a value
-    /// at a time, so each output adds the float32 filters' terms in their order.
+    /// bit 1), register-blocked or tiled (<paramref name="blocked"/>): the catalog's products with the filters' tile staged as
+    /// stored (their units' bytes, <see cref="StagesUnits"/>) and each value decoded in registers where it is multiplied, so
+    /// each output adds the float32 filters' terms in their order.
     /// </summary>
     internal static SpirvKernel StoredConvolution(string name, VulkanReader reader, bool input, bool blocked, int stored = 1)
     {
         ConvPass pass = input ? new InputPass(reader) : new ForwardPass(reader, stored);
         return blocked ? ConvGemmBlocked(name, pass) : ConvGemmTile(name, pass);
+    }
+
+    // The left operand's tile of a pass over filters kept as stored (ConvPass.StoredA), staged as stored: `slots` slots, slot
+    // p the unit of the filter at place(p) (Valid: inside the product and the tile, else zero bytes), its bytes as stored at
+    // byte p · UnitBytes of `words`. Each word written by one invocation (`lane` of `invocations`, word by word).
+    private static void StageStoredA(KernelBuilder k, ConvPass pass, SharedWords words, int slots, Val lane, int invocations, Func<Val, (Val Valid, Val Row, Val KK)> place)
+    {
+        int bytes = pass.UnitBytes;
+        if (bytes % 4 == 0)
+        {
+            int per = bytes / 4;
+            k.For(lane, k.Int(slots * per), invocations, w =>
+            {
+                var (valid, row, kk) = place(w / per);
+                var word = k.Local(k.UInt(0));
+                k.If(valid, () => word.V = pass.StoredWord(row, kk, w % per));
+                words[w] = word.V;
+            });
+            return;
+        }
+
+        int units = 4 / bytes;
+        k.For(lane, k.Int((slots + units - 1) / units), invocations, w =>
+        {
+            var word = k.Local(k.UInt(0));
+            for (int u = 0; u < units; u++)
+            {
+                int shift = 8 * bytes * u;
+                var p = w * units + u;
+                var (valid, row, kk) = place(p);
+                k.If(valid & (p < slots), () => word.V = word.V | (pass.StoredWord(row, kk, k.Int(0)) << shift));
+            }
+
+            words[w] = word.V;
+        });
     }
 
     private static SpirvKernel ConvGemmBlocked(string name, ConvPass pass)
@@ -675,7 +751,8 @@ internal static partial class VulkanKernels
         int sideShift = System.Numerics.BitOperations.Log2((uint)side), edgeShift = System.Numerics.BitOperations.Log2((uint)tileEdge);
         var k = new KernelBuilder(name, threads);
         pass.Declare(k);
-        var tileA = k.Shared("tileA", MatDepth * stride);
+        var tileA = pass.StoredA ? null : k.Shared("tileA", MatDepth * stride);
+        var stagedA = pass.StoredA ? k.SharedWords("tileA", (MatDepth * stride * pass.UnitBytes + 3) / 4) : null;
         var tileB = k.Shared("tileB", MatDepth * stride);
         var tid = k.LocalX;
         var (tx, ty) = (tid & (side - 1), tid >> sideShift);
@@ -718,12 +795,27 @@ internal static partial class VulkanKernels
             segments?.Begin(MatDepth, o => (rowOf[o / Per], columnOf[o % Per]), rows, columns);
             k.For(start, end, MatDepth, t =>
             {
+                if (stagedA is not null)
+                {
+                    // Slot (ka, r) at ka · stride + r: filter row rowBase + r, term t + ka (r = tileEdge: the pad, never read).
+                    StageStoredA(k, pass, stagedA, MatDepth * stride, tid, threads, p =>
+                    {
+                        var (ka, r) = (p / stride, p % stride);
+                        var (row, kk) = (rowBase + r, t + ka);
+                        return ((r < tileEdge) & (row < rows) & (kk < end), row, kk);
+                    });
+                }
+
                 foreach (var (r, ka, col, kb) in loads)
                 {
-                    var (row, kka) = (rowBase + r, t + ka);
-                    var va = k.Local(0f);
-                    k.If((row < rows) & (kka < end), () => va.V = pass.A(row, kka));
-                    tileA[ka * stride + r] = va.V;
+                    if (tileA is not null)
+                    {
+                        var (row, kka) = (rowBase + r, t + ka);
+                        var va = k.Local(0f);
+                        k.If((row < rows) & (kka < end), () => va.V = pass.A(row, kka));
+                        tileA[ka * stride + r] = va.V;
+                    }
+
                     var (column, kkb) = (colBase + col, t + kb);
                     var vb = k.Local(0f);
                     var (inside, load) = pass.B(kkb, column);
@@ -743,7 +835,8 @@ internal static partial class VulkanKernels
                         var bv = new Val[Per];
                         for (int i = 0; i < Per; i++)
                         {
-                            av[i] = tileA[k.Int(e * stride + side * i) + ty];
+                            av[i] = tileA is not null ? tileA[k.Int(e * stride + side * i) + ty]
+                                : k.Select((rowOf[i] < rows) & (t + e < end), pass.StoredValue(stagedA!, k.Int(e * stride + side * i) + ty), k.Float(0f));
                             bv[i] = tileB[k.Int(e * stride + side * i) + tx];
                         }
 
@@ -811,14 +904,16 @@ internal static partial class VulkanKernels
     // The one-output-per-invocation tiling of batched_matmul_tile over a convolution pass: S × S workgroups, S × S tiles of
     // both operands staged per step of S along the sum.
     //
-    // Workgroup memory: tileA[ty · S + tx], tileB[ty · S + tx] written by invocation (tx, ty) only, between the barrier
-    // ending the previous step's reads and the barrier before this step's reads.
+    // Workgroup memory: tileA[ty · S + tx], tileB[ty · S + tx] written by invocation (tx, ty) only (stored filters: tileA's
+    // words, each by one invocation), between the barrier ending the previous step's reads and the barrier before this
+    // step's reads.
     private static SpirvKernel ConvGemmTile(string name, ConvPass pass)
     {
         int side = MatSide(Block);
         var k = new KernelBuilder(name, side, side);
         pass.Declare(k);
-        var tileA = k.Shared("tileA", side * side);
+        var tileA = pass.StoredA ? null : k.Shared("tileA", side * side);
+        var stagedA = pass.StoredA ? k.SharedWords("tileA", (side * side * pass.UnitBytes + 3) / 4) : null;
         var tileB = k.Shared("tileB", side * side);
         var (tx, ty) = (k.LocalX, k.LocalY);
         var row = k.GroupY * side + ty;
@@ -837,9 +932,22 @@ internal static partial class VulkanKernels
             k.For(start, end, side, t =>
             {
                 var (ka, kb) = (t + tx, t + ty);
-                var va = k.Local(0f);
-                k.If((row < rows) & (ka < end), () => va.V = pass.A(row, ka));
-                tileA[at] = va.V;
+                if (tileA is not null)
+                {
+                    var va = k.Local(0f);
+                    k.If((row < rows) & (ka < end), () => va.V = pass.A(row, ka));
+                    tileA[at] = va.V;
+                }
+                else
+                {
+                    // Slot (y, x) at y · S + x: filter row (this block's) y, term t + x.
+                    StageStoredA(k, pass, stagedA!, side * side, at, side * side, p =>
+                    {
+                        var (r, kk) = (k.GroupY * side + p / side, t + p % side);
+                        return ((r < rows) & (kk < end), r, kk);
+                    });
+                }
+
                 var vb = k.Local(0f);
                 var (inside, load) = pass.B(kb, col);
                 k.If((kb < end) & (col < columns) & inside, () => vb.V = load());
@@ -852,7 +960,9 @@ internal static partial class VulkanKernels
                     var sum = acc.V;
                     for (int e = 0; e < side; e++)
                     {
-                        sum = k.Fma(tileA[ty * side + e], tileB[k.Int(e * side) + tx], sum);
+                        var a = tileA is not null ? tileA[ty * side + e]
+                            : k.Select((row < rows) & (t + e < end), pass.StoredValue(stagedA!, ty * side + e), k.Float(0f));
+                        sum = k.Fma(a, tileB[k.Int(e * side) + tx], sum);
                         if (each)
                         {
                             acc.V = sum;

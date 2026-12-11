@@ -126,6 +126,22 @@ internal static partial class VulkanKernels
         }
 
         /// <summary>
+        /// <see cref="Element"/> over other words (a type of one value a unit): the unit whose bytes start at byte
+        /// <paramref name="start"/> (uint) of the words <paramref name="load"/> reads (word i: load(i)), its value decoded in
+        /// registers as Element decodes it: the same bits where the words hold the unit's bytes as stored.
+        /// </summary>
+        public Val ElementAt(Func<Val, Val> load, Val start)
+        {
+            var reader = _reader!;
+            var k = _k;
+            int bytes = reader.Description.UnitBytes;
+            var words = bytes % 4 == 0
+                ? new DescribedWords(k, load, (start >> 2).AsInt())
+                : new DescribedWords(k, load, (start >> 2).AsInt(), (start & 3).AsInt(), ((start + k.UInt((uint)(bytes - 1))) >> 2).AsInt());
+            return new DescribedBlock(reader, words, _tables).Value(0);
+        }
+
+        /// <summary>
         /// The elements i &lt; <paramref name="n"/> of rows of <paramref name="cols"/> plus a row vector (add_row_vector,
         /// bias_gelu), spread by <paramref name="loop"/>: body(i, v's value at i % cols). Float32 words or a type of one value a
         /// unit: an item an element (v read where the body asks); else an item a pattern block of a row (cols whole blocks),
@@ -229,6 +245,12 @@ internal static partial class VulkanKernels
 
     /// <summary>Whether <paramref name="reader"/>'s type is read a value at a time (<see cref="GainRead.Element"/>): one value a unit, float32 values.</summary>
     internal static bool ReadsElements(VulkanReader reader) => !reader.Wide && reader.Description.UnitValues == 1;
+
+    /// <summary>
+    /// Whether a tile of <paramref name="reader"/>'s units (a type of one value a unit, <see cref="ReadsElements"/>) is
+    /// staged as stored in workgroup words: units of 4 bytes or a multiple, or of a size dividing 4 (several a word).
+    /// </summary>
+    internal static bool StagesUnits(VulkanReader reader) => reader.Description.UnitBytes is > 0 and var bytes && (bytes % 4 == 0 || 4 % bytes == 0);
 
     /// <summary>
     /// Whether a row vector or a row's operands (<see cref="GainRead.RowVector"/>, <see cref="GainRead.Columns"/>) of
