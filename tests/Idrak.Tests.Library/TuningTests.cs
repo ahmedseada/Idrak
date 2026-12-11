@@ -23,8 +23,35 @@ internal abstract partial class Tests
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
         ("tuning: a convolution or a float32 product at a size class none measured takes the choice of the nearest measured class of its shape within ComputeResources.TuningNeighbourOctaves (IDRAK_TUNE_NEIGHBOUR_OCTAVES) instead of measuring, a class farther away is measured, 0 measures every class, and the lent choice gives the CPU's result; each measured tuning is a TuningCompleted telemetry event", ConvNeighbourClasses),
+        ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept", TuneBudgetPrunes),
         ("tuning: a measurement leaves the step as it found it: a decoding step's stored product measured afresh leaves a layout of x's digits for the writers after it only where its chosen lane rounds x, whatever lanes its candidates were (Vulkan), so a later process reading the choice runs the step the measuring one ran", TuneLeavesWriters),
     ];
+
+    // TuneTiming.Survivors: the budget prunes only clearly slower candidates (no device).
+    internal static void TuneBudgetPrunes(Device device)
+    {
+        _ = device;
+        double[] once = [1.0, 0.5, 3.0, 0.55, 1.2, 9.0];
+        var into = new int[once.Length];
+
+        // Everything fits (cost 2 a run: 30.5 ms of rounds): all measured.
+        Check(TuneTiming.Survivors(once, 2, 31, 2.0, into) == 6 && into.AsSpan(0, 6).SequenceEqual([0, 1, 2, 3, 4, 5]), "all fit: all measured");
+
+        // Over the budget: within 2 × the quickest (0.5 → 1.0) always kept, even past the budget; 1.2, 3 and 9 clearly slower.
+        int n = TuneTiming.Survivors(once, 2, 1, 2.0, into);
+        Check(n == 3 && into.AsSpan(0, n).SequenceEqual([0, 1, 3]), $"a budget smaller than the close ones' rounds still measures them: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
+
+        // Room for some clearly slower ones: the quickest of them first (1.2, then 3), never past the budget.
+        n = TuneTiming.Survivors(once, 2, 2 * (1.0 + 0.5 + 0.55 + 1.2 + 3.0), 2.0, into);
+        Check(n == 5 && into.AsSpan(0, n).SequenceEqual([0, 1, 2, 3, 4]), $"the quickest clearly slower ones while they fit: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
+        n = TuneTiming.Survivors(once, 2, 2 * (1.0 + 0.5 + 0.55 + 1.2) + 1, 2.0, into);
+        Check(n == 4 && into.AsSpan(0, n).SequenceEqual([0, 1, 3, 4]), $"no clearly slower one past the budget: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
+
+        // A wider margin keeps more whatever the budget; a single candidate is kept.
+        n = TuneTiming.Survivors(once, 2, 0.001, 7.0, into);
+        Check(n == 5 && !into.AsSpan(0, n).Contains(5), $"margin 7: all but the 18x one: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
+        Check(TuneTiming.Survivors([4.0], 2, 0.001, 2.0, into) == 1 && into[0] == 0, "one candidate");
+    }
 
     // A decoding step's stored product (1 row) measured afresh on Vulkan: the writers' layout of x's digits after it is the
     // chosen lane's own (kept where it rounds x, none where it takes x exact), not a candidate's (VulkanBackend.HoldRounding).

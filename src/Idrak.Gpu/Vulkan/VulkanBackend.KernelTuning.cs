@@ -86,13 +86,18 @@ internal sealed unsafe partial class VulkanBackend
     internal static bool Autotune = !Idrak.Abstraction.Devices.TuningFiles.IsOff(Environment.GetEnvironmentVariable("IDRAK_AUTOTUNE"));
 
     /// <summary>
-    /// A candidate decided by one timed run each (the rounds would outlast ComputeResources.TuningBudget) replaces the
-    /// formula's choice only when it takes at most this share of its time: one run is noisier than five rounds' median.
+    /// Where every candidate's full rounds would outlast ComputeResources.TuningBudget, a candidate whose warm run (the lesser
+    /// of two) takes more than this many times the quickest's is clearly slower, and the budget may leave it out of the full
+    /// rounds (TuneTiming.Survivors); every other one is measured in full. Measured on Vulkan (five types' prompt fills, 288
+    /// measurements with every candidate measured in full): a winner's or tied candidate's single run took up to 1.84 times the
+    /// quickest single run's; single runs' ratios from one fill to another spread by a median of 1.2 %, 14 % at the 95th
+    /// percentile and up to 1.71 times (spikes, which only add time: the lesser of two runs drops one). 2.5 keeps a third
+    /// above the largest seen.
     /// </summary>
-    private const double ScreenMargin = 0.5;
+    private const double PruneMargin = 2.5;
 
     // Bumped when kernels change what their variants mean, so stored choices of an older version are not used.
-    private const int TuningVersion = 6;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried; 6: device timestamps, cold and replayed timings, ties re-timed head to head
+    private const int TuningVersion = 7;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried; 6: device timestamps, cold and replayed timings, ties re-timed head to head; 7: the budget leaves out only clearly slower candidates, never decides
 
     // Not readonly: a cluster rank shares rank 0's table (VulkanBackend.SharedTuning.cs).
     private Dictionary<VulkanTuneKey, int> _tuned = [];
@@ -293,9 +298,9 @@ internal sealed unsafe partial class VulkanBackend
     // the choices it needs settled, its dispatches counted for the tie's fewest launches), the clocks settled
     // (TuneTiming.Warm), then the candidates timed in pairs with the formula's choice (TuneTiming.Choose: 24 cold rounds, 12
     // replayed), the 3 % tie set by launches, and lanes still tied re-timed head to head: a replayed choice's in its replay,
-    // a cold one's inside the real pass (PassRetimes), a warm one's where it is timed. Where the rounds would outlast
-    // ComputeResources.TuningBudget (a slow device, a large shape), one timed run each decides: the fastest when it takes at
-    // most ScreenMargin of the formula's choice's time, else the formula's.
+    // a cold one's inside the real pass (PassRetimes), a warm one's where it is timed. Where the rounds of all would outlast
+    // ComputeResources.TuningBudget (a slow device, a large shape, many candidates), one warm run each leaves out only the
+    // clearly slower ones (TuneTiming.Survivors, PruneMargin); the rest are measured in full all the same.
     private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay, bool inPass)
     {
         Interlocked.Increment(ref _measurements);
@@ -313,7 +318,6 @@ internal sealed unsafe partial class VulkanBackend
             KernelUnavailableException? refused = null;
             var list = new List<int>(all.Length);
             var launches = new List<int>(all.Length);
-            int formulaAt = -1;                                            // the formula's choice's place in the list, as it is made
             foreach (int candidate in all)
             {
                 long measured = Measurements, dispatched = Dispatches;
@@ -332,7 +336,6 @@ internal sealed unsafe partial class VulkanBackend
                     continue;
                 }
 
-                formulaAt = candidate == fallback ? list.Count : formulaAt;
                 list.Add(candidate);
                 launches.Add((int)(Dispatches - dispatched));
             }
@@ -349,19 +352,33 @@ internal sealed unsafe partial class VulkanBackend
                 return Keep(key, list[0], all);
             }
 
-            var timed = list.ToArray();
-            var counts = launches.ToArray();
+            // One warm run each. Where every candidate's full rounds would outlast ComputeResources.TuningBudget, a second run
+            // each (the lesser kept: a run's noise only adds time), and the clearly slower ones (past PruneMargin times the
+            // quickest) are left out, the quickest of them kept while the rounds still fit (TuneTiming.Survivors); every other
+            // candidate is measured in full below, as the real step runs it, its ties re-timed: the budget never decides.
+            var once = list.Select(c => TimeRuns(c, 1, run)).ToArray();
             double budget = ComputeResources.TuningBudget.TotalMilliseconds;
-            var once = timed.Select(c => TimeRuns(c, 1, run)).ToArray();
             if (2 * TuneTiming.Rounds * once.Sum() > budget)
             {
-                int quickest = 0;                                          // the first of the quickest single runs
-                for (int i = 1; i < once.Length; i++)
+                for (int i = 0; i < once.Length; i++)
                 {
-                    quickest = once[i] < once[quickest] ? i : quickest;
+                    once[i] = Math.Min(once[i], TimeRuns(list[i], 1, run));
                 }
+            }
 
-                return Keep(key, formulaAt < 0 || once[quickest] <= once[formulaAt] * ScreenMargin ? timed[quickest] : fallback, all);
+            var kept = new int[once.Length];
+            int survivors = TuneTiming.Survivors(once, 2 * TuneTiming.Rounds, budget, PruneMargin, kept);
+            LogScreened(key, [.. list], once, kept.AsSpan(0, survivors));
+            var timed = new int[survivors];
+            var counts = new int[survivors];
+            for (int i = 0; i < survivors; i++)
+            {
+                (timed[i], counts[i]) = (list[kept[i]], launches[kept[i]]);
+            }
+
+            if (survivors == 1)
+            {
+                return Keep(key, timed[0], all);
             }
 
             int chosen = fallback;
@@ -568,6 +585,35 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
+    // Logs (IDRAK_TUNE_LOG) the one run each candidate took before its measurement, as a share of the quickest's, and those
+    // the budget left out of the full rounds (TuneTiming.Survivors: past PruneMargin of the quickest).
+    private static void LogScreened(VulkanTuneKey key, int[] list, double[] once, ReadOnlySpan<int> kept)
+    {
+        if (!LogTuning)
+        {
+            return;
+        }
+
+        double quickest = once.Min();
+        var left = new List<int>();
+        for (int i = 0, k = 0; i < list.Length; i++)
+        {
+            if (k < kept.Length && kept[k] == i)
+            {
+                k++;
+            }
+            else
+            {
+                left.Add(list[i]);
+            }
+        }
+
+        Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (a warm run each, the lesser of two past the budget, time / the quickest's): ")
+            + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={once[i] / Math.Max(quickest, 1e-9):F3}")))
+            + (left.Count == 0 ? "; all measured in full" : $"; past {PruneMargin.ToString(System.Globalization.CultureInfo.InvariantCulture)} of the quickest and over the budget, left out: {string.Join(" ", left)}"));
+    }
+
     // Keeps a measured choice and logs it (IDRAK_TUNE_LOG). `tied`: the tie set's indices in `list`; re-timed inside the real
     // pass where `inPass` (the record holds the set's code until the pass decides; `chosen`, the fastest cold median, runs and
     // is stored until then), else re-timed head to head already (`chosen` its winner). A measurement made while the device
@@ -603,7 +649,8 @@ internal sealed unsafe partial class VulkanBackend
         if (LogTuning)
         {
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): ") +
-                (medians is null ? "" : string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}"))) + $" (time / formula {fallback}'s)") +
+                (medians is null ? "" : string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}")))
+                    + (Array.IndexOf(list, fallback) >= 0 ? $" (time / formula {fallback}'s)" : $" (time / {list[0]}'s; the formula's {fallback} left out)")) +
                 ", launches " + string.Join(" ", launches) +
                 (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} {(retimed ? "re-timed in the pass" : inPass ? "kept by the fastest median (no place to re-time it)" : "re-timed head to head")}" : "") +
                 (busy is null ? "" : $"; busy: {busy}, attempt again") + $" -> {kept}" +

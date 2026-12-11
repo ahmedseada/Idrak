@@ -193,6 +193,66 @@ internal static class TuneTiming
     }
 
     /// <summary>
+    /// The candidates a measurement gives its full rounds where every one's would outlast its budget: their indices into
+    /// <paramref name="into"/>, in the candidates' order, the count returned. <paramref name="once"/>: one timed run of each
+    /// (ms); a candidate's full rounds cost <paramref name="cost"/> of its runs. Every candidate whose run takes at most
+    /// <paramref name="margin"/> times the quickest's is kept, whatever the budget; of the clearly slower ones, the quickest
+    /// first, as many as the kept ones' full rounds and theirs still fit <paramref name="budget"/> (ms). All are kept where
+    /// all fit. The budget never leaves out a candidate within the margin, so it never decides the choice: it bounds only
+    /// how many clearly slower ones are measured in full.
+    /// </summary>
+    internal static int Survivors(ReadOnlySpan<double> once, double cost, double budget, double margin, Span<int> into)
+    {
+        int count = once.Length;
+        double quickest = double.PositiveInfinity, all = 0;
+        for (int c = 0; c < count; c++)
+        {
+            quickest = Math.Min(quickest, once[c]);
+            all += cost * once[c];
+        }
+
+        Span<bool> keep = count <= 64 ? stackalloc bool[count] : new bool[count];
+        double spent = 0;
+        for (int c = 0; c < count; c++)
+        {
+            keep[c] = all <= budget || once[c] <= margin * quickest;
+            spent += keep[c] ? cost * once[c] : 0;
+        }
+
+        // The clearly slower ones while their full rounds still fit, the quickest first.
+        while (spent < budget)
+        {
+            int next = -1;
+            for (int c = 0; c < count; c++)
+            {
+                if (!keep[c] && (next < 0 || once[c] < once[next]))
+                {
+                    next = c;
+                }
+            }
+
+            if (next < 0 || spent + cost * once[next] > budget)
+            {
+                break;
+            }
+
+            keep[next] = true;
+            spent += cost * once[next];
+        }
+
+        int kept = 0;
+        for (int c = 0; c < count; c++)
+        {
+            if (keep[c])
+            {
+                into[kept++] = c;
+            }
+        }
+
+        return kept;
+    }
+
+    /// <summary>
     /// The tied lanes <paramref name="tied"/> (indices) re-timed head to head: each round times every one of them once,
     /// forwards in even rounds and backwards in odd ones (A B B A: a clock drifting through the rounds slows each alike),
     /// and the one whose times add up to the least wins (no margin: they tied). Returns its position in
