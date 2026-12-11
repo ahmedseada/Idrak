@@ -167,8 +167,13 @@ internal sealed unsafe partial class VulkanBackend
     /// measured once, on the device's timestamps: blocks of 1 MiB doubling to 256 MiB (at most an eighth of the device's
     /// memory) are read twice (the median of 9), and the second read of a block the L2 holds runs faster per byte than
     /// one from memory; each block's bytes are rated by its time's step from the block half its size (a read's fixed cost
-    /// taken out), and the L2 is the largest of the blocks from 2 MiB up whose steps are all at least 1.5 times as fast
-    /// per byte as the slower of the two largest blocks' steps.
+    /// taken out). A step is read only where it is resolved: its spread (the two blocks' interquartile times over their
+    /// bytes' difference) under a quarter of the memory's rate, so a small block's step, mostly its fixed cost's jitter,
+    /// neither ends nor makes the L2. The L2 is the largest block whose resolved step is at least 1.5 times as fast per
+    /// byte as memory (the two largest blocks' steps), no resolved slow step below it. A probe is disturbed (other work on
+    /// the device: VK3B's trace once read 0 MiB under contention, 32 MiB alone) where those two memory steps differ by more
+    /// than a quarter or a resolved step is not positive; the probe runs again until two undisturbed probes agree (at most
+    /// eight), so no 0 is kept from a disturbed one (ProbeL2).
     /// </summary>
     internal long L2Bytes
     {
@@ -227,57 +232,45 @@ internal sealed unsafe partial class VulkanBackend
                 return (float)Elapsed(TimerStart, TimerEnd);
             });
 
-            var perByte = new double[sizes.Count];
-            for (int i = 0; i < sizes.Count; i++)
+            // Probes until two undisturbed ones agree (at most eight): an undisturbed probe's size is kept, a disturbed one's
+            // never; where none agree, the size the undisturbed probes found most often (the larger on a tie); where every
+            // probe was disturbed, the largest size any found (a disturbance slows reads, it makes no L2), else 0.
+            var found = new long[8];
+            int kept = 0;
+            long largest = 0;
+            for (int attempt = 0; attempt < found.Length; attempt++)
             {
-                int floats = (int)(sizes[i] / sizeof(float));
-                var times = new double[9];                                 // (5 let one slow step end the run: 4 MiB's at 1088 ns a MiB once)
-                for (int r = 0; r < times.Length; r++)
+                var (l2, disturbed) = ProbeL2(block, sizes);
+                largest = Math.Max(largest, l2);
+                if (disturbed)
                 {
-                    ReadThrough(block, floats);                            // brings it into the L2 as far as it fits
-                    WriteTimestamp(TimerStart, serial: true);
-                    ReadThrough(block, floats);
-                    WriteTimestamp(TimerEnd, serial: false);
-                    lock (_gate)
-                    {
-                        SubmitAndWait();
-                    }
-
-                    times[r] = Elapsed(TimerStart, TimerEnd);
+                    continue;
                 }
 
-                Array.Sort(times);
-                perByte[i] = times[4] / sizes[i];
+                if (kept > 0 && found[kept - 1] == l2)
+                {
+                    return l2;
+                }
+
+                found[kept++] = l2;
             }
 
-            // A read's time is a fixed cost (its dispatch and the timestamps' barrier: about 6.5 us on this machine's
-            // vulkan:0, against 0.4 us a MiB from the L2) plus its bytes' cost, so a small block's whole time per byte is
-            // mostly the fixed cost (1 MiB read again ran 4.6 times slower per byte than 256 MiB from memory) and no block was
-            // ever found faster. Each block's own bytes are rated by the step from the block half its size (the fixed cost
-            // taken out): (time[i] - time[i - 1]) / (size[i] - size[i - 1]). From memory: the slower of the two largest
-            // blocks' steps; the L2: the run of blocks from 2 MiB up whose step is at least 1.5 times as fast (a block timed
-            // slow by other work on the device ends the run, never stretches it).
-            var step = new double[sizes.Count];
-            for (int i = 1; i < sizes.Count; i++)
+            long often = largest;
+            for (int a = 0, seen = 0; a < kept; a++)
             {
-                step[i] = (perByte[i] * sizes[i] - perByte[i - 1] * sizes[i - 1]) / (sizes[i] - sizes[i - 1]);
+                int count = 0;
+                for (int b = 0; b < kept; b++)
+                {
+                    count += found[b] == found[a] ? 1 : 0;
+                }
+
+                if (count > seen || count == seen && found[a] > often)
+                {
+                    (often, seen) = (found[a], count);
+                }
             }
 
-            double memory = Math.Max(step[^1], step[^2]);
-            if (LogTuning)
-            {
-                Console.Error.WriteLine("idrak tune L2 probe (ns a MiB: the second read's whole time, its step from the block before): " + string.Join(", ",
-                    sizes.Select((s, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                        $"{s >> 20} MiB {perByte[i] * 1e6 * (1 << 20):F1} / {(i == 0 ? "-" : (step[i] * 1e6 * (1 << 20)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture))}"))));
-            }
-
-            long l2 = 0;
-            for (int i = 1; i < sizes.Count - 2 && step[i] > 0 && step[i] * 1.5 < memory; i++)
-            {
-                l2 = sizes[i];
-            }
-
-            return l2;
+            return often;
         }
         catch (Exception e) when (e is OutOfMemoryException or ResourceLimitExceededException)
         {
@@ -287,6 +280,81 @@ internal sealed unsafe partial class VulkanBackend
         {
             block?.Release();
         }
+    }
+
+    // One L2 probe over `sizes` (MeasureL2): each block read twice, the second read timed (the median of 9, its spread the
+    // interquartile range); the L2 it finds and whether it was disturbed.
+    private (long L2, bool Disturbed) ProbeL2(Storage block, List<long> sizes)
+    {
+        var whole = new double[sizes.Count];
+        var spread = new double[sizes.Count];
+        for (int i = 0; i < sizes.Count; i++)
+        {
+            int floats = (int)(sizes[i] / sizeof(float));
+            var times = new double[9];                                     // (5 let one slow step end the run: 4 MiB's at 1088 ns a MiB once)
+            for (int r = 0; r < times.Length; r++)
+            {
+                ReadThrough(block, floats);                                // brings it into the L2 as far as it fits
+                WriteTimestamp(TimerStart, serial: true);
+                ReadThrough(block, floats);
+                WriteTimestamp(TimerEnd, serial: false);
+                lock (_gate)
+                {
+                    SubmitAndWait();
+                }
+
+                times[r] = Elapsed(TimerStart, TimerEnd);
+            }
+
+            Array.Sort(times);
+            (whole[i], spread[i]) = (times[4], times[6] - times[2]);
+        }
+
+        // A read's time is a fixed cost (its dispatch and the timestamps' barrier: about 6.5 us on this machine's vulkan:0,
+        // against 0.4 us a MiB from the L2) plus its bytes' cost, so each block's own bytes are rated by the step from the
+        // block half its size (the fixed cost taken out): (time[i] - time[i - 1]) / (size[i] - size[i - 1]), resolved where
+        // its spread over those bytes is under a quarter of memory's rate (the slower of the two largest blocks' steps).
+        var step = new double[sizes.Count];
+        var resolved = new bool[sizes.Count];
+        for (int i = 1; i < sizes.Count; i++)
+        {
+            step[i] = (whole[i] - whole[i - 1]) / (sizes[i] - sizes[i - 1]);
+        }
+
+        double memory = Math.Max(step[^1], step[^2]), other = Math.Min(step[^1], step[^2]);
+        bool disturbed = !(other > 0) || memory > 1.25 * other;
+        for (int i = 1; i < sizes.Count; i++)
+        {
+            resolved[i] = (spread[i] + spread[i - 1]) / (sizes[i] - sizes[i - 1]) < memory / 4;
+            disturbed |= resolved[i] && !(step[i] > 0);
+        }
+
+        long l2 = 0;
+        for (int i = 1; i < sizes.Count - 2; i++)
+        {
+            if (!resolved[i])
+            {
+                continue;
+            }
+
+            if (step[i] * 1.5 >= memory)
+            {
+                break;
+            }
+
+            l2 = sizes[i];
+        }
+
+        if (LogTuning)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            Console.Error.WriteLine("idrak tune L2 probe (ns a MiB: the second read's whole time, its step from the block before, * where resolved): " + string.Join(", ",
+                sizes.Select((s, i) => string.Create(inv,
+                    $"{s >> 20} MiB {whole[i] / s * 1e6 * (1 << 20):F1} / {(i == 0 ? "-" : (step[i] * 1e6 * (1 << 20)).ToString("F1", inv) + (resolved[i] ? "*" : ""))}")))
+                + string.Create(inv, $"; {l2 >> 20} MiB{(disturbed ? ", disturbed (not kept)" : "")}"));
+        }
+
+        return (l2, disturbed);
     }
 
     // The device's memory (its device-local heaps), for the probe's bound.
