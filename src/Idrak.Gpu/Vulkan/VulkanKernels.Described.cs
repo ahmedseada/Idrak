@@ -714,12 +714,15 @@ internal sealed class VulkanReader
 /// <paramref name="baseWord"/>. Where it is not word-aligned each word the block's fields read is joined from two words
 /// once, the second never past <paramref name="lastWord"/> (the last word holding the block's bytes: no read past a
 /// storage). Each word is loaded once in a block's decode; one straight-line region only (no branch between its loads
-/// and their uses).
+/// and their uses). With <paramref name="quads"/> (a block on a 16-byte boundary: <paramref name="baseWord"/> a multiple of
+/// 4, every run of 4 words it reads within the storage) its words are loaded four at a time, each run once.
 /// </summary>
-internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val baseWord, Val? shiftBytes = null, Val? lastWord = null)
+internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val baseWord, Val? shiftBytes = null, Val? lastWord = null,
+    Func<Val, (Val X, Val Y, Val Z, Val W)>? quads = null)
 {
     private Val?[] _raw = new Val?[8];
     private Val?[] _aligned = new Val?[8];
+    private Val[]?[] _quads = new Val[]?[2];
     private Val? _shift, _inverse;
 
     /// <summary>The kernel.</summary>
@@ -755,6 +758,26 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
         if (_raw[j] is { } made)
         {
             return made;
+        }
+
+        if (quads is not null && shiftBytes is null && lastWord is null)
+        {
+            // Four words at once (the block starts on 16 bytes: baseWord a multiple of 4), each run of four loaded once.
+            int q = j >> 2;
+            if (q >= _quads.Length)
+            {
+                Array.Resize(ref _quads, Math.Max(2 * _quads.Length, q + 1));
+            }
+
+            if (_quads[q] is not { } quad)
+            {
+                var (x0, x1, x2, x3) = quads((baseWord >> 2) + q);
+                quad = [x0.AsUInt(), x1.AsUInt(), x2.AsUInt(), x3.AsUInt()];
+                _quads[q] = quad;
+            }
+
+            _raw[j] = quad[j & 3];
+            return quad[j & 3];
         }
 
         var index = baseWord + j;
@@ -1293,7 +1316,8 @@ internal static partial class VulkanKernels
     /// decoded in registers from its words (16-byte x loads, every x row of the class at once), the lanes' sums added in a
     /// fixed order (a xor butterfly in subgroups where <paramref name="subgroups"/>, else through workgroup memory, lane 0
     /// adding them in lane order); the workgroup's <paramref name="width"/> / group rows, the grid over the rows in strides.
-    /// <paramref name="aligned"/>: every pattern block starts on a whole word (its fields at fixed bits). Rows of x past m
+    /// <paramref name="aligned"/>: every pattern block starts on a whole word (its fields at fixed bits); a block of whole
+    /// 16-byte runs is then read 16 bytes at a time (its rows start on 16 bytes, so nothing past a storage). Rows of x past m
     /// read its last row and write nothing; push constants m, n, k, the row's bytes, its pattern blocks and the first row of
     /// x and y (passes of <paramref name="rowClass"/> rows).
     /// </summary>
@@ -1329,6 +1353,8 @@ internal static partial class VulkanKernels
     internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1,
         bool gated = false, bool addNorm = false)
     {
+        // A pattern block of whole 16-byte runs (its rows of them too) is read 16 bytes at a time: a quarter of the loads.
+        bool vector = aligned && reader.PatternBytes % 16 == 0;
         if (gated && products != 2)
         {
             throw new ArgumentOutOfRangeException(nameof(products), products, "The gated pass reads 2 weights.");
@@ -1534,7 +1560,7 @@ internal static partial class VulkanKernels
             {
                 var start = row.AsUInt() * rowBytes + j.AsUInt() * k.UInt((uint)reader.PatternBytes);
                 var words = aligned
-                    ? new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt())
+                    ? new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt(), quads: vector ? q => w.UInt4(q) : null)
                     : new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt(), (start & 3).AsInt(), ((start + k.UInt((uint)(reader.PatternBytes - 1))) >> 2).AsInt());
                 var block = new DescribedBlock(reader, words, tables);
                 if (narrow is not null)
