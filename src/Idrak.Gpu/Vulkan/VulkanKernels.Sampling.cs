@@ -288,7 +288,7 @@ internal static partial class VulkanKernels
         var stepNumber = step[k.Int(0)].ToUInt();
         var w = new RowWork(k, narrow);
         var (values, indices, parts, shared) = narrow ? (null, null, null, null)
-            : (k.Shared("values", Block), k.Shared("indices", Block), k.Shared("parts", Block), k.Shared("shared", 4));
+            : (k.Shared("values", Block), k.Shared("indices", Block), k.Shared("parts", Block), k.Shared("shared", 5));
         var (keptScores, keptIds, keptWeights) = candidates
             ? (k.Shared("keptScores", KeptCandidates), k.Shared("keptIds", KeptCandidates), k.Shared("keptWeights", KeptCandidates))
             : (null, null, null);
@@ -705,10 +705,12 @@ internal static partial class VulkanKernels
         return (chosen.V, chosenWeight.V, sum.V);
     }
 
-    // The draw by a workgroup: each invocation sums a contiguous chunk of the weights; then every invocation adds the
-    // chunks up in order (the same sum and the same chunk in every lane, with no values handed between lanes) and the
-    // invocation whose chunk takes the running total past u · sum walks it. Returns, to every invocation, the token, its
-    // weight and the sum.
+    // The draw by a workgroup: each invocation sums a contiguous chunk of the weights; then one invocation adds the chunks
+    // up in order and finds the chunk that takes the running total past u · sum, and hands the sum, the chunk and the
+    // total before it to every invocation through workgroup memory (as float values). With every invocation finding them
+    // itself, the chunk came out differently in some of them on one driver (with the Vulkan memory model off, and at some
+    // widths with it on): two invocations wrote a token, a wrong one, or none did, while every reduced value was right.
+    // The invocation of that chunk walks it. Returns, to every invocation, the token, its weight and the sum.
     private static (Val Token, Val Weight, Val Total) DrawByChunks(KernelBuilder k, Val vocabulary, Val u, Func<Val, Val> weight,
         SharedArray parts, SharedArray shared)
     {
@@ -719,36 +721,42 @@ internal static partial class VulkanKernels
         var part = k.Local(0f);
         k.For(start, end, 1, j => part.V = part.V + weight(j));
         parts[lane] = part.V;
+        k.Barrier();
         k.If(lane.Eq(0), () =>
         {
+            var sum = k.Local(0f);
+            k.For(k.Int(0), k.Int(Block), 1, c => sum.V = sum.V + parts[c]);
+            var target = u * sum.V;
+            var chosenChunk = k.Local(-1);
+            var before = k.Local(0f);
+            var running = k.Local(0f);
+            var done = k.Local(k.Bool(false));
+            k.For(k.Int(0), k.Int(Block), 1, c =>
+            {
+                var p = parts[c];
+                k.If(!done.V & (p > 0f), () =>
+                {
+                    chosenChunk.V = c;
+                    before.V = running.V;
+                    running.V = running.V + p;
+                    done.V = running.V > target;
+                });
+            });
+            shared[k.Int(0)] = sum.V;
+            shared[k.Int(1)] = chosenChunk.V.ToFloat();
             shared[k.Int(2)] = k.Float(-1f);                                    // nothing sampled unless a lane writes a token
             shared[k.Int(3)] = k.Float(0f);
+            shared[k.Int(4)] = before.V;
         });
         k.Barrier();
-        var total = k.Local(0f);
-        k.For(k.Int(0), k.Int(Block), 1, c => total.V = total.V + parts[c]);
+        var total = k.Local(shared[k.Int(0)]);
         var goal = u * total.V;
-        var chosenChunk = k.Local(-1);
-        var preceding = k.Local(0f);
-        var running = k.Local(0f);
-        var done = k.Local(k.Bool(false));
-        k.For(k.Int(0), k.Int(Block), 1, c =>
-        {
-            var p = parts[c];
-            k.If(!done.V & (p > 0f), () =>
-            {
-                chosenChunk.V = c;
-                preceding.V = running.V;
-                running.V = running.V + p;
-                done.V = running.V > goal;
-            });
-        });
-        k.Barrier();                                                         // every lane has read the parts
-        k.If(lane.Eq(chosenChunk.V), () =>
+        var preceding = shared[k.Int(4)];
+        k.If(lane.Eq(shared[k.Int(1)].ToInt()), () =>
         {
             var chosen = k.Local(-1);
             var chosenWeight = k.Local(0f);
-            var walked = k.Local(preceding.V);
+            var walked = k.Local(preceding);
             var walk = k.Local(start);
             var found = k.Local(k.Bool(false));
             k.While(() => (walk.V < end) & !found.V, () =>
