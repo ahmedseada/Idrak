@@ -221,11 +221,16 @@ internal abstract partial class Tests
 
                     var cleared = new float[m * N];
                     Array.Fill(cleared, float.NaN);
-                    for (int g = 0; g < VulkanKernels.DescribedGroups.Length; g++)
+                    for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
                     {
-                        string at = $"{what}, group {VulkanKernels.DescribedGroups[g]}";
+                        string at = $"{what}, {PlaceName(g)}";
+                        if (!backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K))
+                        {
+                            Check(!Fused(1 + g), $"{at}: no fused pass where the rows lane does not run");
+                            continue;
+                        }
+
                         Check(Fused(1 + g), $"{at}: the fused pass runs");
-                        backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K);
                         device.Backend.AddRmsNormAffine(residual, ownY.Storage, ownSum.Storage, gain, ownNormalized.Storage, m, N, Eps, Offset);
                         Check(Same(y, ownY) && Same(sum, ownSum) && Same(normalized, ownNormalized),
                             $"{at}: y, residual + y and the norm have the bits of the rows dispatch then add_rms_norm_affine");
@@ -240,9 +245,13 @@ internal abstract partial class Tests
                     var composed = normalized.ToArray();
                     Check(device.Backend.StoredMatMulAddRmsNorm(x, weight, y.Storage, m, N, K, residual, sum.Storage, gain, normalized.Storage, Eps, Offset), $"{what}: the measured pass runs");
                     bool asComposed = normalized.ToArray().AsSpan().SequenceEqual(composed);
-                    bool asFused = Enumerable.Range(0, VulkanKernels.DescribedGroups.Length).Any(g =>
+                    bool asFused = Enumerable.Range(0, VulkanKernels.DescribedPlaces).Any(g =>
                     {
-                        backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K);
+                        if (!backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K))
+                        {
+                            return false;
+                        }
+
                         device.Backend.AddRmsNormAffine(residual, ownY.Storage, ownSum.Storage, gain, ownNormalized.Storage, m, N, Eps, Offset);
                         return Same(normalized, ownNormalized);
                     });
@@ -265,8 +274,13 @@ internal abstract partial class Tests
             : $"  {cases} shapes: no Vulkan memory model here, the caller composes");
     }
 
-    // StoredMatMulGatedPairKernel's lanes (VulkanBackend.Many.cs): each gated pass at a group against the rows lane's own
-    // dispatches at that group and the gated_activation kernel on their outputs; the composed lane and the measured pass.
+    // A rows lane's place (VulkanKernels.DescribedPlaces) as the checks name it: its group and its split.
+    private static string PlaceName(int place) =>
+        $"group {VulkanKernels.DescribedGroups[place % VulkanKernels.DescribedGroups.Length]}, {VulkanKernels.DescribedSplits[place / VulkanKernels.DescribedGroups.Length]} lanes a block";
+
+    // StoredMatMulGatedPairKernel's lanes (VulkanBackend.Many.cs): each gated pass at a rows lane's place against the rows
+    // lane's own dispatches at that place and the gated_activation kernel on their outputs; the composed lane and the
+    // measured pass.
     internal static void VulkanStoredGated(Device device)
     {
         if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
@@ -306,14 +320,19 @@ internal abstract partial class Tests
                     foreach (int activation in new[] { 0, 1, 2 })
                     {
                         string what = $"{type.Name}, {m} rows, activation {activation}";
-                        for (int g = 0; g < VulkanKernels.DescribedGroups.Length; g++)
+                        for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
                         {
-                            Check(backend.StoredGatedLane(1 + g, activation, x.Storage, m, K, pair, hidden.Storage), $"{what}: the gated pass at group {VulkanKernels.DescribedGroups[g]} runs");
-                            backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K);
+                            if (!backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K))
+                            {
+                                Check(!backend.StoredGatedLane(1 + g, activation, x.Storage, m, K, pair, hidden.Storage), $"{what}, {PlaceName(g)}: no gated pass where the rows lane does not run");
+                                continue;
+                            }
+
+                            Check(backend.StoredGatedLane(1 + g, activation, x.Storage, m, K, pair, hidden.Storage), $"{what}: the gated pass at {PlaceName(g)} runs");
                             backend.StoredRowsLane(g, x.Storage, weights[1].Storage, ownUp.Storage, m, N, K);
                             device.Backend.GatedActivation(ownGate.Storage, ownUp.Storage, ownHidden.Storage, m * N, activation);
                             Check(Same(gate, ownGate) && Same(up, ownUp) && Same(hidden, ownHidden),
-                                $"{what}, group {VulkanKernels.DescribedGroups[g]}: the outputs and act(gate) · up have the bits of the rows dispatches and the gated_activation kernel");
+                                $"{what}, {PlaceName(g)}: the outputs and act(gate) · up have the bits of the rows dispatches and the gated_activation kernel");
                             cases++;
                         }
 
@@ -321,9 +340,13 @@ internal abstract partial class Tests
                         var composed = hidden.ToArray();
                         Check(device.Backend.StoredMatMulGatedPair(activation, x.Storage, m, K, pair, hidden.Storage), $"{what}: the measured pass runs");
                         bool asComposed = hidden.ToArray().AsSpan().SequenceEqual(composed);
-                        bool asFused = Enumerable.Range(0, VulkanKernels.DescribedGroups.Length).Any(g =>
+                        bool asFused = Enumerable.Range(0, VulkanKernels.DescribedPlaces).Any(g =>
                         {
-                            backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K);
+                            if (!backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K))
+                            {
+                                return false;
+                            }
+
                             backend.StoredRowsLane(g, x.Storage, weights[1].Storage, ownUp.Storage, m, N, K);
                             device.Backend.GatedActivation(ownGate.Storage, ownUp.Storage, ownHidden.Storage, m * N, activation);
                             return Same(hidden, ownHidden);
@@ -382,13 +405,19 @@ internal abstract partial class Tests
                     {
                         var group = widths.Select((n, p) => (weights[p].Storage, outputs[p].Storage, n)).ToArray();
                         string what = $"{type.Name}, {widths.Length} weights, {m} rows";
-                        for (int g = 0; g < VulkanKernels.DescribedGroups.Length; g++)
+                        for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
                         {
-                            Check(backend.StoredManyLane(1 + g, x.Storage, m, K, group), $"{what}: the one dispatch at group {VulkanKernels.DescribedGroups[g]} runs");
+                            if (!backend.StoredRowsLane(g, x.Storage, weights[0].Storage, own[0].Storage, m, widths[0], K))
+                            {
+                                Check(!backend.StoredManyLane(1 + g, x.Storage, m, K, group), $"{what}: no one dispatch at {PlaceName(g)} where the rows lane does not run");
+                                continue;
+                            }
+
+                            Check(backend.StoredManyLane(1 + g, x.Storage, m, K, group), $"{what}: the one dispatch at {PlaceName(g)} runs");
                             for (int p = 0; p < widths.Length; p++)
                             {
-                                Check(backend.StoredRowsLane(g, x.Storage, weights[p].Storage, own[p].Storage, m, widths[p], K), $"{what}: the rows lane at group {VulkanKernels.DescribedGroups[g]} runs");
-                                Check(outputs[p].ToArray().AsSpan().SequenceEqual(own[p].ToArray()), $"{what}, group {VulkanKernels.DescribedGroups[g]}: weight {p}'s output has the bits of its own dispatch");
+                                Check(backend.StoredRowsLane(g, x.Storage, weights[p].Storage, own[p].Storage, m, widths[p], K), $"{what}: the rows lane at {PlaceName(g)} runs");
+                                Check(outputs[p].ToArray().AsSpan().SequenceEqual(own[p].ToArray()), $"{what}, {PlaceName(g)}: weight {p}'s output has the bits of its own dispatch");
                             }
 
                             cases++;
@@ -399,11 +428,14 @@ internal abstract partial class Tests
                         var split = outputs.Select(o => o.ToArray()).ToArray();
                         Check(device.Backend.StoredMatMulMany(x.Storage, m, K, group), $"{what}: the measured group runs");
                         bool asSplit = outputs.Select((o, p) => o.ToArray().AsSpan().SequenceEqual(split[p])).All(same => same);
-                        bool asOne = Enumerable.Range(0, VulkanKernels.DescribedGroups.Length).Any(g =>
+                        bool asOne = Enumerable.Range(0, VulkanKernels.DescribedPlaces).Any(g =>
                         {
                             for (int p = 0; p < widths.Length; p++)
                             {
-                                backend.StoredRowsLane(g, x.Storage, weights[p].Storage, own[p].Storage, m, widths[p], K);
+                                if (!backend.StoredRowsLane(g, x.Storage, weights[p].Storage, own[p].Storage, m, widths[p], K))
+                                {
+                                    return false;
+                                }
                             }
 
                             return outputs.Select((o, p) => o.ToArray().AsSpan().SequenceEqual(own[p].ToArray())).All(same => same);

@@ -67,8 +67,8 @@ internal sealed record NumberReading(NumberRead Read, NumberType Type, uint[]? W
     /// <summary>The table's first word among the kernel's workgroup tables (-1: none, or held in registers).</summary>
     public int TableAt { get; init; } = -1;
 
-    /// <summary>Whether the table's words are constants in the code (four words or fewer of int8s).</summary>
-    public bool InRegisters => Read == NumberRead.Bytes && Words!.Length <= 4;
+    /// <summary>Whether the table's words are constants in the code (four words or fewer of int8s, not placed among the workgroup tables).</summary>
+    public bool InRegisters => Read == NumberRead.Bytes && Words!.Length <= 4 && TableAt < 0;
 
     /// <summary>Whether the number is float64 (a wide integer, a 64-bit integer, a float64).</summary>
     public bool Wide => Read is NumberRead.WideInteger or NumberRead.Long or NumberRead.Double;
@@ -138,7 +138,19 @@ internal sealed class VulkanReader
         (Narrow, NarrowReason) = NarrowOf(this);
         CodeBytes = CodeBytesOf(this);
         (PlaceWords, _places) = PlacesOf(description);
+        SplitSteps = new int[]?[VulkanKernels.DescribedSplits.Length];
+        for (int s = 0; s < SplitSteps.Length; s++)
+        {
+            SplitSteps[s] = SplitBits(VulkanKernels.DescribedSplits[s], SplitRun);
+        }
     }
+
+    /// <summary>
+    /// The plane steps of each of the rows lane's splits (VulkanKernels.DescribedSplits, by its place) at <see cref="SplitRun"/>:
+    /// <see cref="SplitBits"/>, made once with the reader (a product asks at every call); null where the description does
+    /// not split so.
+    /// </summary>
+    public int[]?[] SplitSteps { get; }
 
     /// <summary>
     /// The listed field places (<see cref="CodePlane.Places"/>) as a read at a run-time position takes them, in their
@@ -391,8 +403,16 @@ internal sealed class VulkanReader
     /// <summary>The scale or minimum <paramref name="q"/> of the description (scales first).</summary>
     public BlockScale Factor(int q) => q < ScaleCount ? Description.Scales![q] : Description.Mins![q - ScaleCount];
 
-    /// <summary>The reading of <paramref name="d"/>, or null with <paramref name="reason"/> where a value does not read so.</summary>
-    public static VulkanReader? Of(TypeDescription d, out string? reason)
+    /// <summary>Whether a table of the code or of a factor is held in registers (four words or fewer of int8s).</summary>
+    public bool RegisterTables => Code.InRegisters || Factors.Any(f => f.InRegisters);
+
+    /// <summary>
+    /// The reading of <paramref name="d"/>, or null with <paramref name="reason"/> where a value does not read so.
+    /// <paramref name="tablesShared"/>: every table among the kernels' workgroup tables, the small int8 ones too (the rows
+    /// lane's reading, VulkanTypePlan.RowsReader: a lane of a split block decodes a few values a block, and one workgroup
+    /// read an entry ran faster than the select over four register words).
+    /// </summary>
+    public static VulkanReader? Of(TypeDescription d, out string? reason, bool tablesShared = false)
     {
         reason = null;
         if (!d.Valid)
@@ -416,7 +436,7 @@ internal sealed class VulkanReader
         }
 
         var tables = new List<uint>();
-        if (ReadingOf(d.Code, tables, out string? why) is not { } code)
+        if (ReadingOf(d.Code, tables, out string? why, tablesShared) is not { } code)
         {
             reason = "the code: " + why;
             return null;
@@ -426,7 +446,7 @@ internal sealed class VulkanReader
         var factors = new NumberReading[all.Count];
         for (int q = 0; q < all.Count; q++)
         {
-            if (ReadingOf(all[q].Type, tables, out why) is not { } factor)
+            if (ReadingOf(all[q].Type, tables, out why, tablesShared) is not { } factor)
             {
                 reason = string.Create(CultureInfo.InvariantCulture, $"factor {q}: {why}");
                 return null;
@@ -452,8 +472,8 @@ internal sealed class VulkanReader
 
     // How number type `n` reads: its own bits where they are a number float32 or float64 holds as they are, else a
     // table's narrowest exact form (int8s at a power of two, else float16s), its words added to `tables` where they do not
-    // fit in four words; null with the reason where none.
-    private static NumberReading? ReadingOf(NumberType n, List<uint> tables, out string? why)
+    // fit in four words (`tablesShared`: those too); null with the reason where none.
+    private static NumberReading? ReadingOf(NumberType n, List<uint> tables, out string? why, bool tablesShared = false)
     {
         why = null;
         if (n.Kind == NumberKind.Integer)
@@ -512,7 +532,7 @@ internal sealed class VulkanReader
                 var reading = new NumberReading(NumberRead.Bytes, n, words, shift);
                 if (reading.InRegisters)
                 {
-                    return reading;
+                    return tablesShared ? Placed(reading, tables) : reading;
                 }
 
                 // A large table of few numbers: their 4-bit places in a palette of int8s (half the words).
@@ -662,6 +682,87 @@ internal sealed class VulkanReader
         return plane.Radix != 0 ? (8 * start, shift) : (8 * start + shift, 0);
     }
 
+    /// <summary>
+    /// The values a lane of a split pattern block takes in a run (<see cref="SplitBits"/>): four (one 16-byte read of x),
+    /// or a codebook entry's whole values where an entry holds more (a multiple of 4).
+    /// </summary>
+    public int SplitRun => Description.Code.Width <= 4 ? 4 : (Description.Code.Width + 3) / 4 * 4;
+
+    /// <summary>
+    /// Where a pattern block shared by <paramref name="split"/> lanes puts each lane's values: lane t takes runs of
+    /// <paramref name="run"/> values, value c · run · split + t · run + i (i &lt; run) of each run c, and decodes them as
+    /// lane 0's values at the same compile-time places, each plane's fields <c>t · bits[p]</c> bits further (whole words,
+    /// or within them: the plane's words then joined at the lane's bit). Null where the description does not lie so: a
+    /// plane's field (or a digit's place) a lane's offset does not shift alike for every value, a factor, a codebook place
+    /// or a vector factor's place that differs between the lanes of a value, a 64-bit code, or runs that do not tile the
+    /// block. Split 1: every plane 0 bits (the block a lane's).
+    /// </summary>
+    public int[]? SplitBits(int split, int run)
+    {
+        var d = Description;
+        var steps = new int[d.Planes.Count];
+        if (split == 1)
+        {
+            return steps;
+        }
+
+        if (split < 1 || run < 1 || PatternValues % (split * run) != 0 || d.Code.Bits > 32)
+        {
+            return null;
+        }
+
+        for (int p = 0; p < d.Planes.Count; p++)
+        {
+            int? step = null;
+            for (int u0 = 0; u0 < PatternValues; u0 += split * run)
+            {
+                for (int i = 0; i < run; i++)
+                {
+                    var (bit0, digit0) = Field(u0 + i, p);
+                    for (int t = 1; t < split; t++)
+                    {
+                        var (bit, digit) = Field(u0 + t * run + i, p);
+                        int delta = bit - bit0;
+                        if (digit != digit0 || delta < 0 || delta % t != 0 || (step ??= delta / t) != delta / t)
+                        {
+                            return null;
+                        }
+                    }
+                }
+            }
+
+            steps[p] = step ?? 0;
+        }
+
+        for (int u0 = 0; u0 < PatternValues; u0 += split * run)
+        {
+            for (int i = 0; i < run; i++)
+            {
+                int u = u0 + i;
+                for (int t = 1; t < split; t++)
+                {
+                    int v = u + t * run;
+                    if (v % d.Values % d.Code.Width != u % d.Values % d.Code.Width
+                        || ScaleStep > 0 && v / ScaleStep != u / ScaleStep || MinStep > 0 && v / MinStep != u / MinStep)
+                    {
+                        return null;
+                    }
+
+                    for (int q = 0; q < Factors.Length; q++)
+                    {
+                        var f = Factor(q);
+                        if (v % f.Values % f.Type.Width != u % f.Values % f.Type.Width || !FactorPieces(v, q).SequenceEqual(FactorPieces(u, q)))
+                        {
+                            return null;
+                        }
+                    }
+                }
+            }
+        }
+
+        return steps;
+    }
+
     /// <summary>Factor <paramref name="q"/>'s pieces for value <paramref name="u"/>: each its first bit from the pattern block's first byte, its bits and where they land.</summary>
     public (int Bit, int Bits, int Low)[] FactorPieces(int u, int q)
     {
@@ -718,12 +819,15 @@ internal sealed class VulkanReader
 /// 4, every run of 4 words it reads within the storage) its words are loaded four at a time, each run once.
 /// </summary>
 internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val baseWord, Val? shiftBytes = null, Val? lastWord = null,
-    Func<Val, (Val X, Val Y, Val Z, Val W)>? quads = null)
+    Func<Val, (Val X, Val Y, Val Z, Val W)>? quads = null, Val? shiftBits = null)
 {
     private Val?[] _raw = new Val?[8];
     private Val?[] _aligned = new Val?[8];
     private Val[]?[] _quads = new Val[]?[2];
     private Val? _shift, _inverse;
+
+    // Whether the block starts within a word (at a byte, or with shiftBits at a bit: a lane's plane of a split block).
+    private bool Shifted => shiftBytes is not null || shiftBits is not null;
 
     /// <summary>The kernel.</summary>
     public KernelBuilder Kernel => k;
@@ -731,7 +835,7 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
     /// <summary>Word <paramref name="j"/> of the block (its bytes 4j to 4j + 3), loaded once.</summary>
     public Val Word(int j)
     {
-        if (shiftBytes is not { } bytes)
+        if (!Shifted)
         {
             return Raw(j);
         }
@@ -742,8 +846,9 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
             return made;
         }
 
-        // (raw j >> s) | (raw j+1 << (32 - s)), s = 8 · shift: the second shift in two steps so s = 0 shifts it out whole.
-        _shift ??= (bytes * 8).AsUInt();
+        // (raw j >> s) | (raw j+1 << (32 - s)), s = 8 · shift (or the bits given): the second shift in two steps so s = 0
+        // shifts it out whole.
+        _shift ??= shiftBits is { } bits ? bits.AsUInt() : (shiftBytes!.Value * 8).AsUInt();
         _inverse ??= k.UInt(31) - _shift.Value;
         var low = Raw(j).ShiftRight(_shift.Value);
         var high = (Raw(j + 1) << 1).ShiftLeft(_inverse.Value);
@@ -760,7 +865,7 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
             return made;
         }
 
-        if (quads is not null && shiftBytes is null && lastWord is null)
+        if (quads is not null && !Shifted && lastWord is null)
         {
             // Four words at once (the block starts on 16 bytes: baseWord a multiple of 4), each run of four loaded once.
             int q = j >> 2;
@@ -811,12 +916,12 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
             return load(lastWord is { } last ? k.Min(index, last) : index).AsUInt();
         }
 
-        if (shiftBytes is not { } bytes)
+        if (!Shifted)
         {
             return Raw(j);
         }
 
-        var shift = (bytes * 8).AsUInt();
+        var shift = shiftBits is { } bits ? bits.AsUInt() : (shiftBytes!.Value * 8).AsUInt();
         return Raw(j).ShiftRight(shift) | (Raw(j + 1) << 1).ShiftLeft(k.UInt(31) - shift);
     }
 
@@ -866,7 +971,7 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
 /// kernel's copy of VulkanReader.PlaceTables) and give the reads at each compile-time position's numbers bit for bit;
 /// they load their words at each call (no straight-line region asked).
 /// </remarks>
-internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, SharedWords? tables, SharedWords? places = null)
+internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, SharedWords? tables, SharedWords? places = null, DescribedWords[]? planes = null)
 {
     // 1.5 · 2^23 as float32 bits and as a number: an integer v in [-2^22, 2^22) added to the bits is 1.5 · 2^23 + v.
     private const int MagicBits = 0x4B400000;
@@ -1146,6 +1251,7 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
         {
             var plane = d.Planes[p];
             var (bit, digit) = reader.Field(u, p);
+            var source = planes?[p] ?? words;                                 // a lane's share of a split block: the plane's own words
             Val field;
             if (plane.Radix != 0)
             {
@@ -1156,12 +1262,12 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
                     power *= plane.Radix;
                 }
 
-                var b = words.Bits(bit, 8);
+                var b = source.Bits(bit, 8);
                 field = (((b * power) & 0xFF) * plane.Radix) >> 8;
             }
             else
             {
-                field = words.Bits(bit, plane.Bits);
+                field = source.Bits(bit, plane.Bits);
             }
 
             code = code is { } before ? before | (low == 0 ? field : field << low) : low == 0 ? field : field << low;
@@ -1306,6 +1412,19 @@ internal static partial class VulkanKernels
     /// <summary>The weight rows' lanes a row takes in the rows product (its candidates: each a kernel of its own).</summary>
     internal static ReadOnlySpan<int> DescribedGroups => [4, 8, 16, 32];
 
+    /// <summary>
+    /// The lanes a pattern block is shared by in the rows lane (its candidates beside the groups): 1, a lane a block, or a
+    /// split block's lanes reading consecutive words of it and consecutive x (VulkanReader.SplitBits).
+    /// </summary>
+    internal static ReadOnlySpan<int> DescribedSplits => [1, 4, 8];
+
+    /// <summary>The rows lane's places: a split's place times the groups' count plus a group's place.</summary>
+    internal static int DescribedPlaces => DescribedSplits.Length * DescribedGroups.Length;
+
+    /// <summary>Whether the rows lane runs at split place <paramref name="splitAt"/> (DescribedSplits) and <paramref name="group"/> lanes a row for <paramref name="reader"/>'s type.</summary>
+    internal static bool SplitOffered(VulkanReader reader, int splitAt, int group) =>
+        (uint)splitAt < (uint)DescribedSplits.Length && DescribedSplits[splitAt] <= group && reader.SplitSteps[splitAt] is not null;
+
     /// <summary>The rows of x the rows product is generated for (m up to the class; more in passes of the last).</summary>
     internal static ReadOnlySpan<int> DescribedRowClasses => [1, 2, 4, 8];
 
@@ -1322,11 +1441,21 @@ internal static partial class VulkanKernels
     /// x and y (passes of <paramref name="rowClass"/> rows).
     /// </summary>
     /// <remarks>
+    /// With <paramref name="splitAt"/> past 0 (<see cref="DescribedSplits"/>' place: split = 4 or 8 lanes, at most the group;
+    /// <see cref="SplitOffered"/>) a pattern block is shared by split lanes, the group's lanes taking group / split blocks
+    /// at a time: lane t of a block takes its runs of R values
+    /// (VulkanReader.SplitRun), values c · R · split + t · R + i of each run c, decoded at lane 0's compile-time places from
+    /// each plane's words read t · step bits further (VulkanReader.SplitBits; whole words, else joined at the lane's bit),
+    /// the factors from the block's own words, x 16 bytes at a time at the lane's values: neighbouring lanes read
+    /// neighbouring words of the block and of x (with a lane a block, neighbours read a pattern block apart, and a line of
+    /// x each). Each lane's sums in its values' order, then the group's butterfly.
+    /// <para>
     /// With <paramref name="digits"/> (1 or 2) the integer lane instead (<see cref="VulkanReader.Narrow"/>): x as int8 digits in
     /// <see cref="XDigitFormat"/> (bindings digits, scales and, where the description has minimums, sums, before w and y), each
     /// chunk of 16 or 32 values' codes as int8s four to a word, 4×8-bit packed dot products with x's digit words (the second
     /// digit's sum joined as 254 · s₁ + s₂ in int32), the chunk's factors applied after: the scales' product times x's block
     /// scale, less the minimums' product times x's chunk sum.
+    /// </para>
     /// <para>
     /// With <paramref name="products"/> 2 or 3 (the rows lane): that many weights of the description sharing x in one
     /// dispatch (bindings x, the weights, then their outputs; push constants m, each weight's rows, then k and the rest):
@@ -1351,10 +1480,18 @@ internal static partial class VulkanKernels
     /// </para>
     /// </remarks>
     internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1,
-        bool gated = false, bool addNorm = false)
+        bool gated = false, bool addNorm = false, int splitAt = 0)
     {
         // A pattern block of whole 16-byte runs (its rows of them too) is read 16 bytes at a time: a quarter of the loads.
         bool vector = aligned && reader.PatternBytes % 16 == 0;
+        if (!SplitOffered(reader, splitAt, group) || splitAt > 0 && digits > 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(splitAt), splitAt, "A split the description's places take, at most the group, of the rows lane.");
+        }
+
+        int split = DescribedSplits[splitAt], run = reader.SplitRun;
+        var planeSteps = reader.SplitSteps[splitAt]!;
+
         if (gated && products != 2)
         {
             throw new ArgumentOutOfRangeException(nameof(products), products, "The gated pass reads 2 weights.");
@@ -1373,7 +1510,7 @@ internal static partial class VulkanKernels
 
         bool mins = narrow is not null && reader.MinStep > 0;
         var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture,
-            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}{(addNorm ? "_addnorm" : "")}"), width);
+            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(split > 1 ? $"_s{split}" : "")}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}{(addNorm ? "_addnorm" : "")}"), width);
         if (addNorm)
         {
             k.DeviceOrdering();                                            // before any barrier or workgroup-memory access
@@ -1556,13 +1693,40 @@ internal static partial class VulkanKernels
                 acc[r].V = k.Constant(kind, 0L);
             }
 
-            k.If(row < n, () => k.For(lane, blocks, group, j =>
+            // A block's lanes (split): lane `part` of the block takes its runs of `run` values at run · part on (DescribedRows'
+            // remarks), the group's lanes `group / split` blocks at a time.
+            var part = split > 1 ? lane % split : k.Int(0);
+            var slotLane = split > 1 ? lane / split : lane;
+            k.If(row < n, () => k.For(slotLane, blocks, group / split, Block));
+
+            void Block(Val j)
             {
                 var start = row.AsUInt() * rowBytes + j.AsUInt() * k.UInt((uint)reader.PatternBytes);
                 var words = aligned
                     ? new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt(), quads: vector ? q => w.UInt4(q) : null)
                     : new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt(), (start & 3).AsInt(), ((start + k.UInt((uint)(reader.PatternBytes - 1))) >> 2).AsInt());
-                var block = new DescribedBlock(reader, words, tables);
+                DescribedWords[]? planeWords = null;
+                if (split > 1)
+                {
+                    // Each plane's words from the lane's first bit of it: whole words further where the block starts on a word
+                    // and the plane's step is whole words, else joined at the lane's bit (never past the block's last word).
+                    planeWords = new DescribedWords[planeSteps.Length];
+                    var last = ((start + k.UInt((uint)(reader.PatternBytes - 1))) >> 2).AsInt();
+                    for (int p = 0; p < planeSteps.Length; p++)
+                    {
+                        int step = planeSteps[p];
+                        if (aligned && step % 32 == 0)
+                        {
+                            planeWords[p] = new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt() + part * (step / 32));
+                            continue;
+                        }
+
+                        var bit = (aligned ? k.Int(0) : (start & 3).AsInt() * 8) + part * step;
+                        planeWords[p] = new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt() + (bit >> 5), lastWord: last, shiftBits: bit & 31);
+                    }
+                }
+
+                var block = new DescribedBlock(reader, words, tables, planes: planeWords);
                 if (narrow is not null)
                 {
                     DotBlock(k, reader, narrow, digits, block, x, xScales!, xSums, acc, rowClass, first, rows, m, depth, j);
@@ -1572,10 +1736,20 @@ internal static partial class VulkanKernels
                 var xFirst = new Val[rowClass];
                 for (int r = 0; r < rowClass; r++)
                 {
-                    xFirst[r] = ((first + k.Min(k.Int(r), rows - 1)) * depth + j * reader.PatternValues) >> 2;
+                    xFirst[r] = ((first + k.Min(k.Int(r), rows - 1)) * depth + j * reader.PatternValues + part * run) >> 2;
                 }
 
-                for (int u = 0; u < reader.PatternValues; u += 4)
+                int turn = split > 1 ? run : 4;                               // a lane's values a run (the whole block's, unsplit)
+                for (int u = 0; u < reader.PatternValues; u += turn * split)
+                {
+                    for (int i0 = 0; i0 < turn; i0 += 4)
+                    {
+                        Values(u + i0);
+                    }
+                }
+
+                // Lane values u .. u + 3 (lane 0's places) times x there, into each row's sum in turn.
+                void Values(int u)
                 {
                     var values = new Val[4];
                     for (int q = 0; q < 4; q++)
@@ -1597,7 +1771,7 @@ internal static partial class VulkanKernels
                         acc[r].V = sum;
                     }
                 }
-            }));
+            }
 
             // The lanes' sums, in a fixed order whatever the device.
             var totals = new Val[rowClass];

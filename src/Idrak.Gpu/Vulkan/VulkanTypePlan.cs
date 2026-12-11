@@ -62,6 +62,7 @@ internal sealed class VulkanTypePlan
         Reason = Plan is null ? reason : null;
         Reader = VulkanReader.Of(description, out string? readerReason);
         ReaderReason = Reader is null ? readerReason : null;
+        RowsReader = Reader is { RegisterTables: true } ? VulkanReader.Of(description, out _, tablesShared: true) ?? Reader : Reader;
         KeyNumber = description.KeyNumber;
         _devices = new OnDevice[Math.Max(0, VulkanBackend.DeviceCount)];
         for (int i = 0; i < _devices.Length; i++)
@@ -84,6 +85,13 @@ internal sealed class VulkanTypePlan
 
     /// <summary>The description compiled for the Vulkan kernels' decode in registers (VulkanKernels.Described.cs), or null (<see cref="ReaderReason"/>).</summary>
     public VulkanReader? Reader { get; }
+
+    /// <summary>
+    /// The rows lane's reading of the description (the decoding products, VulkanKernels.DescribedRows): <see cref="Reader"/>
+    /// with its small int8 tables among the workgroup tables as well (VulkanReader.Of's tablesShared), or the same reader
+    /// where it holds none in registers.
+    /// </summary>
+    public VulkanReader? RowsReader { get; }
 
     /// <summary>Why the Vulkan kernels do not decode the description, or null where they do.</summary>
     public string? ReaderReason { get; }
