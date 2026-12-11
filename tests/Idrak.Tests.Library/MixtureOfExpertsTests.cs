@@ -129,6 +129,12 @@ internal abstract partial class Tests
                     float scale = reference.Max(MathF.Abs), most = onDevice.Zip(reference, (a, b) => MathF.Abs(a - b)).Max();
                     Check(most <= 1e-2f * Math.Max(scale, 1f), $"{what}: each token's experts by their own layers, largest difference {most} (values to {scale})");
                     Console.WriteLine($"  {what}: the experts' operations against each expert's own layers, largest difference {most} (values to {scale})");
+
+                    // Each shape a step done for the runner's watchdog: with nothing measured yet a device measures every product,
+                    // route and size each shape's operations ask (a prompt's experts apart: each expert's rows count its own
+                    // shape), so the whole test's length grows with what the tuning folder holds (CUDA, a fresh folder: past
+                    // the 600 s a gate allows a test, every shape ending in minutes); a shape that never ends is still hung.
+                    Idrak.Tests.Runner.TestRunner.Progressed();
                 }
             }
         }
