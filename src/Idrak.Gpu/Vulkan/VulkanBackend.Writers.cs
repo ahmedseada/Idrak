@@ -156,6 +156,38 @@ internal sealed partial class VulkanBackend
         }
     }
 
+    // ------------------------------------------------------------------ a measurement leaves them as it found them
+
+    /// <summary>The writers' state a measurement holds aside while its candidates run: the kept layouts and the digits a writer kept.</summary>
+    private readonly record struct HeldRounding((XDigitFormat Format, int Cols)? Ahead0, (XDigitFormat Format, int Cols)? Ahead1,
+        (XDigitFormat Format, int Cols)? AheadFew0, (XDigitFormat Format, int Cols)? AheadFew1,
+        (Storage X, int Rows, int Cols, XDigitFormat Format, long Recorded, Storage Digits, Storage Scales, Storage? Sums)? Written);
+
+    // Holds the writers' state aside as a measurement starts: a candidate that rounds x itself (a lane the step may not
+    // choose) takes no writer's digits, and the layout it keeps lasts only until RestoreRounding. Without this, the fill's
+    // step went on with layouts no chosen lane leaves (its decoding norms then ran as writers where a later process's ran
+    // their own kernels, choices the fill never reached), so a measurement now leaves the step as a later process runs it.
+    private HeldRounding HoldRounding()
+    {
+        var held = new HeldRounding(_ahead0, _ahead1, _aheadFew0, _aheadFew1, _written);
+        _written = null;
+        return held;
+    }
+
+    // The writers' state as the measurement found it: what its candidates' writers kept released, the layouts back, and the
+    // digits a writer kept before it given back for the product after it (the candidates wrote only scratch storages, so x
+    // and its digits are as the writer left them; the commands the measurement recorded do not count between them).
+    private void RestoreRounding(in HeldRounding held)
+    {
+        DropWritten();
+        (_ahead0, _ahead1, _aheadFew0, _aheadFew1) = (held.Ahead0, held.Ahead1, held.AheadFew0, held.AheadFew1);
+        if (held.Written is { } written)
+        {
+            written.Recorded = _recorded;
+            _written = written;
+        }
+    }
+
     // ------------------------------------------------------------------ the writers' side
 
     // The layout a writer of `rows` rows of `cols` rounds them in: the kept one of that row length (few rows' or a prompt's).
@@ -466,6 +498,9 @@ internal sealed partial class VulkanBackend
         DropWritten();
         KeepLayout(format, cols, few);
     }
+
+    /// <summary>Tests: whether a writer of <paramref name="rows"/> rows of <paramref name="cols"/> knows a layout to round them in (a product's own rounding left it).</summary>
+    internal bool AheadForTests(int rows, int cols) => Ahead(rows, cols) is not null;
 
     /// <summary>Tests: the digits a writer kept for the next product (its output, rows and format), or null.</summary>
     internal (Storage X, int Rows, XDigitFormat Format)? WrittenForTests => _written is { } w ? (w.X, w.Rows, w.Format) : null;

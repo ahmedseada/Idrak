@@ -295,6 +295,7 @@ internal sealed unsafe partial class VulkanBackend
     {
         Interlocked.Increment(ref _measurements);
         t_timing = true;
+        var rounding = HoldRounding();                                     // the candidates leave the step's writers as they were
         var all = candidates.ToArray();
         try
         {
@@ -356,6 +357,7 @@ internal sealed unsafe partial class VulkanBackend
         }
         finally
         {
+            RestoreRounding(rounding);
             t_timing = false;
         }
     }

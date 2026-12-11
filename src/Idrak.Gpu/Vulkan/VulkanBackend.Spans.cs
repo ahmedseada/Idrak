@@ -183,6 +183,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
         int rows, int keyRows, int dim, float scale, bool training, int scores, int outputs, int keyFloats)
     {
         int chosen = 0;
+        var rounding = HoldRounding();                                     // the candidates leave the step's writers as they were
         try
         {
             // Scratch: the scores, the weights, the output (also dOutput in the gradient); with the gradient the softmax's
@@ -247,6 +248,10 @@ internal sealed partial class VulkanBackend : IMemoryReport
         catch (ResourceLimitExceededException)
         {
             return false;
+        }
+        finally
+        {
+            RestoreRounding(rounding);
         }
 
         return chosen == 1;

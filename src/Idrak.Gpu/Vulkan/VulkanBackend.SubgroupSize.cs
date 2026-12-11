@@ -161,9 +161,12 @@ internal sealed unsafe partial class VulkanBackend
             return Remember(kernel, choice);
         }
 
-        if (!Autotune || t_timing)
+        if (!CanTune)
         {
-            return kernel;                                                     // measured on a later run
+            // Measured on a later run: inside a measurement, or while a graph is recorded (nothing recorded runs, so the
+            // default is not kept for the process unmeasured: a later process reaching the kernel outside a recording would
+            // measure it, a choice this one never stored).
+            return kernel;
         }
 
         return Remember(kernel, MeasureSized(key, kernel, sizes, groupsX, groupsY, groupsZ, storages, push));
