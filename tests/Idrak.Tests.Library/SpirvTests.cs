@@ -14,7 +14,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] SpirvGroup =
     [
         ("spirv: every Vulkan kernel builds at every workgroup width, with and without subgroup reductions, keeps the contract and passes spirv-val (when installed)", SpirvKernelsValidate),
-        ("spirv: the float32 product on cooperative_matrix2 and the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it), at several invocation counts and depths, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
+        ("spirv: the float32 product on cooperative_matrix2, the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it) and the float32 cache's cooperative_matrix2 prompt attention, at several invocation counts and depths, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
     ];
 
     // Instructions of `opcode` in a module (with `operand` as their first operand when given).
@@ -80,6 +80,19 @@ internal abstract partial class Tests
                         terms.Add(kernel);
                     }
                 }
+            }
+        }
+
+        // The float32 cache's prompt attention on cooperative_matrix2 (the cache's words as stored, its terms in registers),
+        // each head-size class.
+        foreach (int dim in VulkanKernels.FloatCoopDims)
+        {
+            foreach (int threads in new[] { 64, 128, 256 })
+            {
+                var kernel = VulkanKernels.FloatCoop(dim, threads);
+                Check(kernel.LocalSize == threads && kernel.Bindings == 5 && kernel.PushBytes is > 0 and <= 128 && kernel.Writes == 1UL << 4 && kernel.SharedBytes <= 24 << 10,
+                    $"{kernel.Name}: local size {kernel.LocalSize}, {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes, writes {kernel.Writes:X}, {kernel.SharedBytes} bytes of workgroup memory");
+                terms.Add(kernel);
             }
         }
 
@@ -253,8 +266,8 @@ internal abstract partial class Tests
         lines.Add(coop.ToString());
 
         // The float16 key/value cache's kernels, each form at the widest width, and its cooperative lane in the common
-        // 16 × 16 × 16 shape at each head-size class, the float32 cache's bfloat16 prompt lane likewise, and
-        // the cooperative_matrix2 lane at 128 invocations.
+        // 16 × 16 × 16 shape at each head-size class, the float32 cache's cooperative_matrix2 prompt lane at 64
+        // invocations, and the float16 cache's cooperative_matrix2 lane at 128.
         for (int form = 0; form < VulkanKernels.HalfForms; form++)
         {
             var half = VulkanKernels.Half((VulkanKernels.HalfForm)form, VulkanKernels.MaxWidth);
@@ -271,7 +284,7 @@ internal abstract partial class Tests
 
         foreach (int dim in VulkanKernels.FloatCoopDims)
         {
-            var half = VulkanKernels.FloatCoop(new VulkanKernels.CoopShape(16, 16, 16), dim, 64);
+            var half = VulkanKernels.FloatCoop(dim, 64);
             WriteSpirv(Path.Combine(folder, half.Name + ".spv"), half.Words);
             lines.Add(half.ToString());
         }

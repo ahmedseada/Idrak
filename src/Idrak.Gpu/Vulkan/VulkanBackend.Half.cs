@@ -24,9 +24,11 @@ namespace Idrak.Gpu.Vulkan;
 // A lane beside them where the device has float16 cooperative matrices (IDRAK_VULKAN_HIDE=coop.f16 or coop hides it):
 // the matrix units' attention (VulkanKernels.HalfCoop.cs), a kernel per head-size class in the device's matrix shape,
 // measured against the SIMT kernels for decoding (with its own splits, merged by attention_combine) and for prompts. And
-// one for the float32 cache's prompts where the device has bfloat16 cooperative matrices (IDRAK_VULKAN_HIDE=coop.bf16 or
-// coop hides it): every operand as three exact bfloat16 terms (VulkanKernels.FloatCoop.cs). The SIMT kernels come first
-// in every measurement (the default); a lane is taken only where measured faster.
+// one for the float32 cache's prompts on cooperative_matrix2 where this backend runs its term lanes (VulkanBackend.Coop2Terms.cs:
+// IDRAK_VULKAN_HIDE=coop2, coop.bf16 or coop hides it): every operand as three exact bfloat16 terms, the cache's keys and
+// values staged as its words and split in registers (VulkanKernels.FloatCoop.cs; no KHR lane takes the float32 cache, whose
+// terms it would have to stage). The SIMT kernels come first in every measurement (the default); a lane is taken only where
+// measured faster.
 internal sealed partial class VulkanBackend : IHalfKeyValueBackend
 {
     // The kernel an attention dispatch runs (Attend, the tiled and row passes): a generated kernel by its name (the
@@ -185,18 +187,18 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         return best;
     }
 
-    /// <summary>Tests and benchmarks: the float32 cache's cooperative prompt lane forced (true), refused (false), or measured (null).</summary>
+    /// <summary>Tests and benchmarks: the float32 cache's cooperative_matrix2 prompt lane forced (true), refused (false), or measured (null).</summary>
     internal static bool? FloatCoopLane { get; set; }
 
-    // The float32 cache's cooperative prompt lane (VulkanKernels.FloatCoop.cs), a slot per head-size class, each checked once.
+    // The float32 cache's cooperative_matrix2 prompt lane (VulkanKernels.FloatCoop.cs), a slot per head-size class, each checked once.
     private readonly VulkanKernel?[] _floatCoop = new VulkanKernel?[VulkanKernels.FloatCoopDims.Length];
     private readonly bool[] _floatCoopChecked = new bool[VulkanKernels.FloatCoopDims.Length];
 
-    /// <summary>Whether the float32 cache's cooperative prompt lane runs here for head size <paramref name="dim"/> (tests).</summary>
+    /// <summary>Whether the float32 cache's cooperative_matrix2 prompt lane runs here for head size <paramref name="dim"/> (tests).</summary>
     internal bool FloatCoopOffered(int dim) => FloatCoopKernel(dim) is not null;
 
-    // The float32 cache's cooperative prompt lane for head size `dim` in the device's bfloat16 matrix shape (the float32
-    // product's: IDRAK_VULKAN_HIDE=coop.bf16 or coop hides it), built the first time; null as HalfCoopKernel.
+    // The float32 cache's cooperative_matrix2 prompt lane for head size `dim` at the term lanes' workgroup (where this backend
+    // runs them: IDRAK_VULKAN_HIDE=coop2, coop.bf16 or coop hides it), built the first time; null as HalfCoop2Kernel.
     private VulkanKernel? FloatCoopKernel(int dim)
     {
         int cls = VulkanKernels.FloatCoopClass(dim);
@@ -211,8 +213,8 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
             {
                 _floatCoopChecked[cls] = true;
                 int d = VulkanKernels.FloatCoopDims[cls];
-                _floatCoop[cls] = _matrix is { } support
-                    ? CoopAttention(CoopTileWidth(VulkanKernels.FloatCoopTiles(d)), 0, $"attention_coop_bf16x3_d{d}", width => VulkanKernels.FloatCoop(support.Shape, d, width))
+                _floatCoop[cls] = Coop2TermsEnabled && Coop2TermThreads(_features) is int threads
+                    ? CoopAttention(threads, (int)_features.Coop2Limits.ReservedShared, $"attention_coop2_bf16x3_d{d}", width => VulkanKernels.FloatCoop(d, width))
                     : null;
             }
 
@@ -258,11 +260,11 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         return kernel;
     }
 
-    // Runs the float32 cache's cooperative prompt lane (storages: q, keys, values, position, y).
+    // Runs the float32 cache's cooperative_matrix2 prompt lane (storages: q, keys, values, position, y).
     private void RunFloatCoop(VulkanKernel kernel, Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
         AttentionVariant variant)
     {
-        int rows = _matrix!.Value.Shape.M * VulkanKernels.FloatCoopTiles(VulkanKernels.FloatCoopDims[VulkanKernels.FloatCoopClass(dim)]);
+        const int rows = VulkanKernels.FloatCoopRows;
         long blocks = (long)heads * ((rowsPerHead + rows - 1) / rows);
         Span<byte> b = stackalloc byte[32];
         Dispatch(kernel, RowGroups(blocks), 1, 1, storages,

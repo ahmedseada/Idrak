@@ -48,8 +48,8 @@ internal abstract partial class Tests
     }
 
     // Forces the device's prompt lane (Vulkan: 0 the decoding kernel, 1 the tiled kernel, 2 the cooperative lane: over a
-    // float16 cache its float16 one, over a float32 cache its bfloat16 one; 3 the cooperative_matrix2 lane over a float16
-    // cache; null: the measured one again).
+    // float16 cache its KHR float16 one, over a float32 cache its cooperative_matrix2 bfloat16-term one; 3 the
+    // cooperative_matrix2 lane over a float16 cache; null: the measured one again).
     private static void ForcePromptLane(Device device, int? lane)
     {
         if (OnVulkan(device))

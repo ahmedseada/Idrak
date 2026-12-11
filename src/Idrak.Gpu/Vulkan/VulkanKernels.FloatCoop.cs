@@ -3,27 +3,34 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// A prompt's attention over the float32 cache on the device's matrix units (KHR cooperative matrices of bfloat16 operands,
-// subgroup scope: a lane VulkanBackend.Half.cs measures against attention_tiled and the decoding kernel). Every operand
-// is float32 (the queries, the cache's keys and values, the weights), so each enters as its three bfloat16 terms, exact
-// (VulkanKernels.BFloat16Terms: v = hi + mid + lo, bfloat16 having float32's exponent range, so nothing is scaled), staged
-// as bfloat16 bits two a word; of the nine term products the six of the largest levels are kept (CoopProducts, smallest
-// first, each dropped one at most about 2^-24 of |a| |b|), summed into a fresh accumulator a matrix depth (S) or a tile
-// (the weighted values) and added in float32 arithmetic, as the float32 product's lane does. The rest is
-// attention_coop_h's (VulkanKernels.HalfCoop.cs): a workgroup takes `tiles` M-row tiles of one head's query rows (its
-// subgroup s the tile s) and goes through the keys a tile of C at a time (C = max(16, N, K)): the keys staged transposed,
-// S on the matrices into workgroup memory; the scores scaled and soft-capped (-∞ outside each row's causal range and
-// window), each row's online max, rescale and total in float32; the weights' terms staged; the values staged and each
-// output accumulator O ← O ⊙ alpha + Σ P_i · V_j; at the end O / total. Arithmetic in another order than the SIMT
-// kernels' (the matrices' sums): a lane, held to the float64 reference.
+// A prompt's attention over the float32 cache on the device's matrix units through NV cooperative_matrix2 (workgroup-scope
+// matrices of bfloat16 operands and float32 sums, VulkanKernels.Coop2Terms.cs: a lane VulkanBackend.Half.cs measures
+// against attention_tiled and the decoding kernel). Every operand is float32 (the queries, the cache's keys and values, the
+// weights), so each enters as its three exact bfloat16 terms (BFloat16Terms: v = hi + mid + lo, bfloat16 having float32's
+// exponent range, so nothing is scaled). The cache is a stored value: its keys and values are staged as the cache's float32
+// words, as stored (never a wider copy), and made their terms in registers, a block of 16 at a time, by per-element
+// functions; the queries are staged as their words once a block and their terms kept in registers; the weights are made
+// their terms in registers from the scores' float32 matrix. A KHR matrix takes its operands only from memory, so its terms
+// of the cache would have to be staged: no KHR lane takes the float32 cache. Of the nine term products the six of the
+// largest levels are kept (CoopProducts, smallest first, each dropped one at most about 2^-24 of |a| |b|), summed into a
+// fresh accumulator a block of 16 dimensions (S) or a tile of 16 keys (the weighted values) and added in float32
+// arithmetic, as the KHR lane did. A workgroup takes 32 query rows of one head and goes through the keys 16 at a time:
+//   1. the queries' words (zeros past the head; rows past the head's repeat its last), their terms made A operands a block
+//      of 16 dimensions each, kept for the block; each row's state;
+//   2. per tile of keys: the keys staged as the cache's words, S on the matrices (per block of 16 dimensions, the keys'
+//      terms in registers) into workgroup memory; each score scaled and soft-capped, -∞ outside its row's causal range and
+//      window; each row's online max, rescale and total in float32; the weights exp(s - max) (0 outside) into workgroup
+//      memory and, with them, the values staged as the cache's words; the weights' terms made A operands from their float32
+//      matrix and each output matrix O ← O ⊙ alpha + Σ P_i · V_j (the values' terms in registers);
+//   3. each row O / total.
+// Arithmetic in another order than the SIMT kernels' (the matrices' sums): a lane, held to the float64 reference.
 //
-// Workgroup memory, each phase separated by a barrier (words: two bfloat16 values each, rows padded to whole 16-byte
-// steps): qTerms [3 · rows · (D / 2 + 4)] written once a block; kv holds the tile's keys' terms transposed
-// [3 · D · (C / 2 + 4)], then its values' [3 · C · (D / 2 + 4)]; pTerms [3 · rows · (C / 2 + 4)]; scores [rows · C] the
-// scores, then the weights, and at the end each output tile [M · N] a subgroup; alphas [rows · N]; max, total [rows].
+// Workgroup memory, each phase separated by a barrier: words [32 · (D + 4)] holds the queries' words until their terms are
+// made, then each tile's keys, then its values (rows padded to whole 16-byte steps); scores [32 · 32] the scores, then the
+// weights, and at the end each output matrix; alphas, max, total [32].
 internal static partial class VulkanKernels
 {
-    /// <summary>Head sizes the float32 cache's cooperative lane is built for, a kernel each (zeros past a head size).</summary>
+    /// <summary>Head sizes the float32 cache's cooperative_matrix2 lane is built for, a kernel each (zeros past a head size).</summary>
     internal static readonly int[] FloatCoopDims = [64, 128];
 
     /// <summary>The class of head size <paramref name="dim"/> (an index into <see cref="FloatCoopDims"/>), or -1 past the largest.</summary>
@@ -32,192 +39,168 @@ internal static partial class VulkanKernels
     /// <summary>Whether <paramref name="dim"/> is one of <see cref="FloatCoopDims"/>: the size at its own class (nothing searched for).</summary>
     internal static bool FloatCoopDim(int dim) => FloatCoopClass(dim) is var c and >= 0 && FloatCoopDims[c] == dim;
 
-    /// <summary>M-row tiles a workgroup of the float32 cache's cooperative lane takes at head-size class <paramref name="dimClass"/>.</summary>
-    internal static int FloatCoopTiles(int dimClass) => dimClass <= 64 ? 2 : 1;
-
-    /// <summary>Keys a tile of the float32 cache's cooperative lane takes in <paramref name="shape"/>.</summary>
-    internal static int FloatCoopKeys(CoopShape shape) => Math.Max(16, Math.Max(shape.N, shape.K));
+    /// <summary>Query rows a workgroup of the float32 cache's cooperative_matrix2 lane takes.</summary>
+    internal const int FloatCoopRows = 32;
 
     /// <summary>
-    /// The float32 cache's cooperative lane for bfloat16 matrices of <paramref name="shape"/> (float32 sums; M, N and K
-    /// each 8, 16 or 32), head sizes up to <paramref name="dimClass"/>, workgroups of <paramref name="width"/> (at least
-    /// <see cref="FloatCoopTiles"/> subgroups).
+    /// The float32 cache's cooperative_matrix2 lane for head sizes up to <paramref name="dimClass"/>, workgroups of
+    /// <paramref name="width"/> invocations (a reported flexible bfloat16 shape's).
     /// </summary>
-    public static SpirvKernel FloatCoop(CoopShape shape, int dimClass, int width)
+    public static SpirvKernel FloatCoop(int dimClass, int width)
     {
-        if (!CoopShapeUsable(shape) || !FloatCoopDim(dimClass))
+        if (!FloatCoopDim(dimClass) || width is < 1 or > MaxWidth)
         {
-            throw new ArgumentOutOfRangeException(nameof(shape), $"{shape} at head size {dimClass}: matrix sizes 8, 16 or 32, a head-size class of FloatCoopDims.");
+            throw new ArgumentOutOfRangeException(nameof(dimClass), $"Head size {dimClass} at {width} invocations: a head-size class of FloatCoopDims, at most {MaxWidth} invocations.");
         }
 
-        CheckWidth(width, 0);
-        return Building(width, 0, () => FloatCoopAttention(shape, dimClass));
+        return Building(width, 0, () => FloatCoopAttention(dimClass));
     }
 
-    private static SpirvKernel FloatCoopAttention(CoopShape shape, int dimClass)
+    private static SpirvKernel FloatCoopAttention(int dimClass)
     {
-        var (M, N, K) = (shape.M, shape.N, shape.K);
-        const int Terms = CoopTerms, PadWords = 4;
-        int keysPerTile = FloatCoopKeys(shape), width = Block, tiles = FloatCoopTiles(dimClass), rows = M * tiles, D = dimClass;
-        int qStride = D / 2 + PadWords, ktStride = keysPerTile / 2 + PadWords, vStride = D / 2 + PadWords, pStride = keysPerTile / 2 + PadWords;
-        int qPlane = rows * qStride, ktPlane = D * ktStride, vPlane = keysPerTile * vStride, pPlane = rows * pStride;
-        var k = new KernelBuilder($"attention_coop_bf16x3_d{D}_m{M}n{N}k{K}", width);
+        const int R = FloatCoopRows, C = Coop2TermBlock, Step = Coop2TermBlock, Chunk = 32, PadWords = 4;
+        int width = Block, D = dimClass, stride = D + PadWords, blocks = D / Step, chunks = D / Chunk;
+        var scope = MatrixScope.Workgroup;
+        var k = new KernelBuilder($"attention_coop2_bf16x3_d{D}", width);
         var (q, keys, values, position, y) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"), k.Buffer("position"), k.Buffer("y"));
         var (heads, rowsPerHead, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("rowsPerHead"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
         var scale = k.PushFloat("scale");
         var (window, softcap) = (k.PushInt("window"), k.PushFloat("softcap"));
-        var qTerms = k.SharedWords("qTerms", Terms * qPlane);
-        var kv = k.SharedWords("kv", Terms * Math.Max(ktPlane, vPlane));
-        var pTerms = k.SharedWords("pTerms", Terms * pPlane);
-        var scores = k.Shared("scores", rows * keysPerTile);
-        var alphas = k.Shared("alphas", rows * N);
-        var maxes = k.Shared("max", rows);
-        var totals = k.Shared("total", rows);
+        var words = k.SharedWords("words", R * stride);
+        var scores = k.Shared("scores", R * Chunk);
+        var alphas = k.Shared("alpha", R);
+        var maxes = k.Shared("max", R);
+        var totals = k.Shared("total", R);
 
-        uint aType = k.MatrixType(M, K, MatrixUse.A, MatrixComponent.BFloat16), bType = k.MatrixType(K, N, MatrixUse.B, MatrixComponent.BFloat16);
-        uint cType = k.MatrixType(M, N, MatrixUse.Accumulator, MatrixComponent.Float);
-        var outputs = new uint[D / N];
-        for (int j = 0; j < outputs.Length; j++)
+        uint aType = k.MatrixType(R, Step, MatrixUse.A, MatrixComponent.BFloat16, scope);   // a block of the queries, and the tile's weights (C = 16)
+        uint aFloats = k.MatrixType(R, Step, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        uint bKeys = k.MatrixType(Step, C, MatrixUse.B, MatrixComponent.BFloat16, scope);
+        uint kFloats = k.MatrixType(Step, C, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        uint sType = k.MatrixType(R, C, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        uint bValues = k.MatrixType(C, Chunk, MatrixUse.B, MatrixComponent.BFloat16, scope);
+        uint vFloats = k.MatrixType(C, Chunk, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        uint oType = k.MatrixType(R, Chunk, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        var termOf = TermFunctions(k, CoopTerms);
+        uint scaledByAlpha = k.Function(ScalarKind.Float, [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.Float], p => p[2] * alphas[p[0].AsInt()]);
+        uint sZero = k.MatrixFilled(sType, k.Float(0f)), oZero = k.MatrixFilled(oType, k.Float(0f));
+        var queryTerms = new uint[CoopTerms, blocks];
+        for (int t = 0; t < CoopTerms; t++)
         {
-            outputs[j] = k.MatrixLocal(cType);
+            for (int b = 0; b < blocks; b++)
+            {
+                queryTerms[t, b] = k.MatrixLocal(aType);
+            }
         }
 
-        var tileScores = new uint[keysPerTile / N];
-        for (int j = 0; j < tileScores.Length; j++)
+        var outputs = new uint[chunks];
+        for (int j = 0; j < chunks; j++)
         {
-            tileScores[j] = k.MatrixLocal(cType);
+            outputs[j] = k.MatrixLocal(oType);
         }
 
-        uint block = k.MatrixLocal(cType);
         var tid = k.LocalX;
-        var tile = k.SubgroupId;                                             // this subgroup's tile of rows
-        var active = tile < tiles;
         var start = position[k.Int(0)].ToInt();
-        var blocksPerHead = (rowsPerHead + (rows - 1)) / rows;
-
-        // A pair of values' three terms into three words of `target` (the first value's term in the low half), `plane` apart.
-        void StorePair(SharedWords target, Val at, int plane, Val first, Val second)
-        {
-            var (f0, f1, f2) = BFloat16Terms(k, first);
-            var (s0, s1, s2) = BFloat16Terms(k, second);
-            target[at] = (f0.AsUInt() >> 16) | (s0.AsUInt() & k.UInt(0xFFFF0000u));
-            target[at + plane] = (f1.AsUInt() >> 16) | (s1.AsUInt() & k.UInt(0xFFFF0000u));
-            target[at + 2 * plane] = (f2.AsUInt() >> 16) | (s2.AsUInt() & k.UInt(0xFFFF0000u));
-        }
+        var blocksPerHead = (rowsPerHead + (R - 1)) / R;
+        var negative = k.Float(float.NegativeInfinity);
 
         k.For(k.GroupX, heads * blocksPerHead, blk =>
         {
             var h = blk / blocksPerHead;
-            var r0 = blk % blocksPerHead * rows;
+            var r0 = blk % blocksPerHead * R;
             var first = h * capacity;                                         // the head's first cached row
             var queryBase = h * rowsPerHead;
 
             // The block's positions (as attention_tiled: its rows' largest step, from its smallest step's window start).
-            var last = k.Min(r0 + rows, rowsPerHead) - 1;
+            var last = k.Min(r0 + R, rowsPerHead) - 1;
             var wraps = (last / steps).Ne(r0 / steps);
             var lastStep = k.Select(wraps, steps - 1, last % steps);
             var count = k.Min(start + lastStep, capacity - 1) + 1;
             var firstStep = k.Select(wraps, k.Int(0), r0 % steps);
             var from = WindowStart(k, k.Min(start + firstStep, capacity - 1) + 1, window);
 
-            // 1. The queries' terms, pairs along the head (zeros past it); the rows' state.
-            k.For(tid, k.Int(rows), width, r =>
+            // 1. The queries' words (zeros past the head) and the rows' state; their terms, a block of 16 dimensions each.
+            k.For(tid, k.Int(R), width, r =>
             {
-                maxes[r] = k.Float(float.NegativeInfinity);
+                maxes[r] = negative;
                 totals[r] = k.Float(0f);
             });
-            k.For(tid, k.Int(rows * (D / 2)), width, i =>
+            k.For(tid, k.Int(R * D), width, i =>
             {
-                var (r, w) = (i / (D / 2), i % (D / 2));
+                var (r, d) = (i / D, i % D);
                 var row = queryBase + k.Min(r0 + r, rowsPerHead - 1);
-                var (a, b) = (k.Local(0f), k.Local(0f));
-                k.If(2 * w < dim, () => a.V = q[row * dim + 2 * w]);
-                k.If(2 * w + 1 < dim, () => b.V = q[row * dim + 2 * w + 1]);
-                StorePair(qTerms, r * qStride + w, qPlane, a.V, b.V);
+                var word = k.Local(k.UInt(0));
+                k.If(d < dim, () => word.V = q.UInt(row * dim + d));
+                words[r * stride + d] = word.V;
             });
-            foreach (var o in outputs)
+            k.Barrier();
+            for (int b = 0; b < blocks; b++)
             {
-                k.MatrixZero(o, cType);
+                var terms = TermOperands(k, termOf, aFloats, aType, k.MatrixLoad(aFloats, words, k.Int(b * Step), stride));
+                for (int t = 0; t < CoopTerms; t++)
+                {
+                    k.MatrixSet(queryTerms[t, b], terms[t]);
+                }
             }
 
-            k.Barrier();
+            foreach (var o in outputs)
+            {
+                k.MatrixSet(o, oZero);
+            }
+
+            k.Barrier();                                                      // the queries read before the keys take their words
 
             // 2. The keys, a tile at a time.
-            k.For(from, count, keysPerTile, c0 =>
+            k.For(from, count, C, c0 =>
             {
-                var used = k.Min(count - c0, k.Int(keysPerTile));
+                var used = k.Min(count - c0, k.Int(C));
 
-                // The keys' terms transposed, pairs of keys a word: kv[term][d · ktStride + c / 2].
-                k.For(tid, k.Int(keysPerTile / 2 * D), width, i =>
+                // The keys as the cache's words: words[c · stride + d].
+                k.For(tid, k.Int(C * D), width, i =>
                 {
-                    var (cp, d) = (i / D, i % D);
-                    var (a, b) = (k.Local(0f), k.Local(0f));
-                    k.If((2 * cp < used) & (d < dim), () => a.V = keys[(first + c0 + 2 * cp) * dim + d]);
-                    k.If((2 * cp + 1 < used) & (d < dim), () => b.V = keys[(first + c0 + 2 * cp + 1) * dim + d]);
-                    StorePair(kv, d * ktStride + cp, ktPlane, a.V, b.V);
+                    var (c, d) = (i / D, i % D);
+                    var word = k.Local(k.UInt(0));
+                    k.If((c < used) & (d < dim), () => word.V = keys.UInt((first + c0 + c) * dim + d));
+                    words[c * stride + d] = word.V;
                 });
                 k.Barrier();
 
-                // S: per matrix depth, the six kept term products into a fresh block, added to the tile's scores.
-                k.If(active, () =>
+                // S: per block of 16 dimensions, the keys' terms in registers (a key a column) and the six kept term
+                // products into a fresh block, added to the tile's scores.
+                uint tile = sZero;
+                for (int b = 0; b < blocks; b++)
                 {
-                    foreach (var t in tileScores)
+                    var keyTerms = TermOperands(k, termOf, kFloats, bKeys, k.MatrixLoad(kFloats, words, k.Int(b * Step), stride, columnMajor: true));
+                    uint block = sZero;
+                    foreach (var (ia, jb) in CoopProducts)
                     {
-                        k.MatrixZero(t, cType);
+                        block = k.MatrixProduct(sType, k.MatrixValue(queryTerms[ia, b], aType), keyTerms[jb], block);
                     }
 
-                    for (int kq = 0; kq < D; kq += K)
-                    {
-                        var aT = new uint[Terms];
-                        for (int t = 0; t < Terms; t++)
-                        {
-                            aT[t] = k.MatrixLoad(aType, qTerms, tile * (M * qStride) + (t * qPlane + kq / 2), qStride);
-                        }
+                    tile = k.MatrixSum(sType, tile, block);
+                }
 
-                        for (int j = 0; j < tileScores.Length; j++)
-                        {
-                            var bT = new uint[Terms];
-                            for (int t = 0; t < Terms; t++)
-                            {
-                                bT[t] = k.MatrixLoad(bType, kv, k.Int(t * ktPlane + kq * ktStride + j * N / 2), ktStride);
-                            }
-
-                            k.MatrixZero(block, cType);
-                            foreach (var (ia, jb) in CoopProducts)
-                            {
-                                k.MatrixMulAdd(block, cType, aT[ia], bT[jb]);
-                            }
-
-                            k.MatrixAdd(tileScores[j], cType, block);
-                        }
-                    }
-
-                    for (int j = 0; j < tileScores.Length; j++)
-                    {
-                        k.MatrixStore(tileScores[j], cType, scores, tile * (M * keysPerTile) + j * N, keysPerTile);
-                    }
-                });
+                k.MatrixStoreValue(tile, scores, k.Int(0), C);
                 k.Barrier();
 
                 // Each score scaled and soft-capped, -∞ outside its row's range.
-                k.For(tid, k.Int(rows * keysPerTile), width, i =>
+                k.For(tid, k.Int(R * C), width, i =>
                 {
-                    var (r, c) = (i / keysPerTile, i % keysPerTile);
+                    var (r, c) = (i / C, i % C);
                     var mine = k.Min(r0 + r, rowsPerHead - 1);
                     var limit = k.Min(start + mine % steps, capacity - 1) + 1;
                     var key = c0 + c;
                     var seen = (key < limit) & (key >= WindowStart(k, limit, window)) & (c < used);
-                    scores[i] = k.Select(seen, Capped(k, scores[i] * scale, softcap), k.Float(float.NegativeInfinity));
+                    scores[i] = k.Select(seen, Capped(k, scores[i] * scale, softcap), negative);
                 });
                 k.Barrier();
 
                 // Each row's max over the tile, its rescale (1 while the row has seen nothing) and its total rescaled.
-                k.For(tid, k.Int(rows), width, r =>
+                k.For(tid, k.Int(R), width, r =>
                 {
-                    var tileMax = scores[r * keysPerTile];
-                    for (int c = 1; c < keysPerTile; c++)
+                    var tileMax = scores[r * C];
+                    for (int c = 1; c < C; c++)
                     {
-                        tileMax = k.Max(tileMax, scores[r * keysPerTile + c]);
+                        tileMax = k.Max(tileMax, scores[r * C + c]);
                     }
 
                     var old = maxes[r];
@@ -225,99 +208,70 @@ internal static partial class VulkanKernels
                     var alpha = k.Select(updated > float.NegativeInfinity, k.Exp(old - updated), k.Float(1f));
                     maxes[r] = updated;
                     totals[r] = totals[r] * alpha;
-                    for (int c = 0; c < N; c++)
-                    {
-                        alphas[r * N + c] = alpha;
-                    }
+                    alphas[r] = alpha;
                 });
                 k.Barrier();
 
-                // The weights (0 outside), and their terms, pairs of keys a word.
-                k.For(tid, k.Int(rows * (keysPerTile / 2)), width, i =>
+                // The weights (0 outside); the values as the cache's words (the keys' words read: S is stored).
+                k.For(tid, k.Int(R * C), width, i =>
                 {
-                    var (r, cp) = (i / (keysPerTile / 2), i % (keysPerTile / 2));
-                    var at = r * keysPerTile + 2 * cp;
-                    var (p0, p1) = (k.Local(0f), k.Local(0f));
-                    var (s0, s1) = (scores[at], scores[at + 1]);
-                    k.If(s0 > float.NegativeInfinity, () => p0.V = k.Exp(s0 - maxes[r]));
-                    k.If(s1 > float.NegativeInfinity, () => p1.V = k.Exp(s1 - maxes[r]));
-                    scores[at] = p0.V;
-                    scores[at + 1] = p1.V;
-                    StorePair(pTerms, r * pStride + cp, pPlane, p0.V, p1.V);
+                    var r = i / C;
+                    var p = k.Local(0f);
+                    var s = scores[i];
+                    k.If(s > float.NegativeInfinity, () => p.V = k.Exp(s - maxes[r]));
+                    scores[i] = p.V;
+                });
+                k.For(tid, k.Int(C * D), width, i =>
+                {
+                    var (c, d) = (i / D, i % D);
+                    var word = k.Local(k.UInt(0));
+                    k.If((c < used) & (d < dim), () => word.V = values.UInt((first + c0 + c) * dim + d));
+                    words[c * stride + d] = word.V;
                 });
                 k.Barrier();
 
-                // Each row's total (its weights in key order); the values' terms, pairs along the head: kv[term][c · vStride + d / 2].
-                k.For(tid, k.Int(rows), width, r =>
+                // Each row's total (its weights in key order); O ← O ⊙ alpha + Σ P_i · V_j: the weights' and the values'
+                // terms in registers, the tile's kept term products summed from zeros on the matrices, added in float32
+                // arithmetic.
+                k.For(tid, k.Int(R), width, r =>
                 {
                     var total = totals[r];
-                    for (int c = 0; c < keysPerTile; c++)
+                    for (int c = 0; c < C; c++)
                     {
-                        total = total + scores[r * keysPerTile + c];
+                        total = total + scores[r * C + c];
                     }
 
                     totals[r] = total;
                 });
-                k.For(tid, k.Int(keysPerTile * (D / 2)), width, i =>
+                var weightTerms = TermOperands(k, termOf, sType, aType, k.MatrixLoadFloat(sType, scores, k.Int(0), C));
+                for (int j = 0; j < chunks; j++)
                 {
-                    var (c, w) = (i / (D / 2), i % (D / 2));
-                    var (a, b) = (k.Local(0f), k.Local(0f));
-                    k.If((c < used) & (2 * w < dim), () => a.V = values[(first + c0 + c) * dim + 2 * w]);
-                    k.If((c < used) & (2 * w + 1 < dim), () => b.V = values[(first + c0 + c) * dim + 2 * w + 1]);
-                    StorePair(kv, c * vStride + w, vPlane, a.V, b.V);
-                });
-                k.Barrier();
-
-                // O ← O ⊙ alpha + Σ P_i · V_j: the tile's kept term products summed from zeros on the matrices, added in
-                // float32 arithmetic.
-                k.If(active, () =>
-                {
-                    uint factors = k.MatrixLoadFloat(cType, alphas, tile * (M * N), N);
-                    var pT = new uint[keysPerTile / K, Terms];
-                    for (int kk = 0; kk < keysPerTile; kk += K)
+                    var valueTerms = TermOperands(k, termOf, vFloats, bValues, k.MatrixLoad(vFloats, words, k.Int(j * Chunk), stride));
+                    uint block = oZero;
+                    foreach (var (ia, jb) in CoopProducts)
                     {
-                        for (int t = 0; t < Terms; t++)
-                        {
-                            pT[kk / K, t] = k.MatrixLoad(aType, pTerms, tile * (M * pStride) + (t * pPlane + kk / 2), pStride);
-                        }
+                        block = k.MatrixProduct(oType, weightTerms[ia], valueTerms[jb], block);
                     }
 
-                    for (int j = 0; j < outputs.Length; j++)
-                    {
-                        k.MatrixZero(block, cType);
-                        for (int kk = 0; kk < keysPerTile; kk += K)
-                        {
-                            var vT = new uint[Terms];
-                            for (int t = 0; t < Terms; t++)
-                            {
-                                vT[t] = k.MatrixLoad(bType, kv, k.Int(t * vPlane + kk * vStride + j * N / 2), vStride);
-                            }
+                    k.MatrixSet(outputs[j], k.MatrixSum(oType, k.MatrixPerElement(oType, k.MatrixValue(outputs[j], oType), scaledByAlpha), block));
+                }
 
-                            foreach (var (ia, jb) in CoopProducts)
-                            {
-                                k.MatrixMulAdd(block, cType, pT[kk / K, ia], vT[jb]);
-                            }
-                        }
-
-                        k.MatrixScaleAdd(outputs[j], cType, factors, block);
-                    }
-                });
-                k.Barrier();                                                  // kv, the weights' terms and alphas read before the next tile
+                k.Barrier();                                                  // the words, the weights and alphas read before the next tile
             });
 
-            // 3. The rows, an output tile of N dimensions at a time: O / total.
-            for (int j = 0; j < outputs.Length; j++)
+            // 3. The rows, an output matrix of 32 dimensions at a time: O / total.
+            for (int j = 0; j < chunks; j++)
             {
-                int column = j * N;
-                k.If(active, () => k.MatrixStore(outputs[j], cType, scores, tile * (M * N), N));
+                int column = j * Chunk;
+                k.MatrixStoreValue(k.MatrixValue(outputs[j], oType), scores, k.Int(0), Chunk);
                 k.Barrier();
-                k.For(tid, k.Int(rows * N), width, i =>
+                k.For(tid, k.Int(R * Chunk), width, i =>
                 {
-                    var (r, c) = (i / N, i % N);
+                    var (r, c) = (i / Chunk, i % Chunk);
                     var d = column + c;
                     k.If((r0 + r < rowsPerHead) & (d < dim), () => y[(queryBase + r0 + r) * dim + d] = scores[i] / totals[r]);
                 });
-                k.Barrier();                                                  // the tile read before the next is stored
+                k.Barrier();                                                  // the matrix read before the next is stored
             }
         }, k.GroupsX);
         return k.Build();
