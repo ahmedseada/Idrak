@@ -232,7 +232,7 @@ internal sealed partial class VulkanBackend
             var key = new VulkanTuneKey(VulkanTuneOp.Splits, SplitColumns + mode, rows, cols, ld);
             if (!TryTuned(key, out splits) || splits < 1 || splits > most || (splits & (splits - 1)) != 0)
             {
-                splits = Autotune && !t_timing ? TuneColumnSums(key, most, formula, mode, a, b, stats, rows, cols, ld, offset, out0, out1, flags) : formula;
+                splits = CanTune ? TuneColumnSums(key, most, formula, mode, a, b, stats, rows, cols, ld, offset, out0, out1, flags) : formula;
             }
         }
 
@@ -301,7 +301,7 @@ internal sealed partial class VulkanBackend
             var key = new VulkanTuneKey(VulkanTuneOp.Splits, (columns ? SplitColumns : SplitGroups) + mode, outer, groups, inner);
             if (!TryTuned(key, out splits) || splits < 1 || splits > most || (splits & (splits - 1)) != 0)
             {
-                splits = Autotune && !t_timing ? TuneGroupSums(key, most, formula, columns, mode, a, b, outer, groups, inner, out0, out1, out2, flags, eps) : formula;
+                splits = CanTune ? TuneGroupSums(key, most, formula, columns, mode, a, b, outer, groups, inner, out0, out1, out2, flags, eps) : formula;
             }
         }
 

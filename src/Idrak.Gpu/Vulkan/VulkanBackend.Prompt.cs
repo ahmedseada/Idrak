@@ -87,7 +87,7 @@ internal sealed partial class VulkanBackend
             if (!TryTuned(key, out choice) || !TiledAttentionValid(choice, lse, half, dim))
             {
                 choice = fallback;
-                if (Autotune && !t_timing)
+                if (CanTune)
                 {
                     choice = TuneTiledAttention(key, half, storages.ToArray(), fallback, heads, rowsPerHead, steps, capacity, dim, scale, variant);
                 }

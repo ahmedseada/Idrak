@@ -103,9 +103,14 @@ internal sealed unsafe partial class VulkanBackend
     private bool _tuningLoaded;
 
     // While candidates are timed, choices they need themselves use what is already known (or the formula), so one
-    // measurement never starts another inside its timed region.
+    // measurement never starts another inside its timed region (their first runs, before it, measured them).
     [ThreadStatic]
     private static bool t_timing;
+
+    // The measurement whose candidates' first runs are running on this thread (null: none), for the log: a choice measured
+    // inside them says so.
+    [ThreadStatic]
+    private static VulkanTuneKey? t_firstRunsOf;
 
     private long _measurements;
 
@@ -294,21 +299,32 @@ internal sealed unsafe partial class VulkanBackend
     private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay, bool inPass)
     {
         Interlocked.Increment(ref _measurements);
-        t_timing = true;
         var rounding = HoldRounding();                                     // the candidates leave the step's writers as they were
         var all = candidates.ToArray();
+        var outer = t_firstRunsOf;
         try
         {
+            // The first runs before the timing state (CanTune holds in them, as in the real step): a choice a candidate needs
+            // is measured there in its own mode, as wherever its key is first asked (a few rows' product replayed over its
+            // weights rotated past the L2, a prompt's cold, its ties re-timed head to head or in the pass), so the candidates
+            // are timed with the choices the step will run, not the formulas. A first run that measured choices of its own
+            // runs again for its dispatches (its count would hold theirs). The timing alone is inside t_timing.
+            t_firstRunsOf = key;
             KernelUnavailableException? refused = null;
             var list = new List<int>(all.Length);
             var launches = new List<int>(all.Length);
             int formulaAt = -1;                                            // the formula's choice's place in the list, as it is made
             foreach (int candidate in all)
             {
-                long dispatched = Dispatches;
+                long measured = Measurements, dispatched = Dispatches;
                 try
                 {
                     run(candidate);
+                    if (Measurements != measured)
+                    {
+                        dispatched = Dispatches;
+                        run(candidate);
+                    }
                 }
                 catch (KernelUnavailableException e)
                 {
@@ -321,6 +337,8 @@ internal sealed unsafe partial class VulkanBackend
                 launches.Add((int)(Dispatches - dispatched));
             }
 
+            t_firstRunsOf = outer;
+            t_timing = true;
             if (list.Count == 0)
             {
                 throw refused!;                                            // every candidate refused: the caller's fallback
@@ -359,6 +377,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             RestoreRounding(rounding);
             t_timing = false;
+            t_firstRunsOf = outer;
         }
     }
 
@@ -587,7 +606,9 @@ internal sealed unsafe partial class VulkanBackend
                 (medians is null ? "" : string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}"))) + $" (time / formula {fallback}'s)") +
                 ", launches " + string.Join(" ", launches) +
                 (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} {(retimed ? "re-timed in the pass" : inPass ? "kept by the fastest median (no place to re-time it)" : "re-timed head to head")}" : "") +
-                (busy is null ? "" : $"; busy: {busy}, attempt again") + $" -> {kept}");
+                (busy is null ? "" : $"; busy: {busy}, attempt again") + $" -> {kept}" +
+                (t_firstRunsOf is { } outer ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $" (inside the first runs of {outer.Op} {outer.Variant} {outer.A} {outer.B} {outer.C} {outer.D} {outer.E} {outer.F})") : ""));
         }
 
         return kept;

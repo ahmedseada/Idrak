@@ -51,9 +51,9 @@ internal sealed partial class VulkanBackend
             return -1;
         }
 
-        if (_leader is not null || _passClock is null || !CanTune)
+        if (_leader is not null || _passClock is null || !CanTune || t_firstRunsOf is not null)
         {
-            return set.Value;
+            return set.Value;                                                  // (a measurement's first runs are not the pass's uses)
         }
 
         int lane;
