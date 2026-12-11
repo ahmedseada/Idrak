@@ -66,7 +66,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
 
     // IDRAK_VULKAN_HIDE=graphs: no recorded graphs; callers run their steps directly. IDRAK_VULKAN_CHECK_NAN records none
     // either: a recorded command has not run, so its output could not be checked.
-    bool IGraphCaptureBackend.CaptureEnabled => !CheckNan && _features.Has(VulkanFeatures.Graphs);
+    bool IGraphCaptureBackend.CaptureEnabled => !CheckNan && !ProfileCommands && _features.Has(VulkanFeatures.Graphs);
 
     void IGraphCaptureBackend.BeginCapture()
     {
@@ -114,6 +114,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
             var graph = new Graph([.. capture.Commands], capture.Batch.Pools, [.. capture.Blocks], capture.Total);
             var owned = StopCapture(capture);
             Interlocked.Increment(ref _liveGraphs);
+            ProfileEvent("graph recorded", capture.Total);                 // IDRAK_VULKAN_PROFILE
             return (GCHandle.ToIntPtr(GCHandle.Alloc(graph)), IntPtr.Zero, owned);
         }
         catch
@@ -182,6 +183,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
 
             _boundPipeline = 0;
             Replays++;
+            ProfileEvent("graph replayed", graph.Count);                   // IDRAK_VULKAN_PROFILE
             _batch.Count += graph.Count;
             _batch.Last = ReplayedGraph;                                       // what a lost device names
             if (_batch.Count >= _maxBatchCommands)

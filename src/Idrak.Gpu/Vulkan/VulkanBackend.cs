@@ -803,6 +803,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
         lock (_gate)
         {
+            ProfileEvent("write", (long)source.Length * sizeof(float));      // IDRAK_VULKAN_PROFILE
             if (block.Mapped != null)
             {
                 WaitFor(block);
@@ -849,6 +850,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
         lock (_gate)
         {
+            ProfileEvent("write", (long)source.Length * sizeof(float));      // IDRAK_VULKAN_PROFILE
             if (block.Mapped != null)
             {
                 WaitFor(block);
@@ -906,6 +908,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
             {
                 throw new InvalidOperationException($"Reading device memory while a graph is recorded on {Name}: nothing recorded has run yet.");
             }
+
+            ProfileEvent("read", (long)destination.Length * sizeof(float));  // IDRAK_VULKAN_PROFILE
 
             if (block.Mapped != null && !ReadsThroughStaging)
             {
@@ -985,6 +989,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         {
             SubmitAndWait();
             FreeTimestamps();
+            FreeProfile();
             lock (_pool)
             {
                 foreach (var (_, bucket) in _pool)

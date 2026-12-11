@@ -161,6 +161,8 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         public bool Recording;
         public int Count;
         public string Last = "";                                               // the last command recorded by name (a lost device names it)
+        public bool ProfileTimed;                                              // its first timestamp written (IDRAK_VULKAN_PROFILE)
+        public readonly List<ProfiledCommand> Profiled = [];                   // its commands, for the trace's lines
     }
 
     // What a batch's last command is called when it replayed a recorded graph.
@@ -289,6 +291,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
                 }
 
                 var commands = Record(blocks, kernel.Writes, kernel.Name);
+                int profiled = ProfileBefore(commands);                        // IDRAK_VULKAN_PROFILE_COMMANDS: timed alone
                 if (_boundPipeline != pipeline.Handle)
                 {
                     vkCmdBindPipeline(commands, PipelineBindPointCompute, pipeline.Handle);
@@ -330,6 +333,8 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
                 {
                     vkCmdDispatchIndirect(commands, blocks[bindings].Buffer, (ulong)countsOffset);
                 }
+
+                ProfileAfter(commands, profiled, kernel.Name, groupsX, groupsY, groupsZ);
             }
             finally
             {
@@ -454,6 +459,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             batch.Number = _recording;
             batch.Last = "";
             _boundPipeline = 0;
+            ProfileBatchBegun(batch);                                          // IDRAK_VULKAN_PROFILE: its first timestamp
         }
 
         bool hazard = forceBarrier;
@@ -524,8 +530,10 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         _commandBlocks[1] = destination;
         var commands = Record(_commandBlocks.AsSpan(0, 2), writes: 0b10, "copy");
         _commandBlocks.AsSpan(0, 2).Clear();
+        int profiled = ProfileBefore(commands);
         var region = new VkBufferCopy { SourceOffset = (ulong)sourceOffset, DestinationOffset = (ulong)destinationOffset, Size = (ulong)bytes };
         vkCmdCopyBuffer(commands, source.Buffer, destination.Buffer, 1, &region);
+        ProfileAfter(commands, profiled, "copy", (uint)Math.Min(bytes, uint.MaxValue), 1, 1);
         Recorded();
     }
 
@@ -537,7 +545,9 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         // blocks went wrong unless a barrier preceded the fill (synchronization validation finds no hazard in the same
         // commands on Mesa's software driver). Fills are rare (a zeroed allocation of a busy block), so it costs little.
         var commands = Record(new ReadOnlySpan<VulkanBlock>(in block), writes: 1, "fill", forceBarrier: block.LastUse > _completed);
+        int profiled = ProfileBefore(commands);
         vkCmdFillBuffer(commands, block.Buffer, 0, WholeSize, 0);
+        ProfileAfter(commands, profiled, "fill", 1, 1, 1);
         Recorded();
     }
 
@@ -557,6 +567,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             return;
         }
 
+        ProfileBatchEnds(batch);                                               // IDRAK_VULKAN_PROFILE: its last timestamp
         var barrier = new VkMemoryBarrier
         {
             SType = StructureMemoryBarrier,
@@ -614,7 +625,13 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     private void Retire(Batch batch)
     {
         ulong fence = batch.Fence;
+        long waited = s_profileFile is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         CheckWork(vkWaitForFences(_device, 1, &fence, 1, ulong.MaxValue), nameof(vkWaitForFences), batch);
+        if (s_profileFile is not null)
+        {
+            ProfileRetired(batch, System.Diagnostics.Stopwatch.GetTimestamp() - waited);
+        }
+
         Check(vkResetFences(_device, 1, &fence), nameof(vkResetFences));
         foreach (var pool in batch.Pools)
         {
