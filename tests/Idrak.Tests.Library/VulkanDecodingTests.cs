@@ -76,7 +76,7 @@ internal abstract partial class Tests
         static (float[] Ids, float[] Stats) SampleSteps(Backend b, float[] logits, int vocabulary, float temperature, int topK, float topP, float minP)
         {
             var x = b.Allocate(logits.Length, zeroed: false);
-            var ids = b.Allocate(Rows, zeroed: true);
+            var ids = b.Allocate(Idrak.Abstraction.Types.I32.Type, Rows, zeroed: true);   // int32 words, as TokenSampler's (every device's sampler writes them)
             var stats = b.Allocate(Steps * Rows * 13, zeroed: true);
             var step = b.Allocate(1, zeroed: true);
             try
