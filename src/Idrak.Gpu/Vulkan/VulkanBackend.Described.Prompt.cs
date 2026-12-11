@@ -37,8 +37,14 @@ internal sealed unsafe partial class VulkanBackend
     /// </summary>
     internal sealed class PromptKernels(PlainFloat kind, VulkanKernel?[] tiles, VulkanKernel? terms, TermLaneForm? termForm, VulkanReader? reader = null,
         VulkanKernel?[]? decodeTiles = null, TermSpec? termSpec = null, VulkanKernel?[]? dotTiles = null, VulkanKernel? s8 = null, S8Spec? s8Spec = null,
-        VulkanKernel? coop2 = null, Coop2Spec? coop2Spec = null, VulkanKernel? coop2Terms = null, Coop2TermSpec? coop2TermSpec = null)
+        VulkanKernel? coop2 = null, Coop2Spec? coop2Spec = null, VulkanKernel? coop2Terms = null, Coop2TermSpec? coop2TermSpec = null, VulkanKernel? coop2Tall = null)
     {
+        /// <summary>
+        /// The cooperative_matrix2 int8 lane over two tiles of 64 rows of x a workgroup, both over the same B (W's int8s made
+        /// once for 128 rows of x); null where <see cref="Coop2"/> is, or its workgroup memory passes the device's.
+        /// </summary>
+        public VulkanKernel? Coop2Tall => coop2Tall;
+
         /// <summary>
         /// The cooperative_matrix2 term lane of a float32 weight (null for other codes, where the device reports no
         /// workgroup-scope bfloat16 shape the lane tiles, or its workgroup memory passes the device's).
@@ -100,9 +106,10 @@ internal sealed unsafe partial class VulkanBackend
 
     // The prompt lanes' numbers (apart from the few-row lanes' choices, below 64): the float tile's shapes, the decode
     // tile's, the integer-dot tile's, the KHR term lane, the int8-matrix lane, the cooperative_matrix2 int8 lane, the
-    // cooperative_matrix2 term lane, and the few-row rows lane in passes of 8 at its formula's group.
+    // cooperative_matrix2 term lane, the cooperative_matrix2 int8 lane over two tiles of x's rows, and the few-row rows lane
+    // in passes of 8 at its formula's group.
     private const int PromptTileLane = 100, DecodeTileLane = 108, DotTileLane = 112, PromptTermLane = 116, S8Lane = 117, Coop2Lane = 118, Coop2TermLane = 119,
-        PromptRowsLane = 124, PromptLanesMost = 32;
+        Coop2TallLane = 120, PromptRowsLane = 124, PromptLanesMost = 32;
 
     // A prompt choice: the lane's number in its low byte, and above it log2 of the splits of k the lane runs in (the int8
     // lanes over x's digits: KSplit, each split's sums a plane of their own, added in the planes' order after; 0 for one).
@@ -117,7 +124,7 @@ internal sealed unsafe partial class VulkanBackend
 
     // Whether a lane runs over splits of k: the int8 lanes over x's digits (the integer-dot tile, int8-matrix and
     // cooperative_matrix2 lanes).
-    private static bool SplitLane(int lane) => lane is S8Lane or Coop2Lane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length;
+    private static bool SplitLane(int lane) => lane is S8Lane or Coop2Lane or Coop2TallLane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length;
 
     // The largest log2 of the splits of k offered: 2^s splits while each keeps at least SplitValues values, at most MostSplitLog.
     private static int SplitLogs(int k)
@@ -184,7 +191,7 @@ internal sealed unsafe partial class VulkanBackend
 
             // The cooperative_matrix2 int8 lane for the other int8 readings, at the workgroup-scope int8 shape of the most
             // invocations that tiles it (it runs only where this backend enables cooperative_matrix2's per-element operations).
-            VulkanKernel? coop2 = null;
+            VulkanKernel? coop2 = null, coop2Tall = null;
             Coop2Spec? coop2Spec = null;
             var device = Probe.Value.Devices[_ordinal].Features;
             if (reader is { Narrow.Lanes: true, CodeBytes: null } && Coop2Threads(device) is int threads)
@@ -194,10 +201,15 @@ internal sealed unsafe partial class VulkanBackend
                 if (spirv.SharedBytes + device.Coop2Limits.ReservedShared <= Limits.SharedBytes)
                 {
                     (coop2, coop2Spec) = (Kernel(spirv, defaultSubgroupSize: true), spec);
+
+                    // Two tiles of x's rows over each B made (its own candidate: half the per-element reads of W a row of x).
+                    var tall = VulkanKernels.Coop2Tile(reader, spec with { RowTiles = 2 });
+                    coop2Tall = tall.SharedBytes + device.Coop2Limits.ReservedShared <= Limits.SharedBytes ? Kernel(tall, defaultSubgroupSize: true) : null;
                 }
             }
 
-            return new PromptKernels(kind, [], null, null, reader, decodeTiles, dotTiles: dotTiles, s8: s8, s8Spec: s8Spec, coop2: coop2, coop2Spec: coop2Spec);
+            return new PromptKernels(kind, [], null, null, reader, decodeTiles, dotTiles: dotTiles, s8: s8, s8Spec: s8Spec, coop2: coop2, coop2Spec: coop2Spec,
+                coop2Tall: coop2Tall);
         }
 
         var tiles = new VulkanKernel?[VulkanKernels.PromptTiles.Length];
@@ -302,6 +314,10 @@ internal sealed unsafe partial class VulkanBackend
         if (Coop2Takes(kernels, k))
         {
             Offer(into, ref count, ref offered, Coop2Lane);
+            if (!experts && kernels.Coop2Tall is not null)
+            {
+                Offer(into, ref count, ref offered, Coop2TallLane);
+            }
         }
 
         if (!s8 && DotTileTakes(kernels, k))
@@ -430,6 +446,12 @@ internal sealed unsafe partial class VulkanBackend
         if (lane == Coop2Lane)
         {
             return Coop2Takes(kernels, k) && RunOnDigits(kernels.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits);
+        }
+
+        if (lane == Coop2TallLane)
+        {
+            return Coop2Takes(kernels, k) && kernels.Coop2Tall is not null
+                && RunOnDigits(kernels.Coop2Tall, 2 * VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits);
         }
 
         Span<byte> bytes = stackalloc byte[16];
@@ -640,11 +662,11 @@ internal sealed unsafe partial class VulkanBackend
                 $"described lane, int8 matrices (W's codes as stored, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a block made float32 through workgroup memory, its factors after in registers; {s8.Shape}, workgroups of {s8.Width})");
         }
 
-        if (lane == Coop2Lane && kernels.Coop2Spec is { } coop2)
+        if (lane is Coop2Lane or Coop2TallLane && kernels.Coop2Spec is { } coop2)
         {
             int digits = kernels.Reader?.Narrow?.Digits ?? 0;
             return string.Create(CultureInfo.InvariantCulture,
-                $"described lane, cooperative_matrix2 int8 matrices (W's codes as int8s in registers by a per-element read, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a chunk, its factors after in registers; {VulkanKernels.Coop2Edge} x {VulkanKernels.Coop2Edge}, workgroups of {coop2.Threads})");
+                $"described lane, cooperative_matrix2 int8 matrices (W's codes as int8s in registers by a per-element read, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a chunk, its factors after in registers; {(lane == Coop2TallLane ? 2 : 1) * VulkanKernels.Coop2Edge} x {VulkanKernels.Coop2Edge}, workgroups of {coop2.Threads})");
         }
 
         if ((uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length)
@@ -670,7 +692,7 @@ internal sealed unsafe partial class VulkanBackend
 
     private static XRounding PromptLaneRounding(int lane, PromptKernels kernels) =>
         lane is PromptTermLane or Coop2TermLane && kernels.TermForm is { } form ? form.Rounding
-        : (lane is S8Lane or Coop2Lane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length) && kernels.Reader?.Narrow is { } narrow ? new XRounding(XForm.Int8Blocks, narrow.Digits)
+        : (lane is S8Lane or Coop2Lane or Coop2TallLane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length) && kernels.Reader?.Narrow is { } narrow ? new XRounding(XForm.Int8Blocks, narrow.Digits)
         : XRounding.Exact;
 
     // The prompt lanes that take the shape (its measured choice's candidates), for a proof to run each.
