@@ -391,10 +391,32 @@ internal sealed unsafe partial class CudaBackend
     {
         MakeCurrent();
 
+        // A first run of each candidate outside the timing: loads its kernel and settles the choices it needs itself. Its
+        // launches are counted for the tie's fewest launches (counted again where the first run measured choices of its
+        // own: its count would hold theirs). Outside the stream gate too, as any operation runs (each launch takes the gate
+        // for reading): a choice settled here is measured as its own key is measured wherever it is first asked, as the
+        // real step runs it (a few rows' product replayed over its weights rotated past the L2, its ties re-timed head to
+        // head in that replay). Held for reading here, the gate kept such a measurement from recording its graphs (a
+        // reader cannot become the writer a recording needs), and it timed cold what the step runs replayed (a prompt's
+        // experts apart: each expert's rows a product of a few rows).
+        var counts = new int[candidates.Length];
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            int measured = MeasuredCount;
+            long launched = Volatile.Read(ref _launches);
+            run(candidates[i]);
+            if (MeasuredCount != measured)
+            {
+                launched = Volatile.Read(ref _launches);
+                run(candidates[i]);
+            }
+
+            counts[i] = (int)(Volatile.Read(ref _launches) - launched);
+        }
+
         // A replayed measurement records its graphs on the stream: the gate held for writing (as BeginCapture holds it), so
-        // no other thread's work lands in them or meets a synchronization the recording refuses; a measurement inside it (a
-        // candidate's first run settling a choice of its own) holds it again. Else for reading, as every operation; a
-        // thread already reading it (no write may follow a read) times the candidates as they are launched.
+        // no other thread's work lands in them or meets a synchronization the recording refuses. Else for reading, as every
+        // operation; a thread already reading it (no write may follow a read) times the candidates as they are launched.
         bool record = replay is not null && GraphsRecorded && (!_streamGate.IsReadLockHeld || _streamGate.IsWriteLockHeld);
         if (record)
         {
@@ -412,24 +434,6 @@ internal sealed unsafe partial class CudaBackend
                 Check(cuEventCreate(out var start, 0), nameof(cuEventCreate));
                 Check(cuEventCreate(out var end, 0), nameof(cuEventCreate));
                 _tuneEvents = (start, end);
-            }
-
-            // A first run of each candidate outside the timing: loads its kernel and settles the choices it needs itself. Its
-            // launches are counted for the tie's fewest launches (counted again where the first run measured choices of its
-            // own: its count would hold theirs).
-            var counts = new int[candidates.Length];
-            for (int i = 0; i < candidates.Length; i++)
-            {
-                int measured = MeasuredCount;
-                long launched = Volatile.Read(ref _launches);
-                run(candidates[i]);
-                if (MeasuredCount != measured)
-                {
-                    launched = Volatile.Read(ref _launches);
-                    run(candidates[i]);
-                }
-
-                counts[i] = (int)(Volatile.Read(ref _launches) - launched);
             }
 
             _candidateLaunches = counts;
