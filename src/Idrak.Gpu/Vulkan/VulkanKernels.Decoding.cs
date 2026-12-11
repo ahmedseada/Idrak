@@ -181,6 +181,12 @@ internal static partial class VulkanKernels
     {
         int lanes = Block, dimsPerLane = Math.Max(1, AttentionMaxDim / lanes), widthBits = System.Numerics.BitOperations.Log2((uint)lanes);
         int staged = dimsPerLane * lanes;
+
+        // Loads a key row's words and a block's values take before their first use (Unrolled): 64 at a width of 256 or
+        // narrower, fewer at wider ones (a register a load, the width's invocations sharing the registers), at least 4.
+        // Each round waits for memory once (4 a round: 16 rounds a float16 key row of 128, the decoding pass latency-bound);
+        // the order of every sum is the same at any count.
+        int rounds = Math.Clamp(16384 / lanes, 4, 64);
         var k = new KernelBuilder(name, lanes);
         var (q, keys, values) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"));
         var starts = rows ? k.Buffer("starts") : null;
@@ -231,7 +237,7 @@ internal static partial class VulkanKernels
                 dot.V = k.Fma(query[d0 + 1], high, dot.V);
             }
 
-            Unrolled(k, words, 4, w => keys.Int(rowStart + w), half ? Pair : Word);
+            Unrolled(k, words, rounds, w => keys.Int(rowStart + w), half ? Pair : Word);
             return Capped(k, dot.V * scale, softcap);
         }
 
@@ -330,17 +336,17 @@ internal static partial class VulkanKernels
                     if (jj == 0)
                     {
                         var tally = k.Local(0f);
-                        k.If(leader, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj), (w, v) =>
+                        k.If(leader, () => Unrolled(k, used, rounds, w => At(values, first + begin + w, dj), (w, v) =>
                         {
                             sum.V = k.Fma(weights[row0 + w], v, sum.V);
                             tally.V = k.AddRounded(tally.V, exps[row0 + w]);
-                        }), () => k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
+                        }), () => k.If(dj < dim, () => Unrolled(k, used, rounds, w => At(values, first + begin + w, dj),
                             (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V))));
                         k.If(leader, () => totals[part] = tally.V);
                     }
                     else
                     {
-                        k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
+                        k.If(dj < dim, () => Unrolled(k, used, rounds, w => At(values, first + begin + w, dj),
                             (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V)));
                     }
 
