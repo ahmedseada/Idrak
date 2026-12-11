@@ -901,6 +901,24 @@ public sealed class FeedForward : Module
         return Tensor.GatedActivation(projected[0], projected[1], Activation);
     }
 
+    /// <summary>
+    /// Inference: residual + the block's output and its RMS norm with <paramref name="norm"/> (a decoder block's last
+    /// residual addition and the next norm), the down projection's product, the addition and the norm in one device pass
+    /// where the device offers it for the down projection (Linear.StoredAddRmsNorm), else the down projection then
+    /// <see cref="Tensor.AddRmsNormAffine"/>; null where the device does not offer it (the caller runs the block, then the
+    /// addition and the norm).
+    /// </summary>
+    internal (Tensor Sum, Tensor Normalized)? DownAddNorm(Tensor input, Tensor residual, RMSNorm norm)
+    {
+        if (!Linear.StoredAddNormOffered(Down, input.Size / Math.Max(1, input.Shape[^1]), input.Device))
+        {
+            return null;
+        }
+
+        var hidden = DownInput(input);
+        return Linear.StoredAddRmsNorm(hidden, Down, residual, norm) ?? Tensor.AddRmsNormAffine(residual, Down.Forward(hidden), norm.Gain, norm.Epsilon, norm.Offset);
+    }
+
     private Tensor Activate(Tensor x) => Activation switch
     {
         FeedForwardActivation.Silu => x * x.Sigmoid(),
@@ -1095,16 +1113,14 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
     {
         var normalized = AttentionNorm.Forward(input);
         bool inference = !Autograd.IsEnabled && !Dropping;
-        Tensor x, fed;
+        Tensor x, fedInput;
         if (!Parallel && inference && Cross is null && FeedForwardNorm is RMSNorm norm)
         {
             // A norm after attention (a sandwich block) joins the pass: the projection, that norm, the residual addition and
             // the next norm as one launch where the device can.
-            var (sum, fedInput) = context is not null && PostAttentionNorm is null or RMSNorm
+            (x, fedInput) = context is not null && PostAttentionNorm is null or RMSNorm
                 ? AddProjected(Attention.HeadsCached(normalized, context), Attention.Output, input, norm, PostAttentionNorm as RMSNorm)
                 : Tensor.AddRmsNormAffine(input, Attend(normalized, context), norm.Gain, norm.Epsilon, norm.Offset);   // one pass
-            x = sum;
-            fed = FeedForward.Forward(fedInput);
         }
         else
         {
@@ -1129,10 +1145,19 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
                 x = Dropping ? ResidualDropout!.AddTo(x, crossed) : x + crossed;
             }
 
-            var fedInput = FeedForwardNorm!.Forward(x);
-            fed = FeedForward.Forward(fedInput);
+            fedInput = FeedForwardNorm!.Forward(x);
         }
 
+        // The feed-forward block's down projection, the residual addition and the next norm as one pass where the device
+        // offers it (FeedForward.DownAddNorm); else the block, then the addition and the norm.
+        if (NextNorm is { } after && inference && PostFeedForwardNorm is null && FeedForward is Idrak.Layers.FeedForward block
+            && block.DownAddNorm(fedInput, x, after) is { } handed)
+        {
+            RMSNorm.HandOff(after, handed.Sum, handed.Normalized);
+            return handed.Sum;
+        }
+
+        var fed = FeedForward.Forward(fedInput);
         if (PostFeedForwardNorm is not null)
         {
             var unnormed = fed;
@@ -1174,10 +1199,12 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
         return normed;
     }
 
-    // residual + projection(h) and its normalization: the projection followed by the fused addition and normalization.
+    // residual + projection(h) and its normalization: the projection, the addition and the normalization as one pass where
+    // the device offers it (Linear.StoredAddRmsNorm), else the projection followed by the fused addition and normalization.
     // With `after` (the norm after the projection in a sandwich block), residual + after(projection(h)).
     private static (Tensor Sum, Tensor Normalized) AddProjected(Tensor h, Linear projection, Tensor residual, RMSNorm norm, RMSNorm? after = null) =>
-        Tensor.AddRmsNormAffine(residual, after is null ? projection.Forward(h) : after.Forward(projection.Forward(h)), norm.Gain, norm.Epsilon, norm.Offset);
+        after is null && Linear.StoredAddRmsNorm(h, projection, residual, norm) is { } fused ? fused
+            : Tensor.AddRmsNormAffine(residual, after is null ? projection.Forward(h) : after.Forward(projection.Forward(h)), norm.Gain, norm.Epsilon, norm.Offset);
 
     /// <inheritdoc />
     public override string ToString() => $"DecoderBlock({(Parallel ? "parallel" : "sequential")}{(Cross is null ? "" : ", cross-attention")})";

@@ -3,6 +3,7 @@
 
 using System.Text.Json.Nodes;
 using Idrak;
+using Idrak.Abstraction.Operations;
 using Idrak.Abstraction.Types;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
@@ -10,6 +11,7 @@ using Idrak.Audio.Layers;
 using Idrak.Audio.Plugins.OpenVoice;
 using Idrak.Audio.Plugins.Vits;
 using Idrak.Gpu.Cuda;
+using Idrak.Layers;
 using Idrak.Models;
 
 // Layers read from a checkpoint kept as stored (StoredLayers loaded to speak): a bias, a layer norm's gain and shift, a
@@ -22,7 +24,73 @@ internal abstract partial class Tests
     [
         ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
         ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit, VITS and OpenVoice through their stored products", StoredModelsSpeak),
+        ("stored layers: a decoding step's output projection and a feed-forward block's down projection (q4_k, q8_0; 1 and 3 rows) with their residual addition and the next RMS norm (Linear.StoredAddRmsNorm, FeedForward.DownAddNorm) run as one StoredMatMulAddRmsNorm call where the device offers it (CUDA; Vulkan with its memory model) and give the composition's sum and norm within the products' rounding, the norm that of its own sum; the CPU and a device without the pass leave the composition to the caller", StoredProjectionNorms),
     ];
+
+    // Linear.StoredAddRmsNorm and FeedForward.DownAddNorm (a decoder block's residual and next norm) against the layers then
+    // Tensor.AddRmsNormAffine: one device call each where the device offers the pass (its measured lane: the fused pass or
+    // the product then the norm, each within the products' rounding of the composition), none where it does not.
+    internal static void StoredProjectionNorms(Device device)
+    {
+        var random = new Random(43);
+        const int Dim = 256, Hidden = 512;
+        const float Eps = 1e-6f;
+        int offered = 0, cases = 0;
+        float[] Values(int count, float bound, float shift = 0f) => [.. Enumerable.Range(0, count).Select(_ => (random.NextSingle() * 2 - 1) * bound + shift)];
+        static float Most(float[] a, float[] b) => a.Zip(b, (p, q) => MathF.Abs(p - q)).Max();
+        foreach (var type in new IElementType[] { Idrak.Types.Q4_K.Type, Idrak.Types.Q8_0.Type })
+        {
+            using var block = new FeedForward(StoredLinear(type, Values(Hidden * Dim, 0.3f), Hidden, Dim, device), StoredLinear(type, Values(Hidden * Dim, 0.3f), Hidden, Dim, device),
+                StoredLinear(type, Values(Dim * Hidden, 0.3f), Dim, Hidden, device), FeedForwardActivation.Silu);
+            using var output = StoredLinear(type, Values(Dim * Dim, 0.3f), Dim, Dim, device);
+            using var norm = RMSNorm.FromWeights(Tensor.From(Values(Dim, 0.5f, 1f), [Dim], device), Eps);
+            foreach (int m in new[] { 1, 3 })
+            {
+                using var noGrad = Autograd.NoGrad();
+                using var scope = new TensorScope();
+                var input = Tensor.From(Values(m * Dim, 1f), [1, m, Dim], device);
+                var residual = Tensor.From(Values(m * Dim, 2f), [1, m, Dim], device);
+                string what = $"{type.Name}, {m} rows";
+                var (sum, normalized) = Tensor.AddRmsNormAffine(residual, block.Forward(input), norm.Gain, Eps, 0f);
+                var (projectedSum, projectedNormalized) = Tensor.AddRmsNormAffine(residual, output.Forward(input), norm.Gain, Eps, 0f);
+                bool downOffered = Linear.StoredAddNormOffered(block.Down, m, device), outputOffered = Linear.StoredAddNormOffered(output, m, device);
+                (Tensor Sum, Tensor Normalized)? fused, projected;
+                long calls;
+                using (var trace = Kernels.Trace(device.Backend))
+                {
+                    fused = block.DownAddNorm(input, residual, norm);
+                    projected = Linear.StoredAddRmsNorm(input, output, residual, norm);
+                    calls = trace.Calls(Ops.StoredMatMulAddRmsNorm);
+                }
+
+                Check(device.Type != DeviceType.Cpu || !downOffered && !outputOffered, $"{what}: the CPU offers no residual and norm pass");
+                Check(fused.HasValue == downOffered && projected.HasValue == outputOffered && calls == (downOffered ? 1 : 0) + (outputOffered ? 1 : 0),
+                    $"{what}: offered {downOffered} and {outputOffered}, ran {fused.HasValue} and {projected.HasValue}, {calls} StoredMatMulAddRmsNorm calls");
+                foreach (var (got, expectedSum, expectedNormalized, name) in new[] { (fused, sum, normalized, "down"), (projected, projectedSum, projectedNormalized, "output") })
+                {
+                    if (got is not { } pass)
+                    {
+                        continue;
+                    }
+
+                    var (s, e, n, en) = (pass.Sum.ToArray(), expectedSum.ToArray(), pass.Normalized.ToArray(), expectedNormalized.ToArray());
+                    float scale = Math.Max(e.Max(MathF.Abs), 1f), normScale = Math.Max(en.Max(MathF.Abs), 1f);
+                    Check(pass.Sum.Shape.SequenceEqual(residual.Shape) && pass.Normalized.Shape.SequenceEqual(residual.Shape), $"{what}, {name}: the residual's shape");
+                    Check(Most(s, e) <= 1e-2f * scale && Most(n, en) <= 1e-2f * normScale,
+                        $"{what}, {name}: the composition's sum and norm within the products' rounding (largest differences {Most(s, e)} and {Most(n, en)}, values to {scale} and {normScale})");
+                    var own = pass.Sum.RmsNormAffine(norm.Gain, Eps, 0f).ToArray();
+                    Check(Most(n, own) <= 1e-5f * normScale, $"{what}, {name}: the norm of its own sum (largest difference {Most(n, own)})");
+                    offered++;
+                }
+
+                cases++;
+                Idrak.Tests.Runner.TestRunner.Progressed();
+            }
+        }
+
+        Check(cases == 4, $"{cases} shapes run");
+        Console.WriteLine($"  {cases} shapes: {offered} passes on {device.Backend.Name}'s StoredMatMulAddRmsNorm, the rest composed by the caller");
+    }
 
     // Whether two tensors hold the same bits (0 and -0 told apart).
     private static bool SameBits(Tensor a, Tensor b) => a.Shape.SequenceEqual(b.Shape) && SameBits(a.ToArray(), b.ToArray());

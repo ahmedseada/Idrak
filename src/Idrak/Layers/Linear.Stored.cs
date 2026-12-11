@@ -147,6 +147,52 @@ public sealed partial class Linear
         static bool Plain(Linear layer) => layer.Bias is null && layer.Adapter is null && layer._softcap is null && layer._tiedTo is null;
     }
 
+    /// <summary>
+    /// Whether the device offers <paramref name="layer"/>'s product over <paramref name="m"/> rows with a residual addition
+    /// and an RMS norm as one pass (<see cref="StoredAddRmsNorm"/>): a weight as stored of its own, no bias, adapter, cap or
+    /// tie, while nothing records gradients, and the device has the pass for the type and shape and has not measured the
+    /// composition faster (Backend.StoredEpilogueFused, kind 1). Asked before anything is computed.
+    /// </summary>
+    internal static bool StoredAddNormOffered(Linear layer, int m, Device device) =>
+        !Autograd.IsEnabled && m > 0 && PlainStored(layer) && layer._stored!.Storage.Description is { } description && layer._stored.Device == device
+        && device.Backend.StoredEpilogueFused(1, 0, description, m, layer._stored.Shape[0], layer._stored.Shape[1]) != false;
+
+    /// <summary>
+    /// residual + x · Wᵀ and its RMS norm with <paramref name="norm"/>'s gain (a decoder block's output or down projection
+    /// with its residual addition and the next norm) in one device pass (Backend.StoredMatMulAddRmsNorm) where the device
+    /// offers it (<see cref="StoredAddNormOffered"/>; it measures that pass against the product then the addition and norm,
+    /// once a shape); null otherwise (the caller composes: the projection, then <see cref="Tensor.AddRmsNormAffine"/>).
+    /// </summary>
+    internal static (Tensor Sum, Tensor Normalized)? StoredAddRmsNorm(Tensor input, Linear layer, Tensor residual, RMSNorm norm)
+    {
+        int k = input.Shape[^1], m = input.Size / Math.Max(1, k);
+        if (!StoredAddNormOffered(layer, m, input.Device) || layer._stored is not { } w || w.Shape[1] != k || residual.Device != input.Device
+            || norm.Gain.Device != input.Device || residual.Size != (long)m * w.Shape[0] || norm.Features != w.Shape[0])
+        {
+            return null;
+        }
+
+        int n = w.Shape[0];
+        using var gathered = ForwardHooks.Enter(layer);                  // a sharded run's weights (plan 23, C6)
+        using var offload = Offloading.Enter(layer, input);              // an offloaded weight staged on the device
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        var x = input.Contiguous();
+        var product = Tensor.Empty([m * n], input.Device, track: false);
+        var sum = Tensor.Empty(residual.Shape, input.Device);
+        var normalized = Tensor.Empty(residual.Shape, input.Device);
+        bool done = input.Backend.StoredMatMulAddRmsNorm(x.Storage, w.Storage, product.Storage, m, n, k, residual.Storage, sum.Storage, norm.Gain.Storage,
+            normalized.Storage, norm.Epsilon, norm.Offset);
+        product.Dispose();                                               // the product's room: freed once the pass read it
+        if (!done)
+        {
+            sum.Dispose();
+            normalized.Dispose();
+            return null;
+        }
+
+        return (sum, Tensor.Traced("matmul_add_rms_norm_stored", normalized, start));
+    }
+
     // Whether a tensor is stored in a type of its own (a tied table, a bias kept as stored): its operations read it as stored.
     private static bool StoredTable(Tensor table) => table.Storage.Typed && table.Type.Native != NativeKind.Float32;
 }
