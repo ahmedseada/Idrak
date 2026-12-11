@@ -414,6 +414,7 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
+        DigitsUnused(x);                                                       // x as it is (or its own terms): a writer's digits go unused
         DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [x, weight, y], push.Bytes);
         return true;
     }

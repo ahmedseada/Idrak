@@ -196,6 +196,7 @@ internal sealed partial class VulkanBackend
         }
 
         uint groups = (uint)Math.Clamp(workgroups, 1, Limits.MaxGroupsX);
+        DigitsUnused(x);                                                       // x exact: digits a writer kept of it go unused
         Span<byte> b = stackalloc byte[4 * (5 + products.Length)];
         for (int first = 0; first < m; first += rowClass)
         {
@@ -308,6 +309,7 @@ internal sealed partial class VulkanBackend
         }
 
         var count = _epilogueCount ??= Allocate(1, zeroed: true);
+        DigitsUnused(x);                                                       // x exact: digits a writer kept of it go unused
         int rowClass = VulkanKernels.DescribedRowClasses[classAt];
         int rowsPer = DescribedWidth / VulkanKernels.DescribedGroups[groupAt];
         uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
@@ -382,6 +384,7 @@ internal sealed partial class VulkanBackend
         int rowClass = VulkanKernels.DescribedRowClasses[classAt];
         int rowsPer = DescribedWidth / VulkanKernels.DescribedGroups[groupAt];
         uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
+        DigitsUnused(x);                                                       // x exact: digits a writer kept of it go unused
         Span<byte> b = stackalloc byte[36];
         for (int first = 0; first < m; first += rowClass)
         {

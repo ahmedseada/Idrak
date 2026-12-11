@@ -15,7 +15,7 @@ internal abstract partial class Tests
         ("vulkan fused passes: the gate/up pair's gated pass over stored weights (SiLU, tanh GELU, ReLU) at each group gives the gate's and the up's outputs the bits of their own rows dispatches there and act(gate) · up the gated_activation kernel's bits on them (1 to 8 rows); the measured pass the bits of one of its lanes, and StoredEpilogueFused says what it measured", VulkanStoredGated),
         ("vulkan fused passes: a group of 2 or 3 stored weights sharing x (types of blocks starting on words and not, a float of 2 bytes) in one dispatch at each group gives each output the bits of the rows lane's own dispatch at that group (1 to 8 rows, rows not filling a workgroup), and the measured group gives the bits of one of its lanes", VulkanStoredGroups),
         ("vulkan fused passes: a stored weight's product with its residual and RMS norm in one dispatch (the workgroups counting themselves, the last one normalizing) at each group gives y, residual + y and the norm the bits of the rows lane's own dispatch there then add_rms_norm_affine (1, 3 and 8 rows, rows wider than a workgroup), the same bits when run again, and the measured pass the bits of one of its lanes; without the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel) the caller composes", VulkanStoredAddNorm),
-        ("vulkan x-rounding writers: the norms, the residual norms, the gated activation and the decoding attention's combine write x's int8 digits beside x where a product's int8 lane takes them, bit for bit as the standalone digit kernel rounds what they wrote (1 and 2 digits, chunk sums, a decoding step's rows and a prompt's), the norms over a gain kept in the type too; every way of the product after a norm gives the same bits whether x's digits come from the norm or from its own rounding", VulkanXRoundingWriters),
+        ("vulkan x-rounding writers: the norms, the residual norms, the gated activation and the decoding attention's combine write x's int8 digits beside x where a product's int8 lane takes them, bit for bit as the standalone digit kernel rounds what they wrote (1 and 2 digits, chunk sums, a decoding step's rows and a prompt's), the norms over a gain kept in the type too; every way of the product after a norm gives the same bits whether x's digits come from the norm or from its own rounding; a product right after the norm that takes x exact leaves its digits unused: released, and the layout that made the norm write them forgotten", VulkanXRoundingWriters),
     ];
 
     // The writers of x that round it for the product after them (VulkanBackend.Writers.cs): the proof's runs (each against
@@ -135,6 +135,16 @@ internal abstract partial class Tests
                         Check(said == again && (said is null || Same(out1, out2)), $"{type.Name}, {m} rows, way {way} ({said ?? "not here"}): the same bits with x's digits from the norm");
                         ways += said is null ? 0 : 1;
                     }
+
+                    // The rows lane (x exact) right after the writer: its digits go unused, so they are released and the
+                    // layout that made the norm write them is forgotten (the next norm of rows of K writes x alone).
+                    backend.KeepRoundingForTests(format, K, few: m <= 8);
+                    device.Backend.RmsNormAffine(x.Storage, floatGain.Storage, y.Storage, m, K, Eps, Offset);
+                    bool wrote = backend.WrittenForTests is not null;
+                    bool exact = backend.StoredRowsLane(0, y.Storage, weight.Storage, out1.Storage, m, N, K);
+                    Check(wrote && exact && backend.WrittenForTests is null && !backend.AheadForTests(m, K),
+                        $"{type.Name}, {m} rows: the rows lane after the norm's digits ({(wrote ? "written" : "not written")}, {(exact ? "ran" : "did not run")}) leaves no digits kept and no layout for rows of {K}");
+                    backend.ForgetRoundingsForTests();
                 }
                 finally
                 {

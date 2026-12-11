@@ -144,6 +144,31 @@ internal sealed partial class VulkanBackend
         latest = (format, cols);
     }
 
+    // A product reading x [rows, cols] as it is (x exact, or its own terms), recorded next after a writer wrote x's digits:
+    // the digits go unused (only the command right after its writer takes them), so the layout that made the writer write
+    // them is forgotten, and the digits released. The writers of rows of that length then write x alone until a product
+    // rounds such x itself again (a decoding step's norms before products that take x exact wrote digits on every layer,
+    // a product of the lm head's length having rounded x once a step).
+    private void DigitsUnused(Storage x)
+    {
+        if (_written is { } w && ReferenceEquals(w.X, x) && w.Recorded == _recorded)
+        {
+            bool few = w.Rows <= 8;
+            ref var latest = ref few ? ref _aheadFew0 : ref _ahead0;
+            ref var before = ref few ? ref _aheadFew1 : ref _ahead1;
+            if (latest is { } last && last.Cols == w.Cols)
+            {
+                (latest, before) = (before, null);
+            }
+            else if (before is { } earlier && earlier.Cols == w.Cols)
+            {
+                before = null;
+            }
+
+            DropWritten();
+        }
+    }
+
     // The digits a writer kept and no product took, released.
     private void DropWritten()
     {

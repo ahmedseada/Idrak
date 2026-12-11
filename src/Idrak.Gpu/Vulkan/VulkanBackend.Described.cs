@@ -347,6 +347,7 @@ internal sealed unsafe partial class VulkanBackend
         uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
         if (lane == LaneRows)
         {
+            DigitsUnused(x);                                                   // x exact: digits a writer kept of it go unused
             Span<byte> b = stackalloc byte[24];
             for (int first = 0; first < m; first += rowClass)
             {
