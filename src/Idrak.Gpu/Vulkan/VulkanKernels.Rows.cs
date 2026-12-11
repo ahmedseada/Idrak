@@ -290,15 +290,28 @@ internal static partial class VulkanKernels
         w.Each(rows, r =>
         {
             var o = r * cols;
-            var sum = w.RowSumOfSquares(cols, j => x[o + j]);
-            var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
-            if (format is null)
+            void Composed()
             {
-                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = x[o + j] * scale * (g() + offset));
+                var sum = w.RowSumOfSquares(cols, j => x[o + j]);
+                var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
+                if (format is null)
+                {
+                    read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = x[o + j] * scale * (g() + offset));
+                    return;
+                }
+
+                DigitColumns(k, w, read, gains, format, to!, gain, r, rows, cols, (j, g) => x[o + j] * scale * (g() + offset), y, o);
+            }
+
+            if (format is not null || gains is not null || narrow)
+            {
+                Composed();
                 return;
             }
 
-            DigitColumns(k, w, read, gains, format, to!, gain, r, rows, cols, (j, g) => x[o + j] * scale * (g() + offset), y, o);
+            // A row held in registers (RowWork.Held): x and the gain loaded at once, the same bits.
+            k.If(w.Holds(cols), () => w.Held(cols, j => [x[o + j], gain[j]], loaded => loaded[0], null, sum => 1f / k.Sqrt(sum / cols.ToFloat() + eps),
+                (j, v, loaded, scale) => y[o + j] = v * scale * (loaded[1] + offset)), Composed);
         });
         return k.Build();
     }
@@ -315,20 +328,34 @@ internal static partial class VulkanKernels
         w.Each(rows, r =>
         {
             var o = r * cols;
-            var squares = w.RowSumOfSquares(cols, j =>
+            void Composed()
             {
-                var s = a[o + j] + b[o + j];
-                sum[o + j] = s;
-                return s;
-            });
-            var scale = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
-            if (format is null)
+                var squares = w.RowSumOfSquares(cols, j =>
+                {
+                    var s = a[o + j] + b[o + j];
+                    sum[o + j] = s;
+                    return s;
+                });
+                var scale = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
+                if (format is null)
+                {
+                    read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = sum[o + j] * scale * (g() + offset));
+                    return;
+                }
+
+                DigitColumns(k, w, read, gains, format, to!, gain, r, rows, cols, (j, g) => sum[o + j] * scale * (g() + offset), y, o);
+            }
+
+            if (format is not null || gains is not null || narrow)
             {
-                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = sum[o + j] * scale * (g() + offset));
+                Composed();
                 return;
             }
 
-            DigitColumns(k, w, read, gains, format, to!, gain, r, rows, cols, (j, g) => sum[o + j] * scale * (g() + offset), y, o);
+            // A row held in registers (RowWork.Held): a, b and the gain loaded at once, the sum kept from registers, the
+            // same bits (y from the sum as written).
+            k.If(w.Holds(cols), () => w.Held(cols, j => [a[o + j], b[o + j], gain[j]], loaded => loaded[0] + loaded[1], (j, s) => sum[o + j] = s,
+                squares => 1f / k.Sqrt(squares / cols.ToFloat() + eps), (j, s, loaded, scale) => y[o + j] = s * scale * (loaded[2] + offset)), Composed);
         });
         return k.Build();
     }
@@ -418,6 +445,12 @@ internal static partial class VulkanKernels
     {
         private const int LaneBits = 10;                                 // log2 of MaxWidth: at most MaxWidth lanes
 
+        /// <summary>The columns an invocation holds in registers in <see cref="Held"/>.</summary>
+        public const int HeldColumns = 16;
+
+        /// <summary>Whether a row of `cols` columns is held (<see cref="Held"/>): not narrow, MaxWidth to HeldColumns · Block columns.</summary>
+        public Val Holds(Val cols) => narrow ? k.Bool(false) : (cols >= MaxWidth) & (cols <= HeldColumns * Block);
+
         private SharedArray? _scratch;                                   // workgroup reductions' memory, made on first use
 
         public void Each(Val rows, Action<Val> body)
@@ -495,6 +528,59 @@ internal static partial class VulkanKernels
             return Max(acc.V);
         }
 
+        /// <summary>
+        /// A row of <see cref="HeldColumns"/> · Block columns or fewer (and at least MaxWidth) held in registers (not narrow):
+        /// this invocation's columns j = LocalX + h · Block (h &lt; HeldColumns; the ones past the row read its last column and
+        /// write nothing) all loaded first by <paramref name="load"/> (every binding may alias another, so a load after a
+        /// store waits for it: one round of loads, not one a column), each column's value made by <paramref name="value"/>
+        /// and kept by <paramref name="keep"/>; then the sum of the values' squares in RowSumOfSquares' order (the row over
+        /// MaxWidth lanes: lane LocalX + m · Block adds its columns h = m, m + MaxWidth / Block, … in turn from -0, each square
+        /// fused into its add, then the same fold and tree), so the same bits; then <paramref name="write"/> of each column
+        /// with its loads and what <paramref name="made"/> makes of the total (once).
+        /// </summary>
+        public void Held(Val cols, Func<Val, Val[]> load, Func<Val[], Val> value, Action<Val, Val>? keep, Func<Val, Val> made, Action<Val, Val, Val[], Val> write)
+        {
+            var j = new Val[HeldColumns];
+            var valid = new Val[HeldColumns];
+            var loaded = new Val[HeldColumns][];
+            for (int h = 0; h < HeldColumns; h++)
+            {
+                j[h] = k.LocalX + h * Block;
+                valid[h] = j[h] < cols;
+                loaded[h] = load(k.Min(j[h], cols - 1));
+            }
+
+            var values = loaded.Select(value).ToArray();
+            if (keep is not null)
+            {
+                for (int h = 0; h < HeldColumns; h++)
+                {
+                    int hh = h;
+                    k.If(valid[hh], () => keep(j[hh], values[hh]));
+                }
+            }
+
+            int each = MaxWidth / Block;
+            var acc = new Var[each][];
+            for (int m = 0; m < each; m++)
+            {
+                var sum = k.Local(k.Float(-0f));
+                for (int h = m; h < HeldColumns; h += each)
+                {
+                    sum.V = k.Select(valid[h], k.Fma(values[h], values[h], sum.V), sum.V);
+                }
+
+                acc[m] = [sum];
+            }
+
+            var total = made(Folded(acc, k.Int(MaxWidth))[0]);
+            for (int h = 0; h < HeldColumns; h++)
+            {
+                int hh = h;
+                k.If(valid[hh], () => write(j[hh], values[hh], loaded[hh], total));
+            }
+        }
+
         // `count` sums over the row in its one order: `add` adds column j to the accumulators (from -0).
         private Val[] Accumulate(int count, Val cols, Action<Var[], Val> add)
         {
@@ -545,6 +631,14 @@ internal static partial class VulkanKernels
                     k.If((lane < lanes) & (j < cols), () => add(mine, j));
                 }
             }, lanes);
+            return Folded(acc, lanes);
+        }
+
+        // The lanes' accumulators ([lane place m][sum]) of a row over `lanes` lanes folded: the strides at or above the
+        // width in registers (lane m with m + stride / Block as the strides halve), then KernelBuilder.ReduceSum's tree.
+        private Val[] Folded(Var[][] acc, Val lanes)
+        {
+            int count = acc[0].Length;
             for (int stride = MaxWidth / 2; stride >= Block; stride /= 2)
             {
                 int pairs = stride / Block;
