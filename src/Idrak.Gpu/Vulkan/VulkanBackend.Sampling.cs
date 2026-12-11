@@ -40,9 +40,21 @@ internal sealed partial class VulkanBackend
             .I(capacity).I(Math.Min(lastN, capacity)).F(repeat).F(presence).F(frequency).Bytes);
     }
 
-    // Top-k over a vocabulary of more than this many scores first keeps each slice's candidates (topk_slots), so the
-    // sampler's cut-offs read a few thousand slots instead of the whole row once per k.
+    // Top-k over a vocabulary of more than this many scores first keeps each slice's candidates (topk_candidates), so every
+    // pass of the sampler reads the few tokens the cut-offs may keep instead of the whole row.
     private const int SlotVocabulary = 2 * VulkanKernels.SliceLength;
+
+    // The candidate sampler's workgroup width for a row of `blocks` slices: an invocation a slice (each top-k pass then
+    // reads one list an invocation), at least the narrowest width the kernels take that is whole subgroups and at most
+    // the device's; no wider, as its reductions and scans are as deep as the width.
+    private int CandidateSamplerWidth(int blocks) =>
+        Math.Min(Width, Math.Max(NarrowestWidth, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)blocks)));
+
+    // The narrowest workgroup width the kernels take that is whole subgroups, from the device's subgroup size.
+    private int NarrowestWidth => _narrowestWidth != 0 ? _narrowestWidth
+        : _narrowestWidth = Math.Min(Width, Math.Max(VulkanKernels.MinWidth, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, Limits.SubgroupSize))));
+
+    private int _narrowestWidth;
 
     public override void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
@@ -62,34 +74,41 @@ internal sealed partial class VulkanBackend
         float invT = 1f / MathF.Max(temperature, 1e-3f);
         float logMinP = minP > 0f ? PortableMathF.Log(minP) : 0f;
         int blocks = (vocabulary + VulkanKernels.SliceLength - 1) / VulkanKernels.SliceLength;
-        bool useSlots = topK > 0 && topK < vocabulary && topK <= VulkanKernels.MaxTopKSlots && vocabulary > SlotVocabulary;
-        int slotCount = useSlots ? blocks * topK : 0;
+        bool twoStage = topK > 0 && topK < vocabulary && topK <= VulkanKernels.MaxTopKSlots && vocabulary > SlotVocabulary
+            && (long)rows * blocks * VulkanKernels.MaxTopKSlots <= int.MaxValue;
         Span<byte> b = stackalloc byte[44];
-        var push = new Push(b).I(vocabulary).I(rowStride).I(rowOffset).I(rows).F(invT).I(topK).F(topP).F(minP).F(logMinP).U(seed).I(slotCount).Bytes;
+        var push = new Push(b).I(vocabulary).I(rowStride).I(rowOffset).I(rows).F(invT).I(topK).F(topP).F(minP).F(logMinP).U(seed).I(twoStage ? blocks : 0).Bytes;
         // The sampler's kernels take the reductions through workgroup memory on every device (the variant devices without
         // subgroup arithmetic run): their lanes exchange chunk sums and candidates after loops of varying length, and a
         // driver was seen to lose one subgroup's stores across the barrier in the subgroup variant, with the drawn token
         // wrong or none while every reduced value was right. Sampling runs once a token: the extra barriers cost nothing.
-        if (!useSlots)
+        if (!twoStage)
         {
             bool narrow = vocabulary <= VulkanKernels.NarrowVocabulary;
             RunAt(narrow ? "sample_rows_narrow" : "sample_rows", Width, narrow ? GridGroups(rows) : RowGroups(rows), 1, 1, [logits, ids, stats, step], push, subgroups: false);
             return;
         }
 
-        var slots = Allocate(rows * slotCount, zeroed: false);
-        var counts = Allocate(rows * slotCount, zeroed: false);
+        // Each (row, slice) pair's candidates (scores, int32 ids), its distinct top scores, and its count, largest score
+        // and highest score left out.
+        int pairs = rows * blocks;
+        var values = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
+        var tokens = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
+        var slots = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
+        var info = Allocate(3 * pairs, zeroed: false);
         try
         {
             Span<byte> s = stackalloc byte[28];
-            RunAt("topk_slots", Width, RowGroups((long)rows * blocks), 1, 1, [logits, slots, counts],
+            RunAt("topk_candidates", Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info],
                 new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(topK).I(blocks).I(rows).Bytes, subgroups: false);   // a workgroup per (row, slice)
-            RunAt("sample_rows_slots", Width, RowGroups(rows), 1, 1, [logits, ids, stats, step, slots, counts], push, subgroups: false);
+            RunAt("sample_rows_candidates", CandidateSamplerWidth(blocks), RowGroups(rows), 1, 1, [logits, ids, stats, step, values, tokens, slots, info], push, subgroups: false);
         }
         finally
         {
-            slots.Release();                                                   // reused in queue order
-            counts.Release();
+            values.Release();                                                  // reused in queue order
+            tokens.Release();
+            slots.Release();
+            info.Release();
         }
     }
 

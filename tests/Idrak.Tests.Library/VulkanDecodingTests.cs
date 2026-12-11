@@ -103,6 +103,96 @@ internal abstract partial class Tests
         }
     });
 
+    // The sampler's two stages over a language model's vocabulary (more slices than the candidate sampler has invocations,
+    // so each takes several), against the CPU's tokens and statistics: random rows, and the rows that leave the usual path:
+    // a slice with more candidates than it holds (ties at the best score: the row is read whole), ties past the kept
+    // candidates' room though every slice holds its own (read whole too), one +∞ and several, every score NaN, no finite
+    // score, the best score at the first token and at the last.
+    internal static void VulkanSamplerCandidates(Device device) => ForEachVulkan(device, (backend, label) =>
+    {
+        if (Environment.GetEnvironmentVariable("IDRAK_VULKAN_KERNELS") is "0" or "false")
+        {
+            return;
+        }
+
+        var cpu = Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance;
+        const int Vocabulary = 151_936, Rows = 9, Steps = 2, Slice = 2048;
+        var random = new Random(29);
+        var logits = new float[Rows * Vocabulary];
+        for (int i = 0; i < logits.Length; i++)
+        {
+            logits[i] = 3 * MathF.Sqrt(-2 * MathF.Log(1 - random.NextSingle())) * MathF.Cos(MathF.Tau * random.NextSingle());
+        }
+
+        Span<float> Row(int r) => logits.AsSpan(r * Vocabulary, Vocabulary);
+        Row(1).Slice(7 * Slice + 5, 100).Fill(40f);                          // 100 ties at the best score in one slice
+        for (int s = 0; s < 15; s++)
+        {
+            Row(2).Slice(s * 4 * Slice + 11, 40).Fill(30f);                  // 600 ties at the best score, 40 a slice
+        }
+
+        Row(3)[100_001] = float.PositiveInfinity;
+        foreach (int j in new[] { 3, 70_000, Vocabulary - 1 })
+        {
+            Row(4)[j] = float.PositiveInfinity;                              // three +∞ in three slices
+        }
+
+        Row(5).Fill(float.NaN);
+        Row(6).Fill(float.NegativeInfinity);
+        Row(7)[0] = 25f;
+        Row(8)[Vocabulary - 1] = 25f;
+        foreach (var (temperature, topK, topP, minP) in new[] { (1f, 1, 1f, 0f), (0.8f, 1, 0.9f, 0f), (1f, 5, 1f, 0f), (0.7f, 40, 0.95f, 0f), (1f, 64, 0.8f, 0.05f), (1.3f, 20, 1f, 0.02f) })
+        {
+            string what = $"{label}: sampling {Vocabulary} tokens, temperature {temperature}, top-k {topK}, top-p {topP}, min-p {minP}";
+            var (cpuIds, cpuStats) = SampleSteps(cpu, temperature, topK, topP, minP);
+            long fallbacks = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+            var (ids, stats) = SampleSteps(backend, temperature, topK, topP, minP);
+            Check(Idrak.Abstraction.Operations.Kernels.HostCalls(backend) == fallbacks, $"{what}: took the host fallback");
+            for (int i = 0; i < stats.Length; i += 13)
+            {
+                string at = $"{what}, step {i / 13 / Rows}, row {i / 13 % Rows}";
+                Check(stats[i] == cpuStats[i], $"{at}: token {stats[i]}, the CPU's {cpuStats[i]} (statistics [{string.Join(", ", stats.Skip(i).Take(13))}], the CPU's [{string.Join(", ", cpuStats.Skip(i).Take(13))}])");
+                for (int a = 0; a < 5; a++)
+                {
+                    Check(stats[i + 3 + 2 * a] == cpuStats[i + 3 + 2 * a], $"{at}: alternative {a} is {stats[i + 3 + 2 * a]}, the CPU's {cpuStats[i + 3 + 2 * a]}");
+                }
+            }
+
+            Check(ids.SequenceEqual(cpuIds), $"{what}: last ids");
+            AssertClose(cpuStats, stats, 2e-4f, $"{what}: statistics");
+        }
+
+        // Steps of sampling on `b`: the ids of the last step and every step's statistics.
+        (float[] Ids, float[] Stats) SampleSteps(Backend b, float temperature, int topK, float topP, float minP)
+        {
+            var x = b.Allocate(logits.Length, zeroed: false);
+            var ids = b.Allocate(Idrak.Abstraction.Types.I32.Type, Rows, zeroed: true);   // int32 words, as TokenSampler's
+            var stats = b.Allocate(Steps * Rows * 13, zeroed: true);
+            var step = b.Allocate(1, zeroed: true);
+            try
+            {
+                b.Upload(logits, x);
+                for (int s = 0; s < Steps; s++)
+                {
+                    b.Upload([s], step);
+                    b.SampleRows(x, ids, stats, step, Rows, Vocabulary, Vocabulary, 0, temperature, topK, topP, minP, 4321u);
+                }
+
+                var (idValues, statValues) = (new float[Rows], new float[Steps * Rows * 13]);
+                b.Download(ids, idValues);
+                b.Download(stats, statValues);
+                return (idValues, statValues);
+            }
+            finally
+            {
+                x.Release();
+                ids.Release();
+                stats.Release();
+                step.Release();
+            }
+        }
+    });
+
     // The sampler on a parallel device: the same input sampled again and again gives the same tokens and statistics, bit
     // for bit (a race between invocations or between the two top-k stages shows up as a run that differs). 1,000 runs on
     // a GPU, 20 on a CPU driver (which runs a workgroup's invocations in turn, so it cannot show such races anyway). Run on
