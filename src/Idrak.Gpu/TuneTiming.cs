@@ -35,25 +35,25 @@ internal static class TuneTiming
     /// <paramref name="rounds"/> rounds; the reference runs first in even rounds and second in odd ones, and the
     /// candidates take their turns forwards, then backwards. Each pair gives the ratio of the candidate's timing to the
     /// reference's, and the medians of these ratios are compared. Every candidate whose median is within the margin of
-    /// the fastest's is a tie, and the tie goes to the fewest launches (<paramref name="launches"/>, where given;
-    /// <see cref="TieSet"/>). Lanes still tied with the same launches are re-timed head to head and the faster wins (the
-    /// owner's tie rule, 2026-12-07: cold single timings ranked as ties lanes 5-19 % apart in the real pass, and the
-    /// earliest or the formula's choice kept the slower): here by <paramref name="time"/> (<see cref="HeadToHead"/>, the
-    /// structure the measurement times them in: a decoding step's replay, a warm queue), or, where <paramref name="tied"/> is
-    /// given and <paramref name="retime"/> is false, by the caller inside the real pass (CUDA's and Vulkan's prompts:
-    /// <see cref="PassRetimes"/>); <paramref name="tied"/> receives the tie set's indices (fastest median first; empty
-    /// without a tie) and the fastest median's index is returned until then. Pairs cancel a clock that changes during the
-    /// measurement: a GPU still raising its clocks (laptops: several times faster within a few milliseconds) or lowering
-    /// them under a power limit. <paramref name="time"/>(index) returns one timing of that candidate (ms per run);
-    /// <paramref name="medians"/>, when given, receives each candidate's median ratio (diagnostics). A single pick other
-    /// than the formula's choice is timed against it again, in <paramref name="rounds"/> new pairs, and kept only when it
-    /// wins by the margin a second time (<paramref name="confirm"/>; its median there goes to
-    /// <paramref name="confirmation"/>[0], NaN when nothing needed confirming): a lucky first median rarely repeats, while
-    /// a real gain does.
+    /// the fastest's is a tie (<see cref="TieSet"/>), whatever its launches, and the tied lanes are re-timed head to head
+    /// and the faster wins by any amount (the owner's tie rule, 2026-12-07, extended 2026-12-11: cold single timings ranked
+    /// as ties lanes 5-19 % apart in the real pass, and the earliest, the formula's choice or the fewest launches kept the
+    /// slower; neither settles a tie): here by <paramref name="time"/> (<see cref="HeadToHead"/>, the structure the
+    /// measurement times them in: a decoding step's replay, a warm queue, a prompt's cold runs). Where
+    /// <paramref name="tied"/> is given it receives the tie set's indices, the head to head's winner first, then the others
+    /// by median (empty without a tie): a caller whose step asks the choice once a use re-times them again inside the real
+    /// pass (CUDA's and Vulkan's prompts: <see cref="PassRetimes"/>), the winner here standing until the pass decides and
+    /// where it cannot. Pairs cancel a clock that changes during the measurement: a GPU still raising its clocks (laptops:
+    /// several times faster within a few milliseconds) or lowering them under a power limit. <paramref name="time"/>(index)
+    /// returns one timing of that candidate (ms per run); <paramref name="medians"/>, when given, receives each
+    /// candidate's median ratio (diagnostics). A single pick other than the formula's choice is timed against it again, in
+    /// <paramref name="rounds"/> new pairs (<paramref name="confirm"/>; its median there goes to
+    /// <paramref name="confirmation"/>[0], NaN when nothing needed confirming): kept where it wins by the margin a second
+    /// time, the formula's choice where that is faster by the margin, and where the two come within the margin of each
+    /// other they tie, re-timed head to head as above (a lucky first median rarely repeats, while a real gain does).
     /// </summary>
     internal static int Choose(ReadOnlySpan<int> candidates, int fallback, Func<int, float> time, int rounds = Rounds, float margin = Margin,
-        float[]? medians = null, bool confirm = true, float[]? confirmation = null, Func<int, int>? launches = null, List<int>? tied = null,
-        bool retime = true)
+        float[]? medians = null, bool confirm = true, float[]? confirmation = null, List<int>? tied = null)
     {
         int count = candidates.Length;
         int formula = candidates.IndexOf(fallback);
@@ -98,15 +98,10 @@ internal static class TuneTiming
 
         tied?.Clear();
         Span<int> set = count <= 64 ? stackalloc int[count] : new int[count];
-        int members = TieSet(medians, margin, launches, set);
+        int members = TieSet(medians, margin, set);
         if (members > 1)
         {
-            if (tied is not null)
-            {
-                tied.AddRange(set[..members]);
-            }
-
-            return tied is not null && !retime ? set[0] : set[HeadToHead(set[..members], time, rounds)];
+            return Retimed(set[..members], time, rounds, tied);
         }
 
         int pick = set[0];
@@ -139,17 +134,43 @@ internal static class TuneTiming
             confirmation[0] = second;
         }
 
-        return second < margin ? pick : formula;
+        if (second < margin || second * margin > 1f)
+        {
+            return second < margin ? pick : formula;                       // one clearly faster than the other
+        }
+
+        Span<int> pair = [pick, formula];                                  // within the margin of each other: a tie
+        return Retimed(pair, time, rounds, tied);
+    }
+
+    // The tie `set` (indices, the fastest median first) re-timed head to head: its winner's index; `tied`, where given, the
+    // set with the winner first.
+    private static int Retimed(Span<int> set, Func<int, float> time, int rounds, List<int>? tied)
+    {
+        int won = HeadToHead(set, time, rounds);
+        if (tied is not null)
+        {
+            tied.Clear();
+            tied.Add(set[won]);
+            for (int i = 0; i < set.Length; i++)
+            {
+                if (i != won)
+                {
+                    tied.Add(set[i]);
+                }
+            }
+        }
+
+        return set[won];
     }
 
     /// <summary>
     /// The tie set into <paramref name="into"/> (its count returned): every candidate whose median is within
-    /// <paramref name="margin"/> of the fastest's (median · margin at most the fastest's), of them those with the fewest
-    /// launches (where <paramref name="launches"/> is given), the fastest median first. One member: the pick; more: the
-    /// lanes re-timed head to head (<see cref="Choose"/>). Neither the formula's choice nor a candidate's place in the list
-    /// settles a tie.
+    /// <paramref name="margin"/> of the fastest's (median · margin at most the fastest's), whatever its launches, the
+    /// fastest median first. One member: the pick; more: the lanes re-timed head to head (<see cref="Choose"/>). Neither
+    /// the formula's choice, a candidate's place in the list nor its launches settle a tie.
     /// </summary>
-    internal static int TieSet(ReadOnlySpan<float> medians, float margin, Func<int, int>? launches, Span<int> into)
+    internal static int TieSet(ReadOnlySpan<float> medians, float margin, Span<int> into)
     {
         int fastest = 0;
         for (int c = 1; c < medians.Length; c++)
@@ -160,22 +181,10 @@ internal static class TuneTiming
             }
         }
 
-        int fewest = int.MaxValue;
-        if (launches is not null)
-        {
-            for (int c = 0; c < medians.Length; c++)
-            {
-                if (medians[c] * margin <= medians[fastest])
-                {
-                    fewest = Math.Min(fewest, launches(c));
-                }
-            }
-        }
-
         int count = 0;
         for (int c = 0; c < medians.Length; c++)
         {
-            if (medians[c] * margin <= medians[fastest] && (launches is null || launches(c) == fewest))
+            if (medians[c] * margin <= medians[fastest])
             {
                 // Insertion by median: the fastest first (a stable order among equal medians).
                 int at = count++;
@@ -364,9 +373,9 @@ internal static class TuneTiming
 /// <summary>
 /// One tie set re-timed head to head inside the real pass (<see cref="PassRetimes"/>): its lanes take the uses of the
 /// choice in turns, forwards then backwards (A B B A, three such groups), each use timed as the segment of the pass it
-/// starts, and the lane whose segments add up to the least time over the complete groups wins. A use whose segment did not
-/// run as the pass runs it (the device idle within it, a measurement inside it) is refused and taken again by the same
-/// lane, so each group stays whole. Pure: the samples are handed in.
+/// starts, and the lane whose segments add up to the least time over the complete groups wins by any amount. A use whose
+/// segment did not run as the pass runs it (the device idle within it, a measurement inside it) is refused and taken again
+/// by the same lane, so each group stays whole. Pure: the samples are handed in.
 /// </summary>
 internal sealed class TieRetime
 {
@@ -379,7 +388,10 @@ internal sealed class TieRetime
     private readonly float[] _times;
     private int _taken, _timed, _uses;
 
-    /// <summary>A tie set of <paramref name="lanes"/> (the candidates' values, the fastest cold median first).</summary>
+    /// <summary>
+    /// A tie set of <paramref name="lanes"/> (the candidates' values, the winner of the head to head where it was measured
+    /// first).
+    /// </summary>
     internal TieRetime(int[] lanes, int groups = Groups)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(lanes.Length, 2);
@@ -388,13 +400,18 @@ internal sealed class TieRetime
         _times.AsSpan().Fill(float.NaN);
     }
 
-    /// <summary>The tied lanes: the candidates' values, the fastest cold median first (the value saved until decided).</summary>
+    /// <summary>
+    /// The tied lanes: the candidates' values, the head to head's winner where it was measured first (the value saved until
+    /// decided).
+    /// </summary>
     internal int[] Lanes { get; }
 
     /// <summary>The decided lane's position in <see cref="Lanes"/>, or −1.</summary>
     internal int Decided { get; private set; } = -1;
 
-    /// <summary>The value the choice stands for now: the decided lane, else the fastest cold median's.</summary>
+    /// <summary>
+    /// The value the choice stands for now: the decided lane, else the winner of the head to head where it was measured.
+    /// </summary>
     internal int Value => Lanes[Math.Max(Decided, 0)];
 
     /// <summary>Uses taken in all (refused ones included).</summary>
@@ -471,7 +488,8 @@ internal sealed class TieRetime
 
     /// <summary>
     /// Decides the set: of the complete groups (each lane's turns forwards and backwards, every sample timed), the lane
-    /// whose samples add up to the least; the fastest cold median's (position 0) where no group is complete.
+    /// whose samples add up to the least; where no group is complete (a pass that does not repeat the choice, or does not
+    /// run it queued), the winner of the head to head where it was measured (position 0).
     /// <paramref name="means"/> receives each lane's mean sample (ms; NaN without a complete group), and the complete
     /// groups are returned.
     /// </summary>
@@ -576,7 +594,8 @@ internal interface IPassClock
 /// A segment counts only where the device had not reached its first point when its last was marked (it ran queued, as a
 /// pass runs; a host wait or a measurement inside it fails that), else its sample is taken again. A set is decided when
 /// its groups are timed, when its uses are spent (<see cref="TieRetime.Exhausted"/>) or when it is not used for
-/// <see cref="Stale"/> points while others are (a choice the pass does not repeat: its fastest cold median); decided sets
+/// <see cref="Stale"/> points while others are (a choice the pass does not repeat: the winner of the head to head where it
+/// was measured, <see cref="TuneTiming.Choose"/>); decided sets
 /// keep marking their uses until every set is decided, so no segment changes what it holds while others are timed. Fixed
 /// arrays held by the backend, indexed by place: no lookup.
 /// </summary>
@@ -627,21 +646,18 @@ internal sealed class PassRetimes
     /// <summary>Whether any set is open.</summary>
     internal bool Any => _open > 0;
 
-    /// <summary>The most lanes a set re-times (the fastest cold medians of a larger tie).</summary>
-    internal const int MostLanes = 6;
-
     /// <summary>
-    /// Opens a tie set of <paramref name="lanes"/> (the fastest cold median first; at most <see cref="MostLanes"/> of them
-    /// re-timed, in as many groups as give about twelve samples): its place, or −1 where every place is taken.
+    /// Opens a tie set of <paramref name="lanes"/> (the head to head's winner where it was measured first; every lane of the
+    /// tie re-timed, in as many groups as give about twelve samples, at least one): its place, or −1 where every place is
+    /// taken (the winner of the head to head where it was measured then stands).
     /// </summary>
     internal int Open(int[] lanes)
     {
-        var kept = lanes.Length > MostLanes ? lanes[..MostLanes] : lanes;
         for (int i = 0; i < Capacity; i++)
         {
             if (_sets[i] is null)
             {
-                _sets[i] = new TieRetime(kept, Math.Max(1, 2 * TieRetime.Groups / kept.Length)) { LastPoint = _recorded - 1 };
+                _sets[i] = new TieRetime(lanes, Math.Max(1, 2 * TieRetime.Groups / lanes.Length)) { LastPoint = _recorded - 1 };
                 _open++;
                 return i;
             }

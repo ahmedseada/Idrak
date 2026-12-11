@@ -5,13 +5,13 @@ using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
 
-// The owner's tie rule (2026-12-07) for a prompt's stored products (Tune's inPass: a choice asked once a product): lanes
-// a cold measurement ties with the same launches are re-timed head to head inside the real pass (PassRetimes), each use
-// of the choice marked by an event on the work stream.
-// The measurement keeps the fastest cold median for the choice (saved, and run until the pass decides), and the choice's
-// record holds the set's code (PassRetimes.Code) until then; the decision replaces it and is saved. A decoding-sized
-// choice is re-timed in its replay (MeasureReplayed: TuneTiming.Choose's head to head over the step's graphs), a warm
-// one where it is timed.
+// The owner's tie rule (2026-12-07, extended 2026-12-11) for a prompt's stored products (Tune's inPass: a choice asked
+// once a product): every lane a cold measurement ties, whatever its launches, re-timed head to head where it is measured
+// (TuneTiming.Choose) and again inside the real pass (PassRetimes), each use of the choice marked by an event on the work
+// stream. The measurement keeps the winner of its head to head for the choice (saved, and run until the pass decides,
+// and where it cannot), and the choice's record holds the set's code (PassRetimes.Code) until then; the decision
+// replaces it and is saved. A decoding-sized choice is re-timed in its replay (MeasureReplayed: TuneTiming.Choose's head
+// to head over the step's graphs), a warm one where it is timed.
 internal sealed unsafe partial class CudaBackend
 {
     // The tie sets re-timed in the pass and their keys (by place), shared with a cluster rank that follows this backend.
@@ -38,8 +38,9 @@ internal sealed unsafe partial class CudaBackend
         public void Await(int slot) => Check(cuEventSynchronize(events[slot]), nameof(cuEventSynchronize));
     }
 
-    // Opens the re-time of `lanes` (the tie set's values, the fastest cold median first) for `key`: its code for the
-    // record, or the fastest cold median's value where no place is free or the events cannot be made. Under the _tuned lock.
+    // Opens the re-time of `lanes` (the tie set's values, the winner of the head to head where it was measured first) for
+    // `key`: its code for the record, or that winner's value where no place is free or the events cannot be made. Under the
+    // _tuned lock.
     private int OpenRetimeLocked(TuneKey key, int[] lanes)
     {
         if (_leader is not null || _passEvents is null && !MakePassEvents())
@@ -81,7 +82,8 @@ internal sealed unsafe partial class CudaBackend
     // saved without holding up the pass they are made in (a save reads, merges and writes the file under its lock).
     private void SaveTuningAside() => new Thread(SaveTuning) { IsBackground = false, Name = "idrak tuning save" }.Start();
 
-    // The value a record entry stands for: a tie set's code is its decided lane, else its fastest cold median's.
+    // The value a record entry stands for: a tie set's code is its decided lane, else the winner of its head to head where it
+    // was measured.
     private int RecordValue(int value) =>
         PassRetimes.IsCode(value, out int index) && _retimes.At(index) is { } set ? set.Value : value;
 
@@ -150,7 +152,7 @@ internal sealed unsafe partial class CudaBackend
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the pass: ") +
                 (groups == 0
-                    ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the fastest cold median's")
+                    ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
                     : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a segment's device time ") +
                         string.Join(", ", set.Lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us")))) +
                 $") -> {set.Value}");

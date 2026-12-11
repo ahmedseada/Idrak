@@ -15,9 +15,10 @@ namespace Idrak.Gpu.Vulkan;
 // recorded and replayed over its weights rotated past the L2 (VulkanReplay); a prompt's cold, each run after a read of
 // twice the L2. A formula from the device's limits is the default: it is used while measuring is impossible
 // (IDRAK_AUTOTUNE=0, or one measurement inside another), and a candidate replaces it only when clearly faster (3%); the
-// candidates within 3% of the fastest with the fewest dispatches tie, and are re-timed head to head as they run (the
-// owner's tie rule): a prompt's inside the real pass where its caller asks it once a use (Tune's inPass: a stored
-// product's lane; VulkanBackend.Retime.cs), a decoding step's in its replay, the others where they are timed. Choices are kept for
+// candidates within 3% of the fastest tie, whatever their dispatches, and are re-timed head to head as they run, the
+// faster winning (the owner's tie rule): a decoding step's in its replay, the others where they are timed, and a prompt's
+// again inside the real pass where its caller asks it once a use (Tune's inPass: a stored product's lane;
+// VulkanBackend.Retime.cs). Choices are kept for
 // the process and in the runtime's cache file (TuningCacheFile, per device and driver UUID and driver version, and per
 // kernel width and reductions), so later processes skip the measuring.
 
@@ -295,12 +296,12 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // CUDA's tuner winner on the device's timestamps: a first run of each candidate outside the timing (its pipelines built,
-    // the choices it needs settled, its dispatches counted for the tie's fewest launches), the clocks settled
-    // (TuneTiming.Warm), then the candidates timed in pairs with the formula's choice (TuneTiming.Choose: 24 cold rounds, 12
-    // replayed), the 3 % tie set by launches, and lanes still tied re-timed head to head: a replayed choice's in its replay,
-    // a cold one's inside the real pass (PassRetimes), a warm one's where it is timed. Where the rounds of all would outlast
-    // ComputeResources.TuningBudget (a slow device, a large shape, many candidates), one warm run each leaves out only the
-    // clearly slower ones (TuneTiming.Survivors, PruneMargin); the rest are measured in full all the same.
+    // the choices it needs settled, its dispatches counted for the log), the clocks settled (TuneTiming.Warm), then the
+    // candidates timed in pairs with the formula's choice (TuneTiming.Choose: 24 cold rounds, 12 replayed), every candidate
+    // within 3 % of the fastest a tie whatever its dispatches, the tied lanes re-timed head to head where they are timed (a
+    // replayed choice's in its replay), a cold one's again inside the real pass (PassRetimes). Where the rounds of all would
+    // outlast ComputeResources.TuningBudget (a slow device, a large shape, many candidates), one warm run each leaves out
+    // only the clearly slower ones (TuneTiming.Survivors, PruneMargin); the rest are measured in full all the same.
     private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay, bool inPass)
     {
         Interlocked.Increment(ref _measurements);
@@ -434,7 +435,7 @@ internal sealed unsafe partial class VulkanBackend
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
             int chosen = list[TuneTiming.Choose(list, fallback, i => (float)(TimeRuns(list[i], repeats[i], run, flush) / repeats[i]), medians: medians,
-                launches: i => launches[i], tied: tied, retime: !inPass)];
+                tied: tied)];
             return KeepMeasured(key, list, launches, fallback, chosen, medians, tied, inPass, flush is not null ? "cold L2" : "warm");
         }
         finally
@@ -507,7 +508,7 @@ internal sealed unsafe partial class VulkanBackend
 
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
-            int chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, launches: i => launches[i], tied: tied)];
+            int chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, tied: tied)];
             return KeepMeasured(key, list, launches, fallback, chosen, medians, tied, inPass: false,
                 $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}");
         }
@@ -614,10 +615,11 @@ internal sealed unsafe partial class VulkanBackend
             + (left.Count == 0 ? "; all measured in full" : $"; past {PruneMargin.ToString(System.Globalization.CultureInfo.InvariantCulture)} of the quickest and over the budget, left out: {string.Join(" ", left)}"));
     }
 
-    // Keeps a measured choice and logs it (IDRAK_TUNE_LOG). `tied`: the tie set's indices in `list`; re-timed inside the real
-    // pass where `inPass` (the record holds the set's code until the pass decides; `chosen`, the fastest cold median, runs and
-    // is stored until then), else re-timed head to head already (`chosen` its winner). A measurement made while the device
-    // was busy (IDRAK_TUNE_BUSY) is used in this process only and measured again.
+    // Keeps a measured choice and logs it (IDRAK_TUNE_LOG). `tied`: the tie set's indices in `list`, re-timed head to head
+    // already (TuneTiming.Choose: `chosen` its winner, first); where `inPass`, re-timed again inside the real pass (the record
+    // holds the set's code until the pass decides; `chosen` runs and is stored until then, and stands where the pass
+    // cannot). A measurement made while the device was busy (IDRAK_TUNE_BUSY) is used in this process only and measured
+    // again.
     private int KeepMeasured(VulkanTuneKey key, int[] list, int[] launches, int fallback, int chosen, float[]? medians, List<int> tied, bool inPass, string how)
     {
         string? busy = CalibrateAfter();
@@ -652,7 +654,7 @@ internal sealed unsafe partial class VulkanBackend
                 (medians is null ? "" : string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}")))
                     + (Array.IndexOf(list, fallback) >= 0 ? $" (time / formula {fallback}'s)" : $" (time / {list[0]}'s; the formula's {fallback} left out)")) +
                 ", launches " + string.Join(" ", launches) +
-                (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} {(retimed ? "re-timed in the pass" : inPass ? "kept by the fastest median (no place to re-time it)" : "re-timed head to head")}" : "") +
+                (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{(retimed ? ", then in the pass" : inPass ? " (no place to re-time it in the pass)" : "")}" : "") +
                 (busy is null ? "" : $"; busy: {busy}, attempt again") + $" -> {kept}" +
                 (t_firstRunsOf is { } outer ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $" (inside the first runs of {outer.Op} {outer.Variant} {outer.A} {outer.B} {outer.C} {outer.D} {outer.E} {outer.F})") : ""));

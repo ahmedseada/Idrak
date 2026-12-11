@@ -15,9 +15,10 @@ namespace Idrak.Gpu.Cuda;
 // (SMs, tiles) is the default: it is used while measuring is impossible (a graph is being recorded, the profiler runs,
 // no device memory for scratch) and with IDRAK_AUTOTUNE=0, and a candidate replaces it only when its median time is
 // clearly faster (TuneTiming: after a warm-up until the GPU's clocks settle, timed in pairs with the formula's choice),
-// so timing noise and a drifting clock do not move the choice; candidates within that margin of the fastest with the
-// fewest launches tie, and are re-timed head to head as they run (the owner's tie rule): a prompt's stored products' in
-// the real pass (CudaBackend.Retime.cs), a decoding step's in its replay, the others where they are timed. Stored products are timed as a pass runs them, their
+// so timing noise and a drifting clock do not move the choice; candidates within that margin of the fastest tie, whatever
+// their launches, and are re-timed head to head as they run, the faster winning (the owner's tie rule): a decoding step's
+// in its replay, the others where they are timed, and a prompt's stored products' again in the real pass
+// (CudaBackend.Retime.cs). Stored products are timed as a pass runs them, their
 // weights rotated past the L2 (ProductReplay): every layer's weights pass through the cache between two uses of one
 // layer, so timings of warm repeats favour other choices; without graphs or room for the copies, cold (each timed run
 // after a read of twice the L2 size the device reports). Each
@@ -296,8 +297,8 @@ internal sealed unsafe partial class CudaBackend
     /// </summary>
     internal static bool BusyCheck = Environment.GetEnvironmentVariable("IDRAK_TUNE_BUSY") is "1" or "true";
 
-    // Launches of each candidate's untimed run, for the tie's fewest launches (TuneTiming.TieSet): set by TuneMeasuredTimed
-    // for the measurement it makes.
+    // Launches of each candidate's untimed run, for the log (IDRAK_TUNE_LOG: a tie's lanes, whatever their launches): set by
+    // TuneMeasuredTimed for the measurement it makes.
     private int[]? _candidateLaunches;
 
     // Floats read to evict the L2 cache before a cold timing: twice the size the device reports (a read through a cache
@@ -392,8 +393,8 @@ internal sealed unsafe partial class CudaBackend
         MakeCurrent();
 
         // A first run of each candidate outside the timing: loads its kernel and settles the choices it needs itself. Its
-        // launches are counted for the tie's fewest launches (counted again where the first run measured choices of its
-        // own: its count would hold theirs). Outside the stream gate too, as any operation runs (each launch takes the gate
+        // launches are counted for the log (counted again where the first run measured choices of its own: its count would
+        // hold theirs). Outside the stream gate too, as any operation runs (each launch takes the gate
         // for reading): a choice settled here is measured as its own key is measured wherever it is first asked, as the
         // real step runs it (a few rows' product replayed over its weights rotated past the L2, its ties re-timed head to
         // head in that replay). Held for reading here, the gate kept such a measurement from recording its graphs (a
@@ -639,10 +640,9 @@ internal sealed unsafe partial class CudaBackend
                 return (float)Math.Exp(logs / parts);
             }
 
-            // A tie re-timed head to head here, in the step's replay (the decoding step's own structure).
-            var launches = _candidateLaunches;
-            chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation,
-                launches: launches is { } l && l.Length == list.Length ? i => l[i] : null, tied: tied)];
+            // A tie (whatever its lanes' launches) re-timed head to head here, in the step's replay (the decoding step's own
+            // structure).
+            chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation, tied: tied)];
             if (LogTuning)
             {
                 Console.Error.WriteLine("idrak tune times (us a run): " + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -997,11 +997,10 @@ internal sealed unsafe partial class CudaBackend
         var repeats = new int[list.Length];
         var medians = LogTuning ? new float[list.Length] : null;
         var confirmation = LogTuning ? new float[1] : null;
-        var launches = _candidateLaunches;
-        Func<int, int>? launchesOf = launches is { } l && l.Length == list.Length ? i => l[i] : null;
 
-        // A tie: re-timed head to head in the real pass where the choice is a prompt's, timed cold one product at a time, and
-        // the caller asks it once a use (`pass`; PassRetimes: the fastest cold median runs until the pass decides), else here.
+        // A tie (whatever its lanes' launches): re-timed head to head here, and where the choice is a prompt's, timed cold one
+        // product at a time, and the caller asks it once a use (`pass`), re-timed again in the real pass (PassRetimes: the
+        // winner here runs until the pass decides, and where it cannot).
         var tied = new List<int>();
         bool inPass = pass && flush != 0 && (part is null || parts <= 0);
         int chosen;
@@ -1045,7 +1044,7 @@ internal sealed unsafe partial class CudaBackend
                     return (float)Math.Exp(logs / parts);
                 }
 
-                chosen = list[TuneTiming.Choose(list, fallback, Geometric, medians: medians, confirmation: confirmation, launches: launchesOf, tied: tied)];
+                chosen = list[TuneTiming.Choose(list, fallback, Geometric, medians: medians, confirmation: confirmation, tied: tied)];
             }
             else
             {
@@ -1055,7 +1054,7 @@ internal sealed unsafe partial class CudaBackend
                 }
 
                 chosen = list[TuneTiming.Choose(list, fallback, c => TimeRuns(list[c], repeats[c], run, flush, flushFloats, before) / repeats[c], medians: medians,
-                    confirmation: confirmation, launches: launchesOf, tied: tied, retime: !inPass)];
+                    confirmation: confirmation, tied: tied)];
             }
         }
         finally
@@ -1070,9 +1069,9 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Keeps a measured choice (this backend's own), logs it (IDRAK_TUNE_LOG: `how` it was timed, each candidate's median
-    // ratio to the formula's choice) and saves the choices. `tied`: the tie set's indices in `list` (TuneTiming.Choose),
-    // re-timed in the pass where `inPass` (the record holds the set's code until the pass decides; `chosen`, the fastest
-    // cold median, runs and is saved until then), else re-timed head to head already (`chosen` its winner).
+    // ratio to the formula's choice) and saves the choices. `tied`: the tie set's indices in `list`, re-timed head to head
+    // already (TuneTiming.Choose: `chosen` its winner, first); where `inPass`, re-timed again in the pass (the record holds
+    // the set's code until the pass decides; `chosen` runs and is saved until then, and stands where the pass cannot).
     // With IDRAK_TUNE_BUSY, a measurement made while the device was busy is refused: its choice used in this process only
     // (lent: never saved), and BusyRetried measures it again.
     private void KeepMeasured(TuneKey key, int[] list, int fallback, int chosen, float[]? medians, float[]? confirmation, string how, List<int>? tied = null,
@@ -1108,7 +1107,7 @@ internal sealed unsafe partial class CudaBackend
             Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): " +
                 string.Join(", ", list.Select((c, i) => $"{c}={medians[i]:F3}")) + $" (time / formula {fallback}'s)" +
                 (float.IsNaN(confirmation![0]) ? "" : $", timed again {confirmation[0]:F3}") + (launches is null ? "" : ", launches " + string.Join(" ", launches)) +
-                (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => list[i]))} {(retimed ? "re-timed in the pass" : inPass ? "kept by the fastest median (no place to re-time it)" : "re-timed head to head")}") +
+                (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{(retimed ? ", then in the pass" : inPass ? " (no place to re-time it in the pass)" : "")}") +
                 $" -> {chosen}");
         }
 

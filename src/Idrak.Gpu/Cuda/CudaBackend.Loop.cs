@@ -12,9 +12,11 @@ namespace Idrak.Gpu.Cuda;
 // cudaGraphSetConditional, a function the driver's own JIT provides (Idrak's PTX through the driver; no device runtime
 // library is linked). Against a launch a step, a measured choice per step graph (its nodes' count), timed on the decoding
 // chunks themselves as they run (a chunk of at least TimedSteps steps each way, in the order A B B A, a step's time on
-// the device between events), the same work either way: the loop is taken only where it is faster by the tie margin; a
-// tie goes to a launch a step, the established path, as does every chunk while nothing is measured (IDRAK_AUTOTUNE=0, a
-// chunk shorter than TimedSteps before the choice is settled). The loop's graph is made (instantiated and uploaded) only
+// the device between events), the same work either way: the two lanes timed head to head inside the real step, so the
+// faster wins by any amount, whatever their launches (the owner's tie rule: lanes within the tie margin of each other are
+// settled by that head to head, never by the established path or the fewer launches). Every chunk runs a launch a step,
+// the formula's lane, while nothing is measured (IDRAK_AUTOTUNE=0, a chunk shorter than TimedSteps before the choice is
+// settled). The loop's graph is made (instantiated and uploaded) only
 // when a chunk is to run it or time it, so a step that keeps a launch a step pays nothing for it. Where the driver has no
 // conditional nodes (CudaFeatures.GraphLoop: a CUDA 12.3 driver; IDRAK_CUDA_HIDE=loop, graphs or plain hide it) or
 // refuses the loop's graph, each step is launched on its own.
@@ -177,16 +179,17 @@ internal sealed unsafe partial class CudaBackend
                 return;
             }
 
-            // A step's time by the loop over a step's time by a launch each (each lane's two chunks added). The loop only
-            // where it is faster past the tie margin (TuneTiming.Margin, a launch a step the established lane):
-            // a tie stays with a launch a step, never with the fewer launches.
+            // A step's time by the loop over a step's time by a launch each (each lane's two chunks added): the chunks are
+            // the lanes timed head to head inside the real step (A B B A), so the faster wins by any amount, a tie within the
+            // margin (TuneTiming.Margin) too, whatever the lanes' launches (the owner's tie rule).
             float ratio = (_loopTimes[1] + _loopTimes[2]) / (_loopTimes[0] + _loopTimes[3]);
-            int chosen = ratio < TuneTiming.Margin ? 1 : 0;
+            int chosen = ratio < 1f ? 1 : 0;
+            bool tie = ratio >= TuneTiming.Margin && ratio * TuneTiming.Margin <= 1f;
             _loopTaken = 0;
             KeepMeasured(key, [0, 1], 0, chosen, LogTuning ? [1f, ratio] : null, LogTuning ? [float.NaN] : null, LogTuning
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"decoding chunks as they ran, {TimedOrder.Length} in the order A B B A, a step's device time: a launch a step {1000 * _loopTimes[0]:F1} and {1000 * _loopTimes[3]:F1} us, the loop {1000 * _loopTimes[1]:F1} and {1000 * _loopTimes[2]:F1} us")
-                : "");
+                : "", tie ? new List<int> { chosen, 1 - chosen } : null);
         }
     }
 

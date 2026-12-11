@@ -3,18 +3,20 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// The owner's tie rule (2026-12-07) for a prompt's choices, as CUDA's CudaBackend.Retime.cs: lanes a cold measurement ties
-// with the same dispatches are re-timed head to head inside the real pass (PassRetimes), each use of the choice marked by
-// a timestamp on the queue (VulkanBackend.Timing.cs). The measurement stores the fastest cold median (run until the pass
-// decides) and the record holds the set's code; the decision replaces it and is stored.
+// The owner's tie rule (2026-12-07, extended 2026-12-11) for a prompt's choices, as CUDA's CudaBackend.Retime.cs: every
+// lane a cold measurement ties, whatever its dispatches, re-timed head to head where it is measured (TuneTiming.Choose)
+// and again inside the real pass (PassRetimes), each use of the choice marked by a timestamp on the queue
+// (VulkanBackend.Timing.cs). The measurement stores the winner of its head to head (run until the pass decides, and where
+// it cannot) and the record holds the set's code; the decision replaces it and is stored.
 internal sealed partial class VulkanBackend
 {
     // The tie sets re-timed in the pass and their keys (by place), shared with a cluster rank that follows this backend.
     private PassRetimes _retimes = new();
     private VulkanTuneKey[] _retimeKeys = new VulkanTuneKey[PassRetimes.Capacity];
 
-    // Opens the re-time of `lanes` (the tie set's values, the fastest cold median first) for `key`: its code for the
-    // record, or null where no place is free, the device has no timestamps or this backend follows another.
+    // Opens the re-time of `lanes` (the tie set's values, the winner of the head to head where it was measured first) for
+    // `key`: its code for the record, or null where no place is free, the device has no timestamps or this backend follows
+    // another (that winner then stands).
     private int? OpenRetime(VulkanTuneKey key, int[] lanes)
     {
         if (_leader is not null || !DeviceTimestamps)
@@ -36,7 +38,8 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    // The value a record entry stands for: a tie set's code is its decided lane, else its fastest cold median's.
+    // The value a record entry stands for: a tie set's code is its decided lane, else the winner of its head to head where it
+    // was measured.
     private int RecordValue(int value) =>
         PassRetimes.IsCode(value, out int index) && _retimes.At(index) is { } set ? set.Value : value;
 
@@ -74,7 +77,7 @@ internal sealed partial class VulkanBackend
                 Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the pass: ") +
                     (groups == 0
-                        ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {decided.Attempts} uses, the fastest cold median's")
+                        ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {decided.Attempts} uses, the head to head's winner where it was measured")
                         : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a segment's device time ") +
                             string.Join(", ", decided.Lanes.Select((l, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{l}={1000f * means[i]:F1} us")))) +
                     $") -> {decided.Value}");

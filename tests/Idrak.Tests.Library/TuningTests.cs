@@ -13,8 +13,8 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] TuningGroup =
     [
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one ties (re-timed head to head); a single winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
-        ("tuning: every candidate within 3% of the fastest is a tie, settled by the fewest launches, then re-timed head to head (A B B A) and the faster wins, neither the formula's choice nor the earliest; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
-        ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps its fastest cold median", TuneTiesInPass),
+        ("tuning: every candidate within 3% of the fastest is a tie, whatever its launches, re-timed head to head (A B B A) and the faster wins, neither the formula's choice, the earliest nor the fewest launches; a single pick that comes within 3% of the formula's choice when timed again ties with it, re-timed so too; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
+        ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
@@ -396,26 +396,47 @@ internal abstract partial class Tests
             return;
         }
 
-        // The tie set: every candidate within 3% of the fastest (median · 0.97 at most the fastest's), of them the fewest
-        // launches; lanes still tied are re-timed head to head and the faster wins (the owner's tie rule): neither the
-        // formula's choice nor the earliest settles a tie.
+        // The tie set: every candidate within 3% of the fastest (median · 0.97 at most the fastest's), whatever its launches;
+        // the tied lanes are re-timed head to head and the faster wins (the owner's tie rule, 2026-12-07, extended
+        // 2026-12-11): neither the formula's choice, the earliest nor the fewest launches settles a tie.
         float[] set = [1f, 0.90f, 0.885f, 0.88f];
         Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false) == 3, "0.90, 0.885 and 0.88 tie: re-timed head to head, the fastest wins (not the earliest)");
-        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false, launches: c => c == 1 ? 1 : 2) == 1, "the fewest launches first among the tie");
-        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false, launches: c => c == 0 ? 1 : 2) == 3,
-            "fewer launches outside the tie set do not count");
         float[] near = [1f, 0.98f, 0.975f];
         Check(TuneTiming.Choose([1, 2, 3], 1, c => near[c]) == 2, "the formula's choice in the tie set does not stay for being the formula's: re-timed, the faster wins");
-        Check(TuneTiming.Choose([1, 2, 3], 1, c => near[c], launches: c => c == 2 ? 1 : 3) == 0,
-            "a single pick by fewer launches is timed against the formula's choice again and kept only 3% faster: it stays");
-        Check(TuneTiming.Choose([1, 2, 3], 1, c => near[c], confirm: false, launches: c => c == 2 ? 1 : 3) == 2, "unconfirmed, the fewest launches");
         var into = new int[3];
-        Check(TuneTiming.TieSet([1f, 0.9f, 0.89f], 0.97f, null, into) == 2 && into[0] == 2 && into[1] == 1, "the tie set, the fastest median first");
-        Check(TuneTiming.TieSet([1f, 0.99f, 0.98f], 0.97f, c => c == 0 ? 2 : 1, into) == 2 && into[0] == 2 && into[1] == 1,
-            "the formula's choice in the set leaves it for fewer launches");
+        Check(TuneTiming.TieSet([1f, 0.9f, 0.89f], 0.97f, into) == 2 && into[0] == 2 && into[1] == 1, "the tie set, the fastest median first");
+        Check(TuneTiming.TieSet([1f, 0.99f, 0.98f], 0.97f, into) == 3 && into[0] == 2 && into[1] == 1 && into[2] == 0,
+            "every candidate within 3% is in the set, the formula's choice too, whatever their launches");
+
+        // A tie re-timed head to head whose winner is not the fastest median (the medians' order is the first timing's; the
+        // head to head times the tied lanes again): the timer gives lane 3 the faster median, then lane 2 the faster runs.
+        int timings = 0;
+        float Turned(int c) => timings++ < 2 * 3 * TuneTiming.Rounds ? set[c] : c == 2 ? 0.87f : set[c];
         var tiedOut = new List<int>();
-        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false, tied: tiedOut, retime: false) == 3 && tiedOut.SequenceEqual([3, 2, 1]),
-            "a tie left to the real pass: the fastest median until it decides, the tie set handed back fastest first");
+        Check(TuneTiming.Choose([1, 2, 3, 4], 1, Turned, confirm: false, tied: tiedOut) == 2 && tiedOut.SequenceEqual([2, 3, 1]),
+            $"the head to head decides, not the median: its winner first in the set handed back for the real pass ({string.Join(" ", tiedOut)})");
+        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false, tied: tiedOut) == 3 && tiedOut.SequenceEqual([3, 2, 1]),
+            "a tie a step re-times again in the real pass: the head to head's winner until it decides, the set handed back winner first");
+
+        // A single pick (more than 3% faster than all in the first timing) timed again against the formula's choice: kept
+        // when 3% faster again, the formula's choice when that is 3% faster, and within 3% of each other they tie, re-timed
+        // head to head, the faster winning by any amount (where the formula's choice is 0.5% faster: the formula's choice;
+        // 0.5% slower: the pick).
+        float[] lead2 = [1f, 0.90f];
+        int Pick(float again, float formulaRuns)
+        {
+            int n = 0;
+            return TuneTiming.Choose([1, 2], 1, c => n++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? again : formulaRuns);
+        }
+
+        Check(Pick(0.90f, 1f) == 1 && Pick(1.10f, 1f) == 0, "confirmed 3% faster: the pick; 3% slower: the formula's choice");
+        Check(Pick(0.995f, 1f) == 1 && Pick(1.005f, 1f) == 0, "within 3% when timed again: a tie re-timed head to head, the faster by half a percent wins either way");
+        var pair = new List<int>();
+        var timedAgain = new float[1];
+        int m = 0;
+        Check(TuneTiming.Choose([1, 2], 1, c => m++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? 1.005f : 1f, confirmation: timedAgain, tied: pair) == 0
+              && pair.SequenceEqual([0, 1]) && MathF.Abs(timedAgain[0] - 1.005f) < 1e-5f,
+            $"the pick and the formula's choice handed back as a tie, its winner first ({string.Join(" ", pair)}; timed again {timedAgain[0]:F3})");
         float[] lead = [1f, 0.85f, 0.70f];
         Check(TuneTiming.Choose([10, 20, 30], 10, c => lead[c], tied: tiedOut) == 2 && tiedOut.Count == 0, "a clear lead keeps the fastest; no tie set");
         int calls = 0;
@@ -482,15 +503,15 @@ internal abstract partial class Tests
             return;
         }
 
-        // A pass of layers, each using choice X once (lanes 10 and 20, 10 the fastest cold median) and Y twice (lanes 1
-        // and 2): a segment's time is its lane's cost plus the work after it; 20 is 5 % faster in the pass, 1 and 2 alike
-        // but for 2's 2 % more.
+        // A pass of layers, each using choice X once (lanes 10 and 20, 10 the head to head's winner where measured) and Y
+        // twice (lanes 1 and 2): a segment's time is its lane's cost plus the work after it; 20 is 5 % faster in the pass, 1
+        // and 2 alike but for 2's 2 % more.
         var passes = new PassRetimes();
         var clock = new FakePassClock();
         int x = passes.Open([10, 20]), y = passes.Open([1, 2]);
         Check(PassRetimes.IsCode(PassRetimes.Code(x), out int place) && place == x && !PassRetimes.IsCode(-1, out _) && !PassRetimes.IsCode(244, out _),
             "a set's code stands for its place; lanes are not codes");
-        Check(passes[x].Value == 10, "until decided, the fastest cold median");
+        Check(passes[x].Value == 10, "until decided, the winner of the head to head where it was measured");
         var xLanes = new List<int>();
         long launches = 0;
         int Use(int set)
@@ -531,7 +552,7 @@ internal abstract partial class Tests
         passes.Clear();
 
         // The device idle (each point passed before the next is marked): no segment counts, the uses run out and the set
-        // keeps its fastest cold median.
+        // keeps the winner of the head to head where it was measured (its first lane).
         clock.Lag = 0;
         int idle = passes.Open([7, 8]);
         int uses = 0;
@@ -545,10 +566,11 @@ internal abstract partial class Tests
 
         var means = new float[2];
         Check(passes.Ready() == idle && passes[idle].Exhausted && passes[idle].Decide(means) == 0 && passes[idle].Value == 7 && float.IsNaN(means[0]),
-            $"no segment run queued: spent after {uses} uses, the fastest cold median kept");
+            $"no segment run queued: spent after {uses} uses, the head to head's winner where it was measured kept");
         passes.Clear();
 
-        // A set the pass does not use again while others are: stale after PassRetimes.Stale points, its fastest cold median.
+        // A set the pass does not use again while others are: stale after PassRetimes.Stale points, the winner of the head to
+        // head where it was measured.
         clock.Lag = 3;
         int once = passes.Open([30, 31]), busy = passes.Open([40, 41]);
         passes.Use(once, ++launches, clock);
@@ -562,14 +584,15 @@ internal abstract partial class Tests
         }
 
         Check(passes.Ready() == once && points >= PassRetimes.Stale - 2 && passes[once].Decide(means) == 0 && passes[once].Value == 30,
-            $"not used again: stale after {points} points, the fastest cold median kept");
+            $"not used again: stale after {points} points, the head to head's winner where it was measured kept");
         passes.Clear();
 
-        // Groups: about twelve samples a set whatever its lanes (three lanes: two groups; six: one), at most six lanes.
+        // Groups: about twelve samples a set whatever its lanes (three lanes: two groups; six: one), at least one group:
+        // every lane of a tie is re-timed, however many tie.
         Check(new TieRetime([1, 2]).Samples == 12 && new TieRetime([1, 2, 3], 2).Samples == 12 && new TieRetime([1, 2, 3, 4, 5, 6], 1).Samples == 12,
             "twelve samples a set");
         int wide = passes.Open([1, 2, 3, 4, 5, 6, 7, 8]);
-        Check(passes[wide].Lanes.Length == PassRetimes.MostLanes && passes[wide].Samples == 12, "a wide tie: its six fastest cold medians, one group");
+        Check(passes[wide].Lanes.Length == 8 && passes[wide].Samples == 16, "a wide tie: every lane re-timed, one group");
         passes.Clear();
     }
 

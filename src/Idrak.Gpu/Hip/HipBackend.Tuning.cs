@@ -11,8 +11,10 @@ namespace Idrak.Gpu.Hip;
 // a choice that depends on the device is measured on the device in use the first time a shape needs it, never set from one
 // card's benchmarks. Every candidate runs on the real inputs (it writes y, which the chosen one then writes again), is
 // timed between two HIP events by CUDA's comparison (TuneTiming: a warm-up until the clocks settle, then pairs with the
-// default's choice, medians, a 3% margin and a second confirmation), and the default stays unless a candidate is
-// clearly faster; IDRAK_AUTOTUNE=0 keeps the defaults.
+// default's choice, medians, a 3% margin and a second confirmation): the candidates within 3% of the fastest tie,
+// whatever their launches, and are re-timed head to head where they are timed, the faster winning (the owner's tie rule);
+// a single faster pick replaces the default where it is clearly faster when timed again, and ties with it, re-timed so,
+// where it comes within 3%; IDRAK_AUTOTUNE=0 keeps the defaults.
 // Nothing is measured while a profile times the launches or the runtime lacks events. Choices are kept per device (its
 // name, target, compute units, memory), runtime and driver, and library build with its GCN kernels, in the cache folder's
 // tuning/hip/ (TuningCache's format; IDRAK_TUNING_CACHE=0 keeps none), and shared between a cluster's ranks
