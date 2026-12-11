@@ -11,21 +11,20 @@ namespace Idrak.Gpu.Vulkan;
 // projection. A product whose chosen lane takes x as int8 digits (the integer-dot lanes, the integer-dot tile, the int8
 // and cooperative_matrix2 lanes) rounds x itself (XDigits) and leaves its layout (the digits' format and the row length)
 // for the writers of the next x of that length; a writer that knows the layout writes x's digits beside x in it, the
-// standalone kernel's rounding block by block (VulkanKernels.XBlockOf), and the next product of that x takes them when no
-// command was recorded between them. Where no writer knows the layout, or a writer does not take the shape, the product
-// rounds x itself, as before.
+// standalone kernel's rounding block by block (VulkanKernels.XBlockOf), and every product of that x in that format takes
+// them while x is not written again (queries, keys and values all from one norm's digits; gate and up). Where no writer
+// knows the layout, or a writer does not take the shape, the first such product rounds x itself and the others take its
+// digits the same way.
 internal sealed partial class VulkanBackend
 {
-    // Commands recorded on this backend (each dispatch, copy and fill counts one): what a writer's digits are checked against.
-    private long _recorded;
-
     // The layouts of the last two roundings of x of different row lengths a product made itself (the latest first), a
     // prompt's and few rows' (at most 8) apart: a writer of rows of one of those lengths rounds them so.
     private (XDigitFormat Format, int Cols)? _ahead0, _ahead1, _aheadFew0, _aheadFew1;
 
-    // The digits a writer wrote of its output X [Rows, Cols] in Format (its storages, released when dropped), and the
-    // commands recorded when it was: taken by the next product of X in that format with nothing recorded between.
-    private (Storage X, int Rows, int Cols, XDigitFormat Format, long Recorded, Storage Digits, Storage Scales, Storage? Sums)? _written;
+    // The digits of X [Rows, Cols] in Format a writer wrote, or a product rounded (their storages, held here and released
+    // when dropped), the span x's block was last written in when they were made, and whether a product took them: taken by
+    // every product of X in that format while X is not written again (its block's last write still in that span).
+    private (Storage X, int Rows, int Cols, XDigitFormat Format, ulong Span, Storage Digits, Storage Scales, Storage? Sums, bool Taken)? _written;
 
     // The float32-gain norms', the gated activation's and the combine's writers, made together the first time one is needed.
     private XWriterKernels? _xWriters;
@@ -103,15 +102,19 @@ internal sealed partial class VulkanBackend
 
     // ------------------------------------------------------------------ the products' side
 
-    // x [m, k]'s digits in `format` for a product's lane: those its writer wrote (taken: the caller releases them), or x
-    // rounded here (XDigits) into storages of the call, leaving the layout for the next writer of rows of k. Null where x
-    // cannot be rounded here.
+    // x [m, k]'s digits in `format` for a product's lane, held here (the caller does not release them): those a writer
+    // wrote or an earlier product of x rounded, while x is not written again, or x rounded here (XDigits), kept for the
+    // products of x after it and leaving the layout for the next writer of rows of k. Null where x cannot be rounded here.
     private (Storage Digits, Storage Scales, Storage? Sums)? DigitsOf(Storage x, int m, int k, XDigitFormat format)
     {
-        if (_written is { } w && ReferenceEquals(w.X, x) && w.Rows == m && w.Cols == k && w.Format == format && w.Recorded == _recorded)
+        // Inside a measurement each candidate rounds x itself (its digits kept only until the next, all dropped as it ends):
+        // the candidates timed alike, as before the digits were shared.
+        bool measuring = t_timing || t_firstRunsOf is not null;
+        if (!measuring && _written is { } w && ReferenceEquals(w.X, x) && w.Rows == m && w.Cols == k && w.Format == format && Unwritten(w.X, w.Span))
         {
-            _written = null;
-            return (w.Digits, w.Scales, w.Sums);                           // its writer rounded x so as it wrote it
+            w.Taken = true;
+            _written = w;
+            return (w.Digits, w.Scales, w.Sums);                           // its writer, or a product before, rounded x so
         }
 
         DropWritten();
@@ -127,7 +130,21 @@ internal sealed partial class VulkanBackend
             return null;
         }
 
+        _written = (x, m, k, format, BlockOf(x).WrittenIn, digits, scales, sums, true);
         return (digits, scales, sums);
+    }
+
+    // Whether x's storage was not written since its digits were made in span `span` (a command writing it after them comes
+    // after a barrier, in a later span; a host write drops the digits: DigitsWrittenOver).
+    private bool Unwritten(Storage x, ulong span) => BlockOf(x).WrittenIn == span;
+
+    // The host writes `storage`: digits kept of it are dropped.
+    private void DigitsWrittenOver(Storage storage)
+    {
+        if (_written is { } w && ReferenceEquals(w.X, storage))
+        {
+            DropWritten();
+        }
     }
 
     // A layout the products' own rounding leaves for the writers of the next x of its row length (the latest first, the
@@ -144,14 +161,14 @@ internal sealed partial class VulkanBackend
         latest = (format, cols);
     }
 
-    // A product reading x [rows, cols] as it is (x exact, or its own terms), recorded next after a writer wrote x's digits:
-    // the digits go unused (only the command right after its writer takes them), so the layout that made the writer write
-    // them is forgotten, and the digits released. The writers of rows of that length then write x alone until a product
-    // rounds such x itself again (a decoding step's norms before products that take x exact wrote digits on every layer,
-    // a product of the lm head's length having rounded x once a step).
+    // A product reading x [rows, cols] as it is (x exact, or its own terms) while a writer's digits of x are kept and no
+    // product took them: they go unused, so the layout that made the writer write them is forgotten, and the digits
+    // released. The writers of rows of that length then write x alone until a product rounds such x itself again (a
+    // decoding step's norms before products that take x exact wrote digits on every layer, a product of the lm head's
+    // length having rounded x once a step).
     private void DigitsUnused(Storage x)
     {
-        if (_written is { } w && ReferenceEquals(w.X, x) && w.Recorded == _recorded)
+        if (_written is { } w && ReferenceEquals(w.X, x) && !w.Taken && Unwritten(w.X, w.Span))
         {
             bool few = w.Rows <= 8;
             ref var latest = ref few ? ref _aheadFew0 : ref _ahead0;
@@ -169,7 +186,7 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    // The digits a writer kept and no product took, released.
+    // The digits kept, released.
     private void DropWritten()
     {
         if (_written is { } w)
@@ -186,7 +203,7 @@ internal sealed partial class VulkanBackend
     /// <summary>The writers' state a measurement holds aside while its candidates run: the kept layouts and the digits a writer kept.</summary>
     private readonly record struct HeldRounding((XDigitFormat Format, int Cols)? Ahead0, (XDigitFormat Format, int Cols)? Ahead1,
         (XDigitFormat Format, int Cols)? AheadFew0, (XDigitFormat Format, int Cols)? AheadFew1,
-        (Storage X, int Rows, int Cols, XDigitFormat Format, long Recorded, Storage Digits, Storage Scales, Storage? Sums)? Written);
+        (Storage X, int Rows, int Cols, XDigitFormat Format, ulong Span, Storage Digits, Storage Scales, Storage? Sums, bool Taken)? Written);
 
     // Holds the writers' state aside as a measurement starts: a candidate that rounds x itself (a lane the step may not
     // choose) takes no writer's digits, and the layout it keeps lasts only until RestoreRounding. Without this, the fill's
@@ -199,18 +216,14 @@ internal sealed partial class VulkanBackend
         return held;
     }
 
-    // The writers' state as the measurement found it: what its candidates' writers kept released, the layouts back, and the
-    // digits a writer kept before it given back for the product after it (the candidates wrote only scratch storages, so x
-    // and its digits are as the writer left them; the commands the measurement recorded do not count between them).
+    // The writers' state as the measurement found it: what its candidates kept released, the layouts back, and the digits
+    // kept before it given back for the products after it (the candidates wrote only scratch storages, so x and its
+    // digits are as they were).
     private void RestoreRounding(in HeldRounding held)
     {
         DropWritten();
         (_ahead0, _ahead1, _aheadFew0, _aheadFew1) = (held.Ahead0, held.Ahead1, held.AheadFew0, held.AheadFew1);
-        if (held.Written is { } written)
-        {
-            written.Recorded = _recorded;
-            _written = written;
-        }
+        _written = held.Written;
     }
 
     // ------------------------------------------------------------------ the writers' side
@@ -276,7 +289,7 @@ internal sealed partial class VulkanBackend
 
         Dispatch(kernel, groups, 1, 1, bound, push);
         DropWritten();
-        _written = (y, rows, cols, format, _recorded, to.Digits, to.Scales, to.Sums);
+        _written = (y, rows, cols, format, BlockOf(y).WrittenIn, to.Digits, to.Scales, to.Sums, false);
     }
 
     // rms_norm_affine or add_rms_norm_affine (`kind`, its own bindings and push constants) writing x's digits for the

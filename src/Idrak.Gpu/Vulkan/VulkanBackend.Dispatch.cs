@@ -449,7 +449,6 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     // for every earlier command, in this batch or an earlier one, and makes its writes visible); the blocks are marked.
     private IntPtr Record(ReadOnlySpan<VulkanBlock> blocks, ulong writes, string name = "", bool forceBarrier = false)
     {
-        _recorded++;                                                           // (what a writer's digits of x are checked against)
         var batch = _batch;
         if (!batch.Recording)
         {

@@ -357,8 +357,8 @@ internal sealed unsafe partial class VulkanBackend
             return true;
         }
 
-        // x as int8 digits (XDigitFormat), written once for every row (or by the kernel that wrote x: DigitsOf), then the
-        // passes over them.
+        // x as int8 digits (XDigitFormat), written once for every row (or by the kernel that wrote x, or for a product of x
+        // before: DigitsOf, which holds them), then the passes over them.
         var narrow = reader.Narrow!;
         bool mins = reader.MinStep > 0;
         var format = new XDigitFormat(lane, mins ? narrow.Chunk : 0);
@@ -368,30 +368,21 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var (digits, scales, sums) = rounded;
-        try
+        Span<byte> pushed = stackalloc byte[24];
+        for (int first = 0; first < m; first += rowClass)
         {
-            Span<byte> b = stackalloc byte[24];
-            for (int first = 0; first < m; first += rowClass)
+            var push = new Push(pushed).I(m).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).Bytes;
+            if (sums is null)
             {
-                var push = new Push(b).I(m).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).Bytes;
-                if (sums is null)
-                {
-                    Dispatch(kernel, groups, 1, 1, [digits, scales, weight, y], push);
-                }
-                else
-                {
-                    Dispatch(kernel, groups, 1, 1, [digits, scales, sums, weight, y], push);
-                }
+                Dispatch(kernel, groups, 1, 1, [digits, scales, weight, y], push);
             }
+            else
+            {
+                Dispatch(kernel, groups, 1, 1, [digits, scales, sums, weight, y], push);
+            }
+        }
 
-            return true;
-        }
-        finally
-        {
-            digits.Release();
-            scales.Release();
-            sums?.Release();
-        }
+        return true;
     }
 
     /// <summary>The stored product's ways at the shape (its lanes and groups: the measured choice's candidates), for a proof to run each.</summary>

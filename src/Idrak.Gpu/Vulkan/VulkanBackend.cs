@@ -804,6 +804,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         lock (_gate)
         {
             ProfileEvent("write", (long)source.Length * sizeof(float));      // IDRAK_VULKAN_PROFILE
+            DigitsWrittenOver(destination);                                    // digits kept of it no longer hold
             if (block.Mapped != null)
             {
                 WaitFor(block);
@@ -851,6 +852,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         lock (_gate)
         {
             ProfileEvent("write", (long)source.Length * sizeof(float));      // IDRAK_VULKAN_PROFILE
+            DigitsWrittenOver(destination);                                    // digits kept of it no longer hold
             if (block.Mapped != null)
             {
                 WaitFor(block);

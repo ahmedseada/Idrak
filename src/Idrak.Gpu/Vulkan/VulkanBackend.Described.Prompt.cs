@@ -515,10 +515,11 @@ internal sealed unsafe partial class VulkanBackend
 
     // A product over x's int8 digits (the integer-dot tile, the int8-matrix lane: `rows` of x by `columns` of W a
     // workgroup): x written in XDigitFormat (the digits the type's gate asks for, the chunk sums where the description has
-    // minimums) into storages of the call, then the kernel over them: over the whole of k, or over `splits` runs of its
-    // pattern blocks (the grid's z, KSplit), each run's sums into a plane of a storage of the call, the planes then added
-    // into y in their order (one split where the planes would not fit a binding or the device's workgroups). False where
-    // its kernel is not made here, its grid passes the device's workgroup counts or a row's bytes pass 32-bit offsets.
+    // minimums; DigitsOf holds them for the products of x after it), then the kernel over them: over the whole of k, or
+    // over `splits` runs of its pattern blocks (the grid's z, KSplit), each run's sums into a plane of a storage of the
+    // call, the planes then added into y in their order (one split where the planes would not fit a binding or the
+    // device's workgroups). False where its kernel is not made here, its grid passes the device's workgroup counts or a
+    // row's bytes pass 32-bit offsets.
     private bool RunOnDigits(VulkanKernel? kernel, int rows, int columns, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k,
         int splits = 1)
     {
@@ -541,7 +542,7 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
-        if (DigitsOf(x, m, k, format) is not { } rounded)                 // (or the digits the kernel that wrote x wrote)
+        if (DigitsOf(x, m, k, format) is not { } rounded)                 // (or the digits the kernel that wrote x wrote, held there)
         {
             return false;
         }
@@ -571,9 +572,6 @@ internal sealed unsafe partial class VulkanBackend
         }
         finally
         {
-            digits.Release();
-            scales.Release();
-            sums?.Release();
             part?.Release();                                                  // reused in queue order
         }
     }
