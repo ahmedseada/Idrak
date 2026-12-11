@@ -15,7 +15,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanLimitsGroup =
     [
-        ("vulkan limits: the kernels' width is measured at start (a float32 product and one-row decoding work at each width up to the formula's), stored per device and driver, and read back; products at the measured width match the CPU", VulkanWidthMeasured),
+        ("vulkan limits: the kernels' width is measured at start (a float32 product and one-row decoding work at each width up to the formula's, in rounds of visits; the widths as equals, a tie within 3% re-timed head to head, the formula's width no default), stored per device and driver, and read back; products at the measured width match the CPU", VulkanWidthMeasured),
         ("vulkan limits: the loader's file names per operating system (libvulkan.so on Android; Linux and Windows unchanged)", VulkanLoaderNames),
         ("vulkan limits: windows of a large storage are whole rows within the binding range, starting at aligned offsets", VulkanWindowRows),
         ("vulkan limits: with a 1 MiB binding range, gathers from a large table, uploads and downloads run on the device and match the CPU", VulkanLargeStorages),

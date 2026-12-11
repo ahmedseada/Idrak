@@ -27,11 +27,14 @@ internal enum StorageMemory
 // use, and which one its kernels read fastest is the device's own matter: an integrated GPU (measured on a laptop APU)
 // read its device-local carve-out at 39 GB/s in an element-wise kernel but host-cached (snooped) system memory at 27,
 // while that cached memory took uploads twice as fast. So the valid candidates (StorageCandidates) are each measured
-// when the backend starts: a few-MiB element-wise kernel's bandwidth on the device, and upload and download bandwidth on
-// the host, medians of rounds after a warm-up. The cost model (ChooseStorage) favors the device's reads, since decoding
-// is bound by the device reading weights while each weight is uploaded once: the candidate the kernel runs fastest on,
-// unless another runs within 3% of it (TuneMargin) and uploads faster. The choice and the measured numbers are cached
-// with the other runtime choices (VulkanBackend.Tuning.cs: per device, driver and power source).
+// when the backend starts: a few-MiB element-wise kernel's bandwidth on the device, upload and download bandwidth on the
+// host, and a step's cost, medians of rounds after a warm-up. The choice compares what a step pays, as one measured
+// quantity (StorageTiming.Step): the step's upload of its inputs into storage memory, the device reading storages (the
+// weights a decoding step reads), and the download of its output, timed together from the host; a weight's upload at
+// load is not a step's (each is uploaded once). The candidate whose step is fastest is kept, and candidates within 3 %
+// of it (TuneTiming.Margin) tie and are re-timed head to head on the same quantity, the faster winning by any amount
+// (the owner's tie rule: neither the earlier candidate nor a second metric settles a tie). The choice and the measured
+// numbers are cached with the other runtime choices (VulkanBackend.Tuning.cs: per device, driver and power source).
 // IDRAK_VULKAN_STORAGE=staging|mapped-device|mapped-cached|mapped-uncached overrides it (when the device has that
 // candidate), as does IDRAK_VULKAN_STAGING=1 (staging).
 internal sealed unsafe partial class VulkanBackend
@@ -39,8 +42,12 @@ internal sealed unsafe partial class VulkanBackend
     /// <summary>A memory storages could live in: how the host reaches it, and the memory type.</summary>
     internal readonly record struct StorageCandidate(StorageMemory Kind, int Type);
 
-    /// <summary>What one candidate measured: the device's element-wise bandwidth and the host's upload and download bandwidth, GB/s.</summary>
-    internal readonly record struct StorageTiming(StorageMemory Kind, double Device, double Upload, double Download);
+    /// <summary>
+    /// What one candidate measured: the device's element-wise bandwidth and the host's upload and download bandwidth (GB/s),
+    /// and a step's cost (µs: its inputs' upload, the device's reads and its output's download, timed together), the
+    /// quantity the choice compares.
+    /// </summary>
+    internal readonly record struct StorageTiming(StorageMemory Kind, double Device, double Upload, double Download, double Step);
 
     private StorageCandidate[] _storageCandidates = [];
 
@@ -192,42 +199,28 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     /// <summary>
-    /// The cost model: the index of the timing to keep. The device reading storages matters most (decoding is bound by
-    /// the device reading weights; each weight is uploaded once), so the candidate the kernel ran fastest on, unless
-    /// another ran within 3% of it (<see cref="TuneMargin"/>) and uploads faster: among those, the fastest upload (ties:
-    /// the earlier candidate). Downloads (activations, logits: small) do not count. -1 for none.
+    /// The tie set of the timings into <paramref name="into"/> (its count returned): the candidate whose step
+    /// (<see cref="StorageTiming.Step"/>, what a step pays) is fastest, first, and every one within 3 %
+    /// (<see cref="TuneTiming.Margin"/>) of it, by step; one member: the choice; more: re-timed head to head on the same
+    /// quantity. A candidate not measured (no step) is none. 0 for none.
     /// </summary>
-    internal static int ChooseStorage(IReadOnlyList<StorageTiming> timings)
+    internal static int StorageTies(IReadOnlyList<StorageTiming> timings, Span<int> into)
     {
-        int fastest = -1;
+        var steps = new float[timings.Count];
+        bool any = false;
         for (int i = 0; i < timings.Count; i++)
         {
-            if (timings[i].Device > 0 && (fastest < 0 || timings[i].Device > timings[fastest].Device))
-            {
-                fastest = i;
-            }
+            steps[i] = timings[i].Step > 0 ? (float)timings[i].Step : float.PositiveInfinity;
+            any |= timings[i].Step > 0;
         }
 
-        if (fastest < 0)
-        {
-            return -1;
-        }
-
-        int chosen = fastest;
-        for (int i = 0; i < timings.Count; i++)
-        {
-            if (timings[i].Device >= timings[fastest].Device * TuneMargin && timings[i].Upload > timings[chosen].Upload)
-            {
-                chosen = i;
-            }
-        }
-
-        return chosen;
+        return any ? TuneTiming.TieSet(steps, TuneTiming.Margin, into) : 0;
     }
 
-    /// <summary>Timings as the cache keeps them: "kind=device/upload/download" separated by commas (GB/s).</summary>
+    /// <summary>Timings as the cache keeps them: "kind=device/upload/download/step" separated by commas (GB/s, the step in µs).</summary>
     internal static string FormatTimings(IEnumerable<StorageTiming> timings) =>
-        string.Join(",", timings.Select(t => string.Create(CultureInfo.InvariantCulture, $"{StorageName(t.Kind)}={t.Device:0.###}/{t.Upload:0.###}/{t.Download:0.###}")));
+        string.Join(",", timings.Select(t => string.Create(CultureInfo.InvariantCulture,
+            $"{StorageName(t.Kind)}={t.Device:0.###}/{t.Upload:0.###}/{t.Download:0.###}/{t.Step:0.###}")));
 
     /// <summary>Timings read back from <see cref="FormatTimings"/> (what does not parse is skipped).</summary>
     internal static List<StorageTiming> ParseTimings(string? text)
@@ -237,12 +230,13 @@ internal sealed unsafe partial class VulkanBackend
         {
             string[] parts = entry.Split('=');
             string[] numbers = parts.Length == 2 ? parts[1].Split('/') : [];
-            if (ParseStorage(parts[0]) is StorageMemory kind && numbers.Length == 3
+            if (ParseStorage(parts[0]) is StorageMemory kind && numbers.Length == 4
                 && double.TryParse(numbers[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double device)
                 && double.TryParse(numbers[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double upload)
-                && double.TryParse(numbers[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double download))
+                && double.TryParse(numbers[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double download)
+                && double.TryParse(numbers[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double step))
             {
-                timings.Add(new StorageTiming(kind, device, upload, download));
+                timings.Add(new StorageTiming(kind, device, upload, download, step));
             }
         }
 
@@ -258,7 +252,7 @@ internal sealed unsafe partial class VulkanBackend
         StorageMemory? forced, string? setting, IReadOnlyDictionary<string, string> cached)
     {
         bool Has(StorageMemory kind) => candidates.Any(c => c.Kind == kind);
-        var timings = ParseTimings(cached.GetValueOrDefault("storage-memory/timings"));
+        var timings = ParseTimings(cached.GetValueOrDefault(StorageTimingsKey));
         if (forced is StorageMemory f && Has(f))
         {
             return (f, "override", timings);
@@ -269,7 +263,7 @@ internal sealed unsafe partial class VulkanBackend
             return (s, "override", timings);
         }
 
-        if (ParseStorage(cached.GetValueOrDefault("storage-memory")) is StorageMemory c && Has(c))
+        if (ParseStorage(cached.GetValueOrDefault(StorageKey)) is StorageMemory c && Has(c))
         {
             return (c, "cached", timings);
         }
@@ -293,8 +287,13 @@ internal sealed unsafe partial class VulkanBackend
         PageBytes = PageSize((ulong)StorageHeapBytes, _physical.Facts.MaxMemoryAllocationSize, _physical.Properties.MaxMemoryAllocationCount, _pageSetting);
     }
 
+    // The cached choice and its timings (their names follow the rule they were made by: a step's cost, a tie re-timed head
+    // to head).
+    internal const string StorageKey = "storage-memory/2", StorageTimingsKey = "storage-memory/2/timings";
+
     // Decides the storage memory once the queue runs (VulkanBackend.Tuning.cs's runtime policy first): the start-up
-    // decision when there was one, else each candidate measured, the cost model's choice used and cached.
+    // decision when there was one, else each candidate measured: the fastest step kept, a tie within 3 % re-timed head to
+    // head on the step (TuneTiming.HeadToHead: a step each turn, A B B A), the faster by any amount; used and cached.
     private void TuneStorage(StorageMemory? decided)
     {
         if (decided is not null)
@@ -302,34 +301,140 @@ internal sealed unsafe partial class VulkanBackend
             return;                                                        // already in use since the start
         }
 
-        var timings = MeasureStorage();
-        int chosen = ChooseStorage(timings);
-        var pick = chosen >= 0 ? timings[chosen].Kind : _storageCandidates[0].Kind;
-        UseStorage(_storageCandidates.First(c => c.Kind == pick));
+        var timings = MeasureStorage(out var measured);
+        Span<int> tie = stackalloc int[Math.Max(1, timings.Count)];
+        int members = StorageTies(timings, tie);
+        int chosen = members > 0 ? tie[0] : -1;
+        double[]? retimed = null;
+        if (members > 1)
+        {
+            var totals = new double[timings.Count];
+            var data = StepData();
+            float Time(int i)
+            {
+                float us = (float)StepOnce(measured[i], data);
+                totals[i] += us;
+                return us;
+            }
+
+            chosen = tie[TuneTiming.HeadToHead(tie[..members], Time, StorageHeadToHeadRounds)];
+            retimed = totals;
+        }
+
+        var candidate = chosen >= 0 ? measured[chosen] : _storageCandidates[0];
+        var pick = candidate.Kind;
+        UseStorage(candidate);
         StorageTimings = timings;
         StorageChoice = "measured";
+        if (LogTuning)
+        {
+            Console.Error.WriteLine("idrak tune storage memory (a step: its inputs' upload, the device's reads, its output's download, µs; GB/s device/upload/download): "
+                + string.Join(", ", timings.Select(t => string.Create(CultureInfo.InvariantCulture, $"{StorageName(t.Kind)} {t.Step:F1} ({t.Device:0.#}/{t.Upload:0.#}/{t.Download:0.#})")))
+                + (retimed is null ? "" : ", tie " + string.Join(" ", tie[..members].ToArray().Select(i => StorageName(timings[i].Kind)))
+                    + string.Create(CultureInfo.InvariantCulture, $" re-timed head to head ({StorageHeadToHeadRounds} rounds, totals µs: ")
+                    + string.Join(", ", tie[..members].ToArray().Select(i => string.Create(CultureInfo.InvariantCulture, $"{StorageName(timings[i].Kind)} {retimed[i]:F1}"))) + ")")
+                + $" -> {StorageName(pick)}");
+        }
+
         if (chosen >= 0)
         {
-            CacheChoices(new Dictionary<string, string> { ["storage-memory"] = StorageName(pick), ["storage-memory/timings"] = FormatTimings(timings) });
+            CacheChoices(new Dictionary<string, string> { [StorageKey] = StorageName(pick), [StorageTimingsKey] = FormatTimings(timings) });
+        }
+    }
+
+    // A step as the storage memory's choice times it: its inputs (StepInputs floats: a token's ids, its position and the
+    // like) uploaded into storage memory, the device reading storages (Runs element-wise additions over three of Length
+    // floats: the weights a decoding step reads), and its output (StepOutputs floats: a row of logits) downloaded.
+    private const int StorageLength = 1 << 20, StorageRuns = 8, StepInputs = 1 << 10, StepOutputs = 1 << 16;
+
+    // Rounds of a tie's head to head (each a step on every tied candidate, A B B A).
+    private const int StorageHeadToHeadRounds = TuneTiming.Rounds / 2;
+
+    // The data the probe uploads: the storages' values, a step's inputs and room for its output.
+    private static (float[] Values, float[] Inputs, float[] Outputs) StepData()
+    {
+        var values = new float[StorageLength];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = i % 1000 * 1e-3f;
+        }
+
+        return (values, new float[StepInputs], new float[StepOutputs]);
+    }
+
+    // One step on storages `s` (three of StorageLength floats, then a step's input and output storages): µs from the host,
+    // the device drained before.
+    private double TimeStep(Storage[] s, (float[] Values, float[] Inputs, float[] Outputs) data)
+    {
+        Synchronize();
+        long start = Stopwatch.GetTimestamp();
+        Upload(data.Inputs, s[3]);
+        for (int d = 0; d < StorageRuns; d++)
+        {
+            Binary(BinaryOp.Add, s[0], s[1], s[2], StorageLength);
+        }
+
+        Download(s[4], data.Outputs);
+        return Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+    }
+
+    // A step on `candidate`'s memory for a head to head (StepOnce: the storages made there and given back after, untimed).
+    private double StepOnce(StorageCandidate candidate, (float[] Values, float[] Inputs, float[] Outputs) data)
+    {
+        UseStorage(candidate);
+        Storage[] s = [];
+        try
+        {
+            s = ProbeStorages();
+            Upload(data.Values, s[0]);
+            Upload(data.Values, s[1]);
+            return TimeStep(s, data);
+        }
+        finally
+        {
+            ReleaseProbe(s);
+        }
+    }
+
+    // The probe's storages in the memory in use: three of StorageLength floats, a step's input and its output.
+    private Storage[] ProbeStorages() =>
+        [Allocate(StorageLength, zeroed: false), Allocate(StorageLength, zeroed: false), Allocate(StorageLength, zeroed: false),
+            Allocate(StepInputs, zeroed: false), Allocate(StepOutputs, zeroed: false)];
+
+    // Gives the probe's storages back with every page and the staging buffer, and resets the dispatch counters.
+    private void ReleaseProbe(Storage[] s)
+    {
+        foreach (var storage in s)
+        {
+            storage.Release();
+        }
+
+        ReleaseCachedMemory();
+        lock (_gate)
+        {
+            if (_staging is not null)
+            {
+                DestroyBlock(_staging);
+                _staging = null;
+            }
+
+            (Dispatches, Submissions, Barriers) = (0, 0, 0);
         }
     }
 
     // Measures every candidate in turn (each in use while measured): Rounds rounds after a warm-up, each an upload and a
-    // download of a few-MiB storage and Runs element-wise additions over three such storages (two read, one
-    // written), timed from the host with the device drained before and after; medians count. A candidate whose memory
-    // runs out is left out. Staging over a memory type a mapped candidate also measured reuses its device number (the
-    // kernel reads the same memory). Leaves no storage, page or staging buffer behind, and resets the dispatch counters.
-    private List<StorageTiming> MeasureStorage()
+    // download of a few-MiB storage, StorageRuns element-wise additions over three such storages (two read, one written)
+    // and a step (TimeStep: its inputs' upload, those additions, its output's download), timed from the host with the device
+    // drained before and after; medians count. A candidate whose memory runs out is left out. Staging over a memory type a
+    // mapped candidate also measured reuses its device number (the kernel reads the same memory); its step is its own (the
+    // host reaches the memory another way). Leaves no storage, page or staging buffer behind, and resets the dispatch
+    // counters. `measured`: the candidate of each timing, in its order (StorageMemory order).
+    private List<StorageTiming> MeasureStorage(out List<StorageCandidate> measured)
     {
-        const int Length = 1 << 20, Rounds = 5, Runs = 8;          // 4 MiB storages
+        const int Rounds = 5;
         using var quiet = DeviceException.Handled();                // a candidate that fails is left out
-        var data = new float[Length];
-        for (int i = 0; i < Length; i++)
-        {
-            data[i] = i % 1000 * 1e-3f;
-        }
-
-        var timings = new List<StorageTiming>();
+        var data = StepData();
+        var found = new List<(StorageTiming Timing, StorageCandidate Candidate)>();
         var deviceByType = new Dictionary<int, double>();
         var order = _storageCandidates.Where(c => c.Kind != StorageMemory.Staging).Concat(_storageCandidates.Where(c => c.Kind == StorageMemory.Staging));
         foreach (var candidate in order)
@@ -338,24 +443,24 @@ internal sealed unsafe partial class VulkanBackend
             Storage[] s = [];
             try
             {
-                s = [Allocate(Length, zeroed: false), Allocate(Length, zeroed: false), Allocate(Length, zeroed: false)];
-                List<double> device = [], upload = [], download = [];
+                s = ProbeStorages();
+                List<double> device = [], upload = [], download = [], step = [];
                 bool reuse = deviceByType.TryGetValue(candidate.Type, out double known);
                 for (int round = -1; round < Rounds; round++)                // round -1 warms up, untimed
                 {
                     Synchronize();
                     long start = Stopwatch.GetTimestamp();
-                    Upload(data, s[0]);
+                    Upload(data.Values, s[0]);
                     Synchronize();
                     upload.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
-                    Upload(data, s[1]);
+                    Upload(data.Values, s[1]);
                     if (!reuse)
                     {
                         Synchronize();
                         start = Stopwatch.GetTimestamp();
-                        for (int d = 0; d < Runs; d++)
+                        for (int d = 0; d < StorageRuns; d++)
                         {
-                            Binary(BinaryOp.Add, s[0], s[1], s[2], Length);
+                            Binary(BinaryOp.Add, s[0], s[1], s[2], StorageLength);
                         }
 
                         Synchronize();
@@ -363,55 +468,42 @@ internal sealed unsafe partial class VulkanBackend
                     }
 
                     start = Stopwatch.GetTimestamp();
-                    Download(s[2], data);
+                    Download(s[2], data.Values);
                     download.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
+                    step.Add(TimeStep(s, data));
                     if (round < 0)
                     {
-                        (device, upload, download) = ([], [], []);
+                        (device, upload, download, step) = ([], [], [], []);
                     }
                 }
 
-                const double Bytes = (double)Length * sizeof(float), Giga = 1e9;
-                double deviceRate = reuse ? known : 3 * Bytes * Runs / Math.Max(Median(device), 1e-9) / Giga;
+                const double Bytes = (double)StorageLength * sizeof(float), Giga = 1e9;
+                double deviceRate = reuse ? known : 3 * Bytes * StorageRuns / Math.Max(Median(device), 1e-9) / Giga;
                 deviceByType.TryAdd(candidate.Type, deviceRate);
-                timings.Add(new StorageTiming(candidate.Kind, Math.Round(deviceRate, 2), Math.Round(Bytes / Math.Max(Median(upload), 1e-9) / Giga, 2),
-                    Math.Round(Bytes / Math.Max(Median(download), 1e-9) / Giga, 2)));
+                found.Add((new StorageTiming(candidate.Kind, Math.Round(deviceRate, 2), Math.Round(Bytes / Math.Max(Median(upload), 1e-9) / Giga, 2),
+                    Math.Round(Bytes / Math.Max(Median(download), 1e-9) / Giga, 2), Math.Round(Median(step), 1)), candidate));
             }
             catch (Exception ex) when (ex is ResourceLimitExceededException or VulkanException)
             {
             }
             finally
             {
-                foreach (var storage in s)
-                {
-                    storage.Release();
-                }
-
-                ReleaseCachedMemory();
-                lock (_gate)
-                {
-                    if (_staging is not null)
-                    {
-                        DestroyBlock(_staging);
-                        _staging = null;
-                    }
-
-                    (Dispatches, Submissions, Barriers) = (0, 0, 0);
-                }
+                ReleaseProbe(s);
             }
         }
 
-        // In candidate order (the cost model breaks ties by it).
-        timings.Sort((a, b) => a.Kind.CompareTo(b.Kind));
-        return timings;
+        // In candidate order.
+        found.Sort((a, b) => a.Timing.Kind.CompareTo(b.Timing.Kind));
+        measured = [.. found.Select(f => f.Candidate)];
+        return [.. found.Select(f => f.Timing)];
     }
 
     /// <summary>The storage memory and how it was chosen, with the measured numbers (benchmark headers).</summary>
     internal string DescribeStorage()
     {
-        string numbers = StorageTimings.Count == 0 ? "" : "; GB/s device/upload/download: " +
+        string numbers = StorageTimings.Count == 0 ? "" : "; a step µs (GB/s device/upload/download): " +
             string.Join(", ", StorageTimings.Select(t => string.Create(CultureInfo.InvariantCulture,
-                $"{StorageName(t.Kind)}{(t.Kind == StorageKind ? "*" : "")} {t.Device:0.#}/{t.Upload:0.#}/{t.Download:0.#}")));
+                $"{StorageName(t.Kind)}{(t.Kind == StorageKind ? "*" : "")} {t.Step:0.#} ({t.Device:0.#}/{t.Upload:0.#}/{t.Download:0.#})")));
         return $"{StorageName(StorageKind)} ({StorageChoice} among {string.Join(", ", _storageCandidates.Select(c => $"{StorageName(c.Kind)}:{c.Type}"))}{numbers})";
     }
 }

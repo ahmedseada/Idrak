@@ -15,8 +15,8 @@ internal abstract partial class Tests
         ("vulkan runtime: a GPU another provider reaches (same UUID) is found by UUID (first match; none for an empty or unknown UUID)", VulkanSameGpuByUuid),
         ("vulkan runtime: devices are numbered by what they report (type, then UUID), whatever order the loader lists them in", VulkanDeviceOrder),
         ("vulkan runtime: mapped memory, staging and page sizes come from the reported heaps and limits", VulkanSizesFromReport),
-        ("vulkan runtime: storage memory candidates come from the reported heaps (host memory only on shared-memory devices, listed a second time on it when larger than their own); the cost model favors device reads", VulkanMappedByDeviceType),
-        ("vulkan runtime: descriptor mode, batch size and batches in flight are measured at start, cached per device and driver, overridable", VulkanRuntimeMeasured),
+        ("vulkan runtime: storage memory candidates come from the reported heaps (host memory only on shared-memory devices, listed a second time on it when larger than their own); the choice compares what a step pays (its inputs' upload, the device's reads, its output's download, one measured quantity), candidates within 3% of the fastest step tie (re-timed head to head), whatever their bandwidths or order", VulkanMappedByDeviceType),
+        ("vulkan runtime: descriptor mode, batch size and batches in flight are measured at start (the descriptor mode by a dispatch's host and device time, a tie within 3% re-timed head to head, neither mode the default), cached per device and driver, overridable; the storage memory kept is the fastest step's or one tied with it", VulkanRuntimeMeasured),
         ("vulkan runtime: no vendor ids or card names in the code of src/Idrak.Gpu/Vulkan (comments may say where something was measured)", VulkanNoVendorNames),
     ];
 
@@ -228,40 +228,43 @@ internal abstract partial class Tests
         // Nothing host-visible at all: staging whatever the type.
         Check(Candidates([(Local, 0)], [(4 * GiB, LocalHeap)], Integrated) == "staging:0", "integrated without host-visible memory: staging");
 
-        // The cost model, with timings made up (GB/s: device, upload, download). The APU above as measured: the
-        // carve-out reads fastest, cached system memory uploads fastest but reads 30% slower: staging.
-        static VulkanBackend.StorageTiming T(StorageMemory kind, double device, double upload) => new(kind, device, upload, upload);
-        VulkanBackend.StorageTiming[] measured = [T(Staging, 39, 6.3), T(MappedCached, 27, 12.2)];
-        Check(VulkanBackend.ChooseStorage(measured) == 0, "APU: the fastest device reads win over faster uploads");
-        measured = [T(Staging, 39, 6.3), T(MappedCached, 27, 12.2), T(MappedUncached, 38.2, 9)];
-        Check(VulkanBackend.ChooseStorage(measured) == 2, "within 3% of the fastest device reads and uploading faster: write-combined");
-        measured = [T(Staging, 39, 6.3), T(MappedCached, 27, 12.2), T(MappedUncached, 37, 9)];
-        Check(VulkanBackend.ChooseStorage(measured) == 0, "5% slower device reads: not chosen for faster uploads");
-        measured = [T(Staging, 10, 2), T(MappedDevice, 10, 8)];
-        Check(VulkanBackend.ChooseStorage(measured) == 1, "the same memory (a CPU driver): the faster upload");
-        measured = [T(Staging, 500, 12), T(MappedDevice, 498, 10)];
-        Check(VulkanBackend.ChooseStorage(measured) == 0, "resizable BAR uploading slower: staging");
-        measured = [T(Staging, 10, 5), T(MappedDevice, 10, 5)];
-        Check(VulkanBackend.ChooseStorage(measured) == 0, "a tie: the earlier candidate");
-        Check(VulkanBackend.ChooseStorage([]) == -1 && VulkanBackend.ChooseStorage([T(Staging, 0, 1)]) == -1, "nothing measured: none");
+        // The choice compares what a step pays, one measured quantity (a step: its inputs' upload, the device's reads, its
+        // output's download, µs), made-up numbers here (GB/s: device, upload, download; then the step). The fastest step
+        // first; every candidate within 3% of it ties (re-timed head to head by the backend), whatever its bandwidths.
+        static VulkanBackend.StorageTiming T(StorageMemory kind, double device, double upload, double step) => new(kind, device, upload, upload, step);
+        int[] ties = new int[4];
+        string Ties(VulkanBackend.StorageTiming[] timings) => string.Join(" ", ties.Take(VulkanBackend.StorageTies(timings, ties)));
+        // The APU above as measured: the carve-out reads fastest, cached system memory uploads twice as fast but reads 30%
+        // slower; a step reads far more than it uploads: staging alone.
+        VulkanBackend.StorageTiming[] measured = [T(Staging, 39, 6.3, 330), T(MappedCached, 27, 12.2, 470)];
+        Check(Ties(measured) == "0", $"APU: the faster step (the device's reads) alone ({Ties(measured)})");
+        measured = [T(Staging, 39, 6.3, 330), T(MappedCached, 27, 12.2, 470), T(MappedUncached, 38.2, 9, 334)];
+        Check(Ties(measured) == "0 2", $"within 3% of the fastest step: a tie, the fastest first, whatever the uploads ({Ties(measured)})");
+        measured = [T(Staging, 10, 2, 900), T(MappedDevice, 10, 8, 700)];
+        Check(Ties(measured) == "1", $"the same memory (a CPU driver): the step that uploads faster is the faster step ({Ties(measured)})");
+        measured = [T(Staging, 10, 5, 500), T(MappedDevice, 10, 5, 500)];
+        Check(Ties(measured) == "0 1", $"equal steps: a tie, not the earlier candidate ({Ties(measured)})");
+        measured = [T(Staging, 500, 12, 40), T(MappedDevice, 498, 10, 39.5)];
+        Check(Ties(measured) == "1 0", $"resizable BAR: a tie, the faster step first ({Ties(measured)})");
+        Check(VulkanBackend.StorageTies([], ties) == 0 && VulkanBackend.StorageTies([T(Staging, 1, 1, 0)], ties) == 0, "nothing measured: none");
 
         // The timings as the cache keeps them, read back.
-        measured = [T(Staging, 39.25, 6.3), T(MappedUncached, 38.2, 9.125)];
+        measured = [T(Staging, 39.25, 6.3, 330.5), T(MappedUncached, 38.2, 9.125, 334)];
         string text = VulkanBackend.FormatTimings(measured);
         Check(VulkanBackend.ParseTimings(text).SequenceEqual(measured) && VulkanBackend.ParseTimings("junk,staging=1/2").Count == 0
-              && VulkanBackend.ParseTimings(null).Count == 0, $"timings round trip ({text})");
+              && VulkanBackend.ParseTimings("staging=1/2/3").Count == 0 && VulkanBackend.ParseTimings(null).Count == 0, $"timings round trip ({text})");
 
         // Deciding before measuring: a forced memory, then IDRAK_VULKAN_STORAGE, then the cache, each only when the device
         // has that candidate; a single candidate needs no measurement.
         var apuCandidates = VulkanBackend.StorageCandidates(apu, apuHeaps, Integrated);
         var none = new Dictionary<string, string>();
-        var cache = new Dictionary<string, string> { ["storage-memory"] = "mapped-uncached", ["storage-memory/timings"] = text };
+        var cache = new Dictionary<string, string> { [VulkanBackend.StorageKey] = "mapped-uncached", [VulkanBackend.StorageTimingsKey] = text };
         Check(VulkanBackend.DecideStorage(apuCandidates, Staging, "mapped-cached", cache) is (Staging, "override", _), "IDRAK_VULKAN_STAGING first");
         Check(VulkanBackend.DecideStorage(apuCandidates, null, "Mapped-Cached", cache) is (MappedCached, "override", _), "IDRAK_VULKAN_STORAGE next");
         Check(VulkanBackend.DecideStorage(apuCandidates, null, "mapped-device", cache) is (MappedUncached, "cached", var t) && t.SequenceEqual(measured),
             "a memory the device lacks: ignored; the cached choice and its timings");
         Check(VulkanBackend.DecideStorage(apuCandidates, null, null, none) is (null, "measured", _), "nothing decided: measured");
-        Check(VulkanBackend.DecideStorage(apuCandidates, null, null, new Dictionary<string, string> { ["storage-memory"] = "mapped-device" }) is (null, "measured", _),
+        Check(VulkanBackend.DecideStorage(apuCandidates, null, null, new Dictionary<string, string> { [VulkanBackend.StorageKey] = "mapped-device" }) is (null, "measured", _),
             "a cached choice that is no longer a candidate: measured again");
         var windowCandidates = VulkanBackend.StorageCandidates(window, windowHeaps, Discrete);
         Check(VulkanBackend.DecideStorage(windowCandidates, null, "mapped-cached", none) is (Staging, "only candidate", _), "one candidate: no measurement");
@@ -313,6 +316,14 @@ internal abstract partial class Tests
             return;
         }
 
+        // The memory kept is the fastest step's or one tied with it within 3% (the backend re-times a tie head to head).
+        static bool Kept(VulkanBackend.StorageTiming[] timings, StorageMemory kept)
+        {
+            var into = new int[timings.Length];
+            int count = VulkanBackend.StorageTies(timings, into);
+            return into.Take(count).Any(i => timings[i].Kind == kept);
+        }
+
         string? saved = VulkanBackend.TuningCacheFile;
         string file = Path.Combine(Path.GetTempPath(), $"idrak-vulkan-tuning-{Environment.ProcessId}.tsv");
         File.Delete(file);
@@ -328,8 +339,8 @@ internal abstract partial class Tests
                 var (storage, storageChoice, storageTimings) = (first.StorageKind, first.StorageChoice, first.StorageTimings.ToArray());
                 int candidates = first.StorageCandidateList.Count;
                 Check(storageChoice == (candidates > 1 ? "measured" : "only candidate") && first.StorageCandidateList.Any(c => c.Kind == storage)
-                      && (candidates == 1 || (storageTimings.Length == candidates && storageTimings.All(t => t.Device > 0 && t.Upload > 0 && t.Download > 0)
-                                              && storageTimings[VulkanBackend.ChooseStorage(storageTimings)].Kind == storage)),
+                      && (candidates == 1 || (storageTimings.Length == candidates && storageTimings.All(t => t.Device > 0 && t.Upload > 0 && t.Download > 0 && t.Step > 0)
+                                              && Kept(storageTimings, storage))),
                     $"vulkan:{i}: storage memory {first.DescribeStorage()}");
                 Check(first.UnifiedMemory == (storage != StorageMemory.Staging) && (candidates == 1 || (first.Allocations == 0 && first.PageCount == 0)),
                     $"vulkan:{i}: nothing left behind by the measurement");
@@ -350,8 +361,8 @@ internal abstract partial class Tests
                 Check(staging.StorageKind == StorageMemory.Staging && staging.StorageChoice == "override" && !staging.UnifiedMemory,
                     $"vulkan:{i}: staging on request (IDRAK_VULKAN_STAGING)");
                 staging.Shutdown();
-                Check(File.ReadAllLines(file).Any(l => l.Contains("/storage-memory\t", StringComparison.Ordinal)) == (candidates > 1)
-                      && File.ReadAllLines(file).Any(l => l.Contains("/push-descriptors\t", StringComparison.Ordinal)),
+                Check(File.ReadAllLines(file).Any(l => l.Contains($"/{VulkanBackend.StorageKey}\t", StringComparison.Ordinal)) == (candidates > 1)
+                      && File.ReadAllLines(file).Any(l => l.Contains("/push-descriptors/2\t", StringComparison.Ordinal)),
                     $"vulkan:{i}: the storage memory and the runtime policy kept side by side");
 
                 var sets = VulkanBackend.CreateSeparate(i, preferMapped: true, pushDescriptors: false);

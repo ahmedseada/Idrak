@@ -9,7 +9,8 @@ namespace Idrak.Gpu.Vulkan;
 
 // Runtime policy no reported limit settles is measured on the device in use when the backend starts, the way the CUDA
 // backend measures its kernel choices (CudaBackend.Tuning.cs): candidates take turns over several rounds and the median
-// of each counts; the default stays unless another is clearly faster. Measured: whether dispatches push their
+// of each counts; the faster wins, and candidates within 3 % of each other tie and are re-timed head to head, the faster
+// winning by any amount (the owner's tie rule: no default keeps a tie). Measured: whether dispatches push their
 // descriptors, how many commands a batch takes before it is submitted, and how many submitted batches the host runs
 // ahead of. A few tens of milliseconds, once: the results are kept on disk per device and driver (deviceUUID,
 // driverUUID, driver version), so later processes read them, and a new driver measures again. Each keeps an
@@ -21,8 +22,6 @@ namespace Idrak.Gpu.Vulkan;
 // vulkan-tuning.tsv), and IDRAK_VULKAN_TUNING_CACHE, where set, names another file (or 0 keeps nothing) over it.
 internal sealed unsafe partial class VulkanBackend
 {
-    /// <summary>A measured choice replaces the default only when this much faster (3%, as on CUDA).</summary>
-    private const double TuneMargin = 0.97;
 
     /// <summary>
     /// The share of host time a batch's submission may take: a batch holds enough commands that recording them takes
@@ -183,12 +182,13 @@ internal sealed unsafe partial class VulkanBackend
     // Decides the runtime policy: overrides first (`requestedPush` from a test; IDRAK_VULKAN_HIDE=push has none), then the
     // cached measurement of this device and driver, else a measurement now. Pushing descriptors writes the storages into
     // the command buffer instead of allocating and updating a set (less host work), but how a driver runs either is its
-    // own matter (on a CPU driver, measured with lavapipe, sets ran about 15 µs faster per dispatch); so it is measured.
+    // own matter (on a CPU driver, measured with lavapipe, sets ran about 15 µs faster per dispatch); so it is measured,
+    // host and device time together as a step pays them, and neither mode is the default a tie goes to.
     private void TuneRuntime(bool? requestedPush)
     {
         bool canPush = _pushDescriptorSet != null;
         var cached = CachedChoices();
-        bool complete = cached.ContainsKey("push-descriptors") && cached.ContainsKey("batch-commands/sets") && cached.ContainsKey("in-flight/sets")
+        bool complete = cached.ContainsKey(PushKey) && cached.ContainsKey("batch-commands/sets") && cached.ContainsKey("in-flight/sets")
                         && (!canPush || (cached.ContainsKey("batch-commands/pushed") && cached.ContainsKey("in-flight/pushed")));
         if (!complete)
         {
@@ -203,7 +203,7 @@ internal sealed unsafe partial class VulkanBackend
             PushDescriptorsChoice = "cached";
         }
 
-        _usePush = canPush && (requestedPush ?? cached["push-descriptors"] == "1");
+        _usePush = canPush && (requestedPush ?? cached[PushKey] == "1");
         if (canPush && requestedPush is not null)
         {
             PushDescriptorsChoice = "override";
@@ -217,10 +217,15 @@ internal sealed unsafe partial class VulkanBackend
         static int Parse(string text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value > 0 ? value : 1;
     }
 
+    // The cached choice of the descriptor mode (its name follows the rule it was made by: a tie re-timed head to head).
+    private const string PushKey = "push-descriptors/2";
+
     // Measures the runtime policy: an empty kernel binding three storages, dispatched in runs of a few hundred and as
     // single-command batches, each descriptor mode in turn over several rounds (medians count). Returns the medians and
     // the choices for both modes:
-    // - descriptors pushed unless sets are clearly (3%) faster per dispatch;
+    // - the descriptor mode whose dispatch (recording, submission and the device's run, as a step pays them) is faster;
+    //   within 3 % of each other (TuneTiming.Margin) the modes tie and are re-timed head to head (TuneTiming.HeadToHead:
+    //   runs of the same dispatches in turns A B B A), the faster winning by any amount: neither is the default;
     // - batch commands: as many as take 1 / SubmitShare times a submission's cost to record (submission costs at most
     //   SubmitShare of the host's time);
     // - batches in flight: enough that the batches the host records while one batch makes its round trip through the
@@ -250,6 +255,9 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var dispatch = new[] { new List<double>(), new List<double>() };
+        double pushedUs = 0, setsUs = 0;
+        bool push = false;
+        double[]? retimed = null;
         var record = new[] { new List<double>(), new List<double>() };
         var submit = new[] { new List<double>(), new List<double>() };
         var roundTrip = new[] { new List<double>(), new List<double>() };
@@ -295,6 +303,32 @@ internal sealed unsafe partial class VulkanBackend
                     roundTrip[mode].Add(s1 + w1);
                 }
             }
+
+            // The descriptor mode: the faster dispatch; a tie within the margin re-timed head to head (a run of Count
+            // dispatches each turn, µs a dispatch), the faster by any amount.
+            pushedUs = canPush ? Median(dispatch[0]) : 0;
+            setsUs = Median(dispatch[1]);
+            if (canPush)
+            {
+                float[] medians = [(float)pushedUs, (float)setsUs];
+                Span<int> tie = stackalloc int[2];
+                int members = TuneTiming.TieSet(medians, TuneTiming.Margin, tie);
+                push = tie[0] == 0;
+                if (members > 1)
+                {
+                    var totals = new double[2];
+                    float Time(int mode)
+                    {
+                        var (r, s, w) = Run(mode, Count);
+                        float us = (float)((r + s + w) / Count);
+                        totals[mode] += us;
+                        return us;
+                    }
+
+                    push = tie[TuneTiming.HeadToHead(tie[..members], Time, TuneTiming.Rounds)] == 0;
+                    retimed = totals;
+                }
+            }
         }
         finally
         {
@@ -330,9 +364,17 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
-        double pushed = canPush ? Median(dispatch[0]) : 0, sets = Median(dispatch[1]);
-        bool push = canPush && !(sets < pushed * TuneMargin);              // pushing is the default: less host work
-        var choices = new Dictionary<string, string> { ["push-descriptors"] = push ? "1" : "0" };
+        double pushed = pushedUs, sets = setsUs;
+        if (LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune descriptors (a dispatch's host and device time, µs, medians of {Rounds} rounds): pushed {(canPush ? pushed.ToString("F3", CultureInfo.InvariantCulture) : "-")}, sets {sets:F3}")
+                + (retimed is null ? "" : string.Create(CultureInfo.InvariantCulture,
+                    $", tie re-timed head to head ({TuneTiming.Rounds} rounds of {Count} dispatches, totals µs a dispatch: pushed {retimed[0]:F2}, sets {retimed[1]:F2})"))
+                + $" -> {(push ? "pushed" : "sets")}");
+        }
+
+        var choices = new Dictionary<string, string> { [PushKey] = push ? "1" : "0" };
         foreach (int mode in modes)
         {
             double recordUs = Math.Max(Median(record[mode]), 1e-3), submitUs = Median(submit[mode]), tripUs = Median(roundTrip[mode]);

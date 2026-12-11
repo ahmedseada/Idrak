@@ -10,13 +10,24 @@ namespace Idrak.Gpu.Vulkan;
 // 1024³ in 798 ms at width 1024 against 25 ms at 256, and the tuning, which keeps the formula's choice when measuring
 // every candidate would take too long, kept it; a later, larger dispatch then ran long enough for the driver to reset the
 // device (VK_ERROR_DEVICE_LOST). So at start a small product and one-row decoding work run at each width from a
-// subgroup's worth (at least MinWidth) up to the formula's, and the fastest width is kept (the formula's unless another is
-// at least WidthMargin faster), stored per device and driver like the runtime policy. Timing the product alone chose 512
-// on that Adreno, where chat ran 13 tokens/s against 15.8 at 256.
+// subgroup's worth (at least MinWidth) up to the formula's, the widths competing as equals (the owner's tie rule: no
+// width, the formula's neither, keeps a tie): the fastest is kept, and widths within 3 % of it (TuneTiming.Margin) are
+// re-timed head to head, the faster winning by any amount; stored per device and driver like the runtime policy. Timing
+// the product alone chose 512 on that Adreno, where chat ran 13 tokens/s against 15.8 at 256.
 internal sealed partial class VulkanBackend
 {
-    /// <summary>A width must be at least this much faster (10%) than the formula's to replace it.</summary>
-    private const double WidthMargin = 0.9;
+    /// <summary>
+    /// Rounds of visits the probe makes to every width, forwards then backwards (a clock drifting through the probe slows
+    /// each width alike); a width's time for a part is the median of its visits. One visit (the probe before) timed a
+    /// width once, and the formula's width was kept unless another was 10 % faster: a margin that hid one visit's noise.
+    /// </summary>
+    private const int WidthRounds = 5;
+
+    /// <summary>Timed runs of a part each visit (their median), after an untimed one.</summary>
+    private const int WidthRepeats = 3;
+
+    /// <summary>Rounds of a tie's head to head (each a visit to every tied width, A B B A), as a replayed measurement's.</summary>
+    private const int WidthHeadToHeadRounds = TuneTiming.Rounds / 2;
 
     /// <summary>How the width was chosen: "formula" (one candidate), "measured", "cached" or "override".</summary>
     public string WidthChoice { get; private set; } = "formula";
@@ -55,7 +66,7 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        string key = $"width3/{formula}";
+        string key = $"width4/{formula}";                              // 4: the widths as equals, a tie re-timed head to head
         var cached = CachedChoices();
         if (cached.TryGetValue(key, out string? text) && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stored)
             && candidates.Contains(stored))
@@ -97,9 +108,11 @@ internal sealed partial class VulkanBackend
     }
 
     // Times each candidate width on work of both kinds a model runs: a prompt-shaped product (a 256³ float32 product) and
-    // decoding-shaped work of one row (an RMS norm of 1024, a softmax of 32768), eight back to back as in a decoding step. Each part is compared with its fastest width and the
-    // geometric mean of those ratios ranks the widths, so neither kind outweighs the other by its length. The formula's
-    // width is kept unless another is clearly faster (WidthMargin).
+    // decoding-shaped work of one row (an RMS norm of 1024, a softmax of 32768), eight back to back as in a decoding step,
+    // over WidthRounds rounds of visits. Each part is compared with its fastest width and the geometric mean of those
+    // ratios ranks the widths, so neither kind outweighs the other by its length. The widths within 3 % of the fastest
+    // tie, whatever they are, and are re-timed head to head (TuneTiming.HeadToHead: each a visit's geometric mean of its
+    // parts' times, in turns A B B A); the faster wins by any amount.
     private int MeasureWidth(List<int> candidates, int formula)
     {
         const int Size = 256, Dim = 1024, Classes = 32768;
@@ -136,23 +149,56 @@ internal sealed partial class VulkanBackend
             parts.Add(() => Eight(() => RmsNormAffine(gain, y, gain, 1, Dim, 1e-6f, 0f)));
             parts.Add(() => Eight(() => Softmax(logits, logits, 1, Classes, false)));
 
-            var times = new double[candidates.Count, parts.Count];
-            var refusedAt = new bool[candidates.Count];
-            for (int i = 0; i < candidates.Count; i++)
+            // One visit to width `i`: each part's untimed run (its pipelines built the first time), then WidthRepeats timed
+            // runs, their median into `into` (ms).
+            void Visit(int i, Span<double> into)
             {
                 SetWidth(candidates[i]);
+                Span<double> runs = stackalloc double[WidthRepeats];
                 for (int p = 0; p < parts.Count; p++)
                 {
                     var part = parts[p];
-                    part();                                                // builds the pipelines
-                    var runs = new double[3];
+                    part();
                     for (int r = 0; r < runs.Length; r++)
                     {
                         runs[r] = TimeRuns(0, 1, _ => part());
                     }
 
-                    Array.Sort(runs);
-                    times[i, p] = Math.Max(runs[1], 1e-6);
+                    runs.Sort();
+                    into[p] = Math.Max(runs[runs.Length / 2], 1e-6);
+                }
+            }
+
+            int n = candidates.Count;
+            var visits = new double[n, parts.Count, WidthRounds];
+            Span<double> once = stackalloc double[parts.Count];
+            for (int round = 0; round < WidthRounds; round++)
+            {
+                for (int k = 0; k < n; k++)
+                {
+                    int i = round % 2 == 0 ? k : n - 1 - k;
+                    Visit(i, once);
+                    for (int p = 0; p < parts.Count; p++)
+                    {
+                        visits[i, p, round] = once[p];
+                    }
+                }
+            }
+
+            var times = new double[n, parts.Count];
+            var refusedAt = new bool[n];
+            var sorted = new double[WidthRounds];
+            for (int i = 0; i < n; i++)
+            {
+                for (int p = 0; p < parts.Count; p++)
+                {
+                    for (int r = 0; r < WidthRounds; r++)
+                    {
+                        sorted[r] = visits[i, p, r];
+                    }
+
+                    Array.Sort(sorted);
+                    times[i, p] = sorted[WidthRounds / 2];
                 }
 
                 // A width at which the driver refused a kernel (its work ran another variant or on the host) is not a
@@ -189,17 +235,95 @@ internal sealed partial class VulkanBackend
                 }
             }
 
-            int chosen = 0;
-            for (int i = 1; i < scores.Length; i++)
+            // Each width's time against the fastest's (1 the fastest); the widths within 3 % of it tie (the fastest first),
+            // and a tie is re-timed head to head: a visit's geometric mean of its parts' times, the least total wins.
+            var ratios = new float[n];
+            for (int i = 0; i < n; i++)
             {
-                if (scores[i] < scores[chosen])
-                {
-                    chosen = i;
-                }
+                ratios[i] = double.IsPositiveInfinity(scores[i]) ? float.PositiveInfinity : (float)Math.Exp(scores[i]);
             }
 
-            int formulaAt = candidates.IndexOf(formula);
-            return formulaAt >= 0 && !double.IsPositiveInfinity(scores[formulaAt]) && Math.Exp(scores[chosen]) >= Math.Exp(scores[formulaAt]) * WidthMargin ? formula : candidates[chosen];
+            Span<int> tie = stackalloc int[n];
+            int members = TuneTiming.TieSet(ratios, TuneTiming.Margin, tie);
+            int chosen = tie[0];
+            float[]? retimed = null;
+            if (members > 1)
+            {
+                var totals = new float[n];
+                retimed = totals;
+                float Geometric(int i)
+                {
+                    Span<double> partTimes = stackalloc double[parts.Count];
+                    Visit(i, partTimes);
+                    double logs = 0;
+                    foreach (double t in partTimes)
+                    {
+                        logs += Math.Log(t);
+                    }
+
+                    float time = (float)Math.Exp(logs / partTimes.Length);
+                    totals[i] += time;
+                    return time;
+                }
+
+                chosen = tie[TuneTiming.HeadToHead(tie[..members], Geometric, WidthHeadToHeadRounds)];
+            }
+
+            if (LogTuning)
+            {
+                // Each width's ratio to the fastest, and each round's (one visit's: the probe before took one), to show what
+                // one visit's noise moves.
+                var line = new System.Text.StringBuilder("idrak tune kernel width (rounds of visits A B C ... C B A, each width's geometric time over the fastest's): ");
+                for (int i = 0; i < n; i++)
+                {
+                    line.Append(CultureInfo.InvariantCulture, $"{(i > 0 ? ", " : "")}{candidates[i]}={ratios[i]:F3} [");
+                    for (int r = 0; r < WidthRounds; r++)
+                    {
+                        double logs = 0;
+                        for (int p = 0; p < parts.Count; p++)
+                        {
+                            logs += Math.Log(visits[i, p, r] / BestOf(p)) / parts.Count;
+                        }
+
+                        line.Append(CultureInfo.InvariantCulture, $"{(r > 0 ? " " : "")}{Math.Exp(logs):F3}");
+                    }
+
+                    line.Append(']');
+                }
+
+                line.Append(CultureInfo.InvariantCulture, $" (the formula's {formula})");
+                if (retimed is not null)
+                {
+                    line.Append(", tie");
+                    for (int t = 0; t < members; t++)
+                    {
+                        line.Append(CultureInfo.InvariantCulture, $" {candidates[tie[t]]}");
+                    }
+
+                    line.Append(CultureInfo.InvariantCulture, $" re-timed head to head ({WidthHeadToHeadRounds} rounds, totals ms:");
+                    for (int t = 0; t < members; t++)
+                    {
+                        line.Append(CultureInfo.InvariantCulture, $" {candidates[tie[t]]}={retimed[tie[t]]:F3}");
+                    }
+
+                    line.Append(')');
+                }
+
+                Console.Error.WriteLine(line.Append(CultureInfo.InvariantCulture, $" -> {candidates[chosen]}").ToString());
+            }
+
+            return candidates[chosen];
+
+            double BestOf(int p)
+            {
+                double best = double.MaxValue;
+                for (int i = 0; i < n; i++)
+                {
+                    best = Math.Min(best, times[i, p]);
+                }
+
+                return best;
+            }
         }
         finally
         {
