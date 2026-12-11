@@ -12,7 +12,7 @@ internal sealed partial class VulkanBackend : ISegmentedAttentionBackend
 {
     bool ISegmentedAttentionBackend.SupportsSegmented(int dim, AttentionVariant variant) => Device.Cpu.Backend.SupportsSegmentedAttention(dim, variant);
 
-    bool ISegmentedAttentionBackend.AttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends,
+    bool ISegmentedAttentionBackend.TryAttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends,
         int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant)
     {
         if (!SegmentsOnDevice(heads, headsPerRow, rowsPerHead, steps, dim) || !Fit(starts))
@@ -37,7 +37,7 @@ internal sealed partial class VulkanBackend : ISegmentedAttentionBackend
         return true;
     }
 
-    bool ISegmentedAttentionBackend.AttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput,
+    bool ISegmentedAttentionBackend.TryAttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput,
         Storage dq, Storage dkeys, Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale,
         AttentionVariant variant)
     {

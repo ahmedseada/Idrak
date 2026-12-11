@@ -574,7 +574,7 @@ internal sealed class HipBench : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(Repeats, 1, "IDRAK_BENCH_HIP_REPEATS");
         long bytes = Environment.GetEnvironmentVariable("IDRAK_BENCH_HIP_MB") is { Length: > 0 } mb
             ? long.Parse(mb, CultureInfo.InvariantCulture) << 20
-            : Math.Min(256L << 20, ((IMemoryReport)Hip).AvailableMemory() is { } available ? available / 16 : 64L << 20);
+            : Math.Min(256L << 20, ((IMemoryReport)Hip).ReportAvailableMemory() is { } available ? available / 16 : 64L << 20);
         long elements = Math.Clamp(bytes / sizeof(float), GcnKernels.FillBlock, Math.Min(GcnKernels.FillMostElements, int.MaxValue / 2));
         LargeElements = (int)(elements / GcnKernels.FillBlock * GcnKernels.FillBlock);
     }

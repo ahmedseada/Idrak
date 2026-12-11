@@ -652,7 +652,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
 
     public bool SupportsRows(int dim, AttentionVariant variant) => true;
 
-    bool ISegmentedAttentionBackend.AttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends, int heads,
+    bool ISegmentedAttentionBackend.TryAttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends, int heads,
         int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant)
     {
         if (heads <= 0 || rowsPerHead <= 0 || dim <= 0)
@@ -671,7 +671,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         return true;
     }
 
-    bool ISegmentedAttentionBackend.AttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys,
+    bool ISegmentedAttentionBackend.TryAttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys,
         Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant)
     {
         if (heads <= 0 || rowsPerHead <= 0 || dim <= 0)
@@ -690,7 +690,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         return true;
     }
 
-    bool IRowAttentionBackend.AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow, int rowsPerHead,
+    bool IRowAttentionBackend.TryAttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         int rows = heads * rowsPerHead;

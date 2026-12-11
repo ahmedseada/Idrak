@@ -26,7 +26,7 @@ namespace Idrak.Gpu.Cuda;
 //   step's own activations are never pushed out), offloaded storages come back, hottest first.
 internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOffload
 {
-    IMemoryOffload IOffloadingBackend.Offload => this;
+    IMemoryOffload IOffloadingBackend.MemoryOffload => this;
 
     /// <summary>Recorded graphs not yet destroyed: they hold raw addresses, so nothing moves while any exists.</summary>
     private int _liveGraphs;

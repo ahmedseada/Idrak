@@ -646,7 +646,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>
     /// The library's operations (<see cref="Ops"/>) this device has a kernel of its own for: its <c>NameKernel</c> overrides
     /// <see cref="Backend"/>'s, or the operation belongs to a capability interface the device implements
-    /// (<see cref="IRecurrentKernels.LstmCell"/> for <see cref="Ops.LstmCell"/>, say). Built once per device type, from
+    /// (<see cref="IRecurrentKernels.TryLstmCell"/> for <see cref="Ops.LstmCell"/>, say). Built once per device type, from
     /// delegates bound to the device's kernels (no method is looked up by name); what <see cref="Operations.Kernels.Chain"/>
     /// reads.
     /// </summary>
@@ -805,7 +805,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual BackendHardware Hardware => new();
 
     /// <summary>Keeping tensors in system memory when the device is full (<see cref="IOffloadingBackend"/>), or null when the device has no such support.</summary>
-    public IMemoryOffload? Offload => _offloading?.Offload;
+    public IMemoryOffload? Offload => _offloading?.MemoryOffload;
 
     /// <summary>
     /// The scope of an operation that reads storages' addresses outside the operations of this class (uploads, downloads,
@@ -858,7 +858,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// the device may place them together (<see cref="ILongLivedAllocations"/>). Null on devices that place every block
     /// alike. Scopes nest.
     /// </summary>
-    public IDisposable? LongLivedAllocations() => _longLived?.LongLivedAllocations();
+    public IDisposable? LongLivedAllocations() => _longLived?.BeginLongLivedAllocations();
 
     /// <summary>Pinned buffers for background copies to and from system memory, or null when the device has none (see <see cref="IHostStaging"/>).</summary>
     public virtual IHostStaging? CreateHostStaging(int slots, int slotFloats) => null;
@@ -888,9 +888,9 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
             return;
         }
 
-        if (_peers is { } peers && peers.CopiesDirectlyTo(destination.Backend))
+        if (_peers is { } peers && peers.ReachesDirectly(destination.Backend))
         {
-            peers.CopyTo(source, destination, count);
+            peers.CopyToPeer(source, destination, count);
             return;
         }
 
@@ -902,7 +902,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// for this backend itself, and where a backend says so (<see cref="IPeerCopyBackend"/>: another backend of the same
     /// device, a peer device).
     /// </summary>
-    public bool CopiesDirectlyTo(Backend destination) => ReferenceEquals(destination, this) || _peers is { } peers && peers.CopiesDirectlyTo(destination);
+    public bool CopiesDirectlyTo(Backend destination) => ReferenceEquals(destination, this) || _peers is { } peers && peers.ReachesDirectly(destination);
 
     /// <summary>The copy of <see cref="CopyTo"/> through host memory: one pooled host buffer (returned in finally), down, then up.</summary>
     protected void CopyThroughHost(Storage source, Storage destination, int count)
@@ -1662,7 +1662,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool LstmCellKernel(Storage projected, Storage recurrent, Storage cell, Storage hidden, Storage output, Storage? gates, Storage? cells,
         int step, int steps, int batch, int hiddenSize) =>
-        _recurrent is { } own && own.LstmCell(projected, recurrent, cell, hidden, output, gates, cells, step, steps, batch, hiddenSize);
+        _recurrent is { } own && own.TryLstmCell(projected, recurrent, cell, hidden, output, gates, cells, step, steps, batch, hiddenSize);
 
     /// <summary>
     /// The gradient of one step of <see cref="LstmCellKernel"/>, the steps taken from the last to the first. From the saved
@@ -1676,7 +1676,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool LstmCellBackwardKernel(Storage gates, Storage cells, Storage? dOutput, Storage dHidden, Storage dCell, Storage dGates, Storage dStep,
         int step, int previous, int steps, int batch, int hiddenSize) =>
-        _recurrent is { } own && own.LstmCellBackward(gates, cells, dOutput, dHidden, dCell, dGates, dStep, step, previous, steps, batch, hiddenSize);
+        _recurrent is { } own && own.TryLstmCellBackward(gates, cells, dOutput, dHidden, dCell, dGates, dStep, step, previous, steps, batch, hiddenSize);
 
     /// <summary>
     /// One time step of a gated recurrent unit (PyTorch's gate order: reset, update, candidate; the reset gate scales the
@@ -1690,7 +1690,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool GruCellKernel(Storage projected, Storage recurrent, Storage? hiddenBias, Storage hidden, Storage output, Storage? gates,
         int step, int steps, int batch, int hiddenSize) =>
-        _recurrent is { } own && own.GruCell(projected, recurrent, hiddenBias, hidden, output, gates, step, steps, batch, hiddenSize);
+        _recurrent is { } own && own.TryGruCell(projected, recurrent, hiddenBias, hidden, output, gates, step, steps, batch, hiddenSize);
 
     /// <summary>
     /// The gradient of one step of <see cref="GruCellKernel"/>, the steps taken from the last to the first. From the saved
@@ -1704,7 +1704,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool GruCellBackwardKernel(Storage gates, Storage output, Storage? dOutput, Storage dHidden, Storage dGates, Storage dRecurrent, Storage dStep,
         int step, int previous, int steps, int batch, int hiddenSize) =>
-        _recurrent is { } own && own.GruCellBackward(gates, output, dOutput, dHidden, dGates, dRecurrent, dStep, step, previous, steps, batch, hiddenSize);
+        _recurrent is { } own && own.TryGruCellBackward(gates, output, dOutput, dHidden, dGates, dRecurrent, dStep, step, previous, steps, batch, hiddenSize);
 
     /// <summary>
     /// One time step of <see cref="LstmCellKernel"/> with the recurrent product inside: recurrent[n, k·H + j] = Σ_m h[m] ·
@@ -1718,7 +1718,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool LstmStepKernel(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step, int previous,
         int steps, int batch, int hiddenSize) =>
-        _recurrent is { } own && own.LstmStep(projected, weights, cell, output, gates, cells, step, previous, steps, batch, hiddenSize);
+        _recurrent is { } own && own.TryLstmStep(projected, weights, cell, output, gates, cells, step, previous, steps, batch, hiddenSize);
 
     /// <summary>
     /// The gradient of one step of <see cref="LstmStepKernel"/>, the steps taken from the last to the first: as
@@ -1730,7 +1730,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool LstmStepBackwardKernel(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step, int next,
         int previous, int steps, int batch, int hiddenSize) =>
-        _recurrent is { } own && own.LstmStepBackward(gates, cells, dOutput, weightsT, dCell, dGates, step, next, previous, steps, batch, hiddenSize);
+        _recurrent is { } own && own.TryLstmStepBackward(gates, cells, dOutput, weightsT, dCell, dGates, step, next, previous, steps, batch, hiddenSize);
 
     /// <summary>
     /// One time step of <see cref="GruCellKernel"/> with the recurrent product inside, summed as
@@ -1740,7 +1740,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool GruStepKernel(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous, int steps,
         int batch, int hiddenSize) =>
-        _recurrent is { } own && own.GruStep(projected, weights, hiddenBias, output, gates, step, previous, steps, batch, hiddenSize);
+        _recurrent is { } own && own.TryGruStep(projected, weights, hiddenBias, output, gates, step, previous, steps, batch, hiddenSize);
 
     /// <summary>
     /// The gradient of one step of <see cref="GruStepKernel"/>, the steps taken from the last to the first: as
@@ -1752,7 +1752,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool GruStepBackwardKernel(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates, Storage dRecurrent,
         int step, int next, int previous, int steps, int batch, int hiddenSize) =>
-        _recurrent is { } own && own.GruStepBackward(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, step, next, previous, steps, batch,
+        _recurrent is { } own && own.TryGruStepBackward(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, step, next, previous, steps, batch,
             hiddenSize);
 
     /// <summary>
@@ -1764,7 +1764,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool LstmSequenceKernel(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps, int batch,
         int hiddenSize, bool reverse) =>
-        _recurrent is { } own && own.LstmSequence(projected, weights, cell, output, gates, cells, steps, batch, hiddenSize, reverse);
+        _recurrent is { } own && own.TryLstmSequence(projected, weights, cell, output, gates, cells, steps, batch, hiddenSize, reverse);
 
     /// <summary>
     /// Every step of <see cref="LstmStepBackwardKernel"/> in one call, the steps from the last taken by
@@ -1775,7 +1775,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool LstmSequenceBackwardKernel(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps,
         int batch, int hiddenSize, bool reverse) =>
-        _recurrent is { } own && own.LstmSequenceBackward(gates, cells, dOutput, weightsT, dCell, dGates, steps, batch, hiddenSize, reverse);
+        _recurrent is { } own && own.TryLstmSequenceBackward(gates, cells, dOutput, weightsT, dCell, dGates, steps, batch, hiddenSize, reverse);
 
     /// <summary>
     /// Every step of <see cref="GruStepKernel"/> in one call, the steps taken as <see cref="LstmSequenceKernel"/> takes
@@ -1784,7 +1784,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool GruSequenceKernel(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
         int hiddenSize, bool reverse) =>
-        _recurrent is { } own && own.GruSequence(projected, weights, hiddenBias, output, gates, steps, batch, hiddenSize, reverse);
+        _recurrent is { } own && own.TryGruSequence(projected, weights, hiddenBias, output, gates, steps, batch, hiddenSize, reverse);
 
     /// <summary>
     /// Every step of <see cref="GruStepBackwardKernel"/> in one call, the steps taken as
@@ -1794,7 +1794,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool GruSequenceBackwardKernel(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
         Storage dRecurrent, int steps, int batch, int hiddenSize, bool reverse) =>
-        _recurrent is { } own && own.GruSequenceBackward(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, steps, batch, hiddenSize, reverse);
+        _recurrent is { } own && own.TryGruSequenceBackward(gates, output, dOutput, weightsT, dHidden, dGates, dRecurrent, steps, batch, hiddenSize, reverse);
 
     /// <summary>
     /// Box overlap losses, torchvision's formulas: for each of <paramref name="count"/> pairs of boxes given by their corners
@@ -2104,7 +2104,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool AttentionSegmentedKernel(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends,
         int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant = default) =>
-        _segmented is { } own && own.AttentionSegmented(q, keys, values, y, logSumExp, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
+        _segmented is { } own && own.TryAttentionSegmented(q, keys, values, y, logSumExp, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
 
     /// <summary>
     /// <see cref="AttentionTiled"/> (no log-sum-exp) for rows of different lengths decoded together: row i of head h
@@ -2113,7 +2113,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public bool AttentionRowsKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default) =>
-        _rows is { } own && own.AttentionRows(q, keys, values, position, y, starts, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
+        _rows is { } own && own.TryAttentionRows(q, keys, values, position, y, starts, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
 
     /// <summary>
     /// Whether <see cref="AttentionSegmented"/> and its gradient run for this head size (with the current
@@ -2135,13 +2135,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// Whether this device caches keys and values of head size <paramref name="dim"/> as 16-bit floats and attends over
     /// them with its own kernels (<see cref="IHalfKeyValueBackend"/>, the float16 cache format); false where it has none.
     /// </summary>
-    public bool SupportsHalfKeyValues(int dim) => _half is { } own && own.SupportsHalfKeyValues(dim);
+    public bool SupportsHalfKeyValues(int dim) => _half is { } own && own.HoldsHalfKeyValues(dim);
 
     /// <summary>
     /// Why this device would not hold one float16 key/value cache tensor of <paramref name="words"/> four-byte elements for
-    /// head size <paramref name="dim"/> (<see cref="IHalfKeyValueBackend.HalfKeyValueRefusal"/>), or null where it would.
+    /// head size <paramref name="dim"/> (<see cref="IHalfKeyValueBackend.WhyNoHalfKeyValues"/>), or null where it would.
     /// </summary>
-    public string? HalfKeyValueRefusal(int dim, long words) => _half is { } own ? own.HalfKeyValueRefusal(dim, words) : $"{Name} holds no float16 key/value cache";
+    public string? HalfKeyValueRefusal(int dim, long words) => _half is { } own ? own.WhyNoHalfKeyValues(dim, words) : $"{Name} holds no float16 key/value cache";
 
     // The device's own kernels over a float16 cache, or null (the float16 layout's operations reach them through this).
     internal IHalfKeyValueBackend? HalfKeyValues => _half;
@@ -2150,7 +2150,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public bool AttentionSegmentedBackwardKernel(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput,
         Storage dq, Storage dkeys, Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale,
         AttentionVariant variant = default) =>
-        _segmented is { } own && own.AttentionSegmentedBackward(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
+        _segmented is { } own && own.TryAttentionSegmentedBackward(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
 
     /// <summary>
     /// The same attention as <see cref="AttentionDecode"/> for many query rows at once (a prompt, a training sequence),
@@ -2320,14 +2320,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// keeps for reuse, within <see cref="ComputeResources.GpuMemoryLimit"/>), or null when it reports none. Guards paths
     /// that need much memory at once (the composed attention's scores). Read from <see cref="IMemoryReport"/>.
     /// </summary>
-    public long? AvailableMemory() => _memoryReport?.AvailableMemory();
+    public long? AvailableMemory() => _memoryReport?.ReportAvailableMemory();
 
     /// <summary>
     /// Bytes of device memory the device's driver reports free now (outside every pool, before any reserve), or null when
     /// it reports none. With <see cref="BackendHardware.MemoryBytes"/> and <see cref="GetMemoryUsage"/> it shows what the
     /// library does not hold: the driver's context, its loaded kernels and other programs. Read from <see cref="IMemoryReport"/>.
     /// </summary>
-    public long? FreeMemory() => _memoryReport?.FreeMemory();
+    public long? FreeMemory() => _memoryReport?.ReportFreeMemory();
 
     /// <summary>Starts counting the peak of the bytes in use (<see cref="MemoryUsage.Peak"/>) again from what is in use now.</summary>
     public virtual void ResetPeakMemoryUsage()

@@ -120,7 +120,7 @@ public sealed partial class Tensor
     // The float16 cache's operations (KeyValueFormat.Float16): the device's own kernels (IHalfKeyValueBackend), or a
     // NotSupportedException naming the device where it has none for this head size.
     private static IHalfKeyValueBackend HalfKernels(Tensor on, int dim) =>
-        on.Backend.HalfKeyValues is { } half && half.SupportsHalfKeyValues(dim) ? half
+        on.Backend.HalfKeyValues is { } half && half.HoldsHalfKeyValues(dim) ? half
             : throw new NotSupportedException($"A float16 key/value cache of head size {dim} needs kernels {on.Device} does not have; cache float32 there "
                                               + "(KeyValueFormat.Float32, IDRAK_KV_CACHE_TYPE=float32, or auto).");
 

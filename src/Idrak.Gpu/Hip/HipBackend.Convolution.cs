@@ -374,7 +374,7 @@ internal sealed unsafe partial class HipBackend
     {
         var candidates = new List<int>();
         long patches = (long)g.Positions * g.PatchSize;
-        if (patches <= int.MaxValue && 4 * patches <= (((IMemoryReport)this).AvailableMemory() ?? long.MaxValue) / 2)
+        if (patches <= int.MaxValue && 4 * patches <= (((IMemoryReport)this).ReportAvailableMemory() ?? long.MaxValue) / 2)
         {
             candidates.Add(ConvComposed);
         }

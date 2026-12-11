@@ -14,11 +14,11 @@ internal sealed unsafe partial class CudaBackend : IPeerCopyBackend
     // (from device, to device) -> whether the first reaches the second's memory, asked and enabled once per pair.
     private static readonly ConcurrentDictionary<(int From, int To), bool> PeerAccess = new();
 
-    bool IPeerCopyBackend.CopiesDirectlyTo(Backend destination) =>
+    bool IPeerCopyBackend.ReachesDirectly(Backend destination) =>
         destination is CudaBackend other && (other._deviceHandle == _deviceHandle || Peer(other));
 
     // Backend.CopyTo has checked the arguments and found the destination on another CUDA backend this one reaches.
-    void IPeerCopyBackend.CopyTo(Storage source, Storage destination, int count)
+    void IPeerCopyBackend.CopyToPeer(Storage source, Storage destination, int count)
     {
         var other = (CudaBackend)destination.Backend;
         other.Synchronize();                                       // the destination's queued work finishes before the copy writes

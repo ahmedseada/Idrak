@@ -56,7 +56,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         }
     }
 
-    IDisposable ILongLivedAllocations.LongLivedAllocations()
+    IDisposable ILongLivedAllocations.BeginLongLivedAllocations()
     {
         t_longLived++;
         return new LongLived();

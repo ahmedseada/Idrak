@@ -509,13 +509,13 @@ internal sealed unsafe partial class CudaBackend
         return null;
     }
 
-    long? IMemoryReport.FreeMemory()
+    long? IMemoryReport.ReportFreeMemory()
     {
         MakeCurrent();
         return cuMemGetInfo(out nuint free, out _) == 0 ? (long)free : null;
     }
 
-    long? IMemoryReport.AvailableMemory()
+    long? IMemoryReport.ReportAvailableMemory()
     {
         MakeCurrent();
         if (cuMemGetInfo(out nuint free, out _) != 0)

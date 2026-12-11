@@ -118,7 +118,7 @@ internal abstract partial class DesktopTests : Tests
         // The cycles and the refusals after each dispose still run.
         string? unmeasured = device.Kind == "vulkan" && VulkanBackend.DeviceKind(device.Ordinal).Type == VulkanDriver.DeviceTypeCpu
             ? "the Vulkan driver reports a CPU device, whose free memory is the host's (moved by every process)"
-            : (device.Backend as IMemoryReport)?.FreeMemory() is null ? $"{device.Backend.Name} reports no free memory from its driver" : null;
+            : (device.Backend as IMemoryReport)?.ReportFreeMemory() is null ? $"{device.Backend.Name} reports no free memory from its driver" : null;
         if (unmeasured is not null)
         {
             for (int i = 0; i <= Cycles; i++)
@@ -133,15 +133,15 @@ internal abstract partial class DesktopTests : Tests
         var report = (IMemoryReport)device.Backend;
         // One cycle first, so what the driver keeps for the process (its context, the first module loads) is in the start.
         Cycle(device, Floats, 0);
-        long start = report.FreeMemory()!.Value;
+        long start = report.ReportFreeMemory()!.Value;
         long lowest = start;
         for (int i = 1; i <= Cycles; i++)
         {
             Cycle(device, Floats, i);
-            lowest = Math.Min(lowest, report.FreeMemory()!.Value);
+            lowest = Math.Min(lowest, report.ReportFreeMemory()!.Value);
         }
 
-        long end = report.FreeMemory()!.Value;
+        long end = report.ReportFreeMemory()!.Value;
         long lost = start - end;
         const long Granularity = 8L << 20;                                 // the driver's pages and allocation rounding
         Check(lost <= Granularity, $"{Cycles} separate backends of {device} created, used ({Floats * 4L >> 20} MiB each) and disposed lose {lost >> 20} MiB of free memory "

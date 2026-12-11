@@ -362,15 +362,15 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
 
     // A head size the float32 cache's kernels take, even (two values a word), and the kernels on with every float16 kernel
     // bindable here.
-    bool IHalfKeyValueBackend.SupportsHalfKeyValues(int dim) =>
+    bool IHalfKeyValueBackend.HoldsHalfKeyValues(int dim) =>
         dim > 0 && dim % 2 == 0 && dim <= VulkanKernels.AttentionMaxDim && !KernelsOff && HalfBindable;
 
     // Why a float16 cache tensor of `words` words would not be held here: no kernels for the head size (or none at all),
     // or a storage larger than the kernels bind (they have no windowed form and the host has no float16 cache to fall
     // back to), so auto caches float32 there and a float16 cache asked for is refused when its format is chosen.
-    string? IHalfKeyValueBackend.HalfKeyValueRefusal(int dim, long words)
+    string? IHalfKeyValueBackend.WhyNoHalfKeyValues(int dim, long words)
     {
-        if (!((IHalfKeyValueBackend)this).SupportsHalfKeyValues(dim))
+        if (!((IHalfKeyValueBackend)this).HoldsHalfKeyValues(dim))
         {
             return KernelsOff ? $"{Name}'s kernels are off (IDRAK_VULKAN_KERNELS=0)"
                 : $"{Name} holds no float16 key/value cache of head size {dim} (even head sizes up to {VulkanKernels.AttentionMaxDim})";

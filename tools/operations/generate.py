@@ -5,7 +5,7 @@ Every operation of the device contract is a method `NameKernel` on `Backend`
 virtual, with a default body that is the host fallback (a HostCall running the CPU backend's own operation on the
 storages mirrored to the CPU), a composition of other operations, or none (it returns false, or throws that the device has
 no kernel for it). The operations of a capability interface (plan 33: IRecurrentKernels, ...) are not virtual: their body starts by forwarding to the interface,
-`=> _field is { } own && own.Name(...);` (no kernel otherwise) or `if (_field is { } own) { return own.Name(...); }`
+`=> _field is { } own && own.TryName(...);` (no kernel otherwise) or `if (_field is { } own) { return own.TryName(...); }`
 followed by the default. From those declarations and their documentation this script writes
 
   src/Idrak.Abstraction/Operations/Operations.g.cs    a descriptor per operation (Ops), its index and its kernel
@@ -123,8 +123,8 @@ def body(source, end):
     return rest[:i]
 
 
-# The forward of a capability interface's operation: `=> _field is { } own && own.Name(...);` (nothing else: no kernel
-# without the interface), or a block starting with `if (_field is { } own) { return own.Name(...); }` (or a void call and
+# The forward of a capability interface's operation: `=> _field is { } own && own.TryName(...);` (nothing else: no kernel
+# without the interface), or a block starting with `if (_field is { } own) { return own.TryName(...); }` (or a void call and
 # `return;`) followed by the default.
 FORWARD_NONE = re.compile(r"=>\s*(_\w+) is \{ \} own && own\.\w+\(.*\);\Z", re.S)
 FORWARD_BLOCK = re.compile(r"\{\s*if \((_\w+) is \{ \} own\)\s*\{\s*(?:return )?own\.\w+\([^;]*\);\s*(?:return;\s*)?\}\s*", re.S)

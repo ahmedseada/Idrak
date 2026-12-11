@@ -14,7 +14,7 @@ namespace Idrak.Gpu.Cuda;
 // and callers take the step kernels.
 internal sealed unsafe partial class CudaBackend : IRecurrentKernels
 {
-    bool IRecurrentKernels.LstmCell(Storage projected, Storage recurrent, Storage cell, Storage hidden, Storage output, Storage? gates, Storage? cells,
+    bool IRecurrentKernels.TryLstmCell(Storage projected, Storage recurrent, Storage cell, Storage hidden, Storage output, Storage? gates, Storage? cells,
         int step, int steps, int batch, int hiddenSize)
     {
         if (TooLarge(batch, steps, 4 * hiddenSize))
@@ -28,7 +28,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmCellBackward(Storage gates, Storage cells, Storage? dOutput, Storage dHidden, Storage dCell, Storage dGates, Storage dStep,
+    bool IRecurrentKernels.TryLstmCellBackward(Storage gates, Storage cells, Storage? dOutput, Storage dHidden, Storage dCell, Storage dGates, Storage dStep,
         int step, int previous, int steps, int batch, int hiddenSize)
     {
         if (TooLarge(batch, steps, 4 * hiddenSize))
@@ -42,7 +42,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruCell(Storage projected, Storage recurrent, Storage? hiddenBias, Storage hidden, Storage output, Storage? gates,
+    bool IRecurrentKernels.TryGruCell(Storage projected, Storage recurrent, Storage? hiddenBias, Storage hidden, Storage output, Storage? gates,
         int step, int steps, int batch, int hiddenSize)
     {
         if (TooLarge(batch, steps, 4 * hiddenSize))
@@ -69,7 +69,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruCellBackward(Storage gates, Storage output, Storage? dOutput, Storage dHidden, Storage dGates, Storage dRecurrent, Storage dStep,
+    bool IRecurrentKernels.TryGruCellBackward(Storage gates, Storage output, Storage? dOutput, Storage dHidden, Storage dGates, Storage dRecurrent, Storage dStep,
         int step, int previous, int steps, int batch, int hiddenSize)
     {
         if (TooLarge(batch, steps, 4 * hiddenSize))
@@ -83,7 +83,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step,
+    bool IRecurrentKernels.TryLstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step,
         int previous, int steps, int batch, int hiddenSize)
     {
         if (!StepRuns(batch, steps, hiddenSize, 4) || StoredOperands(weights) is not null)
@@ -97,7 +97,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmStepBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step,
+    bool IRecurrentKernels.TryLstmStepBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step,
         int next, int previous, int steps, int batch, int hiddenSize)
     {
         if (!StepRuns(batch, steps, hiddenSize, 4))
@@ -111,7 +111,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous,
+    bool IRecurrentKernels.TryGruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous,
         int steps, int batch, int hiddenSize)
     {
         // Weights or a candidate bias kept as stored: the cell kernels after the product (which reads them through their type).
@@ -126,7 +126,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
+    bool IRecurrentKernels.TryGruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
         Storage dRecurrent, int step, int next, int previous, int steps, int batch, int hiddenSize)
     {
         if (!StepRuns(batch, steps, hiddenSize, 4))
@@ -140,7 +140,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps,
+    bool IRecurrentKernels.TryLstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps,
         int batch, int hiddenSize, bool reverse)
     {
         if (!SequenceRuns("lstm_seq_f32", batch, steps, hiddenSize) || StoredOperands(weights) is not null)
@@ -154,7 +154,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmSequenceBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps,
+    bool IRecurrentKernels.TryLstmSequenceBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps,
         int batch, int hiddenSize, bool reverse)
     {
         if (!SequenceRuns("lstm_seq_bwd_f32", batch, steps, hiddenSize))
@@ -168,7 +168,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
+    bool IRecurrentKernels.TryGruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
         int hiddenSize, bool reverse)
     {
         if (!SequenceRuns("gru_seq_f32", batch, steps, hiddenSize) || StoredOperands(weights) is not null || hiddenBias is not null && StoredOperands(hiddenBias) is not null)
@@ -182,7 +182,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruSequenceBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
+    bool IRecurrentKernels.TryGruSequenceBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
         Storage dRecurrent, int steps, int batch, int hiddenSize, bool reverse)
     {
         if (!SequenceRuns("gru_seq_bwd_f32", batch, steps, hiddenSize))

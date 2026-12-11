@@ -17,7 +17,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
 
     // ------------------------------------------------------------------ LSTM
 
-    bool IRecurrentKernels.LstmCell(Storage projected, Storage recurrent, Storage cell, Storage hidden, Storage output, Storage? gates, Storage? cells,
+    bool IRecurrentKernels.TryLstmCell(Storage projected, Storage recurrent, Storage cell, Storage hidden, Storage output, Storage? gates, Storage? cells,
         int step, int steps, int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -34,7 +34,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step, int previous,
+    bool IRecurrentKernels.TryLstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step, int previous,
         int steps, int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -58,7 +58,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps, int batch,
+    bool IRecurrentKernels.TryLstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps, int batch,
         int hiddenSize, bool reverse)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -86,7 +86,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmCellBackward(Storage gates, Storage cells, Storage? dOutput, Storage dHidden, Storage dCell, Storage dGates, Storage dStep,
+    bool IRecurrentKernels.TryLstmCellBackward(Storage gates, Storage cells, Storage? dOutput, Storage dHidden, Storage dCell, Storage dGates, Storage dStep,
         int step, int previous, int steps, int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -101,7 +101,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmStepBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step, int next,
+    bool IRecurrentKernels.TryLstmStepBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step, int next,
         int previous, int steps, int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -124,7 +124,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.LstmSequenceBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps,
+    bool IRecurrentKernels.TryLstmSequenceBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps,
         int batch, int hiddenSize, bool reverse)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -362,7 +362,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
 
     // ------------------------------------------------------------------ GRU
 
-    bool IRecurrentKernels.GruCell(Storage projected, Storage recurrent, Storage? hiddenBias, Storage hidden, Storage output, Storage? gates, int step, int steps,
+    bool IRecurrentKernels.TryGruCell(Storage projected, Storage recurrent, Storage? hiddenBias, Storage hidden, Storage output, Storage? gates, int step, int steps,
         int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -380,7 +380,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous, int steps,
+    bool IRecurrentKernels.TryGruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous, int steps,
         int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -405,7 +405,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
+    bool IRecurrentKernels.TryGruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
         int hiddenSize, bool reverse)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -430,7 +430,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruCellBackward(Storage gates, Storage output, Storage? dOutput, Storage dHidden, Storage dGates, Storage dRecurrent, Storage dStep,
+    bool IRecurrentKernels.TryGruCellBackward(Storage gates, Storage output, Storage? dOutput, Storage dHidden, Storage dGates, Storage dRecurrent, Storage dStep,
         int step, int previous, int steps, int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -445,7 +445,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates, Storage dRecurrent,
+    bool IRecurrentKernels.TryGruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates, Storage dRecurrent,
         int step, int next, int previous, int steps, int batch, int hiddenSize)
     {
         if (batch > 0 && hiddenSize > 0)
@@ -460,7 +460,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         return true;
     }
 
-    bool IRecurrentKernels.GruSequenceBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
+    bool IRecurrentKernels.TryGruSequenceBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
         Storage dRecurrent, int steps, int batch, int hiddenSize, bool reverse)
     {
         if (batch > 0 && hiddenSize > 0)

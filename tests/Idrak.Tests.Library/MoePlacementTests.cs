@@ -35,9 +35,9 @@ internal abstract partial class Tests
 
         public override string Name => "expert placement test (memory with a limit, routing kernels of its own)";
 
-        long? IMemoryReport.AvailableMemory() => GetMemoryUsage().Limit is { } limit ? Math.Max(0, limit - GetMemoryUsage().InUse) : CpuBackend.Instance.AvailableMemory();
+        long? IMemoryReport.ReportAvailableMemory() => GetMemoryUsage().Limit is { } limit ? Math.Max(0, limit - GetMemoryUsage().InUse) : CpuBackend.Instance.AvailableMemory();
 
-        long? IMemoryReport.FreeMemory() => null;
+        long? IMemoryReport.ReportFreeMemory() => null;
 
         public override Storage Allocate(int length, bool zeroed)
         {

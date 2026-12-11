@@ -17,6 +17,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] DeviceContractGroup =
     [
         ("device contracts: the capability interfaces a backend implements are read once when it starts (the CPU's own attention, recurrent kernels and memory report; no graphs, profiler, offloading or peer copies), and its own kernels are the operations it overrides as reflection over its methods names them, or a capability's", DeviceCapabilitiesRead),
+        ("device contracts: no member of a capability interface a backend implements shares a name with a member of Backend (Backend's members are public, so one a backend left out would be bound to Backend's of the same signature, which forwards to the capability: a call that never returns); each device answers whether it holds a float16 key/value cache, and why not (an odd head size, a cache larger than one storage), as its own kernels take it", CapabilityNamesApart),
         ("device contracts: a host fallback takes a storage in host memory (IHostStorage) from its values in place, with no copy from its device; a copy to another backend goes straight there only where the device's IPeerCopyBackend reaches it, else through host memory", HostStorageAndPeerCopies),
         ("device contracts: the library's offloading hooks are Idrak's (ITensorOffloadingHooks)", ProvidersAndOffloadingHooks),
         ("device contracts: a plug-in's kernel runs on a backend that launches its type (IKernelLauncher, IVulkanKernelDispatcher), not on others; a Vulkan kernel in the common launch shape refuses shared memory and a storage at an offset", DeviceKernelsLaunch),
@@ -67,7 +68,8 @@ internal abstract partial class Tests
               && !minimal.SupportsSegmentedAttention(64) && cpu.SupportsSegmentedAttention(64), "a device with memory and copies only owns no kernel and asks the CPU");
 
         // The own kernels as the reflection over overrides named them before (an override declared below Backend), and a
-        // capability's operations where the device implements the interface that declares them.
+        // capability's operations where the device implements the interface that declares them (its Try member of the
+        // operation's name: a capability's members are named apart from Backend's, CapabilityNamesApart).
         var own = cpu.OwnKernels;
         var capabilities = cpu.GetType().GetInterfaces().Where(i => i.Namespace == typeof(Backend).Namespace).ToList();
         var differ = new List<string>();
@@ -80,7 +82,7 @@ internal abstract partial class Tests
             var kernel = typeof(Backend).GetMethod(method + "Kernel", BindingFlags.Public | BindingFlags.Instance, parameters)!;
             bool expected = kernel.IsVirtual
                 ? cpu.GetType().GetMethod(kernel.Name, BindingFlags.Public | BindingFlags.Instance, parameters)!.DeclaringType != typeof(Backend)
-                : capabilities.Any(i => i.GetMethod(method) is not null);
+                : capabilities.Any(i => i.GetMethod("Try" + method) is not null);
             if (expected != own.Contains(operation))
             {
                 differ.Add($"{operation} (expected {expected})");
@@ -91,6 +93,53 @@ internal abstract partial class Tests
             $"the CPU's own kernels: {string.Join(", ", differ)}");
         Check(ReferenceEquals(cpu.OwnKernels, own) && ReferenceEquals(CpuBackend.CreateSeparate(new SeparateBackendOptions("separate", null)).OwnKernels, own),
             "built once per device type");
+    }
+
+    // A capability's member named as one of Backend's: where a backend leaves the member out (or the interface's default
+    // would answer), C# makes Backend's public member of the same signature the implementation, and Backend's member
+    // forwards to the capability, so the call never returns (CUDA's float16 cache refusal did so, every quantized model on
+    // CUDA ending in a stack overflow). Every interface a backend of these assemblies implements, beyond Backend's own, is
+    // held to names of its own; then the device of the pass answers the float16 cache's questions.
+    internal static void CapabilityNamesApart(Device device)
+    {
+        if (FirstRun(nameof(CapabilityNamesApart)))
+        {
+            const BindingFlags Every = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            static Type[] TypesOf(Assembly assembly)
+            {
+                try
+                {
+                    return assembly.GetTypes();
+                }
+                catch (ReflectionTypeLoadException e)
+                {
+                    return [.. e.Types.OfType<Type>()];
+                }
+            }
+
+            Assembly?[] assemblies = [typeof(Backend).Assembly, typeof(CudaBackend).Assembly, typeof(Tests).Assembly, Assembly.GetEntryAssembly()];
+            var backends = assemblies.OfType<Assembly>().Distinct().SelectMany(TypesOf).Where(t => t.IsSubclassOf(typeof(Backend))).ToList();
+            var backendOwn = typeof(Backend).GetInterfaces();
+            var capabilities = backends.SelectMany(t => t.GetInterfaces()).Select(i => i.IsGenericType ? i.GetGenericTypeDefinition() : i)
+                .Where(i => !backendOwn.Contains(i)).Distinct().ToList();
+            string[] names = [.. typeof(Backend).GetMethods(Every).Where(m => !m.IsPrivate).Select(m => m.Name).Distinct()];
+            var shared = capabilities.SelectMany(i => i.GetMethods(Every).Where(m => names.Contains(m.Name)).Select(m => $"{i.Name}.{m.Name}")).Distinct().ToList();
+            Check(backends.Any(t => t == typeof(CudaBackend)) && backends.Any(t => t == typeof(VulkanBackend)) && backends.Any(t => t == typeof(HipBackend))
+                  && backends.Any(t => t == typeof(CpuBackend)) && capabilities.Contains(typeof(IHalfKeyValueBackend)) && capabilities.Contains(typeof(IRecurrentKernels))
+                  && capabilities.Contains(typeof(IPeerCopyBackend)) && capabilities.Contains(typeof(IOffloadingBackend)),
+                $"the backends ({string.Join(", ", backends.Select(t => t.Name))}) and the capabilities they implement ({string.Join(", ", capabilities.Select(i => i.Name))})");
+            Check(shared.Count == 0, $"members of a capability named as Backend's: {string.Join(", ", shared)}");
+            Console.WriteLine($"    {capabilities.Count} capabilities of {backends.Count} backends, no member named as Backend's");
+        }
+
+        // The device of the pass answers (a call that returns), alike from both questions, and refuses an odd head size and
+        // a cache tensor past one storage (int.MaxValue four-byte words) wherever it would hold the head size.
+        var backend = device.Backend;
+        bool holds = backend.SupportsHalfKeyValues(64);
+        string? small = backend.HalfKeyValueRefusal(64, 64), odd = backend.HalfKeyValueRefusal(63, 64), large = backend.HalfKeyValueRefusal(64, int.MaxValue + 1L);
+        Check(holds == (small is null) && odd is not null && large is not null,
+            $"{backend.Name}: holds a float16 cache of head size 64 {holds}, refusal [{small}]; head size 63 [{odd}]; {int.MaxValue + 1L:N0} words [{large}]");
+        Console.WriteLine($"    {backend.Name}: float16 cache of head size 64 {(holds ? "held" : $"refused ({small})")}; head size 63: {odd}; {int.MaxValue + 1L:N0} words: {large}");
     }
 
     internal static void HostStorageAndPeerCopies(Device device)
@@ -244,9 +293,9 @@ internal abstract partial class Tests
         {
         }
 
-        bool IPeerCopyBackend.CopiesDirectlyTo(Backend destination) => peers && destination is HostArrayBackend;
+        bool IPeerCopyBackend.ReachesDirectly(Backend destination) => peers && destination is HostArrayBackend;
 
-        void IPeerCopyBackend.CopyTo(Storage source, Storage destination, int count)
+        void IPeerCopyBackend.CopyToPeer(Storage source, Storage destination, int count)
         {
             PeerCopies++;
             ((HostArrayStorage)source).Data.AsSpan(0, count).CopyTo(((HostArrayStorage)destination).Data);

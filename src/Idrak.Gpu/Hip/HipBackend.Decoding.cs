@@ -89,7 +89,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // The head sizes and variants the CPU takes: the kernels take those up to GcnKernels.AttentionMaxDim, the host the rest.
     bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) => Device.Cpu.Backend.SupportsAttentionRows(dim, variant);
 
-    bool IRowAttentionBackend.AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
+    bool IRowAttentionBackend.TryAttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         using (EnterOperation())
@@ -106,7 +106,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
 
     bool ISegmentedAttentionBackend.SupportsSegmented(int dim, AttentionVariant variant) => Device.Cpu.Backend.SupportsSegmentedAttention(dim, variant);
 
-    bool ISegmentedAttentionBackend.AttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends, int heads,
+    bool ISegmentedAttentionBackend.TryAttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends, int heads,
         int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant)
     {
         using (EnterOperation())
@@ -121,7 +121,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     }
 
     // The gradient's kernels are G5b's (the attention backward passes): none on the device yet.
-    bool ISegmentedAttentionBackend.AttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq,
+    bool ISegmentedAttentionBackend.TryAttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq,
         Storage dkeys, Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale,
         AttentionVariant variant) => false;
 

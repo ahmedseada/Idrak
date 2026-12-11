@@ -169,9 +169,9 @@ internal abstract partial class Tests
         public override string Kind => "minimal";
 
         // Its memory is the process's: what the CPU reports available, and no driver of its own.
-        long? IMemoryReport.AvailableMemory() => CpuBackend.Instance.AvailableMemory();
+        long? IMemoryReport.ReportAvailableMemory() => CpuBackend.Instance.AvailableMemory();
 
-        long? IMemoryReport.FreeMemory() => null;
+        long? IMemoryReport.ReportFreeMemory() => null;
 
         public override string Name => "minimal (memory and copies only)";
 

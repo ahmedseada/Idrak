@@ -414,7 +414,7 @@ internal abstract partial class DesktopTests : Tests
         {
         }
 
-        IMemoryOffload IOffloadingBackend.Offload => this;
+        IMemoryOffload IOffloadingBackend.MemoryOffload => this;
 
         public int OffloadedCount => 1;
 

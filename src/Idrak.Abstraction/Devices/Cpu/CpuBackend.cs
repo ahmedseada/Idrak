@@ -236,10 +236,10 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
 
     // System memory not in use (CpuBackend.Memory: the system's MemAvailable and its group limit where reported, held to
     // the runtime's heap limit where it has one; elsewhere the runtime's total less its load).
-    long? IMemoryReport.AvailableMemory() => Memory.Available;
+    long? IMemoryReport.ReportAvailableMemory() => Memory.Available;
 
     // The driver's free memory: the CPU has no driver of its own (AvailableMemory is what the system reports).
-    long? IMemoryReport.FreeMemory() => null;
+    long? IMemoryReport.ReportFreeMemory() => null;
 
     public override void ReleaseCachedMemory()
     {

@@ -123,8 +123,35 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
     // A float16 cache of any even head size a generic span class takes, where that class's module loads here; a head size
     // the lanes take also needs their write, SIMT split and combine (the lanes then decode and prompt over it).
-    bool IHalfKeyValueBackend.SupportsHalfKeyValues(int dim) => HalfGeneric(dim) is { Write: not 0 }
+    bool IHalfKeyValueBackend.HoldsHalfKeyValues(int dim) => HalfGeneric(dim) is { Write: not 0 }
         && (!PtxKernels.AttentionTakes(dim) || HalfLaneKernels(dim) is { } lanes && lanes.Plain[PtxKernels.SimtPartSlot + 1] != 0 && lanes.Plain[PtxKernels.CombineSlot] != 0);
+
+    // Why a float16 cache tensor of `words` four-byte words would not be held here: a head size no float16 kernel takes
+    // (odd: two values a word; past the generic span kernel's largest class), a class whose span kernel needs more shared
+    // memory a block than the device gives, kernels of the head size that did not load (the class's module; where the
+    // lanes take the head size, also their write, SIMT split and combine), or a tensor larger than one storage holds
+    // (int.MaxValue words; the writes index the cache's words with 32 bits, which that keeps within).
+    string? IHalfKeyValueBackend.WhyNoHalfKeyValues(int dim, long words)
+    {
+        int d = PtxKernels.SpanHalfGenericDim(dim);
+        if (d == 0)
+        {
+            return $"{Name} holds float16 key/value caches of even head sizes up to {PtxKernels.SpanHalfGenericMaxDim}, not {dim}";
+        }
+
+        if (PtxKernels.SpanHalfGenericShared(d) > _limits.SharedPerBlockOptin)
+        {
+            return $"{Name}'s float16 cache kernel of head size {dim} takes {PtxKernels.SpanHalfGenericShared(d):N0} bytes of shared memory a block, more than the "
+                + $"{_limits.SharedPerBlockOptin:N0} the device gives one";
+        }
+
+        if (!((IHalfKeyValueBackend)this).HoldsHalfKeyValues(dim))
+        {
+            return $"{Name}'s float16 key/value cache kernels of head size {dim} did not load here";
+        }
+
+        return words > int.MaxValue ? $"its {words:N0} four-byte words a layer's keys exceed the {int.MaxValue:N0} one storage holds on {Name}" : null;
+    }
 
     void IHalfKeyValueBackend.KeyValueWriteHalf(Storage keys, Storage values, Storage cacheKeys, Storage cacheValues, Storage position, int heads, int steps,
         int capacity, int dim)

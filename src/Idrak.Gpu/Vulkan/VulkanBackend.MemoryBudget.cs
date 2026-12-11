@@ -54,7 +54,7 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     /// <summary>
-    /// The bytes new tensors can take (<see cref="IMemoryReport.AvailableMemory"/>): <paramref name="heap"/> less
+    /// The bytes new tensors can take (<see cref="IMemoryReport.ReportAvailableMemory"/>): <paramref name="heap"/> less
     /// <paramref name="inUse"/> (live tensors) and less <paramref name="reserve"/>, as without the budget; with a
     /// <paramref name="budget"/>, at most what the budget leaves this process: its budget less its usage, plus the
     /// <paramref name="cached"/> blocks the pool keeps. The usage counts every allocation of this process on the heap:

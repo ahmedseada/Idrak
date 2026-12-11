@@ -496,7 +496,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         Check(hipStreamSynchronize(_stream), nameof(hipStreamSynchronize));
     }
 
-    long? IMemoryReport.FreeMemory()
+    long? IMemoryReport.ReportFreeMemory()
     {
         MakeCurrent();
         nuint free, total;
@@ -504,7 +504,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     }
 
     // What the driver reports free plus the blocks the pool keeps, less the reserve this backend keeps free (as on CUDA).
-    long? IMemoryReport.AvailableMemory()
+    long? IMemoryReport.ReportAvailableMemory()
     {
         MakeCurrent();
         nuint free, total;

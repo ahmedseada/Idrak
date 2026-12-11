@@ -586,7 +586,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // size up to DecodeMaxDim, windows and caps.
     bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) => dim <= PtxKernels.DecodeMaxDim;
 
-    bool IRowAttentionBackend.AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
+    bool IRowAttentionBackend.TryAttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         if (dim > PtxKernels.DecodeMaxDim)

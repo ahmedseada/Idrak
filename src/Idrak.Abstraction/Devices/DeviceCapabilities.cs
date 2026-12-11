@@ -7,6 +7,12 @@ namespace Idrak.Abstraction.Devices;
 // of them a device implements once, when it starts (rule 75): its operations then reach the device's kernels through
 // that interface, and the questions callers ask (Backend.SupportsGraphs, Backend.FusedKernels)
 // follow from it, so no flag has to agree with members that throw or return false by default.
+// A capability's members are named apart from every member of Backend (Backend's operations take the bare names and
+// their forwards the Kernel suffix; a capability's kernels take Try, its other members names of their own). Backend's
+// members are public, so where a backend left a capability's member out, C# would make Backend's member of the same name
+// and signature the implementation, and that member forwards to the capability: a call that never returns. Apart, a
+// member left out is a build error or the interface's own default. The test "device contracts: no member of a
+// capability" holds every capability a backend implements to it.
 
 /// <summary>
 /// Recording work as a graph and replaying it (<c>ComputeGraph</c>): between <see cref="BeginCapture"/> and
@@ -75,14 +81,14 @@ public interface IKernelProfiler
 public interface IRowAttentionBackend
 {
     /// <summary>
-    /// Whether <see cref="AttentionRows"/> runs on this device for head size <paramref name="dim"/> and
+    /// Whether <see cref="TryAttentionRows"/> runs on this device for head size <paramref name="dim"/> and
     /// <paramref name="variant"/>, so callers batch such rows instead of running
     /// them apart.
     /// </summary>
     bool SupportsRows(int dim, AttentionVariant variant);
 
     /// <inheritdoc cref="Backend.AttentionRowsKernel"/>
-    bool AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow, int rowsPerHead,
+    bool TryAttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant);
 }
 
@@ -98,15 +104,16 @@ public interface IHalfKeyValueBackend
     /// Whether the device holds a float16 cache of head size <paramref name="dim"/>: its writes and every attention below
     /// for that head size alike.
     /// </summary>
-    bool SupportsHalfKeyValues(int dim);
+    bool HoldsHalfKeyValues(int dim);
 
     /// <summary>
     /// Why the device would not hold one float16 cache tensor of <paramref name="words"/> four-byte elements for head size
     /// <paramref name="dim"/> (no kernels for the head size, a storage larger than its kernels bind), or null where it
     /// would. Asked when a cache's format is chosen (<see cref="Generation.KeyValueLayouts.ChosenAt"/>), so a cache
-    /// the device cannot attend over is never made. Default: as <see cref="SupportsHalfKeyValues"/>.
+    /// the device cannot attend over is never made. No default: each device says what its own kernels take and any
+    /// limit they have.
     /// </summary>
-    string? HalfKeyValueRefusal(int dim, long words) => SupportsHalfKeyValues(dim) ? null : $"no float16 key/value cache of head size {dim} here";
+    string? WhyNoHalfKeyValues(int dim, long words);
 
     /// <summary>
     /// Rounds keys and values [heads, steps, dim] (float32) to float16 into the caches [heads, capacity, dim / 2 elements]
@@ -148,17 +155,17 @@ public interface IHalfKeyValueBackend
 public interface ISegmentedAttentionBackend
 {
     /// <summary>
-    /// Whether <see cref="AttentionSegmented"/> and its gradient run on this device for head size <paramref name="dim"/>
+    /// Whether <see cref="TryAttentionSegmented"/> and its gradient run on this device for head size <paramref name="dim"/>
     /// and <paramref name="variant"/>.
     /// </summary>
     bool SupportsSegmented(int dim, AttentionVariant variant);
 
     /// <inheritdoc cref="Backend.AttentionSegmentedKernel"/>
-    bool AttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends, int heads,
+    bool TryAttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends, int heads,
         int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant);
 
     /// <inheritdoc cref="Backend.AttentionSegmentedBackwardKernel"/>
-    bool AttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys,
+    bool TryAttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys,
         Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant);
 }
 
@@ -170,51 +177,51 @@ public interface ISegmentedAttentionBackend
 public interface IRecurrentKernels
 {
     /// <inheritdoc cref="Backend.LstmCellKernel"/>
-    bool LstmCell(Storage projected, Storage recurrent, Storage cell, Storage hidden, Storage output, Storage? gates, Storage? cells, int step, int steps,
+    bool TryLstmCell(Storage projected, Storage recurrent, Storage cell, Storage hidden, Storage output, Storage? gates, Storage? cells, int step, int steps,
         int batch, int hiddenSize);
 
     /// <inheritdoc cref="Backend.LstmCellBackwardKernel"/>
-    bool LstmCellBackward(Storage gates, Storage cells, Storage? dOutput, Storage dHidden, Storage dCell, Storage dGates, Storage dStep, int step,
+    bool TryLstmCellBackward(Storage gates, Storage cells, Storage? dOutput, Storage dHidden, Storage dCell, Storage dGates, Storage dStep, int step,
         int previous, int steps, int batch, int hiddenSize);
 
     /// <inheritdoc cref="Backend.GruCellKernel"/>
-    bool GruCell(Storage projected, Storage recurrent, Storage? hiddenBias, Storage hidden, Storage output, Storage? gates, int step, int steps, int batch,
+    bool TryGruCell(Storage projected, Storage recurrent, Storage? hiddenBias, Storage hidden, Storage output, Storage? gates, int step, int steps, int batch,
         int hiddenSize);
 
     /// <inheritdoc cref="Backend.GruCellBackwardKernel"/>
-    bool GruCellBackward(Storage gates, Storage output, Storage? dOutput, Storage dHidden, Storage dGates, Storage dRecurrent, Storage dStep, int step,
+    bool TryGruCellBackward(Storage gates, Storage output, Storage? dOutput, Storage dHidden, Storage dGates, Storage dRecurrent, Storage dStep, int step,
         int previous, int steps, int batch, int hiddenSize);
 
     /// <inheritdoc cref="Backend.LstmStepKernel"/>
-    bool LstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step, int previous, int steps,
+    bool TryLstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step, int previous, int steps,
         int batch, int hiddenSize);
 
     /// <inheritdoc cref="Backend.LstmStepBackwardKernel"/>
-    bool LstmStepBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step, int next,
+    bool TryLstmStepBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step, int next,
         int previous, int steps, int batch, int hiddenSize);
 
     /// <inheritdoc cref="Backend.GruStepKernel"/>
-    bool GruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous, int steps, int batch,
+    bool TryGruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous, int steps, int batch,
         int hiddenSize);
 
     /// <inheritdoc cref="Backend.GruStepBackwardKernel"/>
-    bool GruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates, Storage dRecurrent, int step,
+    bool TryGruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates, Storage dRecurrent, int step,
         int next, int previous, int steps, int batch, int hiddenSize);
 
     /// <inheritdoc cref="Backend.LstmSequenceKernel"/>
-    bool LstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps, int batch,
+    bool TryLstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps, int batch,
         int hiddenSize, bool reverse);
 
     /// <inheritdoc cref="Backend.LstmSequenceBackwardKernel"/>
-    bool LstmSequenceBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps, int batch,
+    bool TryLstmSequenceBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps, int batch,
         int hiddenSize, bool reverse);
 
     /// <inheritdoc cref="Backend.GruSequenceKernel"/>
-    bool GruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch, int hiddenSize,
+    bool TryGruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch, int hiddenSize,
         bool reverse);
 
     /// <inheritdoc cref="Backend.GruSequenceBackwardKernel"/>
-    bool GruSequenceBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates, Storage dRecurrent,
+    bool TryGruSequenceBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates, Storage dRecurrent,
         int steps, int batch, int hiddenSize, bool reverse);
 }
 
@@ -226,7 +233,7 @@ public interface IRecurrentKernels
 public interface IOffloadingBackend
 {
     /// <summary>The device's offloading (<see cref="IMemoryOffload"/>).</summary>
-    IMemoryOffload Offload { get; }
+    IMemoryOffload MemoryOffload { get; }
 }
 
 /// <summary>
@@ -236,17 +243,17 @@ public interface IOffloadingBackend
 public interface IPeerCopyBackend
 {
     /// <summary>
-    /// Whether <see cref="CopyTo"/> reaches <paramref name="destination"/>'s memory (a backend other than this one) without
+    /// Whether <see cref="CopyToPeer"/> reaches <paramref name="destination"/>'s memory (a backend other than this one) without
     /// a trip through host memory.
     /// </summary>
-    bool CopiesDirectlyTo(Backend destination);
+    bool ReachesDirectly(Backend destination);
 
     /// <summary>
     /// Copies the first <paramref name="count"/> values (more than 0) of <paramref name="source"/>, on this backend, into
-    /// <paramref name="destination"/>, on another backend <see cref="CopiesDirectlyTo"/> reaches; <see cref="Backend.CopyTo"/>
+    /// <paramref name="destination"/>, on another backend <see cref="ReachesDirectly"/> reaches; <see cref="Backend.CopyTo"/>
     /// calls it with the arguments checked. The copy has finished when the call returns.
     /// </summary>
-    void CopyTo(Storage source, Storage destination, int count);
+    void CopyToPeer(Storage source, Storage destination, int count);
 }
 
 /// <summary>
@@ -268,13 +275,13 @@ public interface IMemoryReport
     /// Bytes of device memory new tensors can take now, as the device reports it (its free memory and the blocks its pool
     /// keeps for reuse, within <see cref="ComputeResources.GpuMemoryLimit"/>), or null when the device cannot tell now.
     /// </summary>
-    long? AvailableMemory();
+    long? ReportAvailableMemory();
 
     /// <summary>
     /// Bytes of device memory the device's driver reports free now (outside every pool, before any reserve), or null when
     /// the driver reports none.
     /// </summary>
-    long? FreeMemory();
+    long? ReportFreeMemory();
 }
 
 /// <summary>A device that places long-lived allocations (weights, attention caches) together (<see cref="Backend.LongLivedAllocations"/>).</summary>
@@ -285,5 +292,5 @@ public interface ILongLivedAllocations
     /// together (CUDA: blocks the driver would round up to its page are taken from shared chunks,
     /// <see cref="ComputeResources.GpuChunkBytes"/>, so the rounding is paid once a chunk). Scopes nest.
     /// </summary>
-    IDisposable LongLivedAllocations();
+    IDisposable BeginLongLivedAllocations();
 }

@@ -30,7 +30,7 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
     bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) =>
         dim > 0 && dim <= VulkanKernels.AttentionMaxDim && !KernelsOff && RowsBindable;
 
-    bool IRowAttentionBackend.AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
+    bool IRowAttentionBackend.TryAttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         if (!RowsFit(dim, steps, headsPerRow, q, keys, values, position, y, starts))
