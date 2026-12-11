@@ -13,8 +13,10 @@ internal static partial class VulkanKernels
 {
     /// <summary>
     /// gated_activation (y = act(gate) · up) with each block of 32 outputs rounded in <paramref name="format"/>: an
-    /// invocation a block over the grid in strides; x's rows are <c>cols</c> values (a whole number of blocks). Bindings
-    /// gate, up, y, then the digits' (XDigitBindings); push constants n, kind (as gated_activation's), cols.
+    /// invocation a block over the grid in strides, its gate and up read and its outputs written 16 bytes at a time, the
+    /// block's 32 outputs kept in registers and rounded there (XBlock: the standalone kernel's rounding, the same code);
+    /// x's rows are <c>cols</c> values (a whole number of blocks). Bindings gate, up, y, then the digits' (XDigitBindings);
+    /// push constants n, kind (as gated_activation's), cols.
     /// </summary>
     internal static SpirvKernel GatedActivationDigits(XDigitFormat format)
     {
@@ -22,20 +24,27 @@ internal static partial class VulkanKernels
         var (gate, up, y) = (k.Buffer("gate"), k.Buffer("up"), k.Buffer("y"));
         var to = XDigitBindings.Declare(k, format);
         var (n, kind, cols) = (k.PushInt("n"), k.PushInt("kind"), k.PushInt("cols"));
-        var local = k.LocalArray(XDigitFormat.Block);
         Grid(k, n / XDigitFormat.Block, block =>
         {
             var i0 = block * XDigitFormat.Block;
-            k.For(k.Int(0), k.Int(XDigitFormat.Block), 1, q =>
+            var values = new Val[XDigitFormat.Block];
+            for (int q = 0; q < XDigitFormat.Block / 4; q++)
             {
-                var i = i0 + q;
-                var (value, _) = Activation(k, gate[i], kind, slope: false);
-                var (upValue, _) = UpSide(k, up[i], kind, slope: false);
-                var v = value.V * upValue.V;
-                y[i] = v;
-                local[q] = v;
-            });
-            XBlockOf(k, format, local, 0, to, i0 / cols, n / cols, cols, i0 % cols);
+                var quad = (i0 >> 2) + q;
+                var (g0, g1, g2, g3) = gate.UInt4(quad);
+                var (u0, u1, u2, u3) = up.UInt4(quad);
+                Val[] gates = [g0, g1, g2, g3], ups = [u0, u1, u2, u3];
+                for (int e = 0; e < 4; e++)
+                {
+                    var (value, _) = Activation(k, gates[e].AsFloat(), kind, slope: false);
+                    var (upValue, _) = UpSide(k, ups[e].AsFloat(), kind, slope: false);
+                    values[4 * q + e] = value.V * upValue.V;
+                }
+
+                y.SetUInt4(quad, values[4 * q], values[4 * q + 1], values[4 * q + 2], values[4 * q + 3]);
+            }
+
+            XBlock(k, format, values, to.Digits, to.Scales, to.Sums, i0 / cols, n / cols, cols, i0 % cols, block);
         });
         return k.Build();
     }

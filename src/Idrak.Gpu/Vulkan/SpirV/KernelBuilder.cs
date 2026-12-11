@@ -1048,6 +1048,17 @@ internal sealed class Buf(KernelBuilder builder, uint variable, int binding)
 
         return builder.LoadVec4(_view, index);
     }
+
+    /// <summary>Writes 16-byte word <paramref name="index"/> (words 4·index to 4·index + 3) from four words' bits: one 16-byte store.</summary>
+    public void SetUInt4(Val index, Val x, Val y, Val z, Val w)
+    {
+        if (_view == 0)
+        {
+            _view = builder.Vec4View(binding);
+        }
+
+        builder.StoreVec4(_view, binding, index, x, y, z, w);
+    }
 }
 
 /// <summary>A float array in workgroup memory (shared by the workgroup) or function memory (an invocation's own).</summary>

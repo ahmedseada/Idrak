@@ -337,6 +337,19 @@ internal sealed partial class KernelBuilder
             new Val(this, _m.Value(SpirvOp.CompositeExtract, word, loaded, 3), ScalarKind.UInt));
     }
 
+    // Writes the four words of 16-byte word `index` of a view of binding `binding` (marked written).
+    internal void StoreVec4(uint view, int binding, Val index, Val x, Val y, Val z, Val w)
+    {
+        if (index.Kind is not (ScalarKind.Int or ScalarKind.UInt))
+        {
+            throw new InvalidOperationException("SPIR-V kernel: buffer index must be an integer.");
+        }
+
+        Written(binding);
+        uint pointer = _m.Value(SpirvOp.AccessChain, _vec4Element, view, _m.ConstantInt(0), index.Id);
+        _m.Code(SpirvOp.Store, pointer, _m.Value(SpirvOp.CompositeConstruct, _uvec4, x.AsUInt().Id, y.AsUInt().Id, z.AsUInt().Id, w.AsUInt().Id));
+    }
+
     /// <summary>A workgroup-shared array of 32-bit unsigned words (a table's packed int8s, staged words).</summary>
     public SharedWords SharedWords(string name, int length)
     {
