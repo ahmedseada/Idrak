@@ -31,7 +31,7 @@ internal sealed class KernelsDumpCommand : Command
         "Writes the generated kernels to DIR (default ./kernels); without a kind, all three:\n" +
         "  ptx     the CUDA kernels: idrak.ptx (the default kernel shapes)\n" +
         "  spirv   the Vulkan kernels: spirv/NAME.spv and spirv/kernels.txt (bindings, push constants); the\n" +
-        "          cooperative-matrix products in the 16 x 16 x 16 shape (a device builds them in the shape it reports)\n" +
+        "          cooperative-matrix lanes in a common shape (a device builds them in the shape it reports)\n" +
         "  gcn     HIP's kernels: gcn/virtual/NAME.s as written (virtual registers) and gcn/TARGET/NAME.s as Idrak's\n" +
         "          assembler prints them for TARGET (physical registers, waits and wait states; llvm-mc reads it)\n\n" +
         "Options:\n" +
@@ -125,8 +125,8 @@ internal sealed class KernelsDumpCommand : Command
         return paths;
     }
 
-    // The test runner's --dump-spirv: every kernel at its default width, the cooperative-matrix product in one shape and the
-    // float16 key/value cache's kernels.
+    // The test runner's --dump-spirv: every kernel at its default width, the float32 product on cooperative_matrix2 at 64
+    // invocations and the float16 key/value cache's kernels.
     private static IEnumerable<string> DumpSpirv(string folder)
     {
         Directory.CreateDirectory(folder);
@@ -139,7 +139,7 @@ internal sealed class KernelsDumpCommand : Command
             lines.Add(kernel.ToString());
         }
 
-        var coop = VulkanKernels.Coop(new VulkanKernels.CoopSpec(new VulkanKernels.CoopShape(16, 16, 16), 128));
+        var coop = VulkanKernels.Coop(new VulkanKernels.CoopSpec(64));
         paths.Add(WriteWords(Path.Combine(folder, coop.Name + ".spv"), coop.Words));
         lines.Add(coop.ToString());
 

@@ -7,19 +7,19 @@ using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Gpu.Vulkan;
 using Idrak.Layers;
 
-// Matrix units on Vulkan (cooperative matrices, VulkanBackend.Matrix.cs): the shape is chosen from what a device reports
-// (bfloat16 operands, float32 sums), a device without them runs exactly the kernels it ran before, and the
-// cooperative-matrix products (each float32 operand as three exact bfloat16 terms) match the CPU within float32 error,
-// element by element relative to the sum of the magnitudes it adds (so rows and columns of very different sizes are each
-// checked). On a device with bfloat16 cooperative matrices the products run on them; on one without (a CPU driver), they
-// run emulated (everything but the matrix operations as on such a device) in several shapes and subgroup counts.
+// Matrix units on Vulkan (cooperative matrices, VulkanBackend.Matrix.cs): the KHR shape is chosen from what a device
+// reports (bfloat16 operands, float32 sums), a device without them runs exactly the kernels it ran before, and the float32
+// product on cooperative_matrix2 (each operand staged as given and split in registers into three exact bfloat16 terms)
+// matches the CPU within float32 error and the float64 product within 1e-6, element by element relative to the sum of the
+// magnitudes it adds (so rows and columns of very different sizes are each checked). A device without cooperative_matrix2
+// (a CPU driver) has nothing to run.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanMatrixGroup =
     [
         ("vulkan matrix units: the cooperative-matrix shape comes from what the device reports (bfloat16 operands, float32 sums, subgroup scope, a shape the kernels tile; the most multiply-adds per operation)", VulkanMatrixShapeChoice),
         ("vulkan matrix units: without cooperative matrices nothing changes (no matrix kernel is a candidate or runs; asking for one runs the float32 kernels, matching the CPU)", VulkanMatrixAbsent),
-        ("vulkan matrix units: the cooperative-matrix products match the CPU within float32 error (float32 every transpose, batches, beta; partial blocks; rows and columns from 1e-12 to 1e12 and past 65504; the device's matrices, or emulated in several shapes and subgroup counts)", VulkanMatrixProducts),
+        ("vulkan matrix units: the float32 product on cooperative_matrix2 (each operand as given, its three bfloat16 terms made in registers) matches the CPU within float32 error and the float64 product within 1e-6 of the terms' magnitudes (every transpose, batches, beta; partial blocks; rows and columns from 1e-12 to 1e12 and past 65504)", VulkanMatrixProducts),
         ("vulkan matrix units: NV cooperative_matrix2 through the builder (workgroup-scope float16 matrices of a reported flexible shape: a per-element function of row and column, row and column reductions, an accumulator made an A operand and transposed into a B one) gives the CPU's numbers exactly", VulkanCoop2Operations),
         ("vulkan matrix units: every prompt lane of a plain float weight's stored product (float32, float16, bfloat16; the term lanes: cooperative_matrix2's of float32 codes, W as stored split in registers, KHR's of 16-bit codes, W as stored) against float64, an outlier row and a tiny row: the matrix units within 1e-6 of the terms' magnitudes, the exact lanes 1e-5", VulkanTermLanes),
     ];
@@ -63,8 +63,8 @@ internal abstract partial class Tests
         {
             WithBackend(device.Ordinal, mapped: true, backend =>
             {
-                Check(backend.MatrixShape is null && backend.DescribeMatrixUnits() == "no cooperative matrices", backend.DescribeMatrixUnits());
-                foreach (int? kernel in new int?[] { 3, null })
+                Check(backend.MatrixShape is null && !backend.MatrixProductOffered && backend.DescribeMatrixUnits() == "no cooperative matrices", backend.DescribeMatrixUnits());
+                foreach (int? kernel in new int?[] { 4, null })
                 {
                     VulkanBackend.MatMulKernel = kernel;
                     MatrixProductCases(backend, $"without cooperative matrices, kernel {kernel?.ToString() ?? "measured"}", full: false, expectMatrix: false);
@@ -97,59 +97,24 @@ internal abstract partial class Tests
         try
         {
             var own = (VulkanBackend)device.Backend;
-            if (own.MatrixShape is { } native && !own.MatrixUnitsEmulated)
+            if (!own.MatrixProductOffered)
             {
-                // The device's own cooperative matrices: forced, then measured (any choice must match).
-                WithBackend(device.Ordinal, mapped: true, backend =>
-                {
-                    Console.WriteLine($"    ({backend.DescribeMatrixUnits()})");
-                    Check(backend.MatrixShape == native, $"shape {backend.MatrixShape} on a second backend, {native} on the first");
-                    VulkanBackend.MatMulKernel = 3;
-                    MatrixProductCases(backend, $"{device} {native}", full: true, expectMatrix: true);
-                    VulkanBackend.MatMulKernel = null;
-                    MatrixProductCases(backend, $"{device} {native}, measured", full: false, expectMatrix: false);
-                });
+                Console.WriteLine($"    ({device}: {own.DescribeMatrixUnits()}: no float32 product on cooperative_matrix2 to check)");
                 return;
             }
 
-            // Emulated: shapes with one, two and four tiles per side of a subgroup block, at the default width (four
-            // subgroups: one round), half of it (two rounds) and twice it (half the subgroups idle in the products).
-            int subgroup = (int)own.Facts.SubgroupSize;
-            var cases = new (VulkanKernels.CoopShape Shape, int? Width)[]
+            // The device's cooperative_matrix2: forced, then measured (any choice must match).
+            WithBackend(device.Ordinal, mapped: true, backend =>
             {
-                (new(16, 16, 16), null), (new(16, 16, 16), 2 * subgroup), (new(8, 8, 8), 8 * subgroup), (new(16, 8, 16), null), (new(8, 32, 8), null), (new(32, 16, 16), 4 * subgroup), (new(16, 16, 32), null),
-            };
-            bool ran = false;
-            foreach (var (shape, width) in cases)
-            {
-                VulkanBackend.EmulatedMatrixUnits = shape;
-                VulkanBackend.CoopWidthOverride = width is int w && w >= 16 && w <= VulkanKernels.MaxWidth ? w : null;
-                WithBackend(device.Ordinal, mapped: true, backend =>
-                {
-                    if (backend.MatrixShape is null || !backend.MatrixUnitsEmulated)
-                    {
-                        return;                                                // the subgroup size does not divide the shape
-                    }
-
-                    ran = true;
-                    VulkanBackend.MatMulKernel = 3;
-                    // A depth of 32 needs 45,568 bytes of workgroup memory, 16 (K at most 16) 32,512: on a device with
-                    // less, the float32 kernels run instead (checked too).
-                    bool fits = backend.Limits.SharedBytes >= (shape.K <= 16 ? 32512 : 45568);
-                    MatrixProductCases(backend, $"emulated {shape}, width {backend.CoopWidth}, subgroup {subgroup}{(fits ? "" : ", no room: float32 kernels")}",
-                        full: width is null && shape.M == 16 && shape.N == 16, expectMatrix: fits);
-                });
-            }
-
-            if (!ran)
-            {
-                Console.WriteLine($"    ({device}: subgroups of {subgroup}: the emulation cannot run; the kernels are validated by spirv-val only)");
-            }
+                Console.WriteLine($"    ({backend.DescribeMatrixUnits()})");
+                VulkanBackend.MatMulKernel = 4;
+                MatrixProductCases(backend, $"{device} cooperative_matrix2", full: true, expectMatrix: true);
+                VulkanBackend.MatMulKernel = null;
+                MatrixProductCases(backend, $"{device} measured", full: false, expectMatrix: false);
+            });
         }
         finally
         {
-            VulkanBackend.EmulatedMatrixUnits = null;
-            VulkanBackend.CoopWidthOverride = null;
             VulkanBackend.MatMulKernel = null;
             VulkanBackend.TuningCacheFile = savedCache;
             File.Delete(cache);
@@ -157,9 +122,9 @@ internal abstract partial class Tests
     }
 
     // The products through `backend` against the CPU: float32 (every transpose, batches, beta), on partial blocks and on
-    // rows and columns of very different magnitudes. With
-    // `expectMatrix`, a cooperative-matrix kernel must have run each of them; without it, none may run when the backend
-    // has no cooperative matrices.
+    // rows and columns of very different magnitudes. With `expectMatrix`, the cooperative_matrix2 kernel must have run each
+    // of them, each output within 1e-6 of its terms' magnitudes of the float64 product; without it, none may run when the
+    // backend does not offer it.
     internal static void MatrixProductCases(VulkanBackend backend, string label, bool full, bool expectMatrix)
     {
         var random = new Random(41);
@@ -190,7 +155,8 @@ internal abstract partial class Tests
                 {
                     float[] a = R(batch * m * k), b = R(batch * k * n), c = R(batch * m * n);
                     MatrixCase(backend, $"{label}: float32 {batch}×{m}×{n}×{k}, transA {ta}, transB {tb}, beta {beta}", [a, b, c], 2,
-                        (be, s) => be.BatchedMatMul(s[0], s[1], s[2], batch, m, n, k, ta, tb, beta), AbsProduct(a, b, batch, m, n, k, ta, tb, beta, c), expectMatrix);
+                        (be, s) => be.BatchedMatMul(s[0], s[1], s[2], batch, m, n, k, ta, tb, beta), AbsProduct(a, b, batch, m, n, k, ta, tb, beta, c), expectMatrix,
+                        AbsProduct(a, b, batch, m, n, k, ta, tb, beta, c, signed: true));
                 }
             }
         }
@@ -202,12 +168,14 @@ internal abstract partial class Tests
             float[] a = ta ? Spread(M, K, alongRows: false) : Spread(M, K, alongRows: true);
             float[] b = tb ? Spread(N, K, alongRows: true) : Spread(N, K, alongRows: false);
             MatrixCase(backend, $"{label}: float32 spread magnitudes, transA {ta}, transB {tb}", [a, b, new float[M * N]], 2,
-                (be, s) => be.BatchedMatMul(s[0], s[1], s[2], 1, M, N, K, ta, tb, 0f), AbsProduct(a, b, 1, M, N, K, ta, tb, 0f, null), expectMatrix);
+                (be, s) => be.BatchedMatMul(s[0], s[1], s[2], 1, M, N, K, ta, tb, 0f), AbsProduct(a, b, 1, M, N, K, ta, tb, 0f, null), expectMatrix,
+                AbsProduct(a, b, 1, M, N, K, ta, tb, 0f, null, signed: true));
         }
     }
 
-    // Σ_k |op(a)[i, kk]| · |op(b)[kk, j]| (+ |beta · c|) per output, in double: what each output's float32 error is relative to.
-    internal static double[] AbsProduct(float[] a, float[] b, int batch, int m, int n, int k, bool ta, bool tb, float beta, float[]? c)
+    // Σ_k |op(a)[i, kk]| · |op(b)[kk, j]| (+ |beta · c|) per output, in double: what each output's float32 error is relative
+    // to; `signed`: the float64 product itself, Σ_k op(a)[i, kk] · op(b)[kk, j] (+ beta · c).
+    internal static double[] AbsProduct(float[] a, float[] b, int batch, int m, int n, int k, bool ta, bool tb, float beta, float[]? c, bool signed = false)
     {
         var bound = new double[batch * m * n];
         for (int bi = 0; bi < batch; bi++)
@@ -220,11 +188,12 @@ internal abstract partial class Tests
                     for (int kk = 0; kk < k; kk++)
                     {
                         float av = a[bi * m * k + (ta ? kk * m + i : i * k + kk)], bv = b[bi * k * n + (tb ? j * k + kk : kk * n + j)];
-                        sum += Math.Abs((double)av * bv);
+                        sum += signed ? (double)av * bv : Math.Abs((double)av * bv);
                     }
 
                     int o = bi * m * n + i * n + j;
-                    bound[o] = sum + (c is null ? 0 : Math.Abs((double)beta * c[o]));
+                    double added = c is null ? 0 : (double)beta * c[o];
+                    bound[o] = sum + (signed ? added : Math.Abs(added));
                 }
             }
         }
@@ -233,9 +202,11 @@ internal abstract partial class Tests
     }
 
     // Runs `op` on the CPU and on `backend` (no host fallback) over copies of `inputs`, and checks storage `output`: every
-    // element within 1e-4 of its bound (the sum of the magnitudes it adds) of the CPU's. With `expectMatrix` a
-    // cooperative-matrix kernel must have run; without cooperative matrices on the backend, none may.
-    internal static void MatrixCase(VulkanBackend backend, string what, float[][] inputs, int output, Action<Backend, Storage[]> op, double[] bound, bool expectMatrix)
+    // element within 1e-4 of its bound (the sum of the magnitudes it adds) of the CPU's. With `expectMatrix` the
+    // cooperative_matrix2 kernel must have run, every element within 1e-6 of its bound of `exact` (the float64 product);
+    // where the backend does not offer it, it may not run.
+    internal static void MatrixCase(VulkanBackend backend, string what, float[][] inputs, int output, Action<Backend, Storage[]> op, double[] bound, bool expectMatrix,
+        double[]? exact = null)
     {
         var expected = RunMatrixOn(CpuBackend.Instance, inputs, output, op);
         var operations = new ConcurrentDictionary<string, long>();
@@ -253,16 +224,21 @@ internal abstract partial class Tests
             backend.DispatchesByKernel = null;
         }
 
-        bool matrixRan = kernels.Keys.Any(name => name.StartsWith("coop_", StringComparison.Ordinal));
+        bool matrixRan = kernels.Keys.Any(name => name.StartsWith("coop2_bf16x3", StringComparison.Ordinal));
         Check(operations.IsEmpty, $"{what}: host fallback for {string.Join(", ", operations.Keys)}");
-        Check(!expectMatrix || matrixRan, $"{what}: no cooperative-matrix kernel ran (ran {string.Join(", ", kernels.Keys)})");
-        Check(backend.MatrixShape is not null || !matrixRan, $"{what}: a cooperative-matrix kernel ran without cooperative matrices");
+        Check(!expectMatrix || matrixRan, $"{what}: the cooperative_matrix2 kernel did not run (ran {string.Join(", ", kernels.Keys)})");
+        Check(backend.MatrixProductOffered || !matrixRan, $"{what}: the cooperative_matrix2 kernel ran where it is not offered");
         for (int i = 0; i < expected.Length; i++)
         {
             double error = Math.Abs((double)expected[i] - actual[i]);
             if (!(error <= 1e-4 * bound[i] + 1e-37))
             {
                 throw new Exception($"{what}: element {i} is {actual[i]}, expected {expected[i]} (bound {bound[i]:G3})");
+            }
+
+            if (expectMatrix && exact is not null && !(Math.Abs(exact[i] - actual[i]) <= 1e-6 * bound[i] + 1e-37))
+            {
+                throw new Exception($"{what}: element {i} is {actual[i]}, the float64 product {exact[i]:G9} (bound {bound[i]:G3}): {Math.Abs(exact[i] - actual[i]) / bound[i]:E2} of its terms' magnitudes");
             }
         }
 

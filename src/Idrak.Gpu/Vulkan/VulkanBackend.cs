@@ -124,8 +124,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
             ? new SubgroupSizeSupport(true, _features.ApiVersion < MakeVersion(1, 3), _features.FullSubgroups)
             : default;
 
-        // Cooperative matrices only where the device reports them (VulkanBackend.Matrix.cs).
-        _matrix = ProbeMatrixUnits(physical, _features, _sizeControl);
+        // KHR bfloat16 cooperative matrices only where the device reports them (VulkanBackend.Matrix.cs).
+        _matrix = ProbeMatrixUnits(physical, _features);
 
         // The memory budget only where the device reports it (VulkanBackend.MemoryBudget.cs): no features to ask for.
         _memoryBudget = UsesMemoryBudget(physical.Handle);

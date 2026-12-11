@@ -7,15 +7,14 @@ using Idrak.Gpu.Vulkan;
 
 // The generated SPIR-V kernels: each builds, keeps the Vulkan contract (bindings, push constants ≤ 128 bytes), and passes
 // the Khronos validator (spirv-val --target-env vulkan1.1) when it is installed. No Vulkan device is needed. The
-// cooperative-matrix products (built only for devices that report cooperative matrices) are validated the same way, in
-// every shape the kernels take, at several widths, and in their emulated form. IDRAK_SPIRV_VAL names a validator other
-// than spirv-val on PATH.
+// cooperative_matrix2 kernels of the float32 term lanes (built only for devices that report them) are validated the same
+// way, at several invocation counts and depths. IDRAK_SPIRV_VAL names a validator other than spirv-val on PATH.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] SpirvGroup =
     [
         ("spirv: every Vulkan kernel builds at every workgroup width, with and without subgroup reductions, keeps the contract and passes spirv-val (when installed)", SpirvKernelsValidate),
-        ("spirv: the cooperative-matrix products (every matrix shape they take; several widths; emulated too) and the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it) keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
+        ("spirv: the float32 product on cooperative_matrix2 and the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it), at several invocation counts and depths, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
     ];
 
     // Instructions of `opcode` in a module (with `operand` as their first operand when given).
@@ -43,30 +42,17 @@ internal abstract partial class Tests
     internal static void SpirvCoopKernelsValidate(Device device)
     {
         _ = device;
-        int[] sizes = [8, 16, 32];
-        var shapes = sizes.SelectMany(m => sizes.SelectMany(n => sizes.Select(k => new VulkanKernels.CoopShape(m, n, k)))).ToArray();
-        var specs = new List<VulkanKernels.CoopSpec>();
-        foreach (var shape in shapes)
-        {
-            foreach (int depth in VulkanKernels.CoopDepths.Where(d => d >= shape.K))
-            {
-                specs.AddRange(new[] { 16, 32, 128, 256, 1024 }.Select(w => new VulkanKernels.CoopSpec(shape, w, 0, depth)));
-                foreach (int subgroup in new[] { 8, 16, 32 })
-                {
-                    specs.AddRange(new[] { 32, 64 }.Where(w => w % subgroup == 0 && shape.M * shape.N % subgroup == 0)
-                        .Select(w => new VulkanKernels.CoopSpec(shape, w, subgroup, depth)));
-                }
-            }
-        }
-
         Check(!VulkanKernels.CoopShapeUsable(new VulkanKernels.CoopShape(16, 16, 4)) && !VulkanKernels.CoopShapeUsable(new VulkanKernels.CoopShape(64, 16, 16)),
-            "shapes the kernels do not tile are refused");
+            "shapes the KHR kernels do not tile are refused");
+        Check(Throws<ArgumentOutOfRangeException>(() => VulkanKernels.Coop(new VulkanKernels.CoopSpec(64, 24))), "a depth of no whole blocks of 16 is refused");
+
+        // The float32 product on cooperative_matrix2 (each operand staged as its words, its terms made in registers).
+        var specs = new[] { 32, 64, 128, 256 }.SelectMany(t => VulkanKernels.CoopDepths.Select(d => new VulkanKernels.CoopSpec(t, d))).ToList();
         var kernels = specs.Select(s => (Spec: s, Kernel: VulkanKernels.Coop(s))).ToList();
         foreach (var (spec, kernel) in kernels)
         {
-            Check(kernel.Name == spec.Name && kernel.LocalSize == spec.Width, $"{kernel.Name}: local size {kernel.LocalSize}");
-            // At most 45 KiB staging 32 rows of k, 32 KiB staging 16 (the backend takes the deepest the device has room for).
-            Check(kernel.SharedBytes <= (spec.Depth == 32 ? 45 : 32) << 10, $"{kernel.Name}: {kernel.SharedBytes} bytes of workgroup memory");
+            Check(kernel.Name == spec.Name && kernel.LocalSize == spec.Threads, $"{kernel.Name}: local size {kernel.LocalSize}");
+            Check(kernel.SharedBytes <= (spec.Depth == 32 ? 35 : 28) << 10, $"{kernel.Name}: {kernel.SharedBytes} bytes of workgroup memory");
             Check(kernel.PushBytes is > 0 and <= 128 && kernel.Bindings == 3,
                 $"{kernel.Name}: {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes");
             Check(kernel.Writes == 1UL << (kernel.Bindings - 1), $"{kernel.Name}: writes {kernel.Writes:X}");
@@ -261,8 +247,8 @@ internal abstract partial class Tests
             lines.Add(kernel.ToString());
         }
 
-        // The cooperative-matrix product in the common 16 × 16 × 16 shape (devices build it in the shape they report).
-        var coop = VulkanKernels.Coop(new VulkanKernels.CoopSpec(new VulkanKernels.CoopShape(16, 16, 16), 128));
+        // The float32 product on cooperative_matrix2 at 64 invocations (devices build it at the invocations they report).
+        var coop = VulkanKernels.Coop(new VulkanKernels.CoopSpec(64));
         WriteSpirv(Path.Combine(folder, coop.Name + ".spv"), coop.Words);
         lines.Add(coop.ToString());
 

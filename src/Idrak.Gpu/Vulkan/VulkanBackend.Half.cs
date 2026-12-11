@@ -211,7 +211,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
             {
                 _floatCoopChecked[cls] = true;
                 int d = VulkanKernels.FloatCoopDims[cls];
-                _floatCoop[cls] = _matrix is { Emulated: 0 } support
+                _floatCoop[cls] = _matrix is { } support
                     ? CoopAttention(CoopTileWidth(VulkanKernels.FloatCoopTiles(d)), 0, $"attention_coop_bf16x3_d{d}", width => VulkanKernels.FloatCoop(support.Shape, d, width))
                     : null;
             }

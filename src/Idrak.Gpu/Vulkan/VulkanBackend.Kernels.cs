@@ -891,12 +891,13 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     internal static int? AttentionSplits { get; set; }
 
     /// <summary>
-    /// Tests and benchmarks only: the float32 product kernel (0 small, 1 tiled, 2 register-blocked, 3 cooperative matrices)
-    /// when it fits.
+    /// Tests and benchmarks only: the float32 product kernel (0 small, 1 tiled, 2 register-blocked, 4 cooperative_matrix2's
+    /// terms) when it fits.
     /// </summary>
     internal static int? MatMulKernel { get; set; }
 
-    private const int MatSmall = 0, MatTiled = 1, MatBlocked = 2, MatCoop = 3;
+    // The float32 product's variants (a stored choice of any other number is not valid: measured again).
+    private const int MatSmall = 0, MatTiled = 1, MatBlocked = 2, MatCoop2 = 4;
 
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
@@ -955,8 +956,8 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     }
 
     // At each candidate width: the small kernel (an invocation per output, any shape), the tiled one and the
-    // register-blocked one where their workgroup counts fit; and the cooperative-matrix kernel (its own width) where the
-    // device has cooperative matrices.
+    // register-blocked one where their workgroup counts fit; and the cooperative_matrix2 kernel (its own workgroup) where
+    // this backend runs it (VulkanBackend.Matrix.cs).
     private int[] MatCandidates(int m, int n)
     {
         var candidates = new List<int>(3 * CandidateWidths.Length + 1);
@@ -971,9 +972,9 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             }
         }
 
-        if (MatValid(WithWidth(Width, MatCoop), m, n))
+        if (MatValid(WithWidth(Width, MatCoop2), m, n))
         {
-            candidates.Add(WithWidth(Width, MatCoop));
+            candidates.Add(WithWidth(Width, MatCoop2));
         }
 
         return [.. candidates];
@@ -988,7 +989,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             MatSmall => true,
             MatTiled => MatFits(VulkanKernels.MatSide(width), m, n),
             MatBlocked => MatFits(VulkanKernels.MatPer * VulkanKernels.MatSide(width), m, n),
-            MatCoop => width == Width && MatFits(VulkanKernels.CoopBlock, m, n) && CoopKernel() is not null,
+            MatCoop2 => width == Width && MatFits(VulkanKernels.CoopBlock, m, n) && CoopKernel() is not null,
             _ => false,
         };
     }
@@ -1008,7 +1009,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         uint gz = (uint)Math.Min(batch, Limits.MaxGroupsZ);
-        if (variant == MatCoop)
+        if (variant == MatCoop2)
         {
             const int Block = VulkanKernels.CoopBlock;
             DispatchKernel(CoopKernel()!, (uint)((n + Block - 1) / Block), (uint)((m + Block - 1) / Block), gz, [a, b, c], push);

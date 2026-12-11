@@ -65,7 +65,7 @@ internal abstract partial class Tests
         static string Row(string name, string value) => $"  {name,-52} {value}";
 
         // The kernels one run of `run` dispatched (its measured choice already settled): "cooperative matrices
-        // (coop_bf16x3_…)" when a cooperative-matrix kernel ran, else the float32 kernels' names.
+        // (coop2_bf16x3_…)" when the cooperative_matrix2 kernel ran, else the float32 kernels' names.
         string MatrixPath(Action run)
         {
             var kernels = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
@@ -81,7 +81,7 @@ internal abstract partial class Tests
             }
 
             string names = string.Join(", ", kernels.Keys.Order(StringComparer.Ordinal));
-            return kernels.Keys.Any(k => k.StartsWith("coop_", StringComparison.Ordinal)) ? $"cooperative matrices ({names})" : $"no matrix units ({names})";
+            return kernels.Keys.Any(k => k.StartsWith("coop2_", StringComparison.Ordinal)) ? $"cooperative matrices ({names})" : $"no matrix units ({names})";
         }
 
         // Average time of `run` in µs over `repeats` calls (after one warm-up), the device drained before and after.
@@ -196,13 +196,13 @@ internal abstract partial class Tests
             string Candidates()
             {
                 var parts = new List<string>();
-                foreach (var (kernel, name) in new[] { (1, "tiled"), (2, "blocked"), (3, "matrix units, float32-accurate") })
+                foreach (var (kernel, name) in new[] { (1, "tiled"), (2, "blocked"), (4, "cooperative_matrix2, float32-accurate") })
                 {
                     VulkanBackend.MatMulKernel = kernel;
                     try
                     {
                         string path = MatrixPath(Product);
-                        bool ran = kernel switch { 3 => path.Contains("coop_"), _ => !path.Contains("coop_") };
+                        bool ran = kernel switch { 4 => path.Contains("coop2_"), _ => !path.Contains("coop2_") };
                         parts.Add(ran ? $"{name} {Micros(Product, repeats) / 1000:F1} ms" : $"{name} n/a");
                     }
                     finally
