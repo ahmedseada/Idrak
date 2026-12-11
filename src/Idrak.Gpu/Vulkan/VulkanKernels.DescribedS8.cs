@@ -35,8 +35,8 @@ internal static partial class VulkanKernels
     /// <summary>
     /// The int8-matrix lane of a reader whose codes are their own int8s as stored (<see cref="VulkanReader.CodeBytes"/>) and
     /// whose factors hold over each block of 32 values. Bindings digits, scales (sums where the description has minimums), w,
-    /// y (offsets grouped); push constants m (grouped: x's rows, its digits' planes), n, k, the row's bytes (grouped: the
-    /// expert).
+    /// y (offsets grouped); push constants m (grouped: x's rows, its digits' planes), n, k, the row's bytes, then the pattern
+    /// blocks a split of k takes (KSplit: the grid's z, y a plane a split; grouped: the expert instead).
     /// </summary>
     internal static SpirvKernel S8Tile(VulkanReader reader, S8Spec spec)
     {
@@ -60,6 +60,7 @@ internal static partial class VulkanKernels
         var (m, n, depth) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
         var rowBytes = k.PushUInt("row_bytes");
         var rowsOf = ProductRows.Of(k, m, spec.Grouped);
+        var split = KSplit.Of(k, depth / pattern, spec.Grouped);
         var xd = k.SharedWords("xd", digits * Edge * Stride);
         var ws = k.SharedWords("ws", Edge * Stride);
         var staged = k.Shared("staged", Edge * Edge);
@@ -92,7 +93,7 @@ internal static partial class VulkanKernels
 
         rowsOf.Body(m0, () =>
         {
-            k.For(k.Int(0), depth / pattern, 1, block =>
+            k.For(split.First, split.Last, 1, block =>
             {
                 for (int s = 0; s < pattern / XDigitFormat.Block; s++)
                 {
@@ -224,7 +225,7 @@ internal static partial class VulkanKernels
                 var l = tid + e * width;
                 var (r, c) = (m0 + (l >> 6), n0 + (l & (Edge - 1)));
                 var sum = outs[e];
-                k.If((r < rowsOf.Count) & (c < n), () => y[rowsOf.Row(r) * n + c] = sum.V);
+                k.If((r < rowsOf.Count) & (c < n), () => y[split.Row(rowsOf.Row(r), m) * n + c] = sum.V);
             }
         });
 

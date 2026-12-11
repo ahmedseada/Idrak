@@ -39,7 +39,8 @@ internal static partial class VulkanKernels
     /// <summary>
     /// The cooperative_matrix2 int8 lane of a reader with an int8 reading the integer lanes take. Bindings digits, scales
     /// (sums where the description has minimums), w, y (offsets grouped); push constants m (grouped: x's rows, its digits'
-    /// planes), n, k, the row's bytes (grouped: the expert).
+    /// planes), n, k, the row's bytes, then the pattern blocks a split of k takes (KSplit: the grid's z, y a plane a split;
+    /// grouped: the expert instead).
     /// </summary>
     internal static SpirvKernel Coop2Tile(VulkanReader reader, Coop2Spec spec)
     {
@@ -57,6 +58,7 @@ internal static partial class VulkanKernels
         var (m, n, depth) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
         var rowBytes = k.PushUInt("row_bytes");
         var rowsOf = ProductRows.Of(k, m, spec.Grouped);
+        var split = KSplit.Of(k, depth / pattern, spec.Grouped);
         var xd = k.SharedWords("xd", digits * Edge * Stride);
         var ws = k.SharedWords("ws", Edge * wStride);
         var staged = k.Shared("staged", Edge * Edge);
@@ -123,7 +125,7 @@ internal static partial class VulkanKernels
 
         rowsOf.Body(m0, () =>
         {
-            k.For(k.Int(0), depth / pattern, 1, block =>
+            k.For(split.First, split.Last, 1, block =>
             {
                 // W's 64 pattern blocks as stored.
                 k.For(tid, k.Int(Edge * blockWords), threads, l =>
@@ -212,7 +214,7 @@ internal static partial class VulkanKernels
             k.For(tid, k.Int(Edge * Edge), threads, l =>
             {
                 var (r, c) = (m0 + (l >> 6), n0 + (l & (Edge - 1)));
-                k.If((r < rowsOf.Count) & (c < n), () => y[rowsOf.Row(r) * n + c] = staged[l]);
+                k.If((r < rowsOf.Count) & (c < n), () => y[split.Row(rowsOf.Row(r), m) * n + c] = staged[l]);
             });
         });
 

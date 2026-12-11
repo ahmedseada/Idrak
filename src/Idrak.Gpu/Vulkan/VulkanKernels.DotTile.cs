@@ -26,8 +26,9 @@ internal static partial class VulkanKernels
     /// The integer-dot tile of a reader with an int8 reading (<see cref="VulkanReader.Narrow"/> whose <see cref="NarrowReading.Lanes"/>
     /// holds) in shape <paramref name="shape"/> (<see cref="DotTileRows"/>), x as <see cref="NarrowReading.Digits"/> int8 digits.
     /// Bindings digits, scales (sums where the description has minimums), w, y (offsets grouped); push constants m (grouped:
-    /// x's rows, its digits' planes), n, k, the row's bytes (grouped: the expert); <paramref name="grouped"/>: over one
-    /// expert's rows (<see cref="ProductRows"/>).
+    /// x's rows, its digits' planes), n, k, the row's bytes, then the pattern blocks a split of k takes (KSplit: the grid's
+    /// z, y a plane a split; grouped: the expert instead); <paramref name="grouped"/>: over one expert's rows
+    /// (<see cref="ProductRows"/>).
     /// </summary>
     internal static SpirvKernel DotTile(VulkanReader reader, int shape, bool grouped = false)
     {
@@ -43,6 +44,7 @@ internal static partial class VulkanKernels
         var (m, n, depth) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
         var rowBytes = k.PushUInt("row_bytes");
         var rowsOf = ProductRows.Of(k, m, grouped);
+        var split = KSplit.Of(k, depth / pattern, grouped);
         var ws = k.SharedWords("ws", Columns * stride);
         var xd = k.SharedWords("xd", digits * rows * BlockWords);
         var xsc = k.Shared("xsc", rows);
@@ -60,7 +62,7 @@ internal static partial class VulkanKernels
 
         rowsOf.Body(m0, () =>
         {
-        k.For(k.Int(0), depth / pattern, 1, block =>
+        k.For(split.First, split.Last, 1, block =>
         {
             // W's 64 pattern blocks as stored (as the decode tile stages them).
             k.For(tid, k.Int(Columns * blockWords), Threads, l =>
@@ -169,7 +171,7 @@ internal static partial class VulkanKernels
         {
             var (r, c) = (m0 + ty * tm + i, n0 + tx);
             var sum = sums[i];
-            k.If((r < rowsOf.Count) & (c < n), () => y[rowsOf.Row(r) * n + c] = sum.V);
+            k.If((r < rowsOf.Count) & (c < n), () => y[split.Row(rowsOf.Row(r), m) * n + c] = sum.V);
         }
         });
 

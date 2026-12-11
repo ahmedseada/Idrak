@@ -331,6 +331,42 @@ internal static partial class VulkanKernels
     }
 
     /// <summary>
+    /// The pattern blocks of k a prompt product's workgroup takes over int8 digits of x (the integer-dot tile, the int8-matrix
+    /// and cooperative_matrix2 lanes): a plain product's grid z is a split of them, push constant span (the blocks of a
+    /// split, declared after the kernel's others), its sums written to plane z of y (y [splits, m, n]: with one split, y
+    /// itself), the planes added after in their order (VulkanBackend.SumPlanes); one expert's rows (grouped) take every
+    /// block, no plane.
+    /// </summary>
+    internal sealed class KSplit
+    {
+        private readonly Val? _plane;
+
+        private KSplit(Val first, Val last, Val? plane) => (First, Last, _plane) = (first, last, plane);
+
+        /// <summary>The split's first pattern block.</summary>
+        public Val First { get; }
+
+        /// <summary>The pattern block past the split's last.</summary>
+        public Val Last { get; }
+
+        /// <summary>The row of y the outputs of row <paramref name="row"/> of x go to (m rows a plane).</summary>
+        public Val Row(Val row, Val m) => _plane is { } plane ? plane * m + row : row;
+
+        /// <summary>The split of <paramref name="blocks"/> pattern blocks of <paramref name="k"/>'s workgroup; grouped: all of them.</summary>
+        public static KSplit Of(KernelBuilder k, Val blocks, bool grouped)
+        {
+            if (grouped)
+            {
+                return new KSplit(k.Int(0), blocks, null);
+            }
+
+            var span = k.PushInt("span");
+            var first = k.GroupZ * span;
+            return new KSplit(first, k.Min(first + span, blocks), k.GroupZ);
+        }
+    }
+
+    /// <summary>
     /// The rows of x and y a product kernel computes: rows 0 to m (a plain product), or one expert's rows (grouped: rows
     /// offsets[e] to offsets[e + 1], the offsets as RouteTopK writes them, int32 words, bound after the kernel's y; e the last
     /// push constant). A grouped kernel's workgroups past the expert's rows end at once (a uniform branch around the body).

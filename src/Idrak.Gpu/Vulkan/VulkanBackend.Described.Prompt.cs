@@ -104,6 +104,33 @@ internal sealed unsafe partial class VulkanBackend
     private const int PromptTileLane = 100, DecodeTileLane = 108, DotTileLane = 112, PromptTermLane = 116, S8Lane = 117, Coop2Lane = 118, Coop2TermLane = 119,
         PromptRowsLane = 124, PromptLanesMost = 32;
 
+    // A prompt choice: the lane's number in its low byte, and above it log2 of the splits of k the lane runs in (the int8
+    // lanes over x's digits: KSplit, each split's sums a plane of their own, added in the planes' order after; 0 for one).
+    // The splits offered are 2, 4, ... up to 2^MostSplitLog, each split at least SplitValues values of k: the measured choice
+    // picks, so a product of few workgroups (few rows of W or of x) fills the device with workgroups over parts of k.
+    private const int SplitShift = 8, MostSplitLog = 3, SplitValues = 8 * XDigitFormat.Block;
+
+    // A choice's lane and its splits of k.
+    private static int LaneOf(int choice) => choice & ((1 << SplitShift) - 1);
+
+    private static int SplitsOf(int choice) => 1 << (choice >> SplitShift);
+
+    // Whether a lane runs over splits of k: the int8 lanes over x's digits (the integer-dot tile, int8-matrix and
+    // cooperative_matrix2 lanes).
+    private static bool SplitLane(int lane) => lane is S8Lane or Coop2Lane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length;
+
+    // The largest log2 of the splits of k offered: 2^s splits while each keeps at least SplitValues values, at most MostSplitLog.
+    private static int SplitLogs(int k)
+    {
+        int logs = 0;
+        while (logs < MostSplitLog && k / SplitValues >= 2 << logs)
+        {
+            logs++;
+        }
+
+        return logs;
+    }
+
     // The type's prompt kernels on this device, made the first time; null where the reader does not read the description
     // here (ReaderOf: its needs, or this device's proof refused it) or the described lane has no plan of it.
     private PromptKernels? PromptOf(TypeDescription description)
@@ -293,6 +320,20 @@ internal sealed unsafe partial class VulkanBackend
             Offer(into, ref count, ref offered, PromptRowsLane);
         }
 
+        // The int8 lanes again over splits of k (a plain product's: an expert's rows take every block), after every lane
+        // over the whole of k.
+        int logs = experts ? 0 : SplitLogs(k), lanes = count;
+        for (int i = 0; i < lanes && logs > 0; i++)
+        {
+            if (SplitLane(into[i]))
+            {
+                for (int s = 1; s <= logs; s++)
+                {
+                    into[count++] = into[i] | (s << SplitShift);
+                }
+            }
+        }
+
         return count;
 
         static void Offer(Span<int> into, ref int count, ref int offered, int lane)
@@ -302,9 +343,13 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // Whether `lane` (a stored choice) is one AddPrompt offered: its bit in `offered` (the prompt lanes' numbers run from
-    // PromptTileLane to PromptRowsLane, fewer than 32 apart).
-    private static bool PromptOffered(int offered, int lane) => (uint)(lane - PromptTileLane) < 32u && ((offered >> (lane - PromptTileLane)) & 1) != 0;
+    // Whether `choice` (a stored one) is one AddPrompt offered: its lane's bit in `offered` (the prompt lanes' numbers run
+    // from PromptTileLane to PromptRowsLane, fewer than 32 apart), and splits of k only for a lane that runs over them.
+    private static bool PromptOffered(int offered, int choice)
+    {
+        int lane = LaneOf(choice), log = choice >> SplitShift;
+        return (uint)(lane - PromptTileLane) < 32u && ((offered >> (lane - PromptTileLane)) & 1) != 0 && (log == 0 || log <= MostSplitLog && SplitLane(lane));
+    }
 
     // The stored product by the measured prompt lane; false where no lane reads the weight here (the host's then).
     private bool PromptProduct(Storage x, Storage weight, Storage y, int m, int n, int k)
@@ -355,9 +400,16 @@ internal sealed unsafe partial class VulkanBackend
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
         TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true);
 
-    // One prompt lane's product; false where its grid passes the device's workgroup counts.
-    private bool RunPrompt(int lane, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k)
+    // One prompt lane's product (a choice: its lane over its splits of k); false where its grid passes the device's
+    // workgroup counts.
+    private bool RunPrompt(int choice, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k)
     {
+        int lane = LaneOf(choice), splits = SplitsOf(choice);
+        if (splits > 1 && !SplitLane(lane))
+        {
+            return false;
+        }
+
         if (lane == PromptRowsLane)
         {
             return ProductShape(x, weight, y, m, n, k, out var shaped, out long rowBytes, out int blocks)
@@ -367,17 +419,17 @@ internal sealed unsafe partial class VulkanBackend
         if ((uint)(lane - DotTileLane) < (uint)kernels.DotTiles.Length)
         {
             return DotTileTakes(kernels, k) && RunOnDigits(kernels.DotTiles[lane - DotTileLane], 4 * VulkanKernels.DotTileRows[lane - DotTileLane], VulkanKernels.DecodeTileColumns,
-                kernels.Reader!, x, weight, y, m, n, k);
+                kernels.Reader!, x, weight, y, m, n, k, splits);
         }
 
         if (lane == S8Lane)
         {
-            return S8Takes(kernels, k) && RunOnDigits(kernels.S8, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock, kernels.Reader!, x, weight, y, m, n, k);
+            return S8Takes(kernels, k) && RunOnDigits(kernels.S8, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock, kernels.Reader!, x, weight, y, m, n, k, splits);
         }
 
         if (lane == Coop2Lane)
         {
-            return Coop2Takes(kernels, k) && RunOnDigits(kernels.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k);
+            return Coop2Takes(kernels, k) && RunOnDigits(kernels.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits);
         }
 
         Span<byte> bytes = stackalloc byte[16];
@@ -463,10 +515,21 @@ internal sealed unsafe partial class VulkanBackend
 
     // A product over x's int8 digits (the integer-dot tile, the int8-matrix lane: `rows` of x by `columns` of W a
     // workgroup): x written in XDigitFormat (the digits the type's gate asks for, the chunk sums where the description has
-    // minimums) into storages of the call, then the kernel over them. False where its kernel is not made here, its grid
-    // passes the device's workgroup counts or a row's bytes pass 32-bit offsets.
-    private bool RunOnDigits(VulkanKernel? kernel, int rows, int columns, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k)
+    // minimums) into storages of the call, then the kernel over them: over the whole of k, or over `splits` runs of its
+    // pattern blocks (the grid's z, KSplit), each run's sums into a plane of a storage of the call, the planes then added
+    // into y in their order (one split where the planes would not fit a binding or the device's workgroups). False where
+    // its kernel is not made here, its grid passes the device's workgroup counts or a row's bytes pass 32-bit offsets.
+    private bool RunOnDigits(VulkanKernel? kernel, int rows, int columns, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k,
+        int splits = 1)
     {
+        int blocks = k / reader.PatternValues, span = (blocks + splits - 1) / splits, planes = (blocks + span - 1) / span;
+        long planeValues = (long)m * n;
+        if (planes > 1 && (planes * planeValues > int.MaxValue || BlockBytes((int)Math.Min(int.MaxValue, planes * planeValues)) > MaxStorageBytes
+            || planes > Limits.MaxGroupsZ))
+        {
+            (span, planes) = (blocks, 1);
+        }
+
         long groupsX = (n + (long)columns - 1) / columns, groupsY = (m + (long)rows - 1) / rows;
         long rowBytes = (long)k / reader.Description.UnitValues * reader.Description.UnitBytes;
         var narrow = reader.Narrow!;
@@ -484,17 +547,24 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var (digits, scales, sums) = rounded;
+        var part = planes > 1 ? Allocate((int)(planes * planeValues), zeroed: false) : null;
         try
         {
-            Span<byte> bytes = stackalloc byte[16];
-            var push = new Push(bytes).I(m).I(n).I(k).U((uint)rowBytes).Bytes;
+            Span<byte> bytes = stackalloc byte[20];
+            var push = new Push(bytes).I(m).I(n).I(k).U((uint)rowBytes).I(span).Bytes;
+            var target = part ?? y;
             if (sums is null)
             {
-                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [digits, scales, weight, y], push);
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, (uint)planes, [digits, scales, weight, target], push);
             }
             else
             {
-                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [digits, scales, sums, weight, y], push);
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, (uint)planes, [digits, scales, sums, weight, target], push);
+            }
+
+            if (part is not null)
+            {
+                SumPlanes(part, y, (int)planeValues, planes);
             }
 
             return true;
@@ -504,11 +574,48 @@ internal sealed unsafe partial class VulkanBackend
             digits.Release();
             scales.Release();
             sums?.Release();
+            part?.Release();                                                  // reused in queue order
         }
     }
 
-    // A lane's name, for the proof and the route listing.
-    private static string PromptName(int lane, PromptKernels kernels)
+    // The fixed-order sum of a split product's planes: y [count] = part [0, count] + part [1, count] + ... (`planes` of
+    // them, in their order, each sum rounded as it is made: no contraction), an invocation an output over the grid in strides.
+    private static VulkanKernel? s_sumPlanes;
+
+    private void SumPlanes(Storage part, Storage y, int count, int planes)
+    {
+        const int Threads = 64;
+        if (Volatile.Read(ref s_sumPlanes) is not { } kernel)
+        {
+            var k = new KernelBuilder("sum_planes", Threads);
+            var (from, into) = (k.Buffer("part"), k.Buffer("y"));
+            var (values, planeCount) = (k.PushInt("count"), k.PushInt("planes"));
+            k.For(k.GlobalX, values, i =>
+            {
+                var total = k.Local(from[i]);
+                k.For(k.Int(1), planeCount, 1, p => total.V = k.AddRounded(total.V, from[p * values + i]));
+                into[i] = total.V;
+            }, k.GridStrideX);
+            var built = k.Build();
+            var made = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+            kernel = Interlocked.CompareExchange(ref s_sumPlanes, made, null) ?? made;
+        }
+
+        Span<byte> b = stackalloc byte[8];
+        Dispatch(kernel, (uint)Math.Clamp((count + Threads - 1L) / Threads, 1, Limits.MaxGroupsX), 1, 1, [part, y], new Push(b).I(count).I(planes).Bytes);
+    }
+
+    // A choice's name, for the proof and the route listing: its lane's, and its splits of k.
+    private static string PromptName(int choice, PromptKernels kernels)
+    {
+        int lane = LaneOf(choice), splits = SplitsOf(choice);
+        return splits > 1
+            ? PromptLaneName(lane, kernels) + string.Create(CultureInfo.InvariantCulture, $"; k in {splits} splits, their sums added in order")
+            : PromptLaneName(lane, kernels);
+    }
+
+    // A lane's name.
+    private static string PromptLaneName(int lane, PromptKernels kernels)
     {
         if (lane == PromptRowsLane)
         {
@@ -560,8 +667,10 @@ internal sealed unsafe partial class VulkanBackend
             $"described lane, float32 tile (x as it is, the stored values widened in registers; {rows} x {columns} tiles, sums a step of {VulkanKernels.PromptTileDepth})");
     }
 
-    // How a lane takes x.
-    private static XRounding PromptRounding(int lane, PromptKernels kernels) =>
+    // How a choice takes x (its lane's way: the splits of k do not change it).
+    private static XRounding PromptRounding(int choice, PromptKernels kernels) => PromptLaneRounding(LaneOf(choice), kernels);
+
+    private static XRounding PromptLaneRounding(int lane, PromptKernels kernels) =>
         lane is PromptTermLane or Coop2TermLane && kernels.TermForm is { } form ? form.Rounding
         : (lane is S8Lane or Coop2Lane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length) && kernels.Reader?.Narrow is { } narrow ? new XRounding(XForm.Int8Blocks, narrow.Digits)
         : XRounding.Exact;
