@@ -217,12 +217,23 @@ internal sealed unsafe partial class VulkanBackend
         static int Parse(string text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value > 0 ? value : 1;
     }
 
-    // The cached choice of the descriptor mode (its name follows the rule it was made by: a tie re-timed head to head).
-    private const string PushKey = "push-descriptors/2";
+    // The cached choice of the descriptor mode (its name follows the rule and the probe it was made by: settled turns, a tie
+    // re-timed head to head).
+    private const string PushKey = "push-descriptors/3";
 
-    // Measures the runtime policy: an empty kernel binding three storages, dispatched in runs of a few hundred and as
-    // single-command batches, each descriptor mode in turn over several rounds (medians count). Returns the medians and
-    // the choices for both modes:
+    // The descriptor probe: rounds of timed runs (odd: a median), and the host time both modes run in turns before them, at
+    // least and at most (ms).
+    private const int DescriptorRounds = 15;
+    private const float DescriptorWarmMs = 500f, DescriptorWarmMaxMs = 3000f;
+
+    // Measures the runtime policy: an empty kernel binding three storages, dispatched in runs of a thousand and as
+    // single-command batches. First both modes run in turns until their times settle (TuneTiming.Warm over the host's
+    // time: at least DescriptorWarmMs, then two windows alike within 2 %): a process opening its first device runs the
+    // dispatch path's code as first compiled, and timed so (200 dispatches a run, 7 rounds, no turns first) sets took 1.58
+    // times pushed's time a dispatch in each of eight processes on one card, where settled they took 0.92 times in each
+    // of eight (largest over smallest 1.015); a step runs the code settled. Then DescriptorRounds rounds, the modes
+    // forwards in even rounds and backwards in odd ones, each run after an untimed one (medians count). Returns the
+    // medians and the choices for both modes:
     // - the descriptor mode whose dispatch (recording, submission and the device's run, as a step pays them) is faster;
     //   within 3 % of each other (TuneTiming.Margin) the modes tie and are re-timed head to head (TuneTiming.HeadToHead:
     //   runs of the same dispatches in turns A B B A), the faster winning by any amount: neither is the default;
@@ -233,7 +244,7 @@ internal sealed unsafe partial class VulkanBackend
     // Leaves no pipeline or storage behind, and resets the dispatch counters.
     private (RuntimeMeasurement, Dictionary<string, string>) MeasureRuntime(bool canPush)
     {
-        const int Count = 200, Rounds = 7, Bindings = 3;
+        const int Count = 1000, Rounds = DescriptorRounds, Bindings = 3;
         int[] modes = canPush ? [0, 1] : [1];                              // 0: pushed, 1: sets
         var kernels = new VulkanKernel[2];
         for (int mode = 0; mode < 2; mode++)
@@ -256,6 +267,7 @@ internal sealed unsafe partial class VulkanBackend
 
         var dispatch = new[] { new List<double>(), new List<double>() };
         double pushedUs = 0, setsUs = 0;
+        float warmedMs = 0;
         bool push = false;
         double[]? retimed = null;
         var record = new[] { new List<double>(), new List<double>() };
@@ -288,13 +300,28 @@ internal sealed unsafe partial class VulkanBackend
 
             foreach (int mode in modes)
             {
-                Run(mode, Count);                                          // builds the pipeline and warms up, untimed
+                Run(mode, Count);                                          // builds the pipeline, untimed
             }
+
+            // Both modes in turns until their times settle (the dispatch path's code compiled for speed, the clocks up).
+            warmedMs = TuneTiming.Warm(() =>
+            {
+                double us = 0;
+                foreach (int mode in modes)
+                {
+                    var (r, s, w) = Run(mode, Count);
+                    us += r + s + w;
+                }
+
+                return (float)(us / 1000);
+            }, DescriptorWarmMs, DescriptorWarmMaxMs, windowMs: 25f, tolerance: 0.02f);
 
             for (int round = 0; round < Rounds; round++)
             {
-                foreach (int mode in modes)
+                for (int k = 0; k < modes.Length; k++)
                 {
+                    int mode = modes[round % 2 == 0 ? k : modes.Length - 1 - k];
+                    Run(mode, Count);                                      // untimed: the run before is the other mode's
                     var (r, s, w) = Run(mode, Count);
                     dispatch[mode].Add((r + s + w) / Count);
                     record[mode].Add(r / Count);
@@ -304,8 +331,8 @@ internal sealed unsafe partial class VulkanBackend
                 }
             }
 
-            // The descriptor mode: the faster dispatch; a tie within the margin re-timed head to head (a run of Count
-            // dispatches each turn, µs a dispatch), the faster by any amount.
+            // The descriptor mode: the faster dispatch; a tie within the margin re-timed head to head (each turn a run of
+            // Count dispatches after an untimed one, µs a dispatch), the faster by any amount.
             pushedUs = canPush ? Median(dispatch[0]) : 0;
             setsUs = Median(dispatch[1]);
             if (canPush)
@@ -319,6 +346,7 @@ internal sealed unsafe partial class VulkanBackend
                     var totals = new double[2];
                     float Time(int mode)
                     {
+                        Run(mode, Count);
                         var (r, s, w) = Run(mode, Count);
                         float us = (float)((r + s + w) / Count);
                         totals[mode] += us;
@@ -368,7 +396,7 @@ internal sealed unsafe partial class VulkanBackend
         if (LogTuning)
         {
             Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"idrak tune descriptors (a dispatch's host and device time, µs, medians of {Rounds} rounds): pushed {(canPush ? pushed.ToString("F3", CultureInfo.InvariantCulture) : "-")}, sets {sets:F3}")
+                $"idrak tune descriptors (a dispatch's host and device time, µs, medians of {Rounds} rounds of {Count} after {warmedMs:F0} ms of turns until settled): pushed {(canPush ? pushed.ToString("F3", CultureInfo.InvariantCulture) : "-")}, sets {sets:F3}")
                 + (retimed is null ? "" : string.Create(CultureInfo.InvariantCulture,
                     $", tie re-timed head to head ({TuneTiming.Rounds} rounds of {Count} dispatches, totals µs a dispatch: pushed {retimed[0]:F2}, sets {retimed[1]:F2})"))
                 + $" -> {(push ? "pushed" : "sets")}");

@@ -362,7 +362,7 @@ internal abstract partial class Tests
                     $"vulkan:{i}: staging on request (IDRAK_VULKAN_STAGING)");
                 staging.Shutdown();
                 Check(File.ReadAllLines(file).Any(l => l.Contains($"/{VulkanBackend.StorageKey}\t", StringComparison.Ordinal)) == (candidates > 1)
-                      && File.ReadAllLines(file).Any(l => l.Contains("/push-descriptors/2\t", StringComparison.Ordinal)),
+                      && File.ReadAllLines(file).Any(l => l.Contains("/push-descriptors/3\t", StringComparison.Ordinal)),
                     $"vulkan:{i}: the storage memory and the runtime policy kept side by side");
 
                 var sets = VulkanBackend.CreateSeparate(i, preferMapped: true, pushDescriptors: false);
