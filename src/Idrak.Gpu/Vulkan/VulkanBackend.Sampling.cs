@@ -80,14 +80,18 @@ internal sealed partial class VulkanBackend
         float logMinP = minP > 0f ? PortableMathF.Log(minP) : 0f;
         int blocks = (vocabulary + VulkanKernels.SliceLength - 1) / VulkanKernels.SliceLength;
         bool topKCut = topK > 0 && topK < vocabulary;
-        // Without top-k (top-p or min-p) or with one past the slices' lists: the candidates to a fixed depth
-        // (PreFilterDepth), the sampler reading the row whole where a cut-off is not among them. With no cut-off at all
+        // Top-k each slice takes to its full depth: its k largest distinct scores and every token at or above the last,
+        // in room for C = max(k, MinSliceCandidates) a slice, as far as the distinct scores fit in the workgroup memory
+        // the device's width leaves (SliceDepth; at least MinSliceCandidates at every width). Without top-k (top-p or
+        // min-p) or with one past that: the candidates to a fixed depth (PreFilterDepth, in room for MinSliceCandidates,
+        // less than such a k), the sampler reading the row whole where a cut-off is not among them. With no cut-off at all
         // every token is drawn from: the row, whole.
-        bool preFilter = topKCut ? topK > VulkanKernels.MaxTopKSlots : topP > 0f && topP < 1f || minP > 0f;
-        bool twoStage = (topKCut || preFilter) && vocabulary > SlotVocabulary && (long)rows * blocks * VulkanKernels.MaxTopKSlots <= int.MaxValue;
-        Span<byte> b = stackalloc byte[44];
+        bool preFilter = topKCut ? topK > VulkanKernels.SliceDepth(Width) : topP > 0f && topP < 1f || minP > 0f;
+        int capacity = topKCut && !preFilter ? Math.Max(topK, VulkanKernels.MinSliceCandidates) : VulkanKernels.MinSliceCandidates;
+        bool twoStage = (topKCut || preFilter) && vocabulary > SlotVocabulary && (long)rows * blocks * capacity <= int.MaxValue;
+        Span<byte> b = stackalloc byte[48];
         var push = new Push(b).I(vocabulary).I(rowStride).I(rowOffset).I(rows).F(invT).I(topKCut ? topK : 0).F(topP).F(minP).F(logMinP).U(seed)
-            .I(twoStage ? blocks : 0).Bytes;
+            .I(twoStage ? blocks : 0).I(capacity).Bytes;
         // The sampler's kernels take the reductions through workgroup memory on every device (the variant devices without
         // subgroup arithmetic run): their lanes exchange chunk sums and candidates after loops of varying length, and a
         // driver was seen to lose one subgroup's stores across the barrier in the subgroup variant, with the drawn token
@@ -99,20 +103,23 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        // Each (row, slice) pair's candidates (scores, int32 ids), its distinct top scores, and its summary.
+        // Each (row, slice) pair's candidates (scores, int32 ids) and its distinct top scores, C of each a pair, and its
+        // summary.
         int pairs = rows * blocks;
-        var values = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
-        var tokens = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
-        var slots = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
+        var values = Allocate(pairs * capacity, zeroed: false);
+        var tokens = Allocate(pairs * capacity, zeroed: false);
+        var slots = Allocate(pairs * capacity, zeroed: false);
         var info = Allocate(VulkanKernels.PairWords * pairs, zeroed: false);
         var flags = Allocate(rows + 3, zeroed: false);                       // the rows read whole, and their dispatch
         try
         {
-            Span<byte> s = stackalloc byte[32];
+            Span<byte> s = stackalloc byte[36];
             RunAt("topk_candidates", Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info, flags],
-                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(preFilter ? PreFilterDepth : topK).I(blocks).I(rows).B(!topKCut).Bytes,
-                subgroups: false);                                             // a workgroup per (row, slice)
-            RunAt("sample_rows_candidates", CandidateSamplerWidth(blocks), RowGroups(rows), 1, 1, [logits, ids, stats, step, values, tokens, slots, info, flags], push, subgroups: false);
+                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(preFilter ? PreFilterDepth : topK).I(blocks).I(rows).B(!topKCut).I(capacity).Bytes,
+                subgroups: false);                                             // a workgroup per (row, slice), at the width SliceDepth was taken for
+            // In the least room a pair has (its fixed stride), or top-k past it to full depth (room C, from the push).
+            RunAt(capacity > VulkanKernels.MinSliceCandidates ? "sample_rows_candidates_deep" : "sample_rows_candidates", CandidateSamplerWidth(blocks), RowGroups(rows), 1, 1,
+                [logits, ids, stats, step, values, tokens, slots, info, flags], push, subgroups: false);
             // The rows it did not settle, read whole at the device's width: its workgroups as the candidate sampler wrote them
             // (none when it settled every row). Measured against reading them inside the candidate sampler (its narrow
             // width) and against a direct dispatch, with and without such rows: the fastest mean a step.

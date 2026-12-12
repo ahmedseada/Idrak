@@ -122,7 +122,7 @@ internal static partial class VulkanKernels
     }
 
     /// <summary>
-    /// Workgroup memory the widest kernel declares at a width, at most (bytes): 8 floats per invocation, or the sampler's 2,048-score slice with three arrays of the width (its 512 kept candidates' three arrays with four of the width fit too). The test list checks
+    /// Workgroup memory the widest kernel declares at a width, at most (bytes): 8 floats per invocation, or the sampler's 2,048-score slice with three arrays of the width (its 512 kept candidates' three arrays with four of the width fit too; the slice's distinct scores take what is left beside the slice and two of them, <see cref="SliceDepth"/>). The test list checks
     /// every kernel against it.
     /// </summary>
     public static int SharedBytesBound(int width) => Math.Max(32 * width, 12 * width + 8448);

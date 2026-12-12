@@ -108,7 +108,8 @@ internal abstract partial class Tests
     // a slice with more candidates than it holds (ties at the best score: the row is read whole), ties past the kept
     // candidates' room though every slice holds its own (read whole too), one +∞ and several, every score NaN, no finite
     // score, the best score at the first token and at the last, a peaked row, a row no pre-filter covers (read whole);
-    // with top-k up to 64 and past it, and without (top-p, min-p).
+    // with top-k up to 64, past it to each slice's full depth (in room for k a slice), past that depth (the pre-filter),
+    // and without (top-p, min-p).
     internal static void VulkanSamplerCandidates(Device device) => ForEachVulkan(device, (backend, label) =>
     {
         if (Environment.GetEnvironmentVariable("IDRAK_VULKAN_KERNELS") is "0" or "false")
@@ -159,8 +160,12 @@ internal abstract partial class Tests
             Row(10)[s * Slice + 100] = 19.8f;
         }
 
+        // Top-k past 64 takes each slice to its full depth, in room for k candidates a slice, up to the depth the workgroup
+        // memory at the device's width holds (65 and the depth itself the edges); past it, the pre-filter.
+        int depth = VulkanKernels.SliceDepth(backend.Width);
         foreach (var (temperature, topK, topP, minP) in new[] { (1f, 1, 1f, 0f), (0.8f, 1, 0.9f, 0f), (1f, 5, 1f, 0f), (0.7f, 40, 0.95f, 0f), (1f, 64, 0.8f, 0.05f),
-            (1.3f, 20, 1f, 0.02f), (0.5f, 0, 0.95f, 0f), (0.8f, 0, 0.9f, 0.05f), (1.2f, 0, 1f, 0.1f), (1f, 100, 0.95f, 0f), (0.7f, 200, 1f, 0.02f) })
+            (1.3f, 20, 1f, 0.02f), (0.5f, 0, 0.95f, 0f), (0.8f, 0, 0.9f, 0.05f), (1.2f, 0, 1f, 0.1f), (0.9f, 65, 1f, 0f), (1f, 100, 0.95f, 0f), (0.7f, 200, 1f, 0.02f),
+            (1f, depth, 0.9f, 0f), (0.8f, depth + 1, 0.95f, 0f) })
         {
             string what = $"{label}: sampling {Vocabulary} tokens, temperature {temperature}, top-k {topK}, top-p {topP}, min-p {minP}";
             var (cpuIds, cpuStats) = SampleSteps(cpu, temperature, topK, topP, minP);

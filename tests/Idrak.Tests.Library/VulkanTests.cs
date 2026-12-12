@@ -21,7 +21,7 @@ internal abstract partial class Tests
         ("vulkan: uploads, zeroed allocations and reused blocks are ordered after queued dispatches", VulkanOrdering),
         ("vulkan: operations run as generated kernels (no host fallback) and match the CPU (element-wise, rows narrow and wide, products, decoding)", VulkanKernelsMatchCpu),
         ("vulkan: the sampler kernels draw the CPU's tokens with its statistics (greedy, temperature, top-k with and without slots, top-p, min-p, ties)", VulkanSamplerMatchesCpu),
-        ("vulkan: the sampler kernels' two stages draw the CPU's tokens over a language model's vocabulary (a slice's ties past its room, ties past the kept room, +∞, NaN, nothing finite, first and last token, a row read whole; top-k past 64, and 0 with top-p and min-p)", VulkanSamplerCandidates),
+        ("vulkan: the sampler kernels' two stages draw the CPU's tokens over a language model's vocabulary (a slice's ties past its room, ties past the kept room, +∞, NaN, nothing finite, first and last token, a row read whole; top-k past 64 to each slice's full depth and past it, and 0 with top-p and min-p)", VulkanSamplerCandidates),
         ("vulkan: the sampler gives the same tokens and statistics run after run (1,000 runs on a GPU; ties, long runs of equal scores)", VulkanSamplerRepeatable),
         ("vulkan: barriers only between dependent dispatches (chains, independent dispatches, write after read), pushed descriptors and sets; dispatches allocate nothing", VulkanBarriers),
         ("vulkan: decoding steps take no host fallback (decoder with float32 weights; multi-head attention; a float32 cache; penalties, top-k, top-p, min-p)", VulkanDecodingWithoutFallbacks),

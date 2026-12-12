@@ -104,6 +104,13 @@ internal abstract partial class Tests
     {
         // Every width a device may be given: powers of two from MinWidth to MaxWidth.
         var widths = Enumerable.Range(0, 16).Select(i => 1 << i).Where(w => w >= VulkanKernels.MinWidth && w <= VulkanKernels.MaxWidth).ToArray();
+        // The sampler's slices hold at least their least room's distinct scores at every width (top-k up to it takes each
+        // slice to its full depth; a top-k past the depth takes the pre-filter, in less room than it).
+        foreach (int w in widths)
+        {
+            Check(VulkanKernels.SliceDepth(w) >= VulkanKernels.MinSliceCandidates, $"the sampler's slice depth at width {w}: {VulkanKernels.SliceDepth(w)}");
+        }
+
         // … each with its reductions through workgroup memory alone and finished by subgroup butterflies (a small
         // subgroup's and a common one's).
         var kernels = VulkanKernels.Names.SelectMany(n => widths.SelectMany(w => new[] { 0, 8, 32 }
