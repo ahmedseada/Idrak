@@ -233,8 +233,12 @@ public static class WeightPlacements
     /// <summary>
     /// The bytes of a weight of <paramref name="type"/> a second <paramref name="device"/>'s own stored product reads in a
     /// decoding step's product (one row against n rows of the type, about <paramref name="probeBytes"/> of them, within a
-    /// megabyte to 64 MB): the weight kept as stored on the device, the product warmed once, then the fastest of three
-    /// runs. Measured once per device and type, kept in the type's plan of the device (<see cref="Backend.ReadRate"/>).
+    /// megabyte to 64 MB): the weight kept as stored on the device, the product run until its times settle (a process
+    /// plans its placement early, the product's code as first compiled: warmed once and timed as the fastest of three, the
+    /// readings of separate processes spread several times wider than settled ones, or all came out lower), then <see cref="ReadRounds"/> rounds, each after an untimed run and each timing as many runs as fill about
+    /// <see cref="ReadRoundMs"/> (one run's time comes in two modes on a device, which a median of single runs picks
+    /// between), the median of the rounds' time a run. Measured once per device and type, kept in the type's plan of the
+    /// device (<see cref="Backend.ReadRate"/>).
     /// </summary>
     public static double MeasureRead(Device device, IElementType type, long probeBytes)
     {
@@ -252,20 +256,30 @@ public static class WeightPlacements
             var y = backend.Allocate(n, zeroed: false);
             try
             {
-                double best = double.MaxValue;
-                for (int i = 0; i < 4; i++)
+                double Once()
                 {
                     long start = Stopwatch.GetTimestamp();
                     backend.StoredMatMul(x, weight, y, 1, n, k);
                     backend.Synchronize();
-                    double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
-                    if (i > 0)
-                    {
-                        best = Math.Min(best, seconds);                         // the first warms the path (rule 76)
-                    }
+                    return Stopwatch.GetElapsedTime(start).TotalSeconds;
                 }
 
-                return n * (double)rowBytes / Math.Max(best, 1e-9);
+                int calls = (int)Math.Clamp(Math.Ceiling(ReadRoundMs / 1e3 / Math.Max(Settle(Once), 1e-9)), 1, 1000);
+                var rounds = new double[ReadRounds];
+                for (int i = 0; i < rounds.Length; i++)
+                {
+                    Once();                                                    // untimed
+                    double seconds = 0;
+                    for (int c = 0; c < calls; c++)
+                    {
+                        seconds += Once();
+                    }
+
+                    rounds[i] = seconds / calls;
+                }
+
+                Array.Sort(rounds);
+                return n * (double)rowBytes / Math.Max(rounds[rounds.Length / 2], 1e-9);
             }
             finally
             {
@@ -326,6 +340,43 @@ public static class WeightPlacements
 
     // A probe's floats: a layer's bytes, within what a quick measurement can move (a megabyte to 64 MB).
     private static int Probe(long bytes) => (int)(Math.Clamp(bytes, 1L << 20, 64L << 20) / sizeof(float));
+
+    /// <summary>The timed rounds of a reading (<see cref="MeasureRead"/>; odd: a median), after its runs settle.</summary>
+    private const int ReadRounds = 15;
+
+    /// <summary>The time a round of a reading's runs fills, about (ms).</summary>
+    private const double ReadRoundMs = 5;
+
+    // Runs `once` (seconds a run) until its times settle: at least `minMs` of runs, then until two windows of about 25 ms
+    // take the same time a run within 2 % and the runtime compiled nothing during the second (code still being
+    // recompiled runs at its first compilation's speed until the new code is in), at most `maxMs` in all. Returns the last
+    // window's time a run (seconds).
+    private static double Settle(Func<double> once, double minMs = 300, double maxMs = 2000)
+    {
+        double total = 0, window = 0, previous = double.NaN;
+        int runs = 0;
+        long compiled = System.Runtime.JitInfo.GetCompiledMethodCount();
+        while (total < maxMs)
+        {
+            double ms = once() * 1e3;
+            (total, window, runs) = (total + ms, window + ms, runs + 1);
+            if (window < 25)
+            {
+                continue;
+            }
+
+            double perRun = window / runs;
+            long now = System.Runtime.JitInfo.GetCompiledMethodCount();
+            if (total >= minMs && now == compiled && !double.IsNaN(previous) && Math.Abs(perRun - previous) <= 0.02 * previous)
+            {
+                return perRun / 1e3;
+            }
+
+            (previous, window, runs, compiled) = (perRun, 0, 0, now);
+        }
+
+        return (double.IsNaN(previous) ? total / Math.Max(runs, 1) : previous) / 1e3;
+    }
 
     // Gigabytes with two decimals, for the reasons.
     internal static string Gigabytes(long bytes) => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1e9:0.##} GB");

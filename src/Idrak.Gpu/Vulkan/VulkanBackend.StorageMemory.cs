@@ -28,13 +28,14 @@ internal enum StorageMemory
 // read its device-local carve-out at 39 GB/s in an element-wise kernel but host-cached (snooped) system memory at 27,
 // while that cached memory took uploads twice as fast. So the valid candidates (StorageCandidates) are each measured
 // when the backend starts: a few-MiB element-wise kernel's bandwidth on the device, upload and download bandwidth on the
-// host, and a step's cost, medians of rounds after a warm-up. The choice compares what a step pays, as one measured
-// quantity (StorageTiming.Step): the step's upload of its inputs into storage memory, the device reading storages (the
-// weights a decoding step reads), and the download of its output, timed together from the host; a weight's upload at
-// load is not a step's (each is uploaded once). The candidate whose step is fastest is kept, and candidates within 3 %
-// of it (TuneTiming.Margin) tie and are re-timed head to head on the same quantity, the faster winning by any amount
-// (the owner's tie rule: neither the earlier candidate nor a second metric settles a tie). The choice and the measured
-// numbers are cached with the other runtime choices (VulkanBackend.Tuning.cs: per device, driver and power source).
+// host, and a step's cost, medians of rounds of visits after each one's step has settled (MeasureStorage). The choice
+// compares what a step pays, as one measured quantity (StorageTiming.Step): the step's upload of its inputs into
+// storage memory, the device reading storages (the weights a decoding step reads), and the download of its output, timed
+// together from the host; a weight's upload at load is not a step's (each is uploaded once). The candidate whose step is
+// fastest is kept, and candidates within 3 % of it (TuneTiming.Margin) tie and are re-timed head to head on the same
+// quantity, the faster winning by any amount (the owner's tie rule: neither the earlier candidate nor a second metric
+// settles a tie). The choice and the measured numbers are cached with the other runtime choices (VulkanBackend.Tuning.cs:
+// per device, driver and power source).
 // IDRAK_VULKAN_STORAGE=staging|mapped-device|mapped-cached|mapped-uncached overrides it (when the device has that
 // candidate), as does IDRAK_VULKAN_STAGING=1 (staging).
 internal sealed unsafe partial class VulkanBackend
@@ -347,8 +348,13 @@ internal sealed unsafe partial class VulkanBackend
     // floats: the weights a decoding step reads), and its output (StepOutputs floats: a row of logits) downloaded.
     private const int StorageLength = 1 << 20, StorageRuns = 8, StepInputs = 1 << 10, StepOutputs = 1 << 16;
 
-    // Rounds of a tie's head to head (each a step on every tied candidate, A B B A).
+    // Rounds of a tie's head to head (each a step on every tied candidate, A B B A, after an untimed one).
     private const int StorageHeadToHeadRounds = TuneTiming.Rounds / 2;
+
+    // The probe's rounds on each candidate (odd: a median), and the host time its step runs in a loop before them, at
+    // least and at most (ms).
+    private const int StorageRounds = 31;
+    private const float StorageWarmMs = 300f, StorageWarmMaxMs = 2000f;
 
     // The data the probe uploads: the storages' values, a step's inputs and room for its output.
     private static (float[] Values, float[] Inputs, float[] Outputs) StepData()
@@ -388,6 +394,7 @@ internal sealed unsafe partial class VulkanBackend
             s = ProbeStorages();
             Upload(data.Values, s[0]);
             Upload(data.Values, s[1]);
+            TimeStep(s, data);                                             // untimed
             return TimeStep(s, data);
         }
         finally
@@ -422,74 +429,86 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // Measures every candidate in turn (each in use while measured): Rounds rounds after a warm-up, each an upload and a
-    // download of a few-MiB storage, StorageRuns element-wise additions over three such storages (two read, one written)
-    // and a step (TimeStep: its inputs' upload, those additions, its output's download), timed from the host with the device
-    // drained before and after; medians count. A candidate whose memory runs out is left out. Staging over a memory type a
-    // mapped candidate also measured reuses its device number (the kernel reads the same memory); its step is its own (the
-    // host reaches the memory another way). Leaves no storage, page or staging buffer behind, and resets the dispatch
-    // counters. `measured`: the candidate of each timing, in its order (StorageMemory order).
+    // Measures every candidate in turn (each in use while measured, its storages made there and given back after): first
+    // its step runs in a loop until its times settle (TuneTiming.Warm over the step's host time, at least StorageWarmMs: a
+    // process measures as it opens its first device, its upload, dispatch and download paths' code as first compiled,
+    // each memory's own path apart; timed so after one warm-up round, a candidate's step came out in two levels across
+    // processes), then StorageRounds rounds back to back, each an upload and a download of a few-MiB storage, StorageRuns
+    // element-wise additions over three such storages (two read, one written) and a step (TimeStep: its inputs' upload,
+    // those additions, its output's download) after an untimed one, timed from the host with the device drained before
+    // and after; medians count, each candidate's numbers its own. The candidates are not visited in turns: a storage
+    // memory is in use only while no block lives, so each visit would make its storages again, and measured so, whole
+    // processes' steps came out slower. A tie within the margin is re-timed head to head (TuneStorage: the candidates'
+    // steps in turns A B B A). A candidate whose memory runs out is left out. Leaves no storage, page or staging buffer
+    // behind, and resets the dispatch counters. `measured`: the candidate of each timing, in its order (StorageMemory
+    // order).
     private List<StorageTiming> MeasureStorage(out List<StorageCandidate> measured)
     {
-        const int Rounds = 5;
         using var quiet = DeviceException.Handled();                // a candidate that fails is left out
         var data = StepData();
-        var found = new List<(StorageTiming Timing, StorageCandidate Candidate)>();
-        var deviceByType = new Dictionary<int, double>();
-        var order = _storageCandidates.Where(c => c.Kind != StorageMemory.Staging).Concat(_storageCandidates.Where(c => c.Kind == StorageMemory.Staging));
-        foreach (var candidate in order)
+        var order = _storageCandidates.Where(c => c.Kind != StorageMemory.Staging).Concat(_storageCandidates.Where(c => c.Kind == StorageMemory.Staging)).ToList();
+        int n = order.Count;
+        var failed = new bool[n];
+        var device = new List<double>[n];
+        var upload = new List<double>[n];
+        var download = new List<double>[n];
+        var step = new List<double>[n];
+        for (int c = 0; c < n; c++)
         {
-            UseStorage(candidate);
+            UseStorage(order[c]);
+            (device[c], upload[c], download[c], step[c]) = ([], [], [], []);
             Storage[] s = [];
             try
             {
                 s = ProbeStorages();
-                List<double> device = [], upload = [], download = [], step = [];
-                bool reuse = deviceByType.TryGetValue(candidate.Type, out double known);
-                for (int round = -1; round < Rounds; round++)                // round -1 warms up, untimed
+                Upload(data.Values, s[0]);
+                Upload(data.Values, s[1]);
+                TuneTiming.Warm(() => (float)(TimeStep(s, data) / 1000), StorageWarmMs, StorageWarmMaxMs, windowMs: 10f, tolerance: 0.02f);
+                for (int round = 0; round < StorageRounds; round++)
                 {
                     Synchronize();
                     long start = Stopwatch.GetTimestamp();
                     Upload(data.Values, s[0]);
                     Synchronize();
-                    upload.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
-                    Upload(data.Values, s[1]);
-                    if (!reuse)
+                    upload[c].Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
+                    Synchronize();
+                    start = Stopwatch.GetTimestamp();
+                    for (int d = 0; d < StorageRuns; d++)
                     {
-                        Synchronize();
-                        start = Stopwatch.GetTimestamp();
-                        for (int d = 0; d < StorageRuns; d++)
-                        {
-                            Binary(BinaryOp.Add, s[0], s[1], s[2], StorageLength);
-                        }
-
-                        Synchronize();
-                        device.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
+                        Binary(BinaryOp.Add, s[0], s[1], s[2], StorageLength);
                     }
 
+                    Synchronize();
+                    device[c].Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
                     start = Stopwatch.GetTimestamp();
                     Download(s[2], data.Values);
-                    download.Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
-                    step.Add(TimeStep(s, data));
-                    if (round < 0)
-                    {
-                        (device, upload, download, step) = ([], [], [], []);
-                    }
+                    download[c].Add(Stopwatch.GetElapsedTime(start).TotalSeconds);
+                    TimeStep(s, data);                                     // untimed
+                    step[c].Add(TimeStep(s, data));
                 }
-
-                const double Bytes = (double)StorageLength * sizeof(float), Giga = 1e9;
-                double deviceRate = reuse ? known : 3 * Bytes * StorageRuns / Math.Max(Median(device), 1e-9) / Giga;
-                deviceByType.TryAdd(candidate.Type, deviceRate);
-                found.Add((new StorageTiming(candidate.Kind, Math.Round(deviceRate, 2), Math.Round(Bytes / Math.Max(Median(upload), 1e-9) / Giga, 2),
-                    Math.Round(Bytes / Math.Max(Median(download), 1e-9) / Giga, 2), Math.Round(Median(step), 1)), candidate));
             }
             catch (Exception ex) when (ex is ResourceLimitExceededException or VulkanException)
             {
+                failed[c] = true;
             }
             finally
             {
                 ReleaseProbe(s);
             }
+        }
+
+        const double Bytes = (double)StorageLength * sizeof(float), Giga = 1e9;
+        var found = new List<(StorageTiming Timing, StorageCandidate Candidate)>();
+        for (int c = 0; c < n; c++)
+        {
+            if (failed[c] || step[c].Count == 0)
+            {
+                continue;
+            }
+
+            double deviceRate = 3 * Bytes * StorageRuns / Math.Max(Median(device[c]), 1e-9) / Giga;
+            found.Add((new StorageTiming(order[c].Kind, Math.Round(deviceRate, 2), Math.Round(Bytes / Math.Max(Median(upload[c]), 1e-9) / Giga, 2),
+                Math.Round(Bytes / Math.Max(Median(download[c]), 1e-9) / Giga, 2), Math.Round(Median(step[c]), 1)), order[c]));
         }
 
         // In candidate order.
