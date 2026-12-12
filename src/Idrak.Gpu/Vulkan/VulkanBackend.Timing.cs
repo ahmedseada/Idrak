@@ -209,7 +209,12 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
     /// eight), so no 0 is kept from a disturbed one (ProbeL2). The doubling only brackets the knee: an L2 between two powers
     /// of two (48 MiB) read as the lower one (32 MiB), and a read of twice that left a third of the L2 warm. So each probe
     /// resolves the knee inside its bracket in steps of an eighth of it (Refined), and the L2 is the knee's upper end: the
-    /// first step past the largest block the L2 holds, within an eighth above it, the margin a flush of twice it keeps.
+    /// first step past the largest block the L2 holds, within an eighth above it, the margin a flush of twice it keeps. The
+    /// probe is a measurement: the choices its reads need (the sum kernel's subgroup size) keep what is known or their
+    /// default inside it, as a measurement's timed runs do (t_timing), so it runs once a backend. Asked outside a measurement
+    /// (IDeviceTiming.LastCacheBytes: the model step's widths), its first read measured that choice, whose cold timing asked
+    /// for the L2 still being probed and probed it again inside it: two probes a process, the inner one's reading then
+    /// measured over (one backend: VulkanBackend.Get's, the only one a process makes but a test's or a simulated cluster's).
     /// </summary>
     internal long L2Bytes
     {
@@ -217,7 +222,17 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
         {
             if (_l2Bytes < 0)
             {
-                _l2Bytes = MeasureL2();
+                bool timing = t_timing;
+                t_timing = true;
+                try
+                {
+                    _l2Bytes = MeasureL2();
+                }
+                finally
+                {
+                    t_timing = timing;
+                }
+
                 if (LogTuning)
                 {
                     Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"idrak tune L2 of {Name}: {_l2Bytes / 1048576.0:0.###} MiB as measured"));
