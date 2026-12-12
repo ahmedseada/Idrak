@@ -73,9 +73,8 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // over filled lengths 64, 128, ... up to the capacity (scratch positions), by the geometric mean of their times, so
     // each doubling of the context counts alike. (Measured at a full cache alone, the choice fitted the full cache and
     // ran a short context far slower than a smaller count did.) Candidates: 1, 2, 3, 4, 6, 8, ... up to one split per
-    // 64 cached positions (at most 64). The formula, about five blocks per SM (16 rows → 22 splits; faster than one
-    // split at long and short contexts alike in --bench-gemv), is the default until then and when nothing can be
-    // measured.
+    // 64 cached positions (at most 64). The formula, about five blocks per SM (faster than one split at long and short
+    // contexts alike in --bench-gemv), is the default until then and when nothing can be measured.
     // A short filled length split as many ways reads a few positions per block and merges many parts: a short context
     // ran slower with the splits measured at a long capacity than with fewer. So each block also takes at least
     // `minChunk` positions (the blocks past the filled length then add an empty part), measured per shape after the

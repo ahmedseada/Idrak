@@ -76,6 +76,13 @@ internal enum VulkanTuneOp : byte
     /// width, its reductions in subgroups or not) or a team of a subgroup's lanes a head (at a width: its heads a workgroup).
     /// </summary>
     HeadRows,
+
+    /// <summary>
+    /// The two-stage sampler (VulkanBackend.Sampling.cs): the candidate sampler's workgroup width and, with the pre-filter
+    /// (variant 1), the distinct scores each slice keeps, one value for both; A the vocabulary, B the row count's class, C
+    /// the top-k (0: none), D the cut-offs after it (1: top-p, 2: min-p).
+    /// </summary>
+    Sampler,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>

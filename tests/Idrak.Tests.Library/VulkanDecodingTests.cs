@@ -109,7 +109,8 @@ internal abstract partial class Tests
     // candidates' room though every slice holds its own (read whole too), one +∞ and several, every score NaN, no finite
     // score, the best score at the first token and at the last, a peaked row, a row no pre-filter covers (read whole);
     // with top-k up to 64, past it to each slice's full depth (in room for k a slice), past that depth (the pre-filter),
-    // and without (top-p, min-p).
+    // and without (top-p, min-p); each at every choice the device may measure (the candidate sampler's widths, the
+    // pre-filter's depths).
     internal static void VulkanSamplerCandidates(Device device) => ForEachVulkan(device, (backend, label) =>
     {
         if (Environment.GetEnvironmentVariable("IDRAK_VULKAN_KERNELS") is "0" or "false")
@@ -169,21 +170,47 @@ internal abstract partial class Tests
         {
             string what = $"{label}: sampling {Vocabulary} tokens, temperature {temperature}, top-k {topK}, top-p {topP}, min-p {minP}";
             var (cpuIds, cpuStats) = SampleSteps(cpu, temperature, topK, topP, minP);
-            long fallbacks = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
-            var (ids, stats) = SampleSteps(backend, temperature, topK, topP, minP);
-            Check(Idrak.Abstraction.Operations.Kernels.HostCalls(backend) == fallbacks, $"{what}: took the host fallback");
-            for (int i = 0; i < stats.Length; i += 13)
+
+            // Every choice the device may measure (VulkanTuneOp.Sampler), each run unmeasured: each candidate sampler width
+            // that fits, and with the pre-filter (top-k 0, or past the depth) each of its depths. (The measurement itself
+            // runs in the other sampler tests and a model's decoding; here it would time every setting over eleven rows of
+            // a language model's vocabulary.)
+            bool preFilter = topK == 0 || topK > depth;
+            try
             {
-                string at = $"{what}, step {i / 13 / Rows}, row {i / 13 % Rows}";
-                Check(stats[i] == cpuStats[i], $"{at}: token {stats[i]}, the CPU's {cpuStats[i]} (statistics [{string.Join(", ", stats.Skip(i).Take(13))}], the CPU's [{string.Join(", ", cpuStats.Skip(i).Take(13))}])");
-                for (int a = 0; a < 5; a++)
+                foreach (int width in new[] { 64, 128, 256, 512, 1024 }.Where(backend.SamplerWidthFits))
                 {
-                    Check(stats[i + 3 + 2 * a] == cpuStats[i + 3 + 2 * a], $"{at}: alternative {a} is {stats[i + 3 + 2 * a]}, the CPU's {cpuStats[i + 3 + 2 * a]}");
+                    foreach (int keep in preFilter ? new[] { 4, 8, 16, 32, 64 } : [0])
+                    {
+                        VulkanBackend.SamplerLane = VulkanBackend.SamplerChoice(keep, width);
+                        Compare($"{what} (width {width}{(preFilter ? $", depth {keep}" : "")})");
+                    }
                 }
             }
+            finally
+            {
+                VulkanBackend.SamplerLane = null;
+            }
 
-            Check(ids.SequenceEqual(cpuIds), $"{what}: last ids");
-            AssertClose(cpuStats, stats, 2e-4f, $"{what}: statistics");
+            // The device's tokens, five alternatives and statistics against the CPU's.
+            void Compare(string at0)
+            {
+                long fallbacks = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+                var (ids, stats) = SampleSteps(backend, temperature, topK, topP, minP);
+                Check(Idrak.Abstraction.Operations.Kernels.HostCalls(backend) == fallbacks, $"{at0}: took the host fallback");
+                for (int i = 0; i < stats.Length; i += 13)
+                {
+                    string at = $"{at0}, step {i / 13 / Rows}, row {i / 13 % Rows}";
+                    Check(stats[i] == cpuStats[i], $"{at}: token {stats[i]}, the CPU's {cpuStats[i]} (statistics [{string.Join(", ", stats.Skip(i).Take(13))}], the CPU's [{string.Join(", ", cpuStats.Skip(i).Take(13))}])");
+                    for (int a = 0; a < 5; a++)
+                    {
+                        Check(stats[i + 3 + 2 * a] == cpuStats[i + 3 + 2 * a], $"{at}: alternative {a} is {stats[i + 3 + 2 * a]}, the CPU's {cpuStats[i + 3 + 2 * a]}");
+                    }
+                }
+
+                Check(ids.SequenceEqual(cpuIds), $"{at0}: last ids");
+                AssertClose(cpuStats, stats, 2e-4f, $"{at0}: statistics");
+            }
         }
 
         // Steps of sampling on `b`: the ids of the last step and every step's statistics.

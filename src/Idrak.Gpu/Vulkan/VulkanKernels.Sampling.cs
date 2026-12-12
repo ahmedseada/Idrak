@@ -93,8 +93,8 @@ internal static partial class VulkanKernels
         // over t: the count only grows as t does) and leaves out the ones below it, the highest of them being d(t+1); when
         // not even d0's fit, none. Its summary, info[PairWords·g + …]: how many it keeps, d0, the highest score left out
         // (-inf: none; +∞: every one), d(k-1), and with `sums` the sum of e^(s - d0) over its finite scores (top-p
-        // without top-k, k then a fixed depth: the row's total). The row's k-th largest distinct score is at or
-        // above every slice's d(k-1), so every token top-k keeps is among the candidates, unless one left out is that
+        // without top-k, k then the pre-filter's depth: the row's total). The row's k-th largest distinct score is at
+        // or above every slice's d(k-1), so every token top-k keeps is among the candidates, unless one left out is that
         // high: the sampler then reads the row whole. Each invocation takes a run of the slice's scores in order, its
         // first place from the runs' counts before it.
         yield return ("topk_candidates", () =>
@@ -510,9 +510,9 @@ internal static partial class VulkanKernels
         // candidates the cut-offs keep go into workgroup memory in token order, each invocation's from its place after
         // the ones before it, with their ids and weights; more than KeptCandidates (ties) and the row is read whole. 4.
         // Top-p over them (KeptTopP); then one invocation adds the weights, draws, sums the entropy and finds the five
-        // heaviest in token order, as the CPU does over the row. Without top-k (topK 0; the candidates to a fixed depth)
-        // there is no top-k pass: the candidates are every token at or above a score that is covered (at or above every
-        // slice's last distinct score found, above every score left out), and min-p's and top-p's cut-offs must be
+        // heaviest in token order, as the CPU does over the row. Without top-k (topK 0; the candidates to the pre-filter's
+        // depth) there is no top-k pass: the candidates are every token at or above a score that is covered (at or above
+        // every slice's last distinct score found, above every score left out), and min-p's and top-p's cut-offs must be
         // covered, or the row is read whole; top-p's total is then the row's, from the slices' sums, unless min-p cut it.
         void CandidateRow(Val r)
         {
@@ -540,7 +540,7 @@ internal static partial class VulkanKernels
             var (max, omitted, deepest) = (maxima[0], maxima[1], maxima[2]);
 
             // Without top-k, or with one past the slices' lists (past MinSliceCandidates here, as `deep` takes top-k past it
-            // to SliceDepth: topk_candidates went to a fixed depth, the pre-filter), a score is covered, every token at or
+            // to SliceDepth: topk_candidates went to the pre-filter's depth), a score is covered, every token at or
             // above it a candidate, when it is at or above every slice's last distinct score found and above every score left
             // out; the cut-offs must then be covered, or the row is read whole.
             var deepK = deep ? k.Bool(false) : topK > MinSliceCandidates;

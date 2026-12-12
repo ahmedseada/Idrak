@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.CompilerServices;
+
 namespace Idrak.Gpu.Vulkan;
 
 // The operations of a decoding step that used to run on the host (VulkanKernels.Sampling.cs): sampling, penalties, the
@@ -44,22 +46,50 @@ internal sealed partial class VulkanBackend
     // pass of the sampler reads the few tokens the cut-offs may keep instead of the whole row.
     private const int SlotVocabulary = 2 * VulkanKernels.SliceLength;
 
-    // The candidate sampler's workgroup width for a row of `blocks` slices: an invocation a slice (each top-k pass then
-    // reads one list an invocation), at least the narrowest width the kernels take that is whole subgroups and at most
-    // the device's; no wider, as its reductions and scans are as deep as the width.
+    // The formula's workgroup width of the candidate sampler for a row of `blocks` slices (its default until measured): an
+    // invocation a slice (each top-k pass then reads one list an invocation), at least the narrowest width the kernels
+    // take that is whole subgroups and at most the device's.
     private int CandidateSamplerWidth(int blocks) =>
         Math.Min(Width, Math.Max(NarrowestWidth, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)blocks)));
 
     // The narrowest workgroup width the kernels take that is whole subgroups, from the device's subgroup size.
-    private int NarrowestWidth => _narrowestWidth != 0 ? _narrowestWidth
-        : _narrowestWidth = Math.Min(Width, Math.Max(VulkanKernels.MinWidth, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, Limits.SubgroupSize))));
+    private int NarrowestWidth =>
+        Math.Min(Width, Math.Max(VulkanKernels.MinWidth, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, Limits.SubgroupSize))));
 
-    private int _narrowestWidth;
+    // Whether the candidate sampler can run at `width`: a power of two of whole subgroups within the device's limits
+    // (computed: nothing searched for).
+    internal bool SamplerWidthFits(int width) =>
+        width >= NarrowestWidth && width <= VulkanKernels.MaxWidth && (width & (width - 1)) == 0 && width <= Limits.MaxInvocations
+        && width <= Limits.MaxSizeX && VulkanKernels.SharedBytesBound(width) <= Limits.SharedBytes;
 
-    // Without top-k, the distinct scores of each slice topk_candidates keeps (the deeper, the fewer rows read whole and
-    // the more passes a slice). Measured on a language model at depths 4 to 64, top-p 0.95, temperatures 0.8 and 1.3: 16
-    // had the lowest mean time a step where rows were read whole, and close to 8's where none was.
-    private const int PreFilterDepth = 16;
+    // The two-stage sampler's measured choice (VulkanTuneOp.Sampler) in one value: the pre-filter's depth (the distinct
+    // scores each slice keeps; 0 with top-k to full depth) times SamplerDepthUnit, plus the candidate sampler's width.
+    private const int SamplerDepthUnit = 2 * VulkanKernels.MaxWidth;
+
+    /// <summary>Tests: a sampler choice's value (VulkanTuneOp.Sampler): the pre-filter's depth (0 without it) and the width.</summary>
+    internal static int SamplerChoice(int depth, int width) => depth * SamplerDepthUnit + width;
+
+    /// <summary>Tests: runs the two-stage sampler by this choice (<see cref="SamplerChoice"/>) where it fits the call, unmeasured; null: measured.</summary>
+    internal static int? SamplerLane { get; set; }
+
+    // The pre-filter's depths measured: the powers of two from the least to the room each slice has (MinSliceCandidates).
+    private const int LeastPreFilterDepth = 4;
+
+    // The pre-filter's depth until measured (the formula's): the deepest of the candidates at which every slice's
+    // candidates together fit in the room the candidate sampler keeps (KeptCandidates; past it a row is read whole).
+    private static int PreFilterFormulaDepth(int blocks) =>
+        Math.Clamp(1 << System.Numerics.BitOperations.Log2((uint)Math.Max(1, VulkanKernels.KeptCandidates / blocks)), LeastPreFilterDepth,
+            VulkanKernels.MinSliceCandidates);
+
+    // Whether a stored choice still fits: a width the sampler can run at, and a depth of the pre-filter's candidates (0
+    // without it).
+    private bool SamplerOffered(int choice, bool preFilter)
+    {
+        int depth = choice / SamplerDepthUnit;
+        return SamplerWidthFits(choice % SamplerDepthUnit) && (preFilter
+            ? depth >= LeastPreFilterDepth && depth <= VulkanKernels.MinSliceCandidates && (depth & (depth - 1)) == 0
+            : depth == 0);
+    }
 
     public override void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
@@ -83,9 +113,9 @@ internal sealed partial class VulkanBackend
         // Top-k each slice takes to its full depth: its k largest distinct scores and every token at or above the last,
         // in room for C = max(k, MinSliceCandidates) a slice, as far as the distinct scores fit in the workgroup memory
         // the device's width leaves (SliceDepth; at least MinSliceCandidates at every width). Without top-k (top-p or
-        // min-p) or with one past that: the candidates to a fixed depth (PreFilterDepth, in room for MinSliceCandidates,
-        // less than such a k), the sampler reading the row whole where a cut-off is not among them. With no cut-off at all
-        // every token is drawn from: the row, whole.
+        // min-p) or with one past that: the candidates to a measured depth (the pre-filter: at most MinSliceCandidates, in
+        // room for it, less than such a k), the sampler reading the row whole where a cut-off is not among them. With no
+        // cut-off at all every token is drawn from: the row, whole.
         bool preFilter = topKCut ? topK > VulkanKernels.SliceDepth(Width) : topP > 0f && topP < 1f || minP > 0f;
         int capacity = topKCut && !preFilter ? Math.Max(topK, VulkanKernels.MinSliceCandidates) : VulkanKernels.MinSliceCandidates;
         bool twoStage = (topKCut || preFilter) && vocabulary > SlotVocabulary && (long)rows * blocks * capacity <= int.MaxValue;
@@ -103,6 +133,67 @@ internal sealed partial class VulkanBackend
             return;
         }
 
+        // The pre-filter's depth and the candidate sampler's width: measured once per shape and cut-offs
+        // (VulkanTuneOp.Sampler) on the step's own logits, as a step runs the sampler (replayed over copies of them rotated
+        // past the L2), since how often rows are read whole depends on them; the formula's until then, or where nothing
+        // can be measured.
+        int choice;
+        var key = new VulkanTuneKey(VulkanTuneOp.Sampler, preFilter ? 1 : 0, vocabulary, TuneSizes.Class(rows), topKCut ? topK : 0,
+            (topP > 0f && topP < 1f ? 1 : 0) | (minP > 0f ? 2 : 0));
+        if (SamplerLane is int forced && SamplerOffered(forced, preFilter))
+        {
+            choice = forced;
+        }
+        else if (!TryTuned(key, out choice) || !SamplerOffered(choice, preFilter))
+        {
+            int formula = (preFilter ? PreFilterFormulaDepth(blocks) * SamplerDepthUnit : 0) + CandidateSamplerWidth(blocks);
+            choice = CanTune
+                ? MeasureSampler(key, formula, logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, invT, topK, topKCut, preFilter, capacity, blocks, push)
+                : formula;
+        }
+
+        RunTwoStage(choice, logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, invT, topK, topKCut, preFilter, capacity, blocks, push);
+    }
+
+    // Measures the sampler's candidates (VulkanTuneOp.Sampler) on scratch ids and statistics over the step's logits: the
+    // widths of half, the formula's and twice it that fit, each with every depth of the pre-filter where it runs. Kept apart
+    // from SampleRowsKernel so its usual calls make no closure.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int MeasureSampler(VulkanTuneKey key, int formula, Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
+        int rowStride, int rowOffset, float invT, int topK, bool topKCut, bool preFilter, int capacity, int blocks, ReadOnlySpan<byte> push)
+    {
+        int width = formula % SamplerDepthUnit;
+        int most = preFilter ? VulkanKernels.MinSliceCandidates : 0;
+        int[] widths = [width / 2, width, 2 * width];
+        var candidates = new List<int>();
+        for (int depth = preFilter ? LeastPreFilterDepth : 0; ; depth *= 2)
+        {
+            foreach (int w in widths)
+            {
+                if (SamplerWidthFits(w))
+                {
+                    candidates.Add(depth * SamplerDepthUnit + w);
+                }
+            }
+
+            if (depth >= most)
+            {
+                break;
+            }
+        }
+
+        var pushed = push.ToArray();
+        return TuneWithScratch(key, candidates.ToArray(), formula, [logits, ids, stats, step], 0b0110,
+            (c, bound) => RunTwoStage(c, bound[0], bound[1], bound[2], bound[3], rows, vocabulary, rowStride, rowOffset, invT, topK, topKCut, preFilter, capacity,
+                blocks, pushed),
+            rotated: 0b0001);                                                  // the ids and statistics written to scratch; the logits rotated
+    }
+
+    // The two stages with `choice` (VulkanTuneOp.Sampler's value): topk_candidates at the device's width (to the
+    // pre-filter's depth, or top-k's), the candidate sampler at the chosen width, then the rows it did not settle.
+    private void RunTwoStage(int choice, Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, int rowStride, int rowOffset,
+        float invT, int topK, bool topKCut, bool preFilter, int capacity, int blocks, ReadOnlySpan<byte> push)
+    {
         // Each (row, slice) pair's candidates (scores, int32 ids) and its distinct top scores, C of each a pair, and its
         // summary.
         int pairs = rows * blocks;
@@ -115,10 +206,10 @@ internal sealed partial class VulkanBackend
         {
             Span<byte> s = stackalloc byte[36];
             RunAt("topk_candidates", Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info, flags],
-                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(preFilter ? PreFilterDepth : topK).I(blocks).I(rows).B(!topKCut).I(capacity).Bytes,
+                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(preFilter ? choice / SamplerDepthUnit : topK).I(blocks).I(rows).B(!topKCut).I(capacity).Bytes,
                 subgroups: false);                                             // a workgroup per (row, slice), at the width SliceDepth was taken for
             // In the least room a pair has (its fixed stride), or top-k past it to full depth (room C, from the push).
-            RunAt(capacity > VulkanKernels.MinSliceCandidates ? "sample_rows_candidates_deep" : "sample_rows_candidates", CandidateSamplerWidth(blocks), RowGroups(rows), 1, 1,
+            RunAt(capacity > VulkanKernels.MinSliceCandidates ? "sample_rows_candidates_deep" : "sample_rows_candidates", choice % SamplerDepthUnit, RowGroups(rows), 1, 1,
                 [logits, ids, stats, step, values, tokens, slots, info, flags], push, subgroups: false);
             // The rows it did not settle, read whole at the device's width: its workgroups as the candidate sampler wrote them
             // (none when it settled every row). Measured against reading them inside the candidate sampler (its narrow
