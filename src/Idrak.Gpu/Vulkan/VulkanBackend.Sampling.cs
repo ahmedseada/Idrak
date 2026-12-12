@@ -56,6 +56,11 @@ internal sealed partial class VulkanBackend
 
     private int _narrowestWidth;
 
+    // Without top-k, the distinct scores of each slice topk_candidates keeps (the deeper, the fewer rows read whole and
+    // the more passes a slice). Measured on a language model at depths 4 to 64, top-p 0.95, temperatures 0.8 and 1.3: 16
+    // had the lowest mean time a step where rows were read whole, and close to 8's where none was.
+    private const int PreFilterDepth = 16;
+
     public override void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
@@ -74,10 +79,15 @@ internal sealed partial class VulkanBackend
         float invT = 1f / MathF.Max(temperature, 1e-3f);
         float logMinP = minP > 0f ? PortableMathF.Log(minP) : 0f;
         int blocks = (vocabulary + VulkanKernels.SliceLength - 1) / VulkanKernels.SliceLength;
-        bool twoStage = topK > 0 && topK < vocabulary && topK <= VulkanKernels.MaxTopKSlots && vocabulary > SlotVocabulary
+        bool topKCut = topK > 0 && topK < vocabulary;
+        // Without top-k, top-p or min-p: the candidates to a fixed depth (PreFilterDepth), the sampler reading the row whole
+        // where its cut-off is not among them. With no cut-off at all every token is drawn from: the row, whole.
+        bool preFilter = !topKCut && (topP > 0f && topP < 1f || minP > 0f);
+        bool twoStage = (topKCut && topK <= VulkanKernels.MaxTopKSlots || preFilter) && vocabulary > SlotVocabulary
             && (long)rows * blocks * VulkanKernels.MaxTopKSlots <= int.MaxValue;
         Span<byte> b = stackalloc byte[44];
-        var push = new Push(b).I(vocabulary).I(rowStride).I(rowOffset).I(rows).F(invT).I(topK).F(topP).F(minP).F(logMinP).U(seed).I(twoStage ? blocks : 0).Bytes;
+        var push = new Push(b).I(vocabulary).I(rowStride).I(rowOffset).I(rows).F(invT).I(topKCut ? topK : 0).F(topP).F(minP).F(logMinP).U(seed)
+            .I(twoStage ? blocks : 0).Bytes;
         // The sampler's kernels take the reductions through workgroup memory on every device (the variant devices without
         // subgroup arithmetic run): their lanes exchange chunk sums and candidates after loops of varying length, and a
         // driver was seen to lose one subgroup's stores across the barrier in the subgroup variant, with the drawn token
@@ -89,18 +99,18 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        // Each (row, slice) pair's candidates (scores, int32 ids), its distinct top scores, and its count, largest score
-        // and highest score left out.
+        // Each (row, slice) pair's candidates (scores, int32 ids), its distinct top scores, and its summary.
         int pairs = rows * blocks;
         var values = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
         var tokens = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
         var slots = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
-        var info = Allocate(3 * pairs, zeroed: false);
+        var info = Allocate(VulkanKernels.PairWords * pairs, zeroed: false);
         try
         {
-            Span<byte> s = stackalloc byte[28];
+            Span<byte> s = stackalloc byte[32];
             RunAt("topk_candidates", Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info],
-                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(topK).I(blocks).I(rows).Bytes, subgroups: false);   // a workgroup per (row, slice)
+                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(topKCut ? topK : PreFilterDepth).I(blocks).I(rows).B(preFilter).Bytes,
+                subgroups: false);                                             // a workgroup per (row, slice)
             RunAt("sample_rows_candidates", CandidateSamplerWidth(blocks), RowGroups(rows), 1, 1, [logits, ids, stats, step, values, tokens, slots, info], push, subgroups: false);
         }
         finally

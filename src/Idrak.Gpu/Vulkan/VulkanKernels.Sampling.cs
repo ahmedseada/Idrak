@@ -23,6 +23,13 @@ internal static partial class VulkanKernels
     /// </summary>
     public const int KeptCandidates = 512;
 
+    /// <summary>
+    /// Words of the summary <c>topk_candidates</c> writes for each (row, slice) pair: how many candidates it keeps, its
+    /// largest score, the highest score it left out, its last distinct score found (the cut-off) and, when asked, the sum
+    /// of e^(s - largest) over its finite scores.
+    /// </summary>
+    public const int PairWords = 5;
+
     /// <summary>Largest vocabulary the narrow sampler and penalties (one invocation per row, no barriers) are meant for.</summary>
     public const int NarrowVocabulary = 256;
 
@@ -69,17 +76,19 @@ internal static partial class VulkanKernels
         // above the last, d(k-1), in token order: its score and its id (an int32) in values/tokens[g·MaxTopKSlots + i].
         // When more than MaxTopKSlots are (ties), it keeps the tokens at or above the lowest dt whose tokens fit (found by
         // bisection over t: the count only grows as t does) and leaves out the ones below it, the highest of them being
-        // d(t+1); when not even d0's fit, none. info[3g] = how many it keeps, info[3g + 1] = d0, info[3g + 2] = the highest
-        // score left out (-inf: none; +∞: every one). The row's k-th largest distinct score is at or above every slice's
-        // d(k-1), so every token top-k keeps is among the candidates, unless one left out is that high: the sampler then
-        // reads the row whole. Each invocation takes a run of the slice's scores in order, its first place from the runs'
-        // counts before it.
+        // d(t+1); when not even d0's fit, none. Its summary, info[PairWords·g + …]: how many it keeps, d0, the highest
+        // score left out (-inf: none; +∞: every one), d(k-1), and with `sums` the sum of e^(s - d0) over its finite scores
+        // (top-p without top-k, k then a fixed depth: the row's total). The row's k-th largest distinct score is at or
+        // above every slice's d(k-1), so every token top-k keeps is among the candidates, unless one left out is that
+        // high: the sampler then reads the row whole. Each invocation takes a run of the slice's scores in order, its
+        // first place from the runs' counts before it.
         yield return ("topk_candidates", () =>
         {
             var k = new KernelBuilder("topk_candidates", Block);
             var (logits, values, tokens, slots, info) = (k.Buffer("logits"), k.Buffer("values"), k.Buffer("tokens"), k.Buffer("slots"), k.Buffer("info"));
             var (vocabulary, rowStride, rowOffset, invT, topK, blocks, rows) = (k.PushInt("vocabulary"), k.PushInt("rowStride"),
                 k.PushInt("rowOffset"), k.PushFloat("invT"), k.PushInt("topK"), k.PushInt("blocks"), k.PushInt("rows"));
+            var sums = k.PushInt("sums");
             var slice = k.Shared("slice", SliceLength);
             var scratch = k.Shared("scratch", Block);
             var places = k.Shared("places", Block);
@@ -107,6 +116,17 @@ internal static partial class VulkanKernels
                 var largest = k.Local(float.NegativeInfinity);
                 k.For(lane, k.Int(SliceLength), Block, i => largest.V = k.Max(largest.V, slice[i]));
                 var top = k.ReduceMax(scratch, largest.V);
+                var sliceSum = k.Local(0f);
+                k.If(sums.Ne(0), () =>
+                {
+                    var mass = k.Local(-0f);
+                    k.For(lane, k.Int(SliceLength), Block, i =>
+                    {
+                        var v = slice[i];
+                        mass.V = k.AddRounded(mass.V, k.Select(v > float.NegativeInfinity, k.Exp(v - top), k.Float(-0f)));
+                    });
+                    sliceSum.V = k.ReduceSum(scratch, mass.V);
+                });
                 var cut = k.Local(top);
                 k.For(k.Int(0), topK, 1, t =>
                 {
@@ -181,9 +201,11 @@ internal static partial class VulkanKernels
 
                 k.If(lane.Eq(0), () =>
                 {
-                    info[3 * g] = count.V;
-                    info[3 * g + 1] = top;
-                    info[3 * g + 2] = omitted.V;
+                    info[PairWords * g] = count.V;
+                    info[PairWords * g + 1] = top;
+                    info[PairWords * g + 2] = omitted.V;
+                    info[PairWords * g + 3] = cut.V;
+                    info[PairWords * g + 4] = sliceSum.V;
                 });
                 k.Barrier();                                             // the slice is read before the next pair overwrites it
             }, k.GroupsX);
@@ -453,7 +475,10 @@ internal static partial class VulkanKernels
         // candidates the cut-offs keep go into workgroup memory in token order, each invocation's from its place after
         // the ones before it, with their ids and weights; more than KeptCandidates (ties) and the row is read whole. 4.
         // Top-p over them (KeptTopP); then one invocation adds the weights, draws, sums the entropy and finds the five
-        // heaviest in token order, as the CPU does over the row.
+        // heaviest in token order, as the CPU does over the row. Without top-k (topK 0; the candidates to a fixed depth)
+        // there is no top-k pass: the candidates are every token at or above a score that is covered (at or above every
+        // slice's last distinct score found, above every score left out), and min-p's and top-p's cut-offs must be
+        // covered, or the row is read whole; top-p's total is then the row's, from the slices' sums, unless min-p cut it.
         void CandidateRow(Val r)
         {
             var lane = k.LocalX;
@@ -463,24 +488,40 @@ internal static partial class VulkanKernels
             var to = k.Min(from + per, blocks);
             Val At(Val b, Val i) => (pair + b) * MaxTopKSlots + i;
 
-            // This invocation's candidates in token order (the ones each slice kept).
-            void EachCandidate(Action<Val, Val> body) => k.For(from, to, 1, b => k.For(k.Int(0), info![3 * (pair + b)].ToInt(), 1, i => body(b, i)));
+            // This invocation's candidates in token order (the ones each slice kept), and word `word` of a slice's summary.
+            void EachCandidate(Action<Val, Val> body) => k.For(from, to, 1, b => k.For(k.Int(0), Summary(b, 0).ToInt(), 1, i => body(b, i)));
+            Val Summary(Val b, int word) => info![PairWords * (pair + b) + word];
 
             var largest = k.Local(float.NegativeInfinity);
             var leftOut = k.Local(float.NegativeInfinity);
+            var lastFound = k.Local(float.NegativeInfinity);
             k.For(from, to, 1, b =>
             {
-                largest.V = k.Max(largest.V, info![3 * (pair + b) + 1]);
-                leftOut.V = k.Max(leftOut.V, info![3 * (pair + b) + 2]);
+                largest.V = k.Max(largest.V, Summary(b, 1));
+                leftOut.V = k.Max(leftOut.V, Summary(b, 2));
+                lastFound.V = k.Max(lastFound.V, Summary(b, 3));
             });
-            var (max, omitted) = ReduceMaxPair(k, values!, indices!, largest.V, leftOut.V);
+            var maxima = ReduceMaxEach(k, [values!, indices!, parts!], [largest.V, leftOut.V, lastFound.V]);
+            var (max, omitted, deepest) = (maxima[0], maxima[1], maxima[2]);
+
+            // Without top-k (topK 0: topk_candidates went to a fixed depth), a score is covered, every token at or above
+            // it a candidate, when it is at or above every slice's last distinct score found and above every score left
+            // out; the cut-offs must then be covered, or the row is read whole.
+            var preFilter = topK.Eq(0);
+            Val Covered(Val s) => (s >= deepest) & (s > omitted);
 
             // Non-finite scores as WholeRow: any +∞ (every one is a candidate) makes the row a uniform draw among them.
             var infinite = max.Eq(k.Float(float.PositiveInfinity));
+            var finite = !infinite & (max > float.NegativeInfinity);
             var whole = k.Local(omitted.Eq(k.Float(float.PositiveInfinity)));
             var threshold = k.Local(float.NegativeInfinity);
             var (start, count) = (k.Local(0f), k.Local(0f));
-            Val Keeps(Val v) => k.Select(infinite, v.Eq(k.Float(float.PositiveInfinity)), (v >= threshold.V) & (v > float.NegativeInfinity));
+
+            // With top-p's total from the row (no top-k, no min-p), no score below its bisection's floor is ever kept.
+            var topPOn = (topP > 0f) & (topP < 1f);
+            var fromRow = preFilter & topPOn & !(minP > 0f);
+            var lowest = k.Select(fromRow, max - 40f, k.Float(float.NegativeInfinity));
+            Val Keeps(Val v) => k.Select(infinite, v.Eq(k.Float(float.PositiveInfinity)), (v >= threshold.V) & (v >= lowest) & Covered(v));
             k.If(!whole.V, () =>
             {
                 // Each slice's place in its list: the first of its distinct scores below the cut.
@@ -500,21 +541,27 @@ internal static partial class VulkanKernels
                     });
                     cut.V = k.ReduceMax(parts!, below.V);
                 });
-                whole.V = !infinite & (omitted > float.NegativeInfinity) & (omitted >= cut.V);
+                whole.V = !preFilter & !infinite & (omitted > float.NegativeInfinity) & (omitted >= cut.V);
                 k.If(!whole.V, () =>
                 {
-                    threshold.V = cut.V;
+                    threshold.V = k.Select(preFilter, k.Float(float.NegativeInfinity), cut.V);
                     k.If(minP > 0f, () => threshold.V = k.Max(threshold.V, max + logMinP));
-                    var mine = k.Local(0f);
-                    EachCandidate((b, i) => mine.V = mine.V + k.Select(Keeps(keptValues![At(b, i)]), k.Float(1f), k.Float(0f)));
-                    var (before, total) = ScanCounts(k, parts!, mine.V);
-                    start.V = before;
-                    count.V = total;
-                    whole.V = total > (float)KeptCandidates;
+                    whole.V = preFilter & finite & (minP > 0f) & !Covered(threshold.V);   // top-p's total is then the candidates'
+                    k.If(!whole.V, () =>
+                    {
+                        var mine = k.Local(0f);
+                        EachCandidate((b, i) => mine.V = mine.V + k.Select(Keeps(keptValues![At(b, i)]), k.Float(1f), k.Float(0f)));
+                        var (before, total) = ScanCounts(k, parts!, mine.V);
+                        start.V = before;
+                        count.V = total;
+                        whole.V = total > (float)KeptCandidates;
+                    });
                 });
             });
 
-            k.If(whole.V, () => WholeRow(r), () =>
+            // The kept candidates into workgroup memory, then top-p over them; without top-k its cut-off must be covered.
+            var n = count.V.ToInt();
+            k.If(!whole.V, () =>
             {
                 var at = k.Local(start.V.ToInt());
                 EachCandidate((b, i) =>
@@ -529,10 +576,25 @@ internal static partial class VulkanKernels
                     });
                 });
                 k.Barrier();
-                var n = count.V.ToInt();
-                k.If((topP > 0f) & (topP < 1f) & !infinite & (max > float.NegativeInfinity),
-                    () => threshold.V = KeptTopP(k, keptScores!, keptWeights!, parts!, n, max, threshold.V, topP));
+                k.If(topPOn & finite, () =>
+                {
+                    // Top-p's total: the kept candidates' (every score at or above the cut-offs, in token order, as the
+                    // CPU's), or, with no cut-off before it, the row's: each slice's sum at its own largest score moved
+                    // to the row's (in slice order, then the workgroup's tree).
+                    var rowTotal = k.Local(0f);
+                    k.If(fromRow, () =>
+                    {
+                        var part = k.Local(-0f);
+                        k.For(from, to, 1, b => part.V = k.AddRounded(part.V, k.MulRounded(Summary(b, 4), k.Exp(Summary(b, 1) - max))));
+                        rowTotal.V = k.ReduceSum(parts!, part.V);
+                    });
+                    threshold.V = KeptTopP(k, keptScores!, keptWeights!, parts!, n, max, threshold.V, topP, fromRow, rowTotal.V);
+                });
+                whole.V = preFilter & finite & !Covered(threshold.V);
+            });
 
+            k.If(whole.V, () => WholeRow(r), () =>
+            {
                 var cutoff = threshold.V;
                 Val Weight(Val i) => k.Select(infinite | (keptScores![i] >= cutoff), keptWeights![i], k.Float(0f));
                 var u = Uniform(k, seed, stepNumber, r);
@@ -602,12 +664,15 @@ internal static partial class VulkanKernels
     // added in the same order: each rounded add is monotone), so a step keeps its midpoint exactly when the midpoint is at
     // most s*, the largest kept score at or above the bisection's floor whose own mass is enough. Each invocation finds the
     // masses of its own candidates (each summed in token order, as the CPU), a reduction finds s*, and every invocation
-    // replays the 24 steps. Returns the cut-off to every invocation.
-    private static Val KeptTopP(KernelBuilder k, SharedArray scores, SharedArray weights, SharedArray scratch, Val n, Val max, Val threshold, Val topP)
+    // replays the 24 steps. The total is the candidates' own, or `rowTotal` (`fromRow`: the cut-offs before top-p kept the
+    // whole row). Exact for s* at or above the lowest score every token above which is a candidate; below, the cut-off
+    // returned is not covered, which the caller checks. Returns the cut-off to every invocation.
+    private static Val KeptTopP(KernelBuilder k, SharedArray scores, SharedArray weights, SharedArray scratch, Val n, Val max, Val threshold, Val topP,
+        Val fromRow, Val rowTotal)
     {
         var total = k.Local(0f);
         k.For(k.Int(0), n, 1, j => total.V = total.V + weights[j]);
-        var goal = total.V * topP;
+        var goal = k.Select(fromRow, rowTotal, total.V) * topP;
         var floor = k.Max(max - 40f, threshold);
         var enough = k.Local(float.NegativeInfinity);
         k.For(k.LocalX, n, Block, i =>
@@ -633,26 +698,31 @@ internal static partial class VulkanKernels
         return lo.V;
     }
 
-    // The largest of each of two values over the workgroup, through workgroup memory as KernelBuilder.ReduceMax (`a` and
-    // `b` at least the width long), in one tree: a barrier a level for both. Returned to every invocation.
-    private static (Val First, Val Second) ReduceMaxPair(KernelBuilder k, SharedArray a, SharedArray b, Val x, Val y)
+    // The largest of each of several values over the workgroup, through workgroup memory as KernelBuilder.ReduceMax (an
+    // array at least the width long for each), in one tree: a barrier a level for all. Returned to every invocation.
+    private static Val[] ReduceMaxEach(KernelBuilder k, SharedArray[] arrays, Val[] values)
     {
         var lane = k.LocalX;
-        a[lane] = x;
-        b[lane] = y;
+        for (int i = 0; i < values.Length; i++)
+        {
+            arrays[i][lane] = values[i];
+        }
+
         k.Barrier();
         for (int stride = Block / 2; stride > 0; stride /= 2)
         {
             int s = stride;
             k.If(lane < s, () =>
             {
-                a[lane] = k.Max(a[lane], a[lane + s]);
-                b[lane] = k.Max(b[lane], b[lane + s]);
+                foreach (var a in arrays)
+                {
+                    a[lane] = k.Max(a[lane], a[lane + s]);
+                }
             });
             k.Barrier();
         }
 
-        var result = (a[k.Int(0)], b[k.Int(0)]);
+        var result = arrays.Select(a => a[k.Int(0)]).ToArray();
         k.Barrier();                                                     // every invocation has read them before reuse
         return result;
     }
