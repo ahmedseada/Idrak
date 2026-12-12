@@ -107,7 +107,8 @@ internal abstract partial class Tests
     // so each takes several), against the CPU's tokens and statistics: random rows, and the rows that leave the usual path:
     // a slice with more candidates than it holds (ties at the best score: the row is read whole), ties past the kept
     // candidates' room though every slice holds its own (read whole too), one +∞ and several, every score NaN, no finite
-    // score, the best score at the first token and at the last, a peaked row; with top-k and without (top-p, min-p).
+    // score, the best score at the first token and at the last, a peaked row, a row no pre-filter covers (read whole);
+    // with top-k up to 64 and past it, and without (top-p, min-p).
     internal static void VulkanSamplerCandidates(Device device) => ForEachVulkan(device, (backend, label) =>
     {
         if (Environment.GetEnvironmentVariable("IDRAK_VULKAN_KERNELS") is "0" or "false")
@@ -116,7 +117,7 @@ internal abstract partial class Tests
         }
 
         var cpu = Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance;
-        const int Vocabulary = 151_936, Rows = 10, Steps = 2, Slice = 2048;
+        const int Vocabulary = 151_936, Rows = 11, Steps = 2, Slice = 2048;
         var random = new Random(29);
         var logits = new float[Rows * Vocabulary];
         for (int i = 0; i < logits.Length; i++)
@@ -146,8 +147,20 @@ internal abstract partial class Tests
             Row(9)[random.Next(Vocabulary)] += 20f;                          // a peaked row: top-p keeps a few of 30 tokens
         }
 
+        // Row 10: no pre-filter covers its cut-offs (read whole): one slice's 16 distinct best scores, the 16th the lowest
+        // covered score, and 30 tokens of other slices just below it, among the ones top-p and min-p keep.
+        for (int j = 0; j < 16; j++)
+        {
+            Row(10)[3 * Slice + 7 * j] = 20f - 0.01f * j;
+        }
+
+        for (int s = 20; s < 50; s++)
+        {
+            Row(10)[s * Slice + 100] = 19.8f;
+        }
+
         foreach (var (temperature, topK, topP, minP) in new[] { (1f, 1, 1f, 0f), (0.8f, 1, 0.9f, 0f), (1f, 5, 1f, 0f), (0.7f, 40, 0.95f, 0f), (1f, 64, 0.8f, 0.05f),
-            (1.3f, 20, 1f, 0.02f), (0.5f, 0, 0.95f, 0f), (0.8f, 0, 0.9f, 0.05f), (1.2f, 0, 1f, 0.1f) })
+            (1.3f, 20, 1f, 0.02f), (0.5f, 0, 0.95f, 0f), (0.8f, 0, 0.9f, 0.05f), (1.2f, 0, 1f, 0.1f), (1f, 100, 0.95f, 0f), (0.7f, 200, 1f, 0.02f) })
         {
             string what = $"{label}: sampling {Vocabulary} tokens, temperature {temperature}, top-k {topK}, top-p {topP}, min-p {minP}";
             var (cpuIds, cpuStats) = SampleSteps(cpu, temperature, topK, topP, minP);

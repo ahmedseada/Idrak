@@ -65,8 +65,10 @@ internal static partial class VulkanKernels
             yield return (sample, () => Sampler(sample, candidates: false, narrow));
         }
 
-        // The sampler for top-k over the candidates topk_candidates kept (see Sampler).
+        // The sampler for top-k over the candidates topk_candidates kept (see Sampler), and the whole-row sampler of the
+        // rows it flags (flags[r] > 0), at the device's width.
         yield return ("sample_rows_candidates", () => Sampler("sample_rows_candidates", candidates: true, narrow: false));
+        yield return ("sample_rows_flagged", () => Sampler("sample_rows_flagged", candidates: false, narrow: false, flagged: true));
 
         // Stage one of top-k sampling over a large vocabulary: one workgroup per (row, slice) pair g = r·blocks + b (pairs
         // looped with a stride of the group count) takes scores [b·SliceLength, …) of row r, scaled by invT (NaN as -inf,
@@ -86,9 +88,18 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder("topk_candidates", Block);
             var (logits, values, tokens, slots, info) = (k.Buffer("logits"), k.Buffer("values"), k.Buffer("tokens"), k.Buffer("slots"), k.Buffer("info"));
+            var flags = k.Buffer("flags");
             var (vocabulary, rowStride, rowOffset, invT, topK, blocks, rows) = (k.PushInt("vocabulary"), k.PushInt("rowStride"),
                 k.PushInt("rowOffset"), k.PushFloat("invT"), k.PushInt("topK"), k.PushInt("blocks"), k.PushInt("rows"));
             var sums = k.PushInt("sums");
+
+            // The whole-row sampler's dispatch (flags[rows …], uint32 x, y, z): none until a row is read whole.
+            k.If(k.GlobalX.Eq(0), () =>
+            {
+                flags[rows] = k.Int(0);
+                flags[rows + 1] = k.Int(1);
+                flags[rows + 2] = k.Int(1);
+            });
             var slice = k.Shared("slice", SliceLength);
             var scratch = k.Shared("scratch", Block);
             var places = k.Shared("places", Block);
@@ -297,13 +308,16 @@ internal static partial class VulkanKernels
     // between them) and that chunk's invocation finds the token; each invocation keeps its own
     // five most likely tokens, merged by five arg-max reductions. Narrow: one invocation per row does every pass in token
     // order, as the CPU. With the candidates topk_candidates kept (`candidates`), every pass reads them instead of the row
-    // (CandidateRow), and a row whose candidates do not all fit is read whole.
-    private static SpirvKernel Sampler(string name, bool candidates, bool narrow)
+    // (CandidateRow); a row they do not settle is flagged (flags[r]), and `flagged` (sample_rows_flagged, dispatched
+    // indirectly over the workgroups the candidate sampler wrote: none when no row is flagged) reads those rows whole at
+    // the device's width, the candidate sampler's own being narrow.
+    private static SpirvKernel Sampler(string name, bool candidates, bool narrow, bool flagged = false)
     {
         var k = new KernelBuilder(name, Block);
         var (logits, ids, stats, step) = (k.Buffer("logits"), k.Buffer("ids"), k.Buffer("stats"), k.Buffer("step"));
         var (keptValues, keptTokens, slots, info) = candidates
             ? (k.Buffer("values"), k.Buffer("tokens"), k.Buffer("slots"), k.Buffer("info")) : (null, null, null, null);
+        var flags = candidates || flagged ? k.Buffer("flags") : null;
         var (vocabulary, rowStride, rowOffset, rows) = (k.PushInt("vocabulary"), k.PushInt("rowStride"), k.PushInt("rowOffset"), k.PushInt("rows"));
         var (invT, topK, topP, minP, logMinP) = (k.PushFloat("invT"), k.PushInt("topK"), k.PushFloat("topP"), k.PushFloat("minP"), k.PushFloat("logMinP"));
         var (seed, blocks) = (k.PushUInt("seed"), k.PushInt("blocks"));
@@ -320,6 +334,10 @@ internal static partial class VulkanKernels
             if (candidates)
             {
                 CandidateRow(r);
+            }
+            else if (flagged)
+            {
+                k.If(flags![r] > 0f, () => WholeRow(r));
             }
             else
             {
@@ -504,10 +522,11 @@ internal static partial class VulkanKernels
             var maxima = ReduceMaxEach(k, [values!, indices!, parts!], [largest.V, leftOut.V, lastFound.V]);
             var (max, omitted, deepest) = (maxima[0], maxima[1], maxima[2]);
 
-            // Without top-k (topK 0: topk_candidates went to a fixed depth), a score is covered, every token at or above
-            // it a candidate, when it is at or above every slice's last distinct score found and above every score left
-            // out; the cut-offs must then be covered, or the row is read whole.
-            var preFilter = topK.Eq(0);
+            // Without top-k, or with one past the slices' lists (topk_candidates went to a fixed depth: the pre-filter), a
+            // score is covered, every token at or above it a candidate, when it is at or above every slice's last distinct
+            // score found and above every score left out; the cut-offs must then be covered, or the row is read whole.
+            var deepK = topK > MaxTopKSlots;
+            var preFilter = topK.Eq(0) | deepK;
             Val Covered(Val s) => (s >= deepest) & (s > omitted);
 
             // Non-finite scores as WholeRow: any +∞ (every one is a candidate) makes the row a uniform draw among them.
@@ -519,7 +538,7 @@ internal static partial class VulkanKernels
 
             // With top-p's total from the row (no top-k, no min-p), no score below its bisection's floor is ever kept.
             var topPOn = (topP > 0f) & (topP < 1f);
-            var fromRow = preFilter & topPOn & !(minP > 0f);
+            var fromRow = topK.Eq(0) & topPOn & !(minP > 0f);
             var lowest = k.Select(fromRow, max - 40f, k.Float(float.NegativeInfinity));
             Val Keeps(Val v) => k.Select(infinite, v.Eq(k.Float(float.PositiveInfinity)), (v >= threshold.V) & (v >= lowest) & Covered(v));
             k.If(!whole.V, () =>
@@ -528,7 +547,7 @@ internal static partial class VulkanKernels
                 var places = k.LocalArray(Math.Max(1, (MaxSampledVocabulary / SliceLength + Block - 1) / Block));
                 k.For(from, to, 1, b => places[b - from] = k.Float(0f));
                 var cut = k.Local(max);
-                k.For(k.Int(1), topK, 1, _ =>
+                k.For(k.Int(1), k.Select(preFilter, k.Int(0), topK), 1, _ =>
                 {
                     var below = k.Local(float.NegativeInfinity);
                     k.For(from, to, 1, b =>
@@ -546,7 +565,7 @@ internal static partial class VulkanKernels
                 {
                     threshold.V = k.Select(preFilter, k.Float(float.NegativeInfinity), cut.V);
                     k.If(minP > 0f, () => threshold.V = k.Max(threshold.V, max + logMinP));
-                    whole.V = preFilter & finite & (minP > 0f) & !Covered(threshold.V);   // top-p's total is then the candidates'
+                    whole.V = topK.Eq(0) & finite & (minP > 0f) & !Covered(threshold.V);  // top-p's total is then the candidates'
                     k.If(!whole.V, () =>
                     {
                         var mine = k.Local(0f);
@@ -576,7 +595,36 @@ internal static partial class VulkanKernels
                     });
                 });
                 k.Barrier();
-                k.If(topPOn & finite, () =>
+
+                // Top-k past the slices' lists: the k-th largest distinct score of the candidates (each candidate's rank,
+                // the distinct scores above it, counted once each: a repeated score's later ids marked -(id + 1) meanwhile).
+                // Every token at or above it is a candidate (the candidates are every covered token at or above min-p's
+                // cut-off), so it is the row's; with fewer than k distinct candidates, min-p's cut-off must hold alone.
+                k.If(deepK & finite, () =>
+                {
+                    k.For(k.LocalX, n, Block, i =>
+                    {
+                        var s = keptScores![i];
+                        var repeated = k.Local(k.Bool(false));
+                        k.For(k.Int(0), i, 1, j => repeated.V = repeated.V | keptScores![j].Eq(s));
+                        k.If(repeated.V, () => keptIds![i] = -(keptIds![i] + 1f));
+                    });
+                    k.Barrier();
+                    var found = k.Local(float.NegativeInfinity);
+                    k.For(k.LocalX, n, Block, i =>
+                    {
+                        var s = keptScores![i];
+                        var above = k.Local(0);
+                        k.For(k.Int(0), n, 1, j => above.V = above.V + k.Select((keptScores![j] > s) & (keptIds![j] >= 0f), k.Int(1), k.Int(0)));
+                        found.V = k.Select(above.V.Eq(topK - 1), s, found.V);
+                    });
+                    var kth = k.ReduceMax(parts!, found.V);
+                    k.For(k.LocalX, n, Block, i => keptIds![i] = k.Select(keptIds![i] >= 0f, keptIds![i], -keptIds![i] - 1f));
+                    k.Barrier();
+                    threshold.V = k.Max(threshold.V, kth);
+                    whole.V = !Covered(threshold.V);                     // top-p's total must be every score kept
+                });
+                k.If(topPOn & finite & !whole.V, () =>
                 {
                     // Top-p's total: the kept candidates' (every score at or above the cut-offs, in token order, as the
                     // CPU's), or, with no cut-off before it, the row's: each slice's sum at its own largest score moved
@@ -590,10 +638,17 @@ internal static partial class VulkanKernels
                     });
                     threshold.V = KeptTopP(k, keptScores!, keptWeights!, parts!, n, max, threshold.V, topP, fromRow, rowTotal.V);
                 });
-                whole.V = preFilter & finite & !Covered(threshold.V);
+                whole.V = whole.V | preFilter & finite & !Covered(threshold.V);
             });
 
-            k.If(whole.V, () => WholeRow(r), () =>
+            // A row read whole goes to sample_rows_flagged, at the device's width: its flag, and its dispatch's workgroups
+            // (as this kernel's: a workgroup a row).
+            w.Leader(() =>
+            {
+                flags![r] = k.Select(whole.V, k.Float(1f), k.Float(0f));
+                k.If(whole.V, () => flags![rows] = k.GroupsX);
+            });
+            k.If(!whole.V, () =>
             {
                 var cutoff = threshold.V;
                 Val Weight(Val i) => k.Select(infinite | (keptScores![i] >= cutoff), keptWeights![i], k.Float(0f));
@@ -671,7 +726,7 @@ internal static partial class VulkanKernels
         Val fromRow, Val rowTotal)
     {
         var total = k.Local(0f);
-        k.For(k.Int(0), n, 1, j => total.V = total.V + weights[j]);
+        k.For(k.Int(0), n, 1, j => total.V = total.V + k.Select(scores[j] >= threshold, weights[j], k.Float(0f)));
         var goal = k.Select(fromRow, rowTotal, total.V) * topP;
         var floor = k.Max(max - 40f, threshold);
         var enough = k.Local(float.NegativeInfinity);

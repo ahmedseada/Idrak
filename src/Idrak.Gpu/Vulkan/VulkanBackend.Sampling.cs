@@ -80,11 +80,11 @@ internal sealed partial class VulkanBackend
         float logMinP = minP > 0f ? PortableMathF.Log(minP) : 0f;
         int blocks = (vocabulary + VulkanKernels.SliceLength - 1) / VulkanKernels.SliceLength;
         bool topKCut = topK > 0 && topK < vocabulary;
-        // Without top-k, top-p or min-p: the candidates to a fixed depth (PreFilterDepth), the sampler reading the row whole
-        // where its cut-off is not among them. With no cut-off at all every token is drawn from: the row, whole.
-        bool preFilter = !topKCut && (topP > 0f && topP < 1f || minP > 0f);
-        bool twoStage = (topKCut && topK <= VulkanKernels.MaxTopKSlots || preFilter) && vocabulary > SlotVocabulary
-            && (long)rows * blocks * VulkanKernels.MaxTopKSlots <= int.MaxValue;
+        // Without top-k (top-p or min-p) or with one past the slices' lists: the candidates to a fixed depth
+        // (PreFilterDepth), the sampler reading the row whole where a cut-off is not among them. With no cut-off at all
+        // every token is drawn from: the row, whole.
+        bool preFilter = topKCut ? topK > VulkanKernels.MaxTopKSlots : topP > 0f && topP < 1f || minP > 0f;
+        bool twoStage = (topKCut || preFilter) && vocabulary > SlotVocabulary && (long)rows * blocks * VulkanKernels.MaxTopKSlots <= int.MaxValue;
         Span<byte> b = stackalloc byte[44];
         var push = new Push(b).I(vocabulary).I(rowStride).I(rowOffset).I(rows).F(invT).I(topKCut ? topK : 0).F(topP).F(minP).F(logMinP).U(seed)
             .I(twoStage ? blocks : 0).Bytes;
@@ -105,13 +105,18 @@ internal sealed partial class VulkanBackend
         var tokens = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
         var slots = Allocate(pairs * VulkanKernels.MaxTopKSlots, zeroed: false);
         var info = Allocate(VulkanKernels.PairWords * pairs, zeroed: false);
+        var flags = Allocate(rows + 3, zeroed: false);                       // the rows read whole, and their dispatch
         try
         {
             Span<byte> s = stackalloc byte[32];
-            RunAt("topk_candidates", Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info],
-                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(topKCut ? topK : PreFilterDepth).I(blocks).I(rows).B(preFilter).Bytes,
+            RunAt("topk_candidates", Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info, flags],
+                new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(preFilter ? PreFilterDepth : topK).I(blocks).I(rows).B(!topKCut).Bytes,
                 subgroups: false);                                             // a workgroup per (row, slice)
-            RunAt("sample_rows_candidates", CandidateSamplerWidth(blocks), RowGroups(rows), 1, 1, [logits, ids, stats, step, values, tokens, slots, info], push, subgroups: false);
+            RunAt("sample_rows_candidates", CandidateSamplerWidth(blocks), RowGroups(rows), 1, 1, [logits, ids, stats, step, values, tokens, slots, info, flags], push, subgroups: false);
+            // The rows it did not settle, read whole at the device's width: its workgroups as the candidate sampler wrote them
+            // (none when it settled every row). Measured against reading them inside the candidate sampler (its narrow
+            // width) and against a direct dispatch, with and without such rows: the fastest mean a step.
+            DispatchIndirect(KernelAt("sample_rows_flagged", Width, subgroups: false), flags, 4L * rows, [logits, ids, stats, step, flags], push);
         }
         finally
         {
@@ -119,6 +124,7 @@ internal sealed partial class VulkanBackend
             tokens.Release();
             slots.Release();
             info.Release();
+            flags.Release();
         }
     }
 
