@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Diagnostics;
 using System.Globalization;
 
 namespace Idrak.Gpu.Vulkan;
@@ -110,7 +111,9 @@ internal sealed partial class VulkanBackend
     // Times each candidate width on work of both kinds a model runs: a prompt-shaped product (a 256³ float32 product) and
     // decoding-shaped work of one row (an RMS norm of 1024, a softmax of 32768), eight back to back as in a decoding step,
     // over WidthRounds rounds of visits. Each part is compared with its fastest width and the geometric mean of those
-    // ratios ranks the widths, so neither kind outweighs the other by its length. The widths within 3 % of the fastest
+    // ratios ranks the widths, so neither kind outweighs the other by its length. Timed from the host (a device without
+    // timestamps), the widths are first visited in turns until the host's code has settled (TuneTiming.Warm with
+    // HostQuietMs). The widths within 3 % of the fastest
     // tie, whatever they are, and are re-timed head to head (TuneTiming.HeadToHead: each a visit's geometric mean of its
     // parts' times, in turns A B B A); the faster wins by any amount.
     private int MeasureWidth(List<int> candidates, int formula)
@@ -172,6 +175,23 @@ internal sealed partial class VulkanBackend
             int n = candidates.Count;
             var visits = new double[n, parts.Count, WidthRounds];
             Span<double> once = stackalloc double[parts.Count];
+            if (!DeviceTimestamps)
+            {
+                // Timed from the host: every width visited in turns until the host's code is settled (TuneTiming.Warm
+                // over the visits' whole time, the runtime compiling nothing for HostQuietMs), the rounds after.
+                var settle = new double[parts.Count];
+                TuneTiming.Warm(() =>
+                {
+                    long start = Stopwatch.GetTimestamp();
+                    for (int i = 0; i < n; i++)
+                    {
+                        Visit(i, settle);
+                    }
+
+                    return (float)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                }, maxMs: TuneTiming.HostWarmMaxMs, windowMs: 25f, quietMs: TuneTiming.HostQuietMs);
+            }
+
             for (int round = 0; round < WidthRounds; round++)
             {
                 for (int k = 0; k < n; k++)

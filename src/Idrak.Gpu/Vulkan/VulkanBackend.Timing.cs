@@ -26,7 +26,7 @@ internal sealed unsafe partial class VulkanBackend
     private readonly ulong[] _markNumber = new ulong[PassRetimes.Points];
     private readonly ulong[] _markFence = new ulong[PassRetimes.Points];
 
-    /// <summary>Whether the tuner times on the device (timestamps reported by the queue family), else the host's stopwatch.</summary>
+    /// <summary>Whether the tuner times on the device (timestamps reported by the queue family, not hidden), else the host's stopwatch.</summary>
     internal bool DeviceTimestamps
     {
         get
@@ -46,6 +46,11 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         _timestampsTried = true;
+        if (!_features.Has(VulkanFeatures.Timestamps))
+        {
+            return false;                                           // none, or hidden (IDRAK_VULKAN_HIDE=timestamps)
+        }
+
         uint count = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(_physical.Handle, ref count, null);
         var families = new VkQueueFamilyProperties[count];

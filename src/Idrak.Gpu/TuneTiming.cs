@@ -30,6 +30,17 @@ internal static class TuneTiming
     internal const float WarmMaxMs = 250f;
 
     /// <summary>
+    /// Where a tuner times from the host's clock (Vulkan's width probe on a device without timestamps), the time its passes
+    /// run with the runtime compiling nothing before they count as settled (Warm's quietMs): longer than .NET's tiering
+    /// delay (100 ms with no new code compiled before the code in use is recompiled), so the host's code is timed as
+    /// recompiled, not as first compiled…
+    /// </summary>
+    internal const float HostQuietMs = 250f;
+
+    /// <summary>… and the most such a settling runs.</summary>
+    internal const float HostWarmMaxMs = 1500f;
+
+    /// <summary>
     /// The index of the candidate to keep. Each candidate is timed in pairs with the reference (the formula's choice,
     /// <paramref name="fallback"/>, when it is a candidate, else the first), the two timings back to back, over
     /// <paramref name="rounds"/> rounds; the reference runs first in even rounds and second in odd ones, and the
@@ -329,10 +340,14 @@ internal static class TuneTiming
     /// <paramref name="windowMs"/> each take the same time per pass within <paramref name="tolerance"/>, or
     /// <paramref name="maxMs"/> in all. Returns the GPU time spent. A GPU that was idle runs at a fraction of its clocks
     /// for the first milliseconds of work; timings taken then compare candidates at another speed than decoding runs at.
+    /// With <paramref name="quietMs"/> (a host-timed pass: <see cref="HostQuietMs"/>), the passes also run until the
+    /// runtime has compiled nothing for that long of them.
     /// </summary>
-    internal static float Warm(Func<float> pass, float minMs = WarmMinMs, float maxMs = WarmMaxMs, float windowMs = 5f, float tolerance = 0.03f)
+    internal static float Warm(Func<float> pass, float minMs = WarmMinMs, float maxMs = WarmMaxMs, float windowMs = 5f, float tolerance = 0.03f,
+        float quietMs = 0f)
     {
-        float total = 0f, window = 0f, previous = float.NaN;
+        float total = 0f, window = 0f, previous = float.NaN, quiet = 0f;
+        long compiled = quietMs > 0f ? System.Runtime.JitInfo.GetCompiledMethodCount() : 0;
         int passes = 0;
         for (int i = 0; i < 100_000; i++)
         {
@@ -340,6 +355,13 @@ internal static class TuneTiming
             total += t;
             window += t;
             passes++;
+            if (quietMs > 0f)
+            {
+                long now = System.Runtime.JitInfo.GetCompiledMethodCount();
+                quiet = now == compiled ? quiet + t : 0f;
+                compiled = now;
+            }
+
             if (total >= maxMs)
             {
                 break;
@@ -348,7 +370,7 @@ internal static class TuneTiming
             if (window >= windowMs)
             {
                 float perPass = window / passes;
-                if (total >= minMs && !float.IsNaN(previous) && MathF.Abs(perPass - previous) <= tolerance * previous)
+                if (total >= minMs && quiet >= quietMs && !float.IsNaN(previous) && MathF.Abs(perPass - previous) <= tolerance * previous)
                 {
                     break;
                 }
