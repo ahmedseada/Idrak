@@ -32,6 +32,28 @@ internal abstract partial class Tests
             Check(open.Refused.Any(r => r.StartsWith(differs.Operation + " ", StringComparison.Ordinal)), $"{differs.Operation} differs and is refused: {differs.Difference}");
         }
 
+        // The work a model step runs (the default device's measure): each step type the device reads, its decoding and its
+        // prompt product, agreeing, timed on both sides at its shape; then the head to head's timers on the device, by its
+        // own clock where it keeps one.
+        var stepTypes = ModelStep.Types(backend, DeviceProof.OpenTypes).ToList();
+        var steps = open.Cases.Where(c => c.Operation is ModelStep.Decode or ModelStep.Prompt).ToList();
+        foreach (var step in steps)
+        {
+            Console.WriteLine($"    {step.Operation} ({step.Type}) {step.Shape}: {step.Outcome}, device {step.DeviceMs:0.####} ms, cpu {step.CpuMs:0.####} ms");
+        }
+
+        Check(stepTypes.All(t => steps.Count(s => s.Type == t.Name) == 2)
+              && steps.All(s => s.Outcome == ProofOutcome.Agrees && s.DeviceMs > 0 && s.CpuMs > 0 && s.Shape is not null),
+            $"the open proof's model step ({string.Join(", ", stepTypes.Select(t => t.Name))}): {string.Join("; ", steps.Select(s => $"{s.Operation} {s.Type} {s.Outcome} {s.Shape}"))}");
+        if (stepTypes.Count > 0)
+        {
+            using var timers = new ModelStep.Timers(backend, DeviceProof.OpenTypes, 7);
+            double sample = timers.Sample();
+            bool clock = backend.DeviceTiming?.TimeQueued(static () => { }, 1) is not null;
+            Console.WriteLine($"    head to head's step on {proved}: {sample:0.###} ns a weight value, {(timers.Clocked ? "by the device's clock" : "by the host's")}");
+            Check(timers.Any && sample > 0 && timers.Clocked == clock, $"the head to head's step: {sample} ns a weight value, clocked {timers.Clocked} (the device's clock {clock})");
+        }
+
         // The full proof: every case, every type handed in (a type the device does not read: its stored product on the
         // host), each timed where it ran; its record read back as the next start reads it. Each case proved is a step done
         // for the runner's watchdog: its length grows with what the JIT cache and the measured choices hold (minutes when
@@ -183,29 +205,67 @@ internal abstract partial class Tests
             WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = folder, ["IDRAK_DEVICE_PROOF"] = null }, () =>
             {
                 var backend = new WrongBackend(wrongGather: false, wrongCopy: false);
+                var otherBackend = new WrongBackend(wrongGather: false, wrongCopy: false);
                 var kind = new PickKind();
                 var listed = new Device(kind, new WrongFound(backend, 0, listed: true));
                 var hidden = new Device(kind, new WrongFound(new WrongBackend(wrongGather: false, wrongCopy: false), 1));
+                var other = new Device(kind, new WrongFound(otherBackend, 2, listed: true));
                 kind.Found = [listed, hidden];
                 IDeviceKind[] kinds = [CpuDevices.Kind, kind];
-                ProofReport Proved(Device on, double deviceMs, double cpuMs, string? refused = null) => new(on.ToString(), ProofDepth.Open,
-                    [new ProvedCase("Copy", null, ProofOutcome.Agrees, null, null, null), new ProvedCase("BatchedMatMul", null, ProofOutcome.Agrees, null, deviceMs, cpuMs)],
+
+                // A record of a model step of the step's type (asked among the open types) on a weight of 1000 x 1000 values:
+                // its decoding product `decode` ms on the device and `cpuDecode` on the CPU, its prompt's `prompt` and
+                // `cpuPrompt`; a step's score (ns a weight value) is then the prompt's ms plus 256 times the decoding product's.
+                string stepType = ModelStep.Types(CpuBackend.Instance, DeviceProof.OpenTypes).First().Name;
+                ProvedCase[] Steps(double decode, double prompt, double cpuDecode, double cpuPrompt) =>
+                [
+                    new(ModelStep.Decode, stepType, ProofOutcome.Agrees, null, decode, cpuDecode) { Shape = "1x1000x1000" },
+                    new(ModelStep.Prompt, stepType, ProofOutcome.Agrees, null, prompt, cpuPrompt) { Shape = $"{ModelStep.PromptRows}x1000x1000" },
+                ];
+                ProofReport Proved(Device on, ProvedCase[] steps, string? refused = null) => new(on.ToString(), ProofDepth.Open,
+                    [new ProvedCase("Copy", null, ProofOutcome.Agrees, null, null, null), new ProvedCase("BatchedMatMul", null, ProofOutcome.Agrees, null, null, null), .. steps],
                     [], refused, Recorded: false, 1);
 
                 Check(DeviceProof.Fastest(kinds, out string none) == Device.Cpu && none.Contains("no listed device", StringComparison.Ordinal), $"no record: {none}");
-                ProofRecords.Save(listed, backend, Proved(listed, 0.01, 0.1));
-                ProofRecords.Save(hidden, backend, Proved(hidden, 0.001, 0.1));
-                Check(DeviceProof.Fastest(kinds, out string fastest) == listed && fastest.Contains("0.01 ms, the CPU's 0.1 ms", StringComparison.Ordinal),
-                    $"the fastest listed device that agrees (one reached by name only is not picked): {fastest}");
-                ProofRecords.Save(listed, backend, Proved(listed, 0.5, 0.1));
-                Check(DeviceProof.Fastest(kinds, out string slower) == Device.Cpu && slower.Contains("0.5 ms", StringComparison.Ordinal), $"slower than the CPU: {slower}");
-                ProofRecords.Save(listed, backend, Proved(listed, 0.01, 0.1, refused: "Copy differs"));
+                ProofRecords.Save(listed, backend, Proved(listed, Steps(0.01, 1.0, 0.1, 10.0)));          // 3.56 against the CPU's 35.6
+                ProofRecords.Save(hidden, backend, Proved(hidden, Steps(0.001, 0.1, 0.1, 10.0)));
+                var read = ProofRecords.Steps(listed);
+                Check(read is { Count: 2 } && read.All(s => s.Shape is not null) && ModelStep.Score(read, cpu: false) is { } recordedScore && Math.Abs(recordedScore - 3.56) < 1e-9
+                      && ModelStep.Score(read, cpu: true) is { } cpuScore && Math.Abs(cpuScore - 35.6) < 1e-9,
+                    $"the step's cases read back with their shapes, scored: {string.Join(", ", read?.Select(s => $"{s.Operation} {s.DeviceMs} {s.CpuMs} {s.Shape}") ?? [])}");
+                Check(DeviceProof.Fastest(kinds, out string fastest) == listed && fastest.Contains("pick:0 3.56", StringComparison.Ordinal)
+                      && fastest.Contains("cpu 35.6", StringComparison.Ordinal) && !fastest.Contains("pick:1", StringComparison.Ordinal),
+                    $"the fastest listed device at a model step (one reached by name only is not picked): {fastest}");
+                ProofRecords.Save(listed, backend, Proved(listed, Steps(0.2, 10.0, 0.1, 10.0)));          // 61.2
+                Check(DeviceProof.Fastest(kinds, out string slower) == Device.Cpu && slower.StartsWith("the CPU", StringComparison.Ordinal)
+                      && slower.Contains("pick:0 61.2", StringComparison.Ordinal), $"slower than the CPU: {slower}");
+                ProofRecords.Save(listed, backend, Proved(listed, Steps(0.01, 1.0, 0.1, 10.0), refused: "Copy differs"));
                 Check(DeviceProof.Fastest(kinds, out string refusedWhy) == Device.Cpu, $"a refused device is not picked: {refusedWhy}");
-                ProofRecords.Save(listed, backend, Proved(listed, 0.01, 0.1));
+                ProofRecords.Save(listed, backend, Proved(listed, [new(ModelStep.Decode, stepType, ProofOutcome.Agrees, null, 0.01, 0.1) { Shape = "1x1000x1000" }]));
+                Check(DeviceProof.Fastest(kinds, out string half) == Device.Cpu && half.Contains("no listed device", StringComparison.Ordinal),
+                    $"a step without its prompt is no step: {half}");
+                ProofRecords.Save(listed, backend, Proved(listed, Steps(0.01, 1.0, 0.1, 10.0)));
                 WithEnvironment(new Dictionary<string, string?> { ["IDRAK_DEVICE_PROOF"] = "off" }, () =>
                     Check(DeviceProof.Fastest(kinds, out string off) == Device.Cpu && off.Contains("IDRAK_DEVICE_PROOF=off", StringComparison.Ordinal), $"the proof off: {off}"));
                 WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = "0" }, () =>
                     Check(DeviceProof.Fastest(kinds, out string unkept) == Device.Cpu, $"no records kept: {unkept}"));
+
+                // Two listed devices within 3 % of each other tie, whatever their order: re-timed head to head. These test devices
+                // read no step type of their own, so none runs a step and the least score stands; a head to head the default's
+                // record holds for this very tie decides it without re-timing, even for the device with the higher score, until
+                // a tied record changes.
+                kind.Found = [listed, hidden, other];
+                ProofRecords.Save(other, otherBackend, Proved(other, Steps(0.01, 1.05, 0.1, 10.0)));      // 3.61: within 3 % of 3.56
+                Check(DeviceProof.Fastest(kinds, out string unrun) == listed && unrun.Contains("could not be re-timed", StringComparison.Ordinal),
+                    $"a tie no device could re-time: the least score stands: {unrun}");
+                string tie = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{ProofRecords.Who(listed)} {ModelStep.Score(Steps(0.01, 1.0, 0.1, 10.0), cpu: false):R}; {ProofRecords.Who(other)} {ModelStep.Score(Steps(0.01, 1.05, 0.1, 10.0), cpu: false):R}");
+                ProofRecords.Decide(tie, other.ToString(), "pick:0 3.7, pick:2 3.5 ns a weight value");
+                Check(DeviceProof.Fastest(kinds, out string decided) == other && decided.Contains("re-timed head to head, pick:0 3.7, pick:2 3.5", StringComparison.Ordinal)
+                      && decided.Contains("(recorded)", StringComparison.Ordinal), $"the recorded head to head decides the tie: {decided}");
+                ProofRecords.Save(other, otherBackend, Proved(other, Steps(0.01, 1.04, 0.1, 10.0)));
+                Check(DeviceProof.Fastest(kinds, out string changed) == listed && changed.Contains("could not be re-timed", StringComparison.Ordinal),
+                    $"a tied record that changed is a new tie: {changed}");
             });
         }
         finally

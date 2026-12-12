@@ -443,6 +443,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     private readonly IPeerCopyBackend? _peers;
     private readonly IMemoryReport? _memoryReport;
     private readonly ILongLivedAllocations? _longLived;
+    private readonly IDeviceTiming? _timing;
 
     // Moves of live storages against the operations reading their addresses, or null: a device without offloading
     // (IOffloadingBackend) never moves a live storage, and its operations pay nothing for the guard.
@@ -463,6 +464,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         _peers = this as IPeerCopyBackend;
         _memoryReport = this as IMemoryReport;
         _longLived = this as ILongLivedAllocations;
+        _timing = this as IDeviceTiming;
         if (_offloading is not null)
         {
             _moves = new MoveGate();
@@ -745,6 +747,9 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>Whether this device can record and replay work as a graph now (<see cref="IGraphCaptureBackend"/>).</summary>
     public bool SupportsGraphs => _graphs is { } graphs && graphs.CaptureEnabled;
+
+    /// <summary>The device's own clock (<see cref="IDeviceTiming"/>), or null: a device without one is timed from the host.</summary>
+    internal IDeviceTiming? DeviceTiming => _timing;
 
     /// <summary>
     /// Whether this device's tiled attention <paramref name="operation"/> (<see cref="Operations.Ops.AttentionTiled"/>) writes its

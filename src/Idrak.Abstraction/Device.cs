@@ -62,7 +62,8 @@ public sealed class Device : IEquatable<Device>
     /// <summary>
     /// The device new tensors and layers use when none is given: the CPU unless set. Set it to change the default for the
     /// process; an edge that lists the device kinds sets it from the devices' proof records
-    /// (<see cref="DeviceProof.Fastest"/>: the fastest device that agrees), unless something set it first.
+    /// (<see cref="DeviceProof.Fastest"/>: the device, or the CPU, that runs a model step's work fastest, each timed its own
+    /// way, a tie within 3 % re-timed head to head), unless something set it first.
     /// </summary>
     public static Device Default
     {

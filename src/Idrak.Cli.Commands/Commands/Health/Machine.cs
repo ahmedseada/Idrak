@@ -110,8 +110,9 @@ internal static class Machine
     private static string? s_defaultWhy;
 
     /// <summary>
-    /// Sets <see cref="Device.Default"/> from the devices' saved proofs (<see cref="DeviceProof.Fastest"/>) unless a host
-    /// (an app, the test runner) set it first; --device and the config's "device" still win for a command.
+    /// Sets <see cref="Device.Default"/> from the devices' saved proofs (<see cref="DeviceProof.Fastest"/>: the device that
+    /// runs a model step's work fastest) unless a host (an app, the test runner) set it first; --device and the config's
+    /// "device" still win for a command. The reason says what the pick cost the start.
     /// </summary>
     public static void PickDefault()
     {
@@ -121,9 +122,10 @@ internal static class Machine
             return;
         }
 
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
         var picked = DeviceProof.Fastest(Kinds.Kinds, out string why);
         Device.Default = picked;
-        Volatile.Write(ref s_defaultWhy, why);
+        Volatile.Write(ref s_defaultWhy, why + string.Create(CultureInfo.InvariantCulture, $"; picked in {System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:0.#} ms"));
     }
 
     /// <summary>Why <see cref="Device.Default"/> is the device it is: the measured pick's reason, or that a host set it.</summary>

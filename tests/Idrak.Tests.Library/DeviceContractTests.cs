@@ -16,7 +16,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] DeviceContractGroup =
     [
-        ("device contracts: the capability interfaces a backend implements are read once when it starts (the CPU's own attention, recurrent kernels and memory report; no graphs, profiler, offloading or peer copies), and its own kernels are the operations it overrides as reflection over its methods names them, or a capability's", DeviceCapabilitiesRead),
+        ("device contracts: the capability interfaces a backend implements are read once when it starts (the CPU's own attention, recurrent kernels and memory report; no graphs, profiler, offloading, peer copies or device clock), and its own kernels are the operations it overrides as reflection over its methods names them, or a capability's", DeviceCapabilitiesRead),
         ("device contracts: no member of a capability interface a backend implements shares a name with a member of Backend (Backend's members are public, so one a backend left out would be bound to Backend's of the same signature, which forwards to the capability: a call that never returns); each device answers whether it holds a float16 key/value cache, and why not (an odd head size, a cache larger than one storage), as its own kernels take it", CapabilityNamesApart),
         ("device contracts: a host fallback takes a storage in host memory (IHostStorage) from its values in place, with no copy from its device; a copy to another backend goes straight there only where the device's IPeerCopyBackend reaches it, else through host memory", HostStorageAndPeerCopies),
         ("device contracts: the library's offloading hooks are Idrak's (ITensorOffloadingHooks)", ProvidersAndOffloadingHooks),
@@ -25,7 +25,7 @@ internal abstract partial class Tests
         ("device proof: a device proves itself as it opens (seeded cases against the CPU's results: copies, gathers, permutes and int32 indices bit for bit, the rest within tolerance; a stored type's words, type and bytes through an upload, a device copy and a move to the CPU; the float32 product and each type it reads), each difference refused; the full proof runs every case and type handed in on odd shapes, timed on both sides, and is recorded as it ran", DeviceProvesItself),
         ("device proof: the kernels that round x for a stored product as they write it (a norm's, a gated activation's, a decoding attention's) give the product's own rounding of their outputs bit for bit, and the host's, for every type a device rounds x for so (its proof's XRounding case alone)", DeviceRoundsXAsItWrites),
         ("device proof: an operation whose results differ from the CPU's is refused (its host path from then on, the refusal reported), a basic copy that differs refuses the whole device, and IDRAK_DEVICE_PROOF reads open, full, off and throw", DeviceProofRefuses),
-        ("device proof: the default device is the fastest listed device whose saved proof agrees and beats the CPU's float32 product (none recorded, slower, refused, the proof off or no records kept: the CPU); the test runner pins the default to the device of its pass", DefaultFromRecords),
+        ("device proof: the default device is the listed device (or the CPU) whose saved proof runs a model step's work fastest, its decoding and prompt products timed each its own way and read against their shapes; a tie within 3 % re-timed head to head, the outcome recorded and read while the tied records stand (none recorded, slower, refused, half a step, the proof off or no records kept: the CPU); the test runner pins the default to the device of its pass", DefaultFromRecords),
     ];
 
     // What a device measured is kept on the device itself (Device.Measured): the bus once, each measured link's profile once.
@@ -57,7 +57,8 @@ internal abstract partial class Tests
 
         var cpu = Device.Cpu.Backend;
         Check(cpu is IDeviceBackend and ISegmentedAttentionBackend and IRowAttentionBackend and IRecurrentKernels and IMemoryReport
-              && cpu is not (IGraphCaptureBackend or IKernelProfiler or IOffloadingBackend or IPeerCopyBackend or ILongLivedAllocations), "the CPU's capabilities");
+              && cpu is not (IGraphCaptureBackend or IKernelProfiler or IOffloadingBackend or IPeerCopyBackend or ILongLivedAllocations or IDeviceTiming)
+              && cpu.DeviceTiming is null, "the CPU's capabilities (no device clock: it is timed from the host)");
         Check(!cpu.SupportsGraphs && cpu.Offload is null && cpu.LongLivedAllocations() is null
               && cpu.FreeMemory() is null && cpu.AvailableMemory() > 0 && cpu.SupportsSegmentedAttention(64) && cpu.SupportsAttentionRows(64), "what follows from them");
 

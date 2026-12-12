@@ -284,6 +284,28 @@ public interface IMemoryReport
     long? ReportFreeMemory();
 }
 
+/// <summary>
+/// Timing work by the device's own clock (a model step's products as its proof times them, <see cref="DeviceProof"/>, and
+/// the default device's head to head, <see cref="DeviceProof.Fastest"/>): the time the device's work queue takes over runs
+/// of work queued back to back, read from marks the device records on the queue (CUDA's and HIP's events, Vulkan's
+/// timestamps), not from the host's clock, which also counts the host's launches and its waits; and the bytes its last
+/// cache holds, which a timed weight passes so it is read from the device's memory as a model step reads its layers. A
+/// device without it is timed from the host.
+/// </summary>
+public interface IDeviceTiming
+{
+    /// <summary>
+    /// The device's time in ms of <paramref name="runs"/> runs of <paramref name="run"/> (each queuing the device's work),
+    /// queued back to back between two marks on the device's work queue, the first after the work queued before it; waits
+    /// for the second. Null where the device keeps no such marks now (Vulkan without timestamps, or with them hidden): the
+    /// caller times the runs from the host.
+    /// </summary>
+    double? TimeQueued(Action run, int runs);
+
+    /// <summary>The bytes the device's last cache (its L2) holds, as the device reports or measures it; 0 where unknown.</summary>
+    long LastCacheBytes { get; }
+}
+
 /// <summary>A device that places long-lived allocations (weights, attention caches) together (<see cref="Backend.LongLivedAllocations"/>).</summary>
 public interface ILongLivedAllocations
 {

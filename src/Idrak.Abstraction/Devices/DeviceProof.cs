@@ -16,9 +16,10 @@ namespace Idrak.Abstraction.Devices;
 public enum ProofDepth
 {
     /// <summary>
-    /// The proof a device runs when it is opened: each case once on a few thousand values at most, the float32 product
-    /// timed, the typed cases for the types handed in (the stored product of each type the device reads; as a device
-    /// opens, float32 and int32), recorded so a warm start reads the record.
+    /// The proof a device runs when it is opened: each case once on a few thousand values at most, the typed cases for the
+    /// types handed in (the stored product of each type the device reads; as a device opens, float32 and int32), then the
+    /// work a model step runs (<see cref="ModelStep"/>) timed on both sides, recorded so a warm start reads the record and
+    /// the default device is chosen from it (<see cref="DeviceProof.Fastest"/>).
     /// </summary>
     Open,
 
@@ -52,7 +53,14 @@ public enum ProofOutcome
 /// <param name="Difference">How the device's results differ (the first element, how many, by how much), or why it failed; null when they agree.</param>
 /// <param name="DeviceMs">The device's settled time per call in ms (<see cref="Faster"/>), when timed.</param>
 /// <param name="CpuMs">The CPU's settled time per call in ms, when timed.</param>
-public sealed record ProvedCase(string Operation, string? Type, ProofOutcome Outcome, string? Difference, double? DeviceMs, double? CpuMs);
+public sealed record ProvedCase(string Operation, string? Type, ProofOutcome Outcome, string? Difference, double? DeviceMs, double? CpuMs)
+{
+    /// <summary>
+    /// The shape a model step's case was timed at ("1x4096x4096": rows, outputs, inputs; <see cref="ModelStep"/>), which
+    /// its times are read against; null for every other case.
+    /// </summary>
+    public string? Shape { get; init; }
+}
 
 /// <summary>What a device's proof found: each case, the operations it refused, and whether the whole device was refused.</summary>
 /// <param name="Device">The device ("cuda:0").</param>
@@ -147,13 +155,16 @@ public static class DeviceProof
         I8.Type, U8.Type, I16.Type, U16.Type, I32.Type, U32.Type, I64.Type, U64.Type, I4.Type, U2.Type, Bool.Type,
     ];
 
-    /// <summary>Every case, in the order they run: the basic copy first, the products last.</summary>
+    /// <summary>The types a device proves as it opens, and the model step's types are asked among (<see cref="ModelStep.Types"/>).</summary>
+    internal static IReadOnlyList<IElementType> OpenTypes => s_openTypes;
+
+    /// <summary>Every case, in the order they run: the basic copy first, the products last, a model step's work at the end.</summary>
     public static IReadOnlyList<IProofCase> Cases { get; } = Array.AsReadOnly<IProofCase>(
     [
         ProofCases.Copy, ProofCases.Move, ProofCases.Fill, ProofCases.Unary, ProofCases.Binary, ProofCases.Affine,
         ProofCases.SumRows, ProofCases.Softmax, ProofCases.RmsNorm, ProofCases.Gather, ProofCases.Permute, ProofCases.StridedCopy,
         ProofCases.MatMul, ProofCases.StoredMatMul, ProofCases.StoredReference, ProofCases.StoredGather, ProofCases.StoredGroup,
-        ProofCases.XRounding,
+        ProofCases.XRounding, ProofCases.DecodeStep, ProofCases.PromptStep,
     ]);
 
     /// <summary>
@@ -224,11 +235,16 @@ public static class DeviceProof
     }
 
     /// <summary>
-    /// The default device the saved proofs pick, without opening any device: among the listed devices of
-    /// <paramref name="kinds"/> (the CPU's kind aside), each whose record (its open proof's, else its full one's; the device
-    /// and driver it names this one's) shows its float32 product agreeing and faster than the CPU's in the same proof, the
-    /// fastest; the CPU when there is none, when the proof is off (IDRAK_DEVICE_PROOF=off) or the records are
-    /// (IDRAK_TUNING_CACHE=0). <paramref name="why"/> says which, with the times.
+    /// The default device the saved proofs pick: the one that runs a model step's work fastest (<see cref="ModelStep"/>).
+    /// Each listed device of <paramref name="kinds"/> (the CPU's kind aside) whose record (its open proof's, else its full
+    /// one's; the device and driver it names this one's; not refused) holds its model step agreeing and timed, and the CPU,
+    /// are scored by that step's time a weight value (<see cref="ModelStep.Score"/>: a prompt's rows prompted at once and as
+    /// many decoded one at a time; each device by its own clock, the CPU by settled host rounds, its fastest among the
+    /// records): the least wins. Every one within 3 % of the least ties (the owner's tie rule), and the tied ones are
+    /// re-timed head to head, each opened and timed its own way, the least total winning by any amount: once, the outcome
+    /// recorded beside the proofs and read while the tied records stand (<see cref="ProofRecords.Decided"/>). Nothing is
+    /// opened otherwise. The CPU where no listed device has a step recorded, when the proof is off (IDRAK_DEVICE_PROOF=off)
+    /// or no records are kept (IDRAK_TUNING_CACHE=0). <paramref name="why"/> says which, with the times.
     /// </summary>
     public static Device Fastest(IEnumerable<IDeviceKind> kinds, out string why)
     {
@@ -245,9 +261,9 @@ public static class DeviceProof
             return Device.Cpu;
         }
 
-        Device? best = null;
-        double bestMs = double.MaxValue, bestCpu = 0;
-        string? slower = null;
+        var scored = new List<(Device Device, double Score)>();
+        double cpu = double.MaxValue;
+        string types = "";
         foreach (var kind in kinds)
         {
             if (ReferenceEquals(kind, CpuDevices.Kind))
@@ -257,31 +273,122 @@ public static class DeviceProof
 
             foreach (var device in kind.Devices)
             {
-                if (!device.Found.Listed || ProofRecords.Product(device) is not { } product)
+                if (device.Found.Listed && ProofRecords.Steps(device) is { } steps && ModelStep.Score(steps, cpu: false) is { } score
+                    && ModelStep.Score(steps, cpu: true) is { } cpuScore)
                 {
-                    continue;
-                }
-
-                if (product.DeviceMs >= product.CpuMs)
-                {
-                    slower ??= string.Create(CultureInfo.InvariantCulture, $"{device}'s float32 product took {product.DeviceMs:0.####} ms, the CPU's {product.CpuMs:0.####} ms");
-                }
-                else if (product.DeviceMs < bestMs)
-                {
-                    (best, bestMs, bestCpu) = (device, product.DeviceMs, product.CpuMs);
+                    scored.Add((device, score));
+                    cpu = Math.Min(cpu, cpuScore);
+                    types = types.Length > 0 ? types : string.Join(", ", steps.Select(s => s.Type).Distinct());
                 }
             }
         }
 
-        if (best is null)
+        if (scored.Count == 0)
         {
-            why = slower is null ? "the CPU: no listed device has a proof record that agrees" : $"the CPU: {slower}";
+            why = "the CPU: no listed device has a model step recorded (its proof times one as it opens)";
             return Device.Cpu;
         }
 
-        why = string.Create(CultureInfo.InvariantCulture, $"the fastest that agrees: its proof's float32 product took {bestMs:0.####} ms, the CPU's {bestCpu:0.####} ms (recorded)");
-        return best;
+        scored.Add((Device.Cpu, cpu));
+        scored.Sort((a, b) => a.Score.CompareTo(b.Score));
+        string Scores() => string.Join(", ", scored.Select(s => string.Create(CultureInfo.InvariantCulture, $"{s.Device} {s.Score:0.###}")));
+        string basis = string.Create(CultureInfo.InvariantCulture,
+            $"a model step's work ({types}: {ModelStep.PromptRows} rows prompted at once and as many decoded one at a time), ns a weight value: {Scores()} (recorded)");
+        var tied = scored.Where(s => s.Score * ModelStep.TieMargin <= scored[0].Score).ToList();
+        if (tied.Count == 1)
+        {
+            why = (tied[0].Device == Device.Cpu ? "the CPU" : "the fastest") + " at " + basis;
+            return tied[0].Device;
+        }
+
+        var won = HeadToHead(tied, out string how);
+        why = (won == Device.Cpu ? "the CPU" : "the fastest") + " at " + basis + "; " + how;
+        return won;
     }
+
+    // The tied candidates (within 3 % of the least score) re-timed head to head, once: the outcome the default's record holds
+    // for this very tie where it holds one; else each candidate opened (a device that cannot open, or runs no step, is left
+    // out) and its step timed its own way (ModelStep.Timers), HeadToHeadRounds rounds, the candidates forwards in even rounds
+    // and backwards in odd ones, the least total winning by any amount; recorded. `how` says what decided it.
+    private static Device HeadToHead(List<(Device Device, double Score)> tied, out string how)
+    {
+        long start = Stopwatch.GetTimestamp();
+        string line = string.Join("; ", tied.Select(c => string.Create(CultureInfo.InvariantCulture, $"{ProofRecords.Who(c.Device)} {c.Score:R}")));
+        if (ProofRecords.Decided(line) is { } decided)
+        {
+            foreach (var (device, _) in tied)
+            {
+                if (device.ToString() == decided.Won)
+                {
+                    how = $"{string.Join(", ", tied.Select(c => c.Device.ToString()))} tie within 3 %: re-timed head to head, {decided.Times} (recorded)";
+                    return device;
+                }
+            }
+        }
+
+        var timed = new List<(Device Device, ModelStep.Timers Timers)>();
+        try
+        {
+            foreach (var (device, _) in tied)
+            {
+                try
+                {
+                    var timers = new ModelStep.Timers(device.Backend, s_openTypes, 0x5eed);
+                    if (timers.Any)
+                    {
+                        timed.Add((device, timers));
+                    }
+                    else
+                    {
+                        timers.Dispose();
+                    }
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    // a device that does not open or run its step now is left out of the head to head
+                }
+            }
+
+            if (timed.Count == 0)
+            {
+                how = "the tie could not be re-timed (no tied device ran its step): the least score stands";
+                return tied[0].Device;
+            }
+
+            var totals = new double[timed.Count];
+            for (int round = 0; round < HeadToHeadRounds; round++)
+            {
+                for (int i = 0; i < timed.Count; i++)
+                {
+                    int at = round % 2 == 0 ? i : timed.Count - 1 - i;
+                    totals[at] += timed[at].Timers.Sample();
+                }
+            }
+
+            int best = 0;
+            for (int i = 1; i < totals.Length; i++)
+            {
+                best = totals[i] < totals[best] ? i : best;
+            }
+
+            string times = string.Join(", ", timed.Select((t, i) => string.Create(CultureInfo.InvariantCulture, $"{t.Device} {totals[i] / HeadToHeadRounds:0.###}")))
+                           + " ns a weight value";
+            ProofRecords.Decide(line, timed[best].Device.ToString(), times);
+            how = string.Create(CultureInfo.InvariantCulture,
+                $"{string.Join(", ", tied.Select(c => c.Device.ToString()))} tie within 3 %: re-timed head to head, {times} ({Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms)");
+            return timed[best].Device;
+        }
+        finally
+        {
+            foreach (var (_, timers) in timed)
+            {
+                timers.Dispose();
+            }
+        }
+    }
+
+    // Rounds of the default's head to head (HeadToHead): each candidate's step timed once a round.
+    private const int HeadToHeadRounds = 8;
 
     private static DeviceException Refusal(Device device, string why) =>
         new(device.Kind, $"{device} was refused by its proof: {why}. IDRAK_DEVICE_PROOF=off opens it unproved.");
@@ -349,12 +456,23 @@ public static class DeviceProof
     // reads (the open proof) or every type (the full proof: an unread one runs on the host); for a move int32 and the
     // types read (open), every type (full); for the rounding of x as a kernel writes it the same, a type no kernel of the
     // device rounds x for (Backend.XRoundingWriters) given its line "no writer on this device" with nothing run on either
-    // side, so a set that leaves a type without writers shows it.
+    // side, so a set that leaves a type without writers shows it. A model step's cases at either depth: the step's types
+    // asked among the types a device proves as it opens (ModelStep.Types), so every record holds the same step.
     private static IEnumerable<IElementType?> Types(IProofCase proof, Backend backend, ProofDepth depth, IReadOnlyList<IElementType> types)
     {
         if (!proof.Typed)
         {
             yield return null;
+            yield break;
+        }
+
+        if (proof is ProofCase { Clocked: true })
+        {
+            foreach (var type in ModelStep.Types(backend, s_openTypes))
+            {
+                yield return type;
+            }
+
             yield break;
         }
 
@@ -464,11 +582,14 @@ internal static class ProofRecords
 
     // What the record belongs to: the device (its UUID, else its kind, ordinal and name), its driver, its kernels and the
     // CPU's build (the reference the device was proved against).
-    internal static (string Device, string Driver, string Kernels) Identity(Device device, Backend backend)
+    internal static (string Device, string Driver, string Kernels) Identity(Device device, Backend backend) =>
+        (Who(device), device.Found.Driver ?? "", $"{backend.KernelsIdentity}; cpu {Build(typeof(DeviceProof).Assembly)}");
+
+    // The device a record names: "cuda:0 <its UUID>", else its kind and ordinal and its name.
+    internal static string Who(Device device)
     {
         var found = device.Found;
-        string name = found.Uuid is { } uuid ? $"{device} {uuid:D}" : $"{device} {found.Name}";
-        return (name, found.Driver ?? "", $"{backend.KernelsIdentity}; cpu {Build(typeof(DeviceProof).Assembly)}");
+        return found.Uuid is { } uuid ? $"{device} {uuid:D}" : $"{device} {found.Name}";
     }
 
     // An assembly's build: its informational version and its module's id (a new id for every change of its code).
@@ -493,10 +614,11 @@ internal static class ProofRecords
         return Path.Combine(folder, name + ".txt");
     }
 
-    // The float32 product's times of the device's record (its open proof's, else its full one's), read without opening
-    // the device: the record's device and driver lines this device's; null where there is no record, the device was
-    // refused, or its product did not agree.
-    internal static (double DeviceMs, double CpuMs)? Product(Device device)
+    // The model step's cases of the device's record (its open proof's, else its full one's), read without opening the
+    // device: the record's device and driver lines this device's, and its step whole (ModelStep.Score: each step type's
+    // decoding and prompt products agreeing, timed on both sides, at their shapes); null where there is no such record or
+    // the device was refused.
+    internal static IReadOnlyList<ProvedCase>? Steps(Device device)
     {
         foreach (var depth in (ReadOnlySpan<ProofDepth>)[ProofDepth.Open, ProofDepth.Full])
         {
@@ -507,22 +629,25 @@ internal static class ProofRecords
                     continue;
                 }
 
-                var found = device.Found;
-                string who = found.Uuid is { } uuid ? $"{device} {uuid:D}" : $"{device} {found.Name}";
                 var lines = System.IO.File.ReadAllLines(path);
-                if (lines.Length < 6 || lines[0] != Header || lines[1] != "device: " + who || lines[2] != "driver: " + (found.Driver ?? "")
+                if (lines.Length < 6 || lines[0] != Header || lines[1] != "device: " + Who(device) || lines[2] != "driver: " + (device.Found.Driver ?? "")
                     || lines.Any(l => l.StartsWith("refused: ", StringComparison.Ordinal)))
                 {
                     continue;
                 }
 
+                var steps = new List<ProvedCase>();
                 foreach (var line in lines)
                 {
-                    if (line.Split('\t') is ["case", "BatchedMatMul", _, nameof(ProofOutcome.Agrees), var deviceMs, var cpuMs, _]
-                        && Number(deviceMs) is { } d && Number(cpuMs) is { } c)
+                    if (Case(line.Split('\t')) is { Operation: ModelStep.Decode or ModelStep.Prompt } step)
                     {
-                        return (d, c);
+                        steps.Add(step);
                     }
+                }
+
+                if (ModelStep.Score(steps, cpu: false) is not null && ModelStep.Score(steps, cpu: true) is not null)
+                {
+                    return steps;
                 }
             }
             catch (IOException)
@@ -534,6 +659,80 @@ internal static class ProofRecords
         }
 
         return null;
+    }
+
+    // A record's case line ("case", the operation, the type or "-", the outcome, the device's and the CPU's ms or "-", the
+    // difference or "-", and a model step's shape after them), or null where the line is no case.
+    private static ProvedCase? Case(string[] parts)
+    {
+        if (parts is not ["case", var op, var type, var outcome, var deviceMs, var cpuMs, var difference, ..] || parts.Length > 8
+            || !Enum.TryParse<ProofOutcome>(outcome, out var o))
+        {
+            return null;
+        }
+
+        return new ProvedCase(op, type == "-" ? null : type, o, difference == "-" ? null : difference, Number(deviceMs), Number(cpuMs))
+        {
+            Shape = parts.Length == 8 ? parts[7] : null,
+        };
+    }
+
+    private const string DefaultHeader = "idrak-default 1";
+
+    // The default's record (DeviceProof.Fastest's head to head): the tie it decided (each tied device as a record names it,
+    // with its score as read), the device that won and the times; one file beside the proofs, replaced by the next tie.
+    private static string? DefaultFile() => Folder() is { } folder ? Path.Combine(folder, "default.txt") : null;
+
+    // The head to head the default's record holds for tie `tied` (its line as Fastest writes it), or null where it holds
+    // another tie, or none.
+    internal static (string Won, string Times)? Decided(string tied)
+    {
+        try
+        {
+            if (DefaultFile() is not { } path || !System.IO.File.Exists(path))
+            {
+                return null;
+            }
+
+            var lines = System.IO.File.ReadAllLines(path);
+            return lines is [DefaultHeader, var line, var won, var times, ..] && line == "tied: " + Line(tied) && won.StartsWith("won: ", StringComparison.Ordinal)
+                   && times.StartsWith("times: ", StringComparison.Ordinal)
+                ? (won["won: ".Length..], times["times: ".Length..])
+                : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    // Records the head to head of tie `tied`: the device that won and the times.
+    internal static void Decide(string tied, string won, string times)
+    {
+        try
+        {
+            if (DefaultFile() is not { } path)
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var held = TuningFiles.Lock(path);
+            string temporary = path + "." + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + ".tmp";
+            System.IO.File.WriteAllText(temporary, $"{DefaultHeader}\ntied: {Line(tied)}\nwon: {Line(won)}\ntimes: {Line(times)}\n");
+            System.IO.File.Move(temporary, path, overwrite: true);
+        }
+        catch (IOException)
+        {
+            // a cache that cannot be written: the next start re-times the tie
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     internal static ProofReport? Load(Device device, Backend backend, ProofDepth depth)
@@ -565,12 +764,12 @@ internal static class ProofRecords
                     continue;
                 }
 
-                if (parts is not ["case", var op, var type, var outcome, var deviceMs, var cpuMs, var difference] || !Enum.TryParse<ProofOutcome>(outcome, out var o))
+                if (Case(parts) is not { } proved)
                 {
                     return null;
                 }
 
-                cases.Add(new ProvedCase(op, type == "-" ? null : type, o, difference == "-" ? null : difference, Number(deviceMs), Number(cpuMs)));
+                cases.Add(proved);
             }
 
             return new ProofReport(device.ToString(), depth, cases, [], refused, Recorded: true, 0) { Paths = paths };
@@ -608,7 +807,8 @@ internal static class ProofRecords
 
             foreach (var c in report.Cases)
             {
-                text.Append(CultureInfo.InvariantCulture, $"case\t{c.Operation}\t{c.Type ?? "-"}\t{c.Outcome}\t{Ms(c.DeviceMs)}\t{Ms(c.CpuMs)}\t{(c.Difference is { } d ? Line(d) : "-")}\n");
+                text.Append(CultureInfo.InvariantCulture, $"case\t{c.Operation}\t{c.Type ?? "-"}\t{c.Outcome}\t{Ms(c.DeviceMs)}\t{Ms(c.CpuMs)}\t{(c.Difference is { } d ? Line(d) : "-")}")
+                    .Append(c.Shape is { } shape ? "\t" + Line(shape) : "").Append('\n');
             }
 
             foreach (var kernelPath in report.Paths)
@@ -640,12 +840,17 @@ internal static class ProofRecords
 // The cases: one operation each, run on the device and the CPU on the same seeded inputs. Shapes: the open proof's (at
 // most 4K values an operand), then the full proof's odd ones.
 // `absent`: why the case has nothing to run on a device for a type (its line's text, the outcome OnHost), or null.
+// `clocked`: a model step's case (ModelStep), timed at either depth, each side its own way (Faster.Own: the device by its
+// own clock, the CPU by settled host rounds), its shape kept with its times.
 internal sealed class ProofCase(string operation, Operation? op, bool basic, bool typed, bool timedOpen, Func<ProofTrial, IElementType?, int, ProofSetup?> setup,
-    Func<Backend, IElementType?, string?>? absent = null) : IProofCase
+    Func<Backend, IElementType?, string?>? absent = null, bool clocked = false) : IProofCase
 {
     public string Operation { get; } = operation;
 
     public bool Typed { get; } = typed;
+
+    // Whether it is a model step's case, timed each side its own way.
+    internal bool Clocked { get; } = clocked;
 
     // The operation a difference refuses (null: Copy, which only refuses the device).
     internal Operation? Op { get; } = op;
@@ -672,7 +877,7 @@ internal sealed class ProofCase(string operation, Operation? op, bool basic, boo
             return new ProvedCase(Operation, type?.Name, ProofOutcome.OnHost, why, null, null);
         }
 
-        string? difference = null;
+        string? difference = null, timedShape = null;
         double? deviceMs = null, cpuMs = null;
         int shapes = depth == ProofDepth.Open ? 1 : int.MaxValue;
         for (int shape = 0; shape < shapes && difference is null; shape++)
@@ -700,14 +905,15 @@ internal sealed class ProofCase(string operation, Operation? op, bool basic, boo
                 difference = $"{made.Shape}: {failed}";
             }
 
-            if (difference is null && (depth == ProofDepth.Full || timedOpen) && shape == 0)
+            if (difference is null && (depth == ProofDepth.Full || timedOpen || Clocked) && shape == 0)
             {
-                (double d, double c) = Faster.Time(() => made.Run(true), () => made.Run(false), device.Synchronize);
-                (deviceMs, cpuMs) = (d, c);
+                (double d, double c) = Clocked ? (Faster.Own(device, () => made.Run(true)), Faster.Own(CpuBackend.Instance, () => made.Run(false)))
+                    : Faster.Time(() => made.Run(true), () => made.Run(false), device.Synchronize);
+                (deviceMs, cpuMs, timedShape) = (d, c, Clocked ? made.Shape : null);
             }
         }
 
-        return new ProvedCase(Operation, type?.Name, difference is null ? ProofOutcome.Agrees : ProofOutcome.Differs, difference, deviceMs, cpuMs);
+        return new ProvedCase(Operation, type?.Name, difference is null ? ProofOutcome.Agrees : ProofOutcome.Differs, difference, deviceMs, cpuMs) { Shape = timedShape };
     }
 }
 
@@ -1139,8 +1345,10 @@ internal static class ProofCases
         return new ProofSetup(string.Join("x", dims), side => t.On(side).StridedCopy(x.On(side), offset, dims, strides, y.On(side)), [(y, n, null, null)]);
     });
 
-    // The float32 product (both layouts at the full depth, and an accumulating one).
-    public static readonly ProofCase MatMul = new("BatchedMatMul", Ops.BatchedMatMul, basic: true, typed: false, timedOpen: true, static (t, _, shape) =>
+    // The float32 product (both layouts at the full depth, and an accumulating one). Timed at the full depth only: the
+    // default device is chosen by a model step's work (DecodeStep, PromptStep), not by this small product, whose time is
+    // its launch's.
+    public static readonly ProofCase MatMul = new("BatchedMatMul", Ops.BatchedMatMul, basic: true, typed: false, timedOpen: false, static (t, _, shape) =>
     {
         var (m, n, k, transA, transB, beta) = shape switch
         {
@@ -1628,6 +1836,31 @@ internal static class ProofCases
         var y = t.Zeros(m * n);
         return new ProofSetup($"{m}x{n}x{k}", side => t.On(side).StoredMatMul(x.On(side), weight.On(side), y.On(side), m, n, k), [(y, m * n, -4e-2f, null)]);
     });
+
+    // The work a model step runs (ModelStep), which the default device is chosen by: the stored product of each step type at
+    // a decoding shape (one row) and at a prompt's rows, on a weight as wide as the device and the machine make it
+    // (ModelStep.Width), within StoredMatMul's 4 % of the outputs' rms; timed at either depth, the device by its own clock
+    // and the CPU by settled host rounds, the shape kept with the times.
+    public static readonly ProofCase DecodeStep = new(ModelStep.Decode, Ops.StoredMatMul, basic: false, typed: true, timedOpen: false,
+        static (t, type, shape) => Step(t, type, shape, 1), clocked: true);
+
+    public static readonly ProofCase PromptStep = new(ModelStep.Prompt, Ops.StoredMatMul, basic: false, typed: true, timedOpen: false,
+        static (t, type, shape) => Step(t, type, shape, ModelStep.PromptRows), clocked: true);
+
+    // A model step's product of `m` rows (one shape at either depth).
+    private static ProofSetup? Step(ProofTrial t, IElementType? type, int shape, int m)
+    {
+        if (type is null || shape > 0)
+        {
+            return null;
+        }
+
+        var (n, k) = ModelStep.Width(t.Device, type, m);
+        var x = t.Floats(m * k);
+        var weight = t.Stored(type, n * k, ModelStep.Words(type, (long)n * k, t.Random));
+        var y = t.Zeros(m * n);
+        return new ProofSetup($"{m}x{n}x{k}", side => t.On(side).StoredMatMul(x.On(side), weight.On(side), y.On(side), m, n, k), [(y, m * n, -4e-2f, null)]);
+    }
 
     // The device's own lookup of a table stored as a type (an embedding stored as its checkpoint keeps it): rows of a
     // stored table by int32 indices, each read through the type, against the CPU's described read (within 1e-6 of the

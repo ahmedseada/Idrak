@@ -10,8 +10,10 @@ namespace Idrak.Gpu.Vulkan;
 // query pool: the pass's marks of PassRetimes, then the tuner's own pair), read in nanoseconds by the queue family's
 // period and valid bits; the host's stopwatch around a drained queue only where the device reports no timestamps. The L2
 // size, which Vulkan does not report, measured once by reading growing blocks twice (L2Bytes). Cold timings read twice
-// the L2 before each timed run, so a product reads its weights from memory as a pass does.
-internal sealed unsafe partial class VulkanBackend
+// the L2 before each timed run, so a product reads its weights from memory as a pass does. The device's own clock
+// (IDeviceTiming) takes a pair of timestamps of its own, after the tuner's (a run that measures a choice inside it times
+// with the tuner's pair), and reports the L2 as measured.
+internal sealed unsafe partial class VulkanBackend : IDeviceTiming
 {
     // The query pool (0: none, or not made yet), the nanoseconds a tick, the valid bits' mask; made at the first timing.
     private ulong _timestamps;
@@ -19,8 +21,9 @@ internal sealed unsafe partial class VulkanBackend
     private ulong _tickMask;
     private bool _timestampsTried;
 
-    // The tuner's pair of timestamps, after the pass's marks.
-    private const uint TimerStart = PassRetimes.Points, TimerEnd = PassRetimes.Points + 1, TimestampSlots = PassRetimes.Points + 2;
+    // The tuner's pair of timestamps, after the pass's marks; then the clock's pair (IDeviceTiming).
+    private const uint TimerStart = PassRetimes.Points, TimerEnd = PassRetimes.Points + 1, ClockStart = PassRetimes.Points + 2, ClockEnd = PassRetimes.Points + 3,
+        TimestampSlots = PassRetimes.Points + 4;
 
     // Each pass mark's batch (its number and fence: whether the device has passed it).
     private readonly ulong[] _markNumber = new ulong[PassRetimes.Points];
@@ -147,6 +150,31 @@ internal sealed unsafe partial class VulkanBackend
 
         return total;
     }
+
+    double? IDeviceTiming.TimeQueued(Action run, int runs)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        if (!DeviceTimestamps)
+        {
+            return null;                                                   // none, or hidden: the caller times from the host
+        }
+
+        WriteTimestamp(ClockStart, serial: true);
+        for (int i = 0; i < runs; i++)
+        {
+            run();
+        }
+
+        WriteTimestamp(ClockEnd, serial: false);
+        lock (_gate)
+        {
+            SubmitAndWait();
+        }
+
+        return Elapsed(ClockStart, ClockEnd);
+    }
+
+    long IDeviceTiming.LastCacheBytes => Math.Max(0, L2Bytes);
 
     // Reads the first `floats` of `block` (all of it by default): the first pass of a sum, into partial sums of the tuner's
     // own (never the sums' shared scratch: a measurement may start inside an operation whose partial sums are queued

@@ -114,7 +114,7 @@ internal sealed class DevicesCommand : Command
                         line.Label = Messages.T("proving {0}: {1}", device, c.Type is { } t ? $"{c.Operation} {t}" : c.Operation);
                         line.Advance();
                         context.Write($"{device,-10} {(c.Type is { } type ? $"{c.Operation} ({type})" : c.Operation),-28} {Outcome(c.Outcome),-8} "
-                            + $"{Messages.T("device {0}", Ms(c.DeviceMs))}  {Messages.T("cpu {0}", Ms(c.CpuMs))}{(c.Difference is { } d ? "  " + d : "")}");
+                            + $"{Messages.T("device {0}", Ms(c.DeviceMs))}  {Messages.T("cpu {0}", Ms(c.CpuMs))}{(c.Shape is { } s ? "  " + s : "")}{(c.Difference is { } d ? "  " + d : "")}");
                         cases.Add((JsonNode)new JsonObject
                         {
                             ["operation"] = c.Operation,
@@ -123,6 +123,7 @@ internal sealed class DevicesCommand : Command
                             ["difference"] = c.Difference,
                             ["deviceMs"] = c.DeviceMs,
                             ["cpuMs"] = c.CpuMs,
+                            ["shape"] = c.Shape,
                         });
                     }));
                 }
