@@ -24,9 +24,9 @@ internal enum StorageMemory
 }
 
 // Which memory storages live in is measured, not assumed. A device may report several memory types a storage could
-// use, and which one its kernels read fastest is the device's own matter: an integrated GPU (measured on a laptop APU)
-// read its device-local carve-out at 39 GB/s in an element-wise kernel but host-cached (snooped) system memory at 27,
-// while that cached memory took uploads twice as fast. So the valid candidates (StorageCandidates) are each measured
+// use, and which one its kernels read fastest is the device's own matter: an integrated device (a laptop's APU) read its
+// device-local carve-out faster in an element-wise kernel than host-cached (snooped) system memory, while that cached
+// memory took uploads faster. So the valid candidates (StorageCandidates) are each measured
 // when the backend starts: a few-MiB element-wise kernel's bandwidth on the device, upload and download bandwidth on the
 // host, and a step's cost, medians of rounds of visits after each one's step has settled (MeasureStorage). The choice
 // compares what a step pays, as one measured quantity (StorageTiming.Step): the step's upload of its inputs into

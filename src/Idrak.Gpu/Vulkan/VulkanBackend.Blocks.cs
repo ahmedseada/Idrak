@@ -26,6 +26,9 @@ internal sealed partial class VulkanBackend
     /// <summary>Tests: forces the block lane (true) or the other decoding lanes (false) where it is offered; null measures.</summary>
     internal static bool? BlocksLane { get; set; }
 
+    /// <summary>Tests: the block lane's dispatches on this backend so far, so a forced lane's check knows it ran.</summary>
+    internal long BlockLaneRuns;
+
     // The counts of the rows' finished blocks, made zeroed the first time the lane runs outside a graph's recording.
     private Storage? _blockCounts;
 
@@ -92,6 +95,7 @@ internal sealed partial class VulkanBackend
         {
             DispatchKernel(BlocksKernel(half, BlocksWidth(dim), subgroups: true), RowGroups(rows), (uint)blocks, 1,
                 [storages[0], storages[1], storages[2], storages[3], storages[4], part, counts], push);
+            Interlocked.Increment(ref BlockLaneRuns);
         }
         finally
         {

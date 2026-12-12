@@ -35,8 +35,8 @@ internal static class ModelStep
     // could stay in a cache between two reads, even where a device measures its cache low (Vulkan's L2 probe, which does not
     // see all of it on some cards), and it is read from memory as a model's step reads its layers. A prompt's product reads
     // its weight once for all its rows, so its time is its arithmetic's: one cache, as wide as a model's layers (thousands
-    // of values a row), which keeps its measurement short (CUDA's tuning of a float32 prompt of four caches, 256 x 7094 x
-    // 7094 on a 48 MiB L2, took 60 s as the device opened).
+    // of values a row), which keeps its measurement short (four caches would make the tuning of the prompt's lanes, which
+    // runs as the device opens, take far longer).
     private const int DecodeCaches = 4, PromptCaches = 1;
 
     // The largest share of the memory the device and the host report available the weight takes (each side holds one).
@@ -44,8 +44,8 @@ internal static class ModelStep
 
     // A weight's sides are whole multiples of this many values (and of the type's unit), as a model's are (its heads times
     // their size, its feed-forward width: 1024, 2048, 3072, 4096, 6144, ...): a side off that grid times a device's lanes
-    // for odd widths, which a model does not run (CUDA's float32 prompt at 3547 x 3547 ran 4.6 TFLOP/s against 17.8 at 3072
-    // and 18.9 at 4096, Vulkan's 7.8 against 8.9).
+    // for odd widths, which a model does not run (a float32 prompt at such a width runs lanes slower than at the grid's
+    // widths around it, on CUDA and on Vulkan, so the score would rank devices by their odd-width lanes).
     private const int WidthGrain = 256;
 
     /// <summary>

@@ -89,11 +89,10 @@ internal sealed unsafe partial class VulkanBackend
     /// <summary>
     /// Where every candidate's full rounds would outlast ComputeResources.TuningBudget, a candidate whose warm run (the lesser
     /// of two) takes more than this many times the quickest's is clearly slower, and the budget may leave it out of the full
-    /// rounds (TuneTiming.Survivors); every other one is measured in full. Measured on Vulkan (five types' prompt fills, 288
-    /// measurements with every candidate measured in full): a winner's or tied candidate's single run took up to 1.84 times the
-    /// quickest single run's; single runs' ratios from one fill to another spread by a median of 1.2 %, 14 % at the 95th
-    /// percentile and up to 1.71 times (spikes, which only add time: the lesser of two runs drops one). 2.5 keeps a third
-    /// above the largest seen.
+    /// rounds (TuneTiming.Survivors); every other one is measured in full. Set from Vulkan prompt fills with every candidate
+    /// measured in full: it lies well above the largest ratio a winner's or tied candidate's single run took to the quickest
+    /// single run's, and above how far single runs' ratios moved from one fill to another (spikes, which only add time: the
+    /// lesser of two runs drops one), so a candidate that could win or tie is never left out.
     /// </summary>
     private const double PruneMargin = 2.5;
 
@@ -319,6 +318,7 @@ internal sealed unsafe partial class VulkanBackend
             KernelUnavailableException? refused = null;
             var list = new List<int>(all.Length);
             var launches = new List<int>(all.Length);
+            int formulaAt = -1;                                                // the formula's choice's place in `list` (−1: not a candidate, or refused)
             foreach (int candidate in all)
             {
                 long measured = Measurements, dispatched = Dispatches;
@@ -335,6 +335,11 @@ internal sealed unsafe partial class VulkanBackend
                 {
                     refused = e;                                           // left out (VulkanBackend.Refusals.cs)
                     continue;
+                }
+
+                if (candidate == fallback)
+                {
+                    formulaAt = list.Count;
                 }
 
                 list.Add(candidate);
@@ -370,11 +375,15 @@ internal sealed unsafe partial class VulkanBackend
             var kept = new int[once.Length];
             int survivors = TuneTiming.Survivors(once, 2 * TuneTiming.Rounds, budget, PruneMargin, kept);
             LogScreened(key, [.. list], once, kept.AsSpan(0, survivors));
+            // The survivors in the candidates' order, and whether the formula's choice is among them (the pairs' reference in
+            // TuneTiming.Choose where it is, else the first survivor: the log says which).
             var timed = new int[survivors];
             var counts = new int[survivors];
+            bool formulaTimed = false;
             for (int i = 0; i < survivors; i++)
             {
                 (timed[i], counts[i]) = (list[kept[i]], launches[kept[i]]);
+                formulaTimed |= kept[i] == formulaAt;
             }
 
             if (survivors == 1)
@@ -386,7 +395,8 @@ internal sealed unsafe partial class VulkanBackend
             TuneTiming.Retried(attempt =>
             {
                 CalibrateBefore();
-                chosen = (replay is not null ? MeasureReplayed(key, timed, counts, fallback, replay) : null) ?? MeasureCold(key, timed, counts, fallback, run, inPass);
+                chosen = (replay is not null ? MeasureReplayed(key, timed, counts, fallback, formulaTimed, replay) : null)
+                         ?? MeasureCold(key, timed, counts, fallback, formulaTimed, run, inPass);
                 return !_refusedNow;
             }, BusyCheck ? TuneTiming.BusyAttempts : 1);
             return chosen;
@@ -400,8 +410,9 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // Times `list` cold (each run alone after a read of twice the L2; warm where no L2 is measured or there is no room for
-    // the read) and keeps the choice; a tie of a cold timing is re-timed inside the real pass.
-    private int MeasureCold(VulkanTuneKey key, int[] list, int[] launches, int fallback, Action<int> run, bool pass)
+    // the read) and keeps the choice; a tie of a cold timing is re-timed inside the real pass. `formulaTimed`: `fallback`
+    // is in `list` (TuneTimed).
+    private int MeasureCold(VulkanTuneKey key, int[] list, int[] launches, int fallback, bool formulaTimed, Action<int> run, bool pass)
     {
         Storage? flush = null;
         try
@@ -436,7 +447,7 @@ internal sealed unsafe partial class VulkanBackend
             var medians = LogTuning ? new float[list.Length] : null;
             int chosen = list[TuneTiming.Choose(list, fallback, i => (float)(TimeRuns(list[i], repeats[i], run, flush) / repeats[i]), medians: medians,
                 tied: tied)];
-            return KeepMeasured(key, list, launches, fallback, chosen, medians, tied, inPass, flush is not null ? "cold L2" : "warm");
+            return KeepMeasured(key, list, launches, fallback, formulaTimed, chosen, medians, tied, inPass, flush is not null ? "cold L2" : "warm");
         }
         finally
         {
@@ -447,7 +458,8 @@ internal sealed unsafe partial class VulkanBackend
     // Times `list` as a step runs it: each candidate's runs over the rotated operands' copies recorded into a graph (enough
     // to take about ReplayMs, at least one on each copy) and replayed whole between two timestamps; a tie re-timed head to
     // head in these replays. Null where the device records no graphs, has no timestamps or no room for the copies.
-    private int? MeasureReplayed(VulkanTuneKey key, int[] list, int[] launches, int fallback, VulkanReplay replay)
+    // `formulaTimed`: `fallback` is in `list` (TuneTimed).
+    private int? MeasureReplayed(VulkanTuneKey key, int[] list, int[] launches, int fallback, bool formulaTimed, VulkanReplay replay)
     {
         if (!SupportsGraphs || !DeviceTimestamps || RotationCopies(replay.Rotated) is not { } copies)
         {
@@ -509,7 +521,7 @@ internal sealed unsafe partial class VulkanBackend
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
             int chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, tied: tied)];
-            return KeepMeasured(key, list, launches, fallback, chosen, medians, tied, inPass: false,
+            return KeepMeasured(key, list, launches, fallback, formulaTimed, chosen, medians, tied, inPass: false,
                 $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}");
         }
         finally
@@ -619,8 +631,10 @@ internal sealed unsafe partial class VulkanBackend
     // already (TuneTiming.Choose: `chosen` its winner, first); where `inPass`, re-timed again inside the real pass (the record
     // holds the set's code until the pass decides; `chosen` runs and is stored until then, and stands where the pass
     // cannot). A measurement made while the device was busy (IDRAK_TUNE_BUSY) is used in this process only and measured
-    // again.
-    private int KeepMeasured(VulkanTuneKey key, int[] list, int[] launches, int fallback, int chosen, float[]? medians, List<int> tied, bool inPass, string how)
+    // again. `formulaTimed`: the formula's choice `fallback` is in `list`, the pairs' reference (else the first is), carried
+    // from where `list` was made (TuneTimed), for the log.
+    private int KeepMeasured(VulkanTuneKey key, int[] list, int[] launches, int fallback, bool formulaTimed, int chosen, float[]? medians, List<int> tied,
+        bool inPass, string how)
     {
         string? busy = CalibrateAfter();
         _refusedNow = busy is not null;
@@ -652,7 +666,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): ") +
                 (medians is null ? "" : string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}")))
-                    + (Array.IndexOf(list, fallback) >= 0 ? $" (time / formula {fallback}'s)" : $" (time / {list[0]}'s; the formula's {fallback} left out)")) +
+                    + (formulaTimed ? $" (time / formula {fallback}'s)" : $" (time / {list[0]}'s; the formula's {fallback} left out)")) +
                 ", launches " + string.Join(" ", launches) +
                 (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{(retimed ? ", then in the pass" : inPass ? " (no place to re-time it in the pass)" : "")}" : "") +
                 (busy is null ? "" : $"; busy: {busy}, attempt again") + $" -> {kept}" +

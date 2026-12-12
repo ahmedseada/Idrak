@@ -235,7 +235,7 @@ public static class WeightPlacements
     /// decoding step's product (one row against n rows of the type, about <paramref name="probeBytes"/> of them, within a
     /// megabyte to 64 MB): the weight kept as stored on the device, the product run until its times settle (a process
     /// plans its placement early, the product's code as first compiled: warmed once and timed as the fastest of three, the
-    /// readings of separate processes spread several times wider than settled ones, or all came out lower), then <see cref="ReadRounds"/> rounds, each after an untimed run and each timing as many runs as fill about
+    /// readings of separate processes spread wider than settled ones, or all came out lower), then <see cref="ReadRounds"/> rounds, each after an untimed run and each timing as many runs as fill about
     /// <see cref="ReadRoundMs"/> (one run's time comes in two modes on a device, which a median of single runs picks
     /// between), the median of the rounds' time a run. Measured once per device and type, kept in the type's plan of the
     /// device (<see cref="Backend.ReadRate"/>).

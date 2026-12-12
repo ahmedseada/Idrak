@@ -7,14 +7,14 @@ using System.Globalization;
 namespace Idrak.Gpu.Vulkan;
 
 // The kernels' workgroup width, measured. The formula (VulkanKernels.WidthFor: eight subgroups) is the most a device's
-// limits allow, not what runs fastest: on an Adreno GPU (subgroups of 64-128, so width 1024) the float32 product ran
-// 1024³ in 798 ms at width 1024 against 25 ms at 256, and the tuning, which keeps the formula's choice when measuring
-// every candidate would take too long, kept it; a later, larger dispatch then ran long enough for the driver to reset the
-// device (VK_ERROR_DEVICE_LOST). So at start a small product and one-row decoding work run at each width from a
-// subgroup's worth (at least MinWidth) up to the formula's, the widths competing as equals (the owner's tie rule: no
-// width, the formula's neither, keeps a tie): the fastest is kept, and widths within 3 % of it (TuneTiming.Margin) are
-// re-timed head to head, the faster winning by any amount; stored per device and driver like the runtime policy. Timing
-// the product alone chose 512 on that Adreno, where chat ran 13 tokens/s against 15.8 at 256.
+// limits allow, not what runs fastest: on a device of wide subgroups (64-128, so width 1024) the float32 product ran far
+// slower at width 1024 than at 256, and the tuning, which keeps the formula's choice when measuring every candidate would
+// take too long, kept it; a later, larger dispatch then ran long enough for the driver to reset the device
+// (VK_ERROR_DEVICE_LOST). So at start a small product and one-row decoding work run at each width from a subgroup's
+// worth (at least MinWidth) up to the formula's, the widths competing as equals (the owner's tie rule: no width, the
+// formula's neither, keeps a tie): the fastest is kept, and widths within 3 % of it (TuneTiming.Margin) are re-timed head
+// to head, the faster winning by any amount; stored per device and driver like the runtime policy. Timing the product
+// alone chose a width on that device at which chat ran slower than at a narrower one, so the decoding work is timed too.
 internal sealed partial class VulkanBackend
 {
     /// <summary>

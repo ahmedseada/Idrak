@@ -48,14 +48,14 @@ internal static class TuneTiming
     /// reference's, and the medians of these ratios are compared. Every candidate whose median is within the margin of
     /// the fastest's is a tie (<see cref="TieSet"/>), whatever its launches, and the tied lanes are re-timed head to head
     /// and the faster wins by any amount (the owner's tie rule, 2026-12-07, extended 2026-12-11: cold single timings ranked
-    /// as ties lanes 5-19 % apart in the real pass, and the earliest, the formula's choice or the fewest launches kept the
-    /// slower; neither settles a tie): here by <paramref name="time"/> (<see cref="HeadToHead"/>, the structure the
+    /// as ties lanes that ran clearly apart in the real pass, and the earliest, the formula's choice or the fewest launches
+    /// kept the slower; neither settles a tie): here by <paramref name="time"/> (<see cref="HeadToHead"/>, the structure the
     /// measurement times them in: a decoding step's replay, a warm queue, a prompt's cold runs). Where
     /// <paramref name="tied"/> is given it receives the tie set's indices, the head to head's winner first, then the others
     /// by median (empty without a tie): a caller whose step asks the choice once a use re-times them again inside the real
     /// pass (CUDA's and Vulkan's prompts: <see cref="PassRetimes"/>), the winner here standing until the pass decides and
-    /// where it cannot. Pairs cancel a clock that changes during the measurement: a GPU still raising its clocks (laptops:
-    /// several times faster within a few milliseconds) or lowering them under a power limit. <paramref name="time"/>(index)
+    /// where it cannot. Pairs cancel a clock that changes during the measurement: a device still raising its clocks (a
+    /// laptop's within its first milliseconds of work) or lowering them under a power limit. <paramref name="time"/>(index)
     /// returns one timing of that candidate (ms per run); <paramref name="medians"/>, when given, receives each
     /// candidate's median ratio (diagnostics). A single pick other than the formula's choice is timed against it again, in
     /// <paramref name="rounds"/> new pairs (<paramref name="confirm"/>; its median there goes to
@@ -606,8 +606,8 @@ internal interface IPassClock
 
 /// <summary>
 /// Tie sets re-timed head to head inside the real pass (the owner's tie rule, 2026-12-07): a prompt's choices are timed
-/// cold, one product alone after a read of twice the L2, and lanes those timings tie ran 5-19 % apart in the real pass
-/// (Q4_K's gate/up lanes 232 and 244: pp128 11,926 against 13,362 with the same kernels). Each tied choice opened here
+/// cold, one product alone after a read of twice the L2, and lanes those timings tie ran clearly apart in the real pass
+/// (Q4_K's gate/up lanes 232 and 244, the rest of the prompt's kernels the same). Each tied choice opened here
 /// (<see cref="Open"/>: the choice's record holds <see cref="Code"/> of its place until it is decided) runs its lanes in
 /// turns at its uses in the pass (<see cref="TieRetime"/>), and every use marks a point on the device's work queue: the
 /// segment from one point to the next is the time the pass spends from that use to the next tied use, the product and the

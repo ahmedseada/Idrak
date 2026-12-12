@@ -16,6 +16,7 @@ internal abstract partial class Tests
         ("vulkan fused passes: a group of 2 or 3 stored weights sharing x (types of blocks starting on words and not, a float of 2 bytes) in one dispatch at each group gives each output the bits of the rows lane's own dispatch at that group (1 to 8 rows, rows not filling a workgroup), and the measured group gives the bits of one of its lanes", VulkanStoredGroups),
         ("vulkan fused passes: a stored weight's product with its residual and RMS norm in one dispatch (the workgroups counting themselves, the last one normalizing) at each group gives y, residual + y and the norm the bits of the rows lane's own dispatch there then add_rms_norm_affine (1, 3 and 8 rows, rows wider than a workgroup), the same bits when run again, and the measured pass the bits of one of its lanes; without the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel) the caller composes", VulkanStoredAddNorm),
         ("vulkan fused passes: decoding attention's block lane (blocks of 32 positions, a workgroup a row's block, the row's last workgroup merging them in the tree of their indices) over float32 and float16 caches (head sizes 64, 128 and 256; one row and grouped rows; capacities past several blocks; a window with a soft-cap) is within float32's rounding of the other decoding lanes, gives the same bits when run again (its counts back at zero), and is not offered without the Vulkan memory model", VulkanAttentionBlocks),
+        ("vulkan fused passes: decoding attention's block lane forced against the float64 reference of decoding attention, within every decoding lane's bounds (a float32 cache 1e-6 of the rms; a float16 cache 1e-5 of the cache as stored, 6e-4 of the keys and values as given): positions on and around the blocks' edges from one position to a full cache, a window of whole blocks with a soft-cap at its edges, 2 to 8 heads, one row a head and grouped rows, head sizes 64, 128 and 256", VulkanAttentionBlocksReference),
         ("vulkan x-rounding writers: the norms, the residual norms, the gated activation and the decoding attention's combine write x's int8 digits beside x where a product's int8 lane takes them, bit for bit as the standalone digit kernel rounds what they wrote (1 and 2 digits, chunk sums, a decoding step's rows and a prompt's), the norms over a gain kept in the type too; every way of the product after a norm gives the same bits whether x's digits come from the norm or from its own rounding; a product right after the norm that takes x exact leaves its digits unused: released, and the layout that made the norm write them forgotten", VulkanXRoundingWriters),
     ];
 
@@ -260,6 +261,135 @@ internal abstract partial class Tests
 
         Check(!model || cases == 8, $"{cases} block lane cases of 8");
         Console.WriteLine($"  {cases} block lane cases within float32's rounding of the other decoding lanes, the same bits run again");
+    }
+
+    // Decoding attention's block lane (VulkanBackend.Blocks.cs) forced on, against the float64 reference of decoding
+    // attention (Reference, KeyValueHalfTests.cs) within the bounds every decoding lane is held to there: over a float32
+    // cache 1e-6 of the rms (float32 arithmetic), over a float16 cache 1e-5 of the rms of the cache as stored (the kernel's
+    // own arithmetic) and 6e-4 of the keys and values as given (the float16 rounding's bound). Positions on and around the
+    // blocks' edges (one position, a block less two, less one, a block, a block and one, two blocks less one, two blocks, a
+    // full cache), and with a window of three blocks and a soft-cap the window's edges (its positions all from 0, then its
+    // first position on a block's start and one past it); 2 to 8 heads, one row a head and grouped rows, head sizes 64, 128
+    // and 256, capacities of whole blocks and not. Each run is counted as the block lane's own dispatch.
+    internal static void VulkanAttentionBlocksReference(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own lanes (not on {device})");
+            return;
+        }
+
+        if (!backend.Has(VulkanFeatures.MemoryModel | VulkanFeatures.AttentionBlocks))
+        {
+            Skip($"no block lane on {device}: it takes the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel or blocks hides it)");
+            return;
+        }
+
+        const int Block = VulkanKernels.AttentionBlockPositions;
+        var random = new Random(83);
+        var halves = (Idrak.Abstraction.Devices.IHalfKeyValueBackend)backend;
+        int cases = 0, expected = 0;
+        double floatMost = 0, halfMost = 0, givenMost = 0;
+
+        // A float16 cache's words: two values a word (the lower half the even dimension), rounded to float16 on the host.
+        static float[] HalfWords(float[] values)
+        {
+            var words = new float[values.Length / 2];
+            for (int w = 0; w < words.Length; w++)
+            {
+                uint low = BitConverter.HalfToUInt16Bits((Half)values[2 * w]), high = BitConverter.HalfToUInt16Bits((Half)values[2 * w + 1]);
+                words[w] = BitConverter.UInt32BitsToSingle(low | high << 16);
+            }
+
+            return words;
+        }
+
+        foreach (var (dim, heads, rowsPerHead, capacity, window, cap) in new[]
+        {
+            (64, 4, 1, 4 * Block + 8, 0, 0f),
+            (128, 2, 4, 3 * Block, 0, 0f),
+            (256, 3, 2, 2 * Block + 1, 0, 0f),
+            (128, 8, 2, 16 * Block + 4, 3 * Block, 5f),
+        })
+        {
+            int rows = heads * rowsPerHead, slots = heads * capacity;
+            float scale = 1f / MathF.Sqrt(dim);
+            var variant = new AttentionVariant(window, cap);
+            float[] q = Spread(random, rows * dim, 1f), k = Spread(random, slots * dim, 1f), v = Spread(random, slots * dim, 2f);
+            int[] edges = window > 0
+                ? [Block - 1, window - 1, window, window + Block - 1, window + Block, 2 * window + 1, capacity - 1]
+                : [0, Block - 2, Block - 1, Block, Block + 1, 2 * Block - 1, 2 * Block, capacity - 1];
+            int[] positions = [.. edges.Where((p, i) => p < capacity && (i == 0 || p > edges[i - 1]))];   // in order, each once
+            foreach (bool half in new[] { false, true })
+            {
+                using var noGrad = Autograd.NoGrad();
+                expected += positions.Length;
+                float[] keysStored = half ? Halved(k) : k, valuesStored = half ? Halved(v) : v;
+                var made = new List<Tensor>
+                {
+                    Tensor.From(q, [rows * dim], device),
+                    half ? Tensor.From(HalfWords(k), [slots * dim / 2], device) : Tensor.From(k, [slots * dim], device),
+                    half ? Tensor.From(HalfWords(v), [slots * dim / 2], device) : Tensor.From(v, [slots * dim], device),
+                    Tensor.Zeros([rows * dim], device),
+                };
+                try
+                {
+                    var (qs, keys, values, y) = (made[0].Storage, made[1].Storage, made[2].Storage, made[3].Storage);
+                    foreach (int position in positions)
+                    {
+                        using var at = Tensor.From([(float)position], [1], device);
+                        long before = backend.BlockLaneRuns;
+                        VulkanBackend.BlocksLane = true;
+                        try
+                        {
+                            if (half)
+                            {
+                                halves.AttentionDecodeHalf(qs, keys, values, at.Storage, y, heads, rowsPerHead, 1, capacity, dim, scale, variant);
+                            }
+                            else
+                            {
+                                backend.AttentionDecodeKernel(qs, keys, values, at.Storage, y, heads, rowsPerHead, 1, capacity, dim, scale, variant);
+                            }
+                        }
+                        finally
+                        {
+                            VulkanBackend.BlocksLane = null;
+                        }
+
+                        float[] got = made[3].ToArray();
+                        string what = $"{(half ? "float16" : "float32")} cache, head size {dim}, {heads} heads × {rowsPerHead} rows, capacity {capacity}, position {position}"
+                                      + (window > 0 ? $", window {window}, soft-cap {cap}" : "");
+                        long ran = backend.BlockLaneRuns - before;
+                        Check(ran == 1, $"{what}: the forced block lane ran ({ran} block lane dispatches)");
+                        double own = RelativeRms(got, Reference(q, keysStored, valuesStored, heads, rowsPerHead, 1, position, dim, scale, window, cap));
+                        Check(own <= (half ? 1e-5 : 1e-6), $"{what}: {own:E2} from the float64 reference over the cache as stored");
+                        if (half)
+                        {
+                            double given = RelativeRms(got, Reference(q, k, v, heads, rowsPerHead, 1, position, dim, scale, window, cap));
+                            Check(given <= 6e-4, $"{what}: {given:E2} from the float64 reference over the keys and values as given");
+                            (halfMost, givenMost) = (Math.Max(halfMost, own), Math.Max(givenMost, given));
+                        }
+                        else
+                        {
+                            floatMost = Math.Max(floatMost, own);
+                        }
+
+                        cases++;
+                    }
+                }
+                finally
+                {
+                    foreach (var t in made)
+                    {
+                        t.Dispose();
+                    }
+                }
+            }
+        }
+
+        Check(cases == expected, $"{cases} block lane cases of {expected}");
+        Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"  {cases} block lane cases against the float64 reference: float32 cache at most {floatMost:E2} of the rms (bound 1e-6); float16 cache at most {halfMost:E2} of the cache as stored (bound 1e-5), {givenMost:E2} of the values as given (bound 6e-4)"));
     }
 
     // StoredMatMulAddRmsNormKernel's lanes (VulkanBackend.Many.cs): the fused pass at each group against the rows lane's own

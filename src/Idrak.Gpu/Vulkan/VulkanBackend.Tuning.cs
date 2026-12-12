@@ -182,8 +182,8 @@ internal sealed unsafe partial class VulkanBackend
     // Decides the runtime policy: overrides first (`requestedPush` from a test; IDRAK_VULKAN_HIDE=push has none), then the
     // cached measurement of this device and driver, else a measurement now. Pushing descriptors writes the storages into
     // the command buffer instead of allocating and updating a set (less host work), but how a driver runs either is its
-    // own matter (on a CPU driver, measured with lavapipe, sets ran about 15 µs faster per dispatch); so it is measured,
-    // host and device time together as a step pays them, and neither mode is the default a tie goes to.
+    // own matter (a CPU driver, lavapipe, ran sets faster per dispatch); so it is measured, host and device time together
+    // as a step pays them, and neither mode is the default a tie goes to.
     private void TuneRuntime(bool? requestedPush)
     {
         bool canPush = _pushDescriptorSet != null;
@@ -229,9 +229,9 @@ internal sealed unsafe partial class VulkanBackend
     // Measures the runtime policy: an empty kernel binding three storages, dispatched in runs of a thousand and as
     // single-command batches. First both modes run in turns until their times settle (TuneTiming.Warm over the host's
     // time: at least DescriptorWarmMs, then two windows alike within 2 %): a process opening its first device runs the
-    // dispatch path's code as first compiled, and timed so (200 dispatches a run, 7 rounds, no turns first) sets took 1.58
-    // times pushed's time a dispatch in each of eight processes on one card, where settled they took 0.92 times in each
-    // of eight (largest over smallest 1.015); a step runs the code settled. Then DescriptorRounds rounds, the modes
+    // dispatch path's code as first compiled, and timed so (200 dispatches a run, 7 rounds, no turns first) the probe
+    // ranked the modes the other way round from the code settled, and later backends of the same process either way; a
+    // step runs the code settled. Then DescriptorRounds rounds, the modes
     // forwards in even rounds and backwards in odd ones, each run after an untimed one (medians count). Returns the
     // medians and the choices for both modes:
     // - the descriptor mode whose dispatch (recording, submission and the device's run, as a step pays them) is faster;

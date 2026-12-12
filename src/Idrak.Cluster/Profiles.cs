@@ -68,7 +68,7 @@ public static class BuiltInLinks
 
     // The time `call` takes (seconds), settled: it runs until its times settle (Settle: a link is measured at its first
     // use, early in a process, its code as first compiled; warmed once and timed as the median of three, a device's
-    // round trip through the host came out several times its settled time), then LinkRounds rounds, each after an
+    // round trip through the host came out slower than its settled time), then LinkRounds rounds, each after an
     // untimed call and each timing as many calls back to back as fill about LinkRoundMs, the median of the rounds' time
     // a call.
     private static double Median(Action call)

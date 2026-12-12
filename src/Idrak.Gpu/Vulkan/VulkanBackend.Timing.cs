@@ -204,10 +204,10 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
     /// bytes' difference) under a quarter of the memory's rate, so a small block's step, mostly its fixed cost's jitter,
     /// neither ends nor makes the L2. The L2 is the largest block whose resolved step is at least 1.5 times as fast per
     /// byte as memory (the two largest blocks' steps), no resolved slow step below it. A probe is disturbed (other work on
-    /// the device: VK3B's trace once read 0 MiB under contention, 32 MiB alone) where those two memory steps differ by more
-    /// than a quarter or a resolved step is not positive; the probe runs again until two undisturbed probes agree (at most
-    /// eight), so no 0 is kept from a disturbed one (ProbeL2). The doubling only brackets the knee: an L2 between two powers
-    /// of two (48 MiB) read as the lower one (32 MiB), and a read of twice that left a third of the L2 warm. So each probe
+    /// the device: a probe under contention can read no L2 at all where one alone reads it) where those two memory steps
+    /// differ by more than a quarter or a resolved step is not positive; the probe runs again until two undisturbed probes
+    /// agree (at most eight), so no 0 is kept from a disturbed one (ProbeL2). The doubling only brackets the knee: an L2
+    /// between two powers of two read as the lower one, and a read of twice that left part of the L2 warm. So each probe
     /// resolves the knee inside its bracket in steps of an eighth of it (Refined), and the L2 is the knee's upper end: the
     /// first step past the largest block the L2 holds, within an eighth above it, the margin a flush of twice it keeps. The
     /// probe is a measurement: the choices its reads need (the sum kernel's subgroup size) keep what is known or their
@@ -344,8 +344,8 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
             (whole[i], spread[i]) = SecondRead(block, sizes[i]);
         }
 
-        // A read's time is a fixed cost (its dispatch and the timestamps' barrier: about 6.5 us on this machine's vulkan:0,
-        // against 0.4 us a MiB from the L2) plus its bytes' cost, so each block's own bytes are rated by the step from the
+        // A read's time is a fixed cost (its dispatch and the timestamps' barrier, which outweighs a small block's bytes from
+        // the L2) plus its bytes' cost, so each block's own bytes are rated by the step from the
         // block half its size (the fixed cost taken out): (time[i] - time[i - 1]) / (size[i] - size[i - 1]), resolved where
         // its spread over those bytes is under a quarter of memory's rate (the slower of the two largest blocks' steps).
         var step = new double[sizes.Count];
@@ -423,7 +423,7 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
     private (double Median, double Spread) SecondRead(Storage block, long bytes)
     {
         int floats = (int)(bytes / sizeof(float));
-        var times = new double[9];                                         // (5 let one slow step end the run: 4 MiB's at 1088 ns a MiB once)
+        var times = new double[9];                                         // (5 let one slow read of a block end the run)
         for (int r = 0; r < times.Length; r++)
         {
             ReadThrough(block, floats);                                    // brings it into the L2 as far as it fits

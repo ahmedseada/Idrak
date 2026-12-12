@@ -234,8 +234,8 @@ internal abstract partial class Tests
         static VulkanBackend.StorageTiming T(StorageMemory kind, double device, double upload, double step) => new(kind, device, upload, upload, step);
         int[] ties = new int[4];
         string Ties(VulkanBackend.StorageTiming[] timings) => string.Join(" ", ties.Take(VulkanBackend.StorageTies(timings, ties)));
-        // The APU above as measured: the carve-out reads fastest, cached system memory uploads twice as fast but reads 30%
-        // slower; a step reads far more than it uploads: staging alone.
+        // An APU like the one above: the carve-out reads fastest, cached system memory uploads faster but reads slower; a
+        // step reads far more than it uploads: staging alone.
         VulkanBackend.StorageTiming[] measured = [T(Staging, 39, 6.3, 330), T(MappedCached, 27, 12.2, 470)];
         Check(Ties(measured) == "0", $"APU: the faster step (the device's reads) alone ({Ties(measured)})");
         measured = [T(Staging, 39, 6.3, 330), T(MappedCached, 27, 12.2, 470), T(MappedUncached, 38.2, 9, 334)];

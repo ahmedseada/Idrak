@@ -9,15 +9,15 @@ namespace Idrak.Abstraction.Devices;
 /// The proof's timings. <see cref="Time"/>: the full proof's two paths that give the same result (the device's, the
 /// CPU's), timed from the host and shown, deciding nothing: a proof times its paths early in a process, and .NET recompiles
 /// the code in use only after 100 ms with no new code compiled, so a path timed sooner runs as first compiled (timed so,
-/// the CPU's float32 product came out several times slower in the processes that opened a CUDA device than in those that
-/// opened a Vulkan one). So the paths run in turns until the runtime has compiled nothing for <see cref="TimeQuietMs"/>,
+/// the CPU's float32 product came out slower in the processes that opened a CUDA device than in those that opened a
+/// Vulkan one). So the paths run in turns until the runtime has compiled nothing for <see cref="TimeQuietMs"/>,
 /// at least <see cref="TierCalls"/> calls each (the calls after which .NET recompiles a method); a case whose code was
 /// compiled and recompiled for an earlier case compiles nothing, and its quiet time runs from that case's (the settling's
 /// own record of the runtime's compiles, <see cref="Settling"/>), so each code path settles once a process. Then
 /// <see cref="TimeRounds"/> rounds, the first path first in even rounds and second in odd ones, each a path's calls
 /// filling about <see cref="RoundMs"/> after an untimed call (shorter rounds spread a device's synchronize over fewer calls,
-/// and its times read up to four times long); each path's median a call. Settled as the default's
-/// measure is (two windows agreeing, 15 rounds of 2 ms), the full proof took twice as long. <see cref="Own"/>: one path on
+/// and its times read long); each path's median a call. Settled as the default's measure is (two windows agreeing, 15
+/// rounds of 2 ms), the full proof would take much longer, for times that decide nothing. <see cref="Own"/>: one path on
 /// one backend timed the backend's own way (<see cref="OwnTimer"/>), settled in full: it decides the default device.
 /// </summary>
 internal static class Faster
