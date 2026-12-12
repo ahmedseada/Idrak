@@ -71,13 +71,18 @@ internal abstract partial class Tests
     // Runs `op` on the CPU and on the device (no host fallback; when given, the kernel `kernel` dispatched) over copies of
     // `inputs`, and checks the outputs (indices in `outputs`) agree within tolerance relative to each output's largest magnitude.
     internal static void PromptCase(VulkanBackend backend, string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, string? kernel,
+        float tolerance = 1e-4f) => PromptCase(backend, what, inputs, outputs, op, kernel is null ? Array.Empty<string>() : new[] { kernel }, tolerance);
+
+    // As above, with any one of `kernels` dispatched (none given: no kernel checked), for an operation whose measured
+    // choice takes one of several lanes.
+    internal static void PromptCase(VulkanBackend backend, string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, string[] kernels,
         float tolerance = 1e-4f)
     {
         var expected = RunOn(CpuBackend.Instance, inputs, outputs, op);
         var operations = new ConcurrentDictionary<string, long>();
-        var kernels = new ConcurrentDictionary<string, long>();
+        var ran = new ConcurrentDictionary<string, long>();
         CountHostCalls(backend, operations);
-        backend.DispatchesByKernel = kernels;
+        backend.DispatchesByKernel = ran;
         float[][] actual;
         try
         {
@@ -90,7 +95,7 @@ internal abstract partial class Tests
         }
 
         Check(operations.IsEmpty, $"{what}: host fallback for {string.Join(", ", operations.Keys)}");
-        Check(kernel is null || kernels.ContainsKey(kernel), $"{what}: {kernel} did not run (ran {string.Join(", ", kernels.Keys)})");
+        Check(kernels.Length == 0 || kernels.Any(ran.ContainsKey), $"{what}: {string.Join(" or ", kernels)} did not run (ran {string.Join(", ", ran.Keys)})");
         for (int o = 0; o < outputs.Length; o++)
         {
             float scale = Math.Max(1f, expected[o].Max(MathF.Abs));

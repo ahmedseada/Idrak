@@ -40,14 +40,17 @@ internal sealed partial class VulkanBackend
     private int BlocksWidth(int dim) =>
         Math.Clamp((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(dim, VulkanKernels.AttentionBlockPositions)), VulkanKernels.MinWidth, Math.Max(Width, VulkanKernels.MinWidth));
 
-    // Whether the block lane runs at the shape: the Vulkan memory model, the rows within its counts, its blocks within a
-    // dispatch's (and a merge's walk), its parts within a storage.
-    private bool BlocksOffered(int rows, int span, int dim)
+    // Whether the block lane runs at the shape over the decoding storages [q, keys, values, position, y]: the Vulkan memory
+    // model, the rows within its counts, its blocks within a dispatch's (and a merge's walk), and every storage it binds
+    // within one binding of the device (the decoding storages, its parts and its counts), so a storage past it leaves the
+    // decoding to the lanes that take it (or to the host) rather than reaching the dispatch.
+    private bool BlocksOffered(ReadOnlySpan<Storage> storages, int rows, int span, int dim)
     {
         long blocks = ((long)span + VulkanKernels.AttentionBlockPositions - 1) / VulkanKernels.AttentionBlockPositions;
         long parts = rows * blocks * (dim + 2);
         return BlocksLane != false && Has(VulkanFeatures.MemoryModel | VulkanFeatures.AttentionBlocks) && rows is > 0 and <= BlockCountRows && dim is > 0 and <= VulkanKernels.AttentionMaxDim
-               && blocks is > 0 and < 1 << 16 && blocks <= Limits.MaxGroupsY && parts <= int.MaxValue && BlockBytes((int)parts) <= MaxStorageBytes;
+               && blocks is > 0 and < 1 << 16 && blocks <= Limits.MaxGroupsY && Fit(storages) && parts <= int.MaxValue && BlockBytes((int)parts) <= MaxStorageBytes
+               && BlockBytes(BlockCountRows) <= MaxStorageBytes;
     }
 
     // The block lane's kernel over a cache (`half`: float16) at `width`, its max in subgroups where the device has them:
@@ -81,7 +84,7 @@ internal sealed partial class VulkanBackend
         int rows = heads * rowsPerHead;
         bool windowed = variant.Window > 0 && variant.Window < capacity;
         int span = windowed ? variant.Window : capacity;
-        if (!BlocksOffered(rows, span, dim) || _blockCounts is null && _capture is not null)
+        if (!BlocksOffered(storages, rows, span, dim) || _blockCounts is null && _capture is not null)
         {
             return false;
         }
@@ -113,7 +116,7 @@ internal sealed partial class VulkanBackend
         int rows = heads * rowsPerHead;
         bool windowed = variant.Window > 0 && variant.Window < capacity;
         int span = windowed ? variant.Window : capacity;
-        if (AttentionSplits is not null || !BlocksOffered(rows, span, dim))
+        if (AttentionSplits is not null || !BlocksOffered(storages, rows, span, dim))
         {
             return false;
         }

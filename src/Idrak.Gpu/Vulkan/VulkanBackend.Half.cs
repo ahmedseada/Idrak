@@ -431,7 +431,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
 
         bool windowed = variant.Window > 0 && variant.Window < capacity;
         int span = windowed ? variant.Window : capacity;
-        bool blocks = HalfCoopLane != true && HalfCoop2Lane != true && AttentionSplits is null && BlocksOffered(rows, span, dim);   // the block lane (VulkanBackend.Blocks.cs)
+        bool blocks = HalfCoopLane != true && HalfCoop2Lane != true && AttentionSplits is null && BlocksOffered(storages, rows, span, dim);   // the block lane (VulkanBackend.Blocks.cs)
         if (coop is null && coop2 is null && !blocks)
         {
             Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);

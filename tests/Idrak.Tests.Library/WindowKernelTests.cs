@@ -17,7 +17,7 @@ internal abstract partial class Tests
     [
         ("window kernels: gradients with windows and soft-caps (tiled and packed) match finite differences and the CPU; packed attention on a device with its own pass (Vulkan's span kernels) runs nothing on the host", WindowedAttentionGradients),
         ("window kernels: packed attention gives each sequence the same values bit for bit wherever it is packed and whatever is packed beside it (plain, a window, a soft-cap; inference and training passes)", PackedAttentionPlaceIndependent),
-        ("window kernels: vulkan decoding, tiled and gradient kernels with windows and soft-caps match the CPU as kernels at every width and split count", VulkanWindowedKernels),
+        ("window kernels: vulkan decoding, tiled and gradient kernels with windows and soft-caps match the CPU as kernels at every width and split count (decoding: the SIMT kernel at each split count, the block lane pinned, the measured choice of either)", VulkanWindowedKernels),
     ];
 
     // The variants checked: windows inside the keys, one beyond them, a cap alone, both.
@@ -221,6 +221,14 @@ internal abstract partial class Tests
             ? new[] { (64, 2, 2, 1, 300, 250), (33, 3, 1, 3, 80, 40), (128, 1, 4, 20, 64, 12), (7, 2, 3, 40, 100, 50), (256, 1, 1, 2, 40, 30) }
             : [(64, 2, 2, 1, 300, 250), (33, 3, 1, 3, 80, 40)];
         AttentionVariant[] variants = full ? [new(5, 0f), new(0, 1.2f), new(17, 2.5f), new(1000, 0f)] : [new(5, 0f), new(17, 2.5f)];
+
+        // The decoding lanes: the SIMT kernel (at each split count it is forced to) and, where the device has the Vulkan
+        // memory model, the block lane (VulkanBackend.Blocks.cs: blocks of its own size, no split count; these shapes within
+        // its counts and one binding). The measured choice takes either; the block lane pinned runs itself where offered,
+        // the SIMT kernel where not (IDRAK_VULKAN_HIDE=blocks or memorymodel).
+        bool blocks = backend.Has(VulkanFeatures.MemoryModel | VulkanFeatures.AttentionBlocks);
+        string[] measured = blocks ? ["attention_decode", "attention_blocks"] : ["attention_decode"], simt = ["attention_decode"];
+        string pinned = blocks ? "attention_blocks" : "attention_decode";
         try
         {
             foreach (var (dim, heads, groups, steps, capacity, position) in shapes)
@@ -236,10 +244,15 @@ internal abstract partial class Tests
                         VulkanBackend.AttentionSplits = splits;
                         string split = $"{shape}, {(splits is null ? "measured" : $"{splits} splits")}";
                         PromptCase(backend, $"decoding {split}", [q, keys, values, [position], new float[rows * dim]], [4],
-                            (b, s) => b.AttentionDecode(s[0], s[1], s[2], s[3], s[4], heads, rowsPerHead, steps, capacity, dim, scale, variant), "attention_decode");
+                            (b, s) => b.AttentionDecode(s[0], s[1], s[2], s[3], s[4], heads, rowsPerHead, steps, capacity, dim, scale, variant), splits is null ? measured : simt);
                     }
 
                     VulkanBackend.AttentionSplits = null;
+                    VulkanBackend.BlocksLane = true;
+                    PromptCase(backend, $"decoding {shape}, the block lane pinned", [q, keys, values, [position], new float[rows * dim]], [4],
+                        (b, s) => b.AttentionDecode(s[0], s[1], s[2], s[3], s[4], heads, rowsPerHead, steps, capacity, dim, scale, variant), pinned);
+                    VulkanBackend.BlocksLane = null;
+
                     VulkanBackend.TiledAttentionKernel = true;
                     float[][] inputs = [q, keys, values, [position], new float[rows * dim], new float[rows]];
                     PromptCase(backend, $"tiled {shape}, with the log-sum-exp", inputs, [4, 5],
@@ -261,16 +274,20 @@ internal abstract partial class Tests
                     }
                 }
 
-                // A window beyond the keys: the plain kernels' bits.
+                // A window beyond the keys: the plain kernels' bits, the measured choice's and the block lane's pinned.
                 float[] Plain(AttentionVariant variant) => RunOn(backend, [q, keys, values, [position], new float[rows * dim]], 4,
                     s => backend.AttentionDecode(s[0], s[1], s[2], s[3], s[4], heads, rowsPerHead, steps, capacity, dim, scale, variant));
                 Check(Plain(new(capacity + 1, 0f)).SequenceEqual(Plain(default)), $"{label}, head size {dim}: a window beyond the keys changes no bit");
+                VulkanBackend.BlocksLane = true;
+                Check(Plain(new(capacity + 1, 0f)).SequenceEqual(Plain(default)), $"{label}, head size {dim}, the block lane pinned: a window beyond the keys changes no bit");
+                VulkanBackend.BlocksLane = null;
             }
         }
         finally
         {
             VulkanBackend.AttentionSplits = null;
             VulkanBackend.TiledAttentionKernel = null;
+            VulkanBackend.BlocksLane = null;
         }
 
         static Backend Cpu() => Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance;
