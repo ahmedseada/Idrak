@@ -269,8 +269,8 @@ internal sealed unsafe partial class CpuBackend
     // k's order, four at a time, every row of a fused into its outputs (each term fused in k's order, as Tile's: the same
     // bits, without B packed a block at a time for each panel of 16 columns and six rows of tile computed for one). A run's
     // outputs stay in L1 across k: as many columns as a quarter of it holds for every row, fewer to give every thread one
-    // (each B row's run then the longest the threads allow: measured, Qwen3-1.7B F32 tg32 10.0 tok/s at a run a thread,
-    // 9.6 at two, 9.4 at four, 8.5 at eight).
+    // (each B row's run then the longest the threads allow: measured on a float32 model's decoding, a run a thread ran
+    // fastest, and every split of a thread's run into more slower).
     private static void StreamProducts<TV, TF>(in ProductShape s) where TV : unmanaged where TF : struct, IFloats<TV>
     {
         int threads = ComputeResources.MaxCpuThreads;
@@ -420,8 +420,8 @@ internal sealed unsafe partial class CpuBackend
     // time transposed in registers (AVX's unpacks and lane permutes, an 8x8 transpose), each k's 16 values side by side as
     // Pack places them; the values left past a multiple of 8 one at a time. The same values in the same places: a rearrangement
     // of float32 values into float32 (no wider copy), where Pack's scalar loop read each value by a strided load
-    // (Qwen3-1.7B F32's products, 128x2048->2048, one P-core: 8.9 ms with it, 7.4 with B packed once a panel for all of k,
-    // the time only).
+    // (timed on a float32 model's prompt products on one core, B packed once a panel for all of k, the packing alone:
+    // the strided loop took longer).
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void PackRows16(float* rows, long ldb, int kc, float* packed)
     {

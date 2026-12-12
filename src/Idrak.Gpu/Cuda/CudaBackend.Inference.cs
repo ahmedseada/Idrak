@@ -69,15 +69,15 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // split over several blocks per row; each writes (max, sum, weighted values) for its chunk and the last block of a
     // row to finish merges them (counted in the split counters). The split count depends only on the shapes, so
     // recorded graphs stay valid as the cache fills (chunks are computed on the device from the current length).
-    // How many splits is measured once per shape (kernel `variant`, rows, capacity, head size) on this card, over
-    // filled lengths 64, 128, ... up to the capacity (scratch positions), by the geometric mean of their times, so each
-    // doubling of the context counts alike. (Measured at a full cache alone, one card chose 64 splits, 2%
-    // faster there than 8, and ran 200 positions in 36.8 µs against 12.0 with 8.) Candidates: 1, 2, 3, 4, 6, 8, ... up to one split
-    // per 64 cached positions (at most 64). The formula, about five blocks per SM (--bench-gemv: 16 rows → 22 splits,
-    // 4000 positions 75.9 → ~35 µs, 1000 positions 22 → ~15 µs), is the default until then and when nothing can be
+    // How many splits is measured once per shape (kernel `variant`, rows, capacity, head size) on the device in use,
+    // over filled lengths 64, 128, ... up to the capacity (scratch positions), by the geometric mean of their times, so
+    // each doubling of the context counts alike. (Measured at a full cache alone, the choice fitted the full cache and
+    // ran a short context far slower than a smaller count did.) Candidates: 1, 2, 3, 4, 6, 8, ... up to one split per
+    // 64 cached positions (at most 64). The formula, about five blocks per SM (16 rows → 22 splits; faster than one
+    // split at long and short contexts alike in --bench-gemv), is the default until then and when nothing can be
     // measured.
-    // A short filled length split as many ways reads a few positions per block and merges many parts: on one card
-    // 200 positions took 9.0 µs with the 24 splits measured at 4096, 7.6 with 16. So each block also takes at least
+    // A short filled length split as many ways reads a few positions per block and merges many parts: a short context
+    // ran slower with the splits measured at a long capacity than with fewer. So each block also takes at least
     // `minChunk` positions (the blocks past the filled length then add an empty part), measured per shape after the
     // splits over the same lengths; 1, the plain chunks, is the reference and stays unless another is faster. `attention`: the kernel's operands (RunDecode).
     // Rows and capacity are keyed by their size class (TuneSizes): a prompt's pieces and every conversation's own length

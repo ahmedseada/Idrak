@@ -207,7 +207,7 @@ internal sealed unsafe partial class CudaBackend
         var (rows, columns, _) = ConvProduct(pass, in g, filters, groups);
 
         // A product of fewer rows than a quarter of the small tile leaves most of every tile's threads idle (a spectrogram's
-        // input gradient: one channel, 1,026 filters of 1,024 samples, 84 ms a call on the tile); the patches and the
+        // input gradient: one channel, 1,026 filters of 1,024 samples, slow on the tile); the patches and the
         // measured products fill the device where they fit.
         if (rows * 4 < PtxKernels.ConvTileEdge && Array.IndexOf(candidates, ConvComposed) >= 0)
         {

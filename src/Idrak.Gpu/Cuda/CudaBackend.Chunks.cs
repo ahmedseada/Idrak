@@ -7,7 +7,7 @@ using static Idrak.Gpu.Cuda.CudaDriver;
 namespace Idrak.Gpu.Cuda;
 
 // Long-lived blocks in shared chunks (Backend.LongLivedAllocations, ComputeResources.GpuChunkBytes). The driver rounds
-// every allocation above half a page up to whole pages (measured: 1 MiB + 4 KiB takes 2 MiB, 10 MiB + 4 KiB 12 MiB),
+// every allocation above half a page up to whole pages (measured: a block a little past a page takes the next page),
 // and a model's weights and its attention caches are hundreds of such blocks. Inside the scope, a block the driver would
 // round (at least half a page, not a whole number of pages, at most a quarter of a chunk) is taken first-fit from a
 // chunk's free ranges, else from a new chunk; the rounding is then paid once a chunk. Any other block of that kind takes

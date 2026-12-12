@@ -582,7 +582,7 @@ internal static partial class PtxKernels
         // The same a warp a row (norm_rope_heads_warps_f32: the block's warps each its own head, PtxKernels.RowWarps): the
         // instructions of norm_rope_heads_f32 at 32 threads, its sum of squares by the warp's butterflies alone (what the
         // block's reduction gives for one warp, bit for bit), no barrier. A measured choice against the block a row
-        // (CudaBackend.NormRopeHeadsKernel): K3 timed a warp a head 0.21 us a launch below a block a head in a replayed step.
+        // (CudaBackend.NormRopeHeadsKernel): K3 timed a warp a head faster than a block a head in a replayed step.
         Warps("norm_rope_heads_warps_f32", normRopePointers, normRopeScalars, NormRopeBody(WarpReduce("%f1", "add")), registers: "    .reg .b16 %hs;");
     }
 

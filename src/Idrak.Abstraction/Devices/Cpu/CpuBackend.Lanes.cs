@@ -2585,9 +2585,9 @@ internal sealed partial class CpuBackend
 
     // The columns and rows of x a tile of a pass of `total` columns takes (RowTiles): one row of x, RowTileBytes of stored
     // rows but at most a quarter of a thread's share (as the prompts' tiles are), so a pass of few columns still gives each
-    // thread several tiles and the slower cores' last ones keep no other waiting (tq1_0 at 1x2048->2048: 48 columns a tile,
-    // 43 tiles for 24 threads, 0.021 ms; 32 columns, 64 tiles, 0.016), at most 64 tiles a thread, in whole cache lines of y
-    // (the machine's line's floats); more rows, the format's tile (IRowFormat.Tile).
+    // thread several tiles and the slower cores' last ones keep no other waiting (a decoding product of few columns cut
+    // into fewer tiles than a few a thread ran slower, its last tiles left to the slower cores), at most 64 tiles a
+    // thread, in whole cache lines of y (the machine's line's floats); more rows, the format's tile (IRowFormat.Tile).
     private static (int Columns, int Rows) TileShape<TF, TK>(TF format, int total, int m, int threads, long rowBytes)
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
     {
@@ -2603,8 +2603,8 @@ internal sealed partial class CpuBackend
     // two lanes read, then tiles of both products' columns. More rows of x: as many tiles as a grouped pass of the two makes
     // (TileShape over 2n columns, each pair tile half that many columns), the same rows of x a tile, so each output is made
     // by the kernels a grouped pass makes it by. A row of x: a product of the n columns alone's tile (whole cache lines of
-    // hidden), both parts' columns of it (measured, 1x2048->6144 at 24 threads, ms, two rounds: iq1_s 0.1136, 0.1134 by
-    // half a pass's tile against 0.1103, 0.1123; tq1_0 0.0846, 0.0844 against 0.0838, 0.0838).
+    // hidden), both parts' columns of it (measured on a gate/up pair's decoding product: a tile of both parts' columns
+    // ran as fast as one of half a pass's tile, or faster, for iq1_s and tq1_0).
     private static unsafe void GatedMany<TF, TK>(TF format, RowPart gate, RowPart up, float[] x, int m, int k, float[] hidden, int activation)
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
     {
@@ -7296,9 +7296,9 @@ internal sealed partial class CpuBackend
 
     // The integer lane's tiles (IntegerTile, WideTile) by the core's L1 data cache (CpuInfo): a third of it for x's codes and
     // lane data of one group of values of a block of rows of x (DescribedPlan.BlockRows), which every stored row of a tile's
-    // group then reads, and a third for the stored rows of that group. Measured, 128 rows of x by 2048 → 6144 at 24 threads
-    // (AVX-VNNI, 48 KB L1, ms): q4_k 1.23 / 1.17 / 1.29 by 32, 48 and 56 rows a block; 1.32 / 1.17 / 1.22 by groups of 32,
-    // 16 and 8 KB of stored rows.
+    // group then reads, and a third for the stored rows of that group: measured on a prompt's product over the block's
+    // rows and the stored rows' group, the thirds ran fastest, and both sides of them slower (a block that leaves x's
+    // codes out of L1, or a group too small to reuse them).
     private static readonly int DescribedBlockBytes = CpuInfo.Current.L1 / 3;
 
     // Rows of x a tile takes at most where x is int8 codes or the stored values are 4 or more bytes each (each stored row
@@ -7387,8 +7387,8 @@ internal sealed partial class CpuBackend
 
         // Integer arithmetic and codes: columns over up to DescribedTileRows rows of x, a quarter of a thread's share, so each
         // stored row is read from memory once a prompt of that many rows. (Groups of stored rows by 32 rows of x read
-        // each row four times a 128-row prompt: q4_k's prompt 611 tokens a second under the full measured choice against 634
-        // by its written kernels, though the lane measured faster at each shape on one weight held in the cache.)
+        // each row four times a 128-row prompt: q4_k's prompt ran slower under the full measured choice than by its
+        // written kernels, though the lane measured faster at each shape on one weight held in the cache.)
         public (int Columns, int Rows) Tile(int total, int m, int threads, nint rowBytes) => Heavy
             ? ((total + 8 * threads - 1) / (8 * threads), Math.Min(m, DescribedTileRows))
             : plan.Mode == DescribedMode.Integer || plan.Wide == WideRead.Codes
@@ -7405,7 +7405,8 @@ internal sealed partial class CpuBackend
             switch (plan.Mode)
             {
                 case DescribedMode.Integer:
-                    // (A cache line more of each, so that the rows can start on one: a split read cost the tile 23% on a P-core.)
+                    // (A cache line more of each, so that the rows can start on one: a read split across two lines
+                    // slowed the tile.)
                     var codes = ArrayPool<sbyte>.Shared.Rent(m * plan.CodesRow(k) + LineBytes);
                     var lanes = ArrayPool<float>.Shared.Rent(m * plan.LanesRow(k) + LineBytes / sizeof(float));
                     int codesAt = LineStart(codes), lanesAt = LineStart(lanes);
@@ -7805,7 +7806,7 @@ internal sealed partial class CpuBackend
 
         // Rows one at a time (every lane's but the integer lane's rows kernels), out of RowsBy's line: the integer lane's
         // path through RowsBy stays a test and a call (inlined with every way of reading a row, RowsBy grew past what its
-        // callers inline: TQ1_0's generation 123.6 -> 119.1 tokens/s when the codes kernels' calls grew there).
+        // callers inline: TQ1_0's generation ran slower when the codes kernels' calls grew there).
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         private void RowsEach<TI>(byte* rows, nint rowBytes, int count, int i, float* y) where TI : struct, IInstructions
         {
@@ -8399,7 +8400,8 @@ internal sealed partial class CpuBackend
         Vector256<uint>* words = stackalloc Vector256<uint>[TG.WordCount(plan)];
         new Span<byte>(sums, 32 * columns * count).Clear();
         // (Each group's period and its place in it counted as the loop steps, in every kernel's group loop: a division by
-        // the groups a period, a plan's value, was an integer division a group, 11-17% of a row of iq2_xs's deposit lane.)
+        // the groups a period, a plan's value, was an integer division a group, a large share of a row of iq2_xs's
+        // deposit lane.)
         for (int g = 0, period = 0, gp = 0; g < groups; g++, (period, gp) = gp + 1 == gpp ? (period + 1, 0) : (period, gp + 1))
         {
             nint offset = (nint)period * periodBytes;
@@ -8427,8 +8429,8 @@ internal sealed partial class CpuBackend
                         continue;
                     }
 
-                    // With minimums, both halves a row at a time (the half passes measured 3% slower for q4_1 and q4_k on one
-                    // core without AVX2, the same with it).
+                    // With minimums, both halves a row at a time (the half passes measured slower for q4_1 and q4_k on
+                    // one core without AVX2, the same with it).
                     Vector128<byte> s0l = s0.GetLower(), s0u = s0.GetUpper(), s1l = s1.GetLower(), s1u = s1.GetUpper(), s2l = s2.GetLower(), s2u = s2.GetUpper(),
                         s3l = s3.GetLower(), s3u = s3.GetUpper(), s4l = s4.GetLower(), s4u = s4.GetUpper(), s5l = s5.GetLower(), s5u = s5.GetUpper(),
                         s6l = s6.GetLower(), s6u = s6.GetUpper(), s7l = s7.GetLower(), s7u = s7.GetUpper();
@@ -8528,8 +8530,8 @@ internal sealed partial class CpuBackend
                 }
 
                 // (Four rows of x a pass where the instruction set dots them together, IInstructions.RowsTogether, as
-                // IntegerTile takes them: the portable instructions' four a pass spilled their registers, half as fast as a
-                // row a pass on a P-core.)
+                // IntegerTile takes them: the portable instructions' four a pass spilled their registers, slower than a
+                // row a pass.)
                 var f = (Vector256<float>*)sums + c * count;
                 for (; TI.RowsTogether && r + 4 <= count; r += 4, xg += 4 * xRow, lg += 4 * lRow)
                 {
@@ -8598,9 +8600,9 @@ internal sealed partial class CpuBackend
     // The 128-bit tile's rows for one half of the lanes, a plan without minimums (h, x and lanes at that half's: the lower,
     // chunks 0-3, or the upper, 4-7, at h + 1, x + 16, lanes + 4): each row's sums of that half (h[2r]) by its steps' halves
     // (ChunkRow128), each half's sums its own as a row's two halves were (the same bits). The two halves in two passes hold
-    // eight half-steps at a time: sixteen and their scales did not fit the registers (measured: 33-36 vector stack accesses
-    // in q8_0's and iq4_nl's portable 128-bit tiles, the steps reloaded in the rows' loop; 5-9% faster on one core without
-    // AVX2 for q4_0, q8_0, tq1_0, iq1_s, iq4_nl and mxfp4).
+    // eight half-steps at a time: sixteen and their scales did not fit the registers (measured: q8_0's and iq4_nl's
+    // portable 128-bit tiles spilled vectors to the stack, the steps reloaded in the rows' loop; the two passes ran
+    // faster on one core without AVX2 for q4_0, q8_0, tq1_0, iq1_s, iq4_nl and mxfp4).
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static unsafe void HalfRows<TI>(Vector128<float>* h, int count, bool eight, bool together, Vector128<byte> s0, Vector128<byte> s1, Vector128<byte> s2, Vector128<byte> s3,
         Vector128<byte> s4, Vector128<byte> s5, Vector128<byte> s6, Vector128<byte> s7, Vector128<float> scale, sbyte* x, nint xRow, float* lanes, nint lRow)
@@ -10059,7 +10061,7 @@ internal sealed partial class CpuBackend
     // Four rows of x (float64, `stride` apart: widened once a call) by `count` values of `bytes` bytes each: 8 values a step
     // made float64 in registers (TR), each multiplied with the four rows' matching values in float64 FMAs; two sums a row,
     // the last count mod 8 one at a time; each output its float64 sum rounded to float32 once. (x read as float32 and
-    // widened in registers instead measured slower: 171 tokens a second on Qwen3-1.7B's prompts against 177.)
+    // widened in registers instead measured slower on a model's prompts.)
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static unsafe void DoubleFour<TR, TI>(TR read, int bytes, byte* row, double* x, int stride, int count, out float y0, out float y1, out float y2, out float y3)
         where TR : struct, IDoubleRead where TI : struct, IInstructions
@@ -10962,11 +10964,11 @@ internal sealed partial class CpuBackend
         /// <summary>
         /// Of's numbers, each the same, with no subnormal float32 an operand of a multiply: a code whose shifted bits are a
         /// subnormal float32 (the code a subnormal) by its integer converted and times subnormalTimes, its multiply's operand
-        /// zero (where the power takes it: Subnormals; else as Of). x86 P-cores take a microcode assist for a subnormal
-        /// operand, about a hundred cycles a vector: q6_k's one-row kernel at 1x2048->2048 on a P-core 1.63 ms with its
-        /// weights' scales as they come (its superblock's float16 scale mostly subnormal), 0.64 with every weight 100 times
-        /// larger; an E-core 1.10 either way. Six operations more than Of's: the factor reads of the exact lane alone
-        /// (ExactLaneId), a measured candidate.
+        /// zero (where the power takes it: Subnormals; else as Of). Some x86 cores take a microcode assist for a
+        /// subnormal operand, on the order of a hundred cycles a vector: q6_k's one-row kernel ran far slower with its
+        /// weights' scales as they come (its superblock's float16 scale mostly subnormal) than with every weight scaled
+        /// out of the subnormals, where cores without the assist ran alike either way. Six operations more than Of's:
+        /// the factor reads of the exact lane alone (ExactLaneId), a measured candidate.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public Vector256<float> OfExact(Vector256<int> bits)

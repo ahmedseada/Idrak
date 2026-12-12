@@ -20,8 +20,8 @@ internal sealed record TuningIdentity(string Device, string Driver, string Libra
 /// <c>IDRAK_TUNING_CACHE=&lt;folder&gt;</c> uses that folder. One text file per GPU:
 /// <code>
 /// idrak-tuning 2
-/// device: NVIDIA ... ; compute 12.0; 70 SMs; 16303 MiB
-/// driver: CUDA 13000; 580.82.07
+/// device: NVIDIA ... ; compute X.Y; N SMs; M MiB
+/// driver: CUDA ... ; ...
 /// library: 0.1.7+...; kernels 1a2b...
 /// GemvSplits 0 1 2048 1024 0 0 0 = 16
 /// </code>

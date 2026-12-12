@@ -401,12 +401,12 @@ internal sealed unsafe partial class CudaBackend
     // lane prefers, measured per lane at the lane's own shape (LaneCarveout), else its candidates' first, which the type's
     // kernels are loaded with. The candidates are both ends and the driver's own, the description ordering them only: the
     // most L1 first where its codes are read through a table in global memory (DescribedPlan.BookGlobal, a word a code
-    // through L1: IQ1_S's grid, whose step's products took 2 to 4 times as long in the most shared memory, tg32 440 -> 234
-    // here), else the most shared memory first (the staged products and the tensor cores' tiles hold their blocks in it;
-    // in the most L1 Q4_K's tg32 508 -> 493 here). One split a type, timed on its first decoding product, applied to all its
-    // kernels before: K12's segment C replays showed IQ1_S's tg at 0.395x with the most shared memory on all its plans and
-    // 4.9 % faster with the most L1 on its helper plans alone, and the 16-bit types' prompts 21 % slower in a third of the
-    // fills where the type's split, timed once on one row at the low clocks after a model's load, came out the most L1.
+    // through L1: IQ1_S's grid, whose step's products ran far slower in the most shared memory), else the most shared
+    // memory first (the staged products and the tensor cores' tiles hold their blocks in it; Q4_K's decoding ran slower
+    // in the most L1). One split a type, timed on its first decoding product, applied to all its kernels before: K12's
+    // segment C replays showed IQ1_S's decoding far slower with the most shared memory on all its plans and faster with
+    // the most L1 on its helper plans alone, and the 16-bit types' prompts slower in the fills where the type's split,
+    // timed once on one row at the low clocks after a model's load, came out the most L1.
     private static int[] CarveoutCandidates(DescribedPlan plan) => plan.BookGlobal ? [0, 100, -1] : [100, 0, -1];
 
     // The split the type's kernels are loaded with: the candidates' first (a lane's own split is given to it as launched).
@@ -417,10 +417,10 @@ internal sealed unsafe partial class CudaBackend
 
     // The split of the lane chosen at `key`, measured at the key's own shape as the lane was (cold for a prompt, replayed as
     // a step runs it): `run` runs the chosen lane with every launch of it given the split being timed, `runOn` the same on
-    // rotated weights. K12's stage 2 measured it against the type's one split (pp regret 1.9 % against 2.6 %, the 16-bit
-    // types' slow prompts 0 of 10 fills against a third). The split is a function's attribute: each launch of a lane sets it
-    // (LaunchGrid), so a kernel shared by shapes takes each shape's own as it is launched; a replay's graphs get it before
-    // each replay (Replayed.Prepare).
+    // rotated weights. K12's stage 2 measured it against the type's one split (a lower prompt regret, and none of the
+    // 16-bit types' slow prompts the one split gave). The split is a function's attribute: each launch of a lane sets
+    // it (LaunchGrid), so a kernel shared by shapes takes each shape's own as it is launched; a replay's graphs get it
+    // before each replay (Replayed.Prepare).
     private int LaneCarveout(TuneKey key, DescribedPlan plan, int lane, int m, Action run, Action<Storage[]>? runOn, Storage[] rotated, Action? spacer)
     {
         var candidates = CarveoutCandidates(plan);
@@ -666,7 +666,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Loads the rows product's kernels in `sizes` that are not loaded yet side by side (each a module of its own, the
     // driver's compiler on a thread of its own), as a measurement's candidates: one after another, their compiles took most
-    // of a model's first run (Q5_0: 97 s to measure every lane at its own sizes).
+    // of a model's first run (Q5_0, measuring every lane at its own sizes).
     private void PreloadRowsVariants(DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.Epilogue epilogue, bool direct,
         PtxKernels.RowsSizes[] sizes)
     {
@@ -826,7 +826,7 @@ internal sealed unsafe partial class CudaBackend
     // The rows product's sizes measured in turn: two of the staged or direct kernels' own, then the lanes a row takes and
     // the warps a block together (both kinds'): measured one after the other, the first's choice at the module's warps
     // decided where the second went, and the step's best pair was never timed (MXFP4's 1x6144->2048: 16 lanes then its
-    // warps, 14.7 us in the step, where 8 lanes x 32 warps took 13.2).
+    // warps, where 8 lanes x 32 warps ran faster in the step).
     private const int SizePlaces = 3;
 
     // A size's place in its choice's key (and the size before it, the place's own measurement): places 0 and 1 as they
@@ -2042,7 +2042,7 @@ internal sealed unsafe partial class CudaBackend
         if (!few && IsNarrowLane(lane) && DependentLaunches && m > 0 && n > 0)
         {
             // A prompt's narrow lane launched as the programmatic dependent of the kernel before it or after it has ended:
-            // measured (cold, after its neighbour); without PDL K2 measured Q4_K's whole prompt 3.6 % faster.
+            // measured (cold, after its neighbour); without PDL K2 measured Q4_K's whole prompt faster.
             var independent = new TuneKey(TuneOp.ProductRoute, 6001, TuneSizes.Class(m), n, k, lane, 0, plan.Owner!.KeyNumber);
             Span<int> ways = [lane, lane | IndependentLane];
             if (!TryTuned(independent, ways, lane, out int way))
@@ -2279,8 +2279,8 @@ internal sealed unsafe partial class CudaBackend
 
     // Each lane at its own measured sizes (a rows lane's sizes measured in its first run), as a pass runs it (ProductReplay):
     // at the module's sizes the lanes' order is not theirs (Q5_0's 1x6144->2048: the direct lane of one warp a group of 8
-    // rows 4.4 times the staged lane's time at the module's sizes, at 32 lanes a row and 32 warps a block the fastest, 14.6
-    // us in the step against 17.1).
+    // rows far slower than the staged lane at the module's sizes, at 32 lanes a row and 32 warps a block the faster of
+    // the two in the step).
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureRouted(TuneKey key, int[] candidates, Storage x, Storage weight, Storage y, int m, int n, int k)
     {

@@ -292,7 +292,7 @@ internal sealed unsafe partial class CudaBackend
     /// calibration read of twice the L2 is timed as each measurement starts and ends against its idle time, and past three
     /// times its idle spread (at least 3 %) the choice is used in this process only and measured again, at most
     /// <see cref="TuneTiming.BusyAttempts"/> times (a device busy through all of them leaves it unsaved). K12's segment C:
-    /// it found the measurements made under another process's load (13, refused) and none on an idle device, at 9 % more
+    /// it found the measurements made under another process's load (refused) and none on an idle device, at some more
     /// tuning time; it moved no pick on an idle machine, so it is a protection, not the default.
     /// </summary>
     internal static bool BusyCheck = Environment.GetEnvironmentVariable("IDRAK_TUNE_BUSY") is "1" or "true";
@@ -345,12 +345,13 @@ internal sealed unsafe partial class CudaBackend
     // its copy from memory, as a step reads each layer's), each run after `before`, a short kernel of the step (an RMS norm:
     // a step's products follow its norms and short kernels, and a product's weights are read ahead before it waits for the
     // kernel before). Timed cold (each run alone after a read of twice the L2), the step disagreed: Q5_0's 1x6144->2048
-    // timed its direct lane at 16 lanes a row against the staged at 4 lanes a row and 16 warps 2 % apart, 14.5 and 17.3 us
-    // in the step; replayed without the norm before each run (each run right after the one before), the step's order of the
-    // rows sizes was turned round (Q5_0's staged 1x6144->2048: 8 lanes a row 6 % faster than 4, 21.2 against 17.3 us in the
-    // step). A prompt's (null: cold, after the norm): its pass is launched by the host a kernel at a time, the device idle
-    // between them, each product alone as a cold run is; back to back, in graphs or launched so, consecutive runs overlapped
-    // as the pass's never do and favoured k splits (84 split sums in Q4_K's prompt against 28: pp128 14,300 -> 13,600).
+    // timed its direct lane at 16 lanes a row and the staged at 4 lanes a row and 16 warps close together, where the
+    // step ran the direct lane clearly faster; replayed without the norm before each run (each run right after the one
+    // before), the step's order of the rows sizes was turned round (Q5_0's staged 1x6144->2048: 8 lanes a row timed
+    // faster than 4, and 4 ran faster in the step). A prompt's (null: cold, after the norm): its pass is launched by
+    // the host a kernel at a time, the device idle between them, each product alone as a cold run is; back to back, in
+    // graphs or launched so, consecutive runs overlapped as the pass's never do and favoured k splits (more split sums
+    // in Q4_K's prompt, which then ran slower).
     private static Replayed? ProductReplay(Storage[] rotated, Action<int, Storage[]> run, Action? before, int m = 1) =>
         m > PtxKernels.TypedGemvRows[^1] ? null : new(rotated, (c, _, ops) => run(c, ops), Before: before);
 
@@ -528,7 +529,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Rounds of paired timings a replayed measurement takes (TuneTiming.Choose): each timing a graph of many runs, steady
     // where a single launch is not; half the cold rounds (K12's stage 2 measured 24 cold and 12 replayed against 8 and 4:
-    // the fill 2.1x the time, the picks' regret lower).
+    // the fill longer, the picks' regret lower).
     private const int ReplayRounds = TuneTiming.Rounds / 2;
 
     // When the last replayed measurement ended (a Stopwatch timestamp): one within BusyMs of it warms up for BusyWarmMs of
@@ -797,9 +798,10 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // A pass's kernel before a product's timed run (Tune's `before`): the step's own kernel before the product where it can
-    // run again (Predecessor: a norm, the activation, attention; IQ1_S's 1x6144->2048 in 8 lanes x 16 warps took 13.0 us
-    // after a norm and 18.1 after the activation, its own neighbour, 17.3 in the step); else the RMS norm of x's m rows of k values (x its own
-    // gain) into scratch, as a step's products follow its norms and short kernels; null where x's rows take no norm.
+    // run again (Predecessor: a norm, the activation, attention; IQ1_S's 1x6144->2048 in 8 lanes x 16 warps timed after
+    // a norm ran far faster than after the activation, its own neighbour, which the step's time matched); else the RMS
+    // norm of x's m rows of k values (x its own gain) into scratch, as a step's products follow its norms and short
+    // kernels; null where x's rows take no norm.
     private readonly KeptScratch _spacer = new();
 
     private Action? Spacer(Storage x, int m, int k)

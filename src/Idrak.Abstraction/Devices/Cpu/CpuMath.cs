@@ -75,8 +75,8 @@ internal static partial class CpuMath
     // e^x as 2^k · e^f with k = round(x · log2 e) and f = x − k · ln 2 (ln 2 in two parts) in [−ln 2 / 2, ln 2 / 2], e^f a
     // degree-6 polynomial (Cephes' expf coefficients, within 8e-8 of the true value): the lanes' own code, inlined into the
     // optimized kernels, so e^x is fast from the first call. The runtime's Vector.Exp is a method of its own that the JIT
-    // compiles unoptimized at first and does not inline; a kernel calling it ran 4 to 7 times slower for its first hundreds
-    // of calls (exp over 262k elements: 1,300 µs against 180 µs settled). Below ExpUnderflow the result is 0, above
+    // compiles unoptimized at first and does not inline; a kernel calling it ran far slower for its first hundreds of
+    // calls than once settled. Below ExpUnderflow the result is 0, above
     // ExpOverflow +∞, NaN stays NaN; k is held within [−126, 127], so 2^k is a normal float.
     private const float ExpUnderflow = -87.3365f, ExpOverflow = 88.7228f, ExpLog2E = 1.44269504f, ExpLn2High = 0.693359375f, ExpLn2Low = -2.12194440e-4f;
     private const float ExpRoundMagic = 12582912f;                               // 1.5 · 2^23: adding it rounds to the nearest integer in the low mantissa bits

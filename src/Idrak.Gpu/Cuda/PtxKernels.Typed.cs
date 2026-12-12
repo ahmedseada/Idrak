@@ -4467,7 +4467,7 @@ internal static partial class PtxKernels
     // where it has none), [kp / chunk, ms] as floats (the integer lane over narrow codes: its minimums). A thread takes 4
     // consecutive values (one 16-byte load where k is a multiple of 4), the 8 threads of a block of 32 consecutive lanes:
     // the block's largest magnitude and the chunks' code sums each by one redux.sync over its lanes (the module is sm_80:
-    // K2 measured 2.65 -> 2.21 us at 128 x 2048 against butterflies), its codes stored as one word a thread. Without
+    // K2 measured it faster than butterflies at a prompt's rows), its codes stored as one word a thread. Without
     // `redux` (a module below sm_80: the generation module's on a device whose described module has no rounding) by
     // butterflies over the same lanes (the same maximum, the same exact sums).
     private static void DescribedQuant(StringBuilder sb, DescribedPlan p, bool redux = true)

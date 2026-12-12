@@ -51,7 +51,7 @@ internal static partial class VulkanKernels
     /// Positions per leaf of the weight gradient's tree: a multiple of every step of the implicit products along the sum
     /// (16 for the register-blocked kernel, MatSide(width) up to 32 for the tiled one), so a step never straddles leaves.
     /// 128 rather than 32: the register-blocked kernel's 16 sums then go to its stack every 8 steps, not every 2 (on
-    /// lavapipe its weight gradient took 1.3 to 1.5 times the old time with leaves of 32, 1.02 to 1.07 with 128).
+    /// lavapipe its weight gradient ran clearly slower than the old one with leaves of 32, about as fast with 128).
     /// </summary>
     public const int ConvLeaf = 128;
 

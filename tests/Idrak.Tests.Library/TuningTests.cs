@@ -323,8 +323,8 @@ internal abstract partial class Tests
             return;                                                              // device-independent: once is enough
         }
 
-        // What --bench-gemv showed on "o + add + norm": 16 splits 6.6 µs, 8 splits 7.7 µs, but three timings of 16 came out
-        // high and one of 4 low. The best time of each picked 4; the median of the ratios picks 16.
+        // Timings shaped like what --bench-gemv showed on "o + add + norm": 16 splits the fastest, 8 next, but three
+        // timings of 16 came out high and one of 4 low. The best time of each picked 4; the ratios' median picks 16.
         int[] candidates = [1, 2, 4, 8, 16];
         float[] steady = [20f, 12f, 9f, 7.7f, 6.6f];
         var outliers = new Dictionary<(int C, int Nth), float> { [(4, 1)] = 11f, [(4, 3)] = 12f, [(4, 5)] = 11.5f, [(2, 2)] = 5f };
@@ -363,9 +363,10 @@ internal abstract partial class Tests
         TuneTiming.Choose([8, 16], 8, c => c == 0 ? 7.7f : 7.6f, confirmation: confirmation);
         Check(float.IsNaN(confirmation[0]), "nothing timed again against the formula's choice for a tie (re-timed head to head instead)");
 
-        // Noisy timings, shaped like the prompt splits --bench-gemv logged on a 70-SM card (180 rows, 1024 -> 1024, 64-row
-        // tiles, warm, about 13 µs): the formula's 4 splits, 6 splits 6% faster, the others as fast or slower, and each
-        // timing off by up to 20% either way. Two processes kept 2 and 3 splits; an earlier one 1 (22 µs against 12.7).
+        // Noisy timings, shaped like the prompt splits --bench-gemv logged (180 rows, 1024 -> 1024, 64-row tiles,
+        // warm): the formula's 4 splits, 6 splits a little faster, the others as fast or slower (`truth`), and each
+        // timing off either way by the noise below. Processes timed once kept 2 or 3 splits, an earlier one 1, far
+        // slower.
         int[] prompt = [1, 2, 3, 4, 6, 8];
         float[] truth = [1.6f, 1.02f, 1.0f, 1f, 0.94f, 1.06f];
         int slowerOnce = 0, slowerConfirmed = 0, gainOnce = 0, gainConfirmed = 0;
@@ -596,10 +597,10 @@ internal abstract partial class Tests
         passes.Clear();
     }
 
-    // Pure (no GPU): a clock that drifts through the whole measurement (a laptop GPU still raising its clocks, or one
-    // lowering them under a power limit) does not move the choice. Shaped like the 151936-column head on a 20-SM
-    // card ( the formula's 1 split): --bench-gemv found 1 split fastest (657 µs; 2 splits 765), yet the
-    // measured choice ran 7-9% slower.
+    // Pure (no GPU): a clock that drifts through the whole measurement (a device still raising its clocks, or one
+    // lowering them under a power limit) does not move the choice. Shaped like the 151936-column head where the
+    // formula's choice is 1 split: --bench-gemv found 1 split fastest, yet the measured choice, timed under a drifting
+    // clock, ran slower.
     internal static void TuneDrift(Device device)
     {
         if (device.Type != DeviceType.Cpu)
@@ -608,7 +609,7 @@ internal abstract partial class Tests
         }
 
         int[] list = [1, 2, 3, 4, 6, 8, 12, 16];                                // the head's split counts (k 1024)
-        int formula = 1;                                                        // the head on 20 SMs: 1 split
+        int formula = 1;                                                        // the formula's choice here: 1 split
         var head = new Dictionary<int, float> { [1] = 657f, [2] = 765f, [3] = 700f, [4] = 690f, [6] = 684f, [8] = 680f, [12] = 676f, [16] = 672f };
 
         // The comparison before (each candidate once per round against the reference's timing of that round, forwards
@@ -661,7 +662,7 @@ internal abstract partial class Tests
     }
 
     // Pure (no GPU): TuneTiming's choice under a clock step and its warm-up, with fake timers shaped like --bench-gemv's
-    // results on a 30-SM card.
+    // results.
     internal static void GemvSelection(Device device)
     {
         if (device.Type != DeviceType.Cpu)
@@ -669,7 +670,7 @@ internal abstract partial class Tests
             return;
         }
 
-        // Times shaped like a 30-SM card's: 6 splits 15 µs, the formula's 8 about 20.
+        // Times shaped like a measured decoding product's: 6 splits the fastest, the formula's 8 slower.
         var addNorm30 = new Dictionary<int, float> { [1] = 40f, [2] = 26f, [3] = 19f, [4] = 17f, [6] = 15f, [8] = 20f, [12] = 19f, [16] = 21f, [24] = 25f, [32] = 29f };
 
         // A clock that rises 3x part way through the measurement (an idle laptop GPU): with ratios of pairs the choice

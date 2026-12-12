@@ -9,8 +9,8 @@ namespace Idrak.Abstraction.Devices.Cpu;
 // as it packs it (y = x · Wᵀ, W [n, k]), in float64 where W's values need it.
 internal sealed partial class CpuBackend
 {
-    // The described lane reads float32 rows where they lie: 93 GB/s at 1x2048->32768 on 24 threads, where the values
-    // transposed are read a run of every row at a time.
+    // The described lane reads float32 rows where they lie, and fast (measured on a wide decoding product), where the
+    // values transposed are read a run of every row at a time.
     public override bool StoredFloat32 => true;
 
     // The rate the CPU reads a type at is kept by the description (its CPU slot), as the lane's plan of it is.
