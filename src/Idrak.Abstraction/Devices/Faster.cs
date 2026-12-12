@@ -6,19 +6,29 @@ using System.Diagnostics;
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// The proof's timings. <see cref="Time"/>: a choice between two paths that give the same result, timed from the host:
-/// the paths run in turns until their times settle (<see cref="Settling"/>): a proof times its paths as a device opens,
-/// early in a process, and .NET recompiles the code in use only after 100 ms with no new code compiled, so a path timed
-/// sooner runs as first compiled. Timed so, warmed once and each path's fastest of a few rounds kept, the CPU's float32
-/// product came out several times slower in the processes that opened a CUDA device than in those that opened a Vulkan
-/// one. Then <see cref="Rounds"/> rounds, the first path first in even rounds and second in odd ones, each a path's calls
-/// filling about <see cref="RoundMs"/> (the count from the settled time) after an untimed call; each path's median a
-/// call. <see cref="Own"/>: one path on one backend timed the backend's own way (<see cref="OwnTimer"/>).
+/// The proof's timings. <see cref="Time"/>: the full proof's two paths that give the same result (the device's, the
+/// CPU's), timed from the host and shown, deciding nothing: a proof times its paths early in a process, and .NET recompiles
+/// the code in use only after 100 ms with no new code compiled, so a path timed sooner runs as first compiled (timed so,
+/// the CPU's float32 product came out several times slower in the processes that opened a CUDA device than in those that
+/// opened a Vulkan one). So the paths run in turns until the runtime has compiled nothing for <see cref="TimeQuietMs"/>,
+/// at least <see cref="TierCalls"/> calls each (the calls after which .NET recompiles a method); a case whose code was
+/// compiled and recompiled for an earlier case compiles nothing, and its quiet time runs from that case's (the settling's
+/// own record of the runtime's compiles, <see cref="Settling"/>), so each code path settles once a process. Then
+/// <see cref="TimeRounds"/> rounds, the first path first in even rounds and second in odd ones, each a path's calls
+/// filling about <see cref="RoundMs"/> after an untimed call (shorter rounds spread a device's synchronize over fewer calls,
+/// and its times read up to four times long); each path's median a call. Settled as the default's
+/// measure is (two windows agreeing, 15 rounds of 2 ms), the full proof took twice as long. <see cref="Own"/>: one path on
+/// one backend timed the backend's own way (<see cref="OwnTimer"/>), settled in full: it decides the default device.
 /// </summary>
 internal static class Faster
 {
     private const double RoundMs = 2.0, SettleMs = 100, QuietMs = 250, MaxSettleMs = 2000, WindowMs = 25, Agree = 0.02;
     private const int Rounds = 15, MaxCalls = 64;
+
+    // The full proof's shown times (Time): quiet longer than .NET's tiering delay (100 ms), the calls a method takes before
+    // it is recompiled (30) and some, over at least TierWallMs so a recompile those calls queued has landed; fewer rounds.
+    private const double TimeQuietMs = 150, TierWallMs = 20;
+    private const int TimeRounds = 9, TierCalls = 32;
 
     // The calls a round takes of a path whose call takes `ms`: as many as fill RoundMs, at least one.
     private static int Calls(double ms) => (int)Math.Clamp(Math.Ceiling(RoundMs / Math.Max(ms, 1e-3)), 1, MaxCalls);
@@ -39,8 +49,8 @@ internal static class Faster
             return Stopwatch.GetElapsedTime(t0).TotalMilliseconds / calls;
         }
 
-        // Both paths in turns until their times settle and the runtime has compiled nothing for QuietMs.
-        var settling = new Settling();
+        // Both paths in turns until the runtime has compiled nothing for TimeQuietMs, TierCalls calls each at least.
+        var settling = new Settling(agree: false, TimeQuietMs, TierCalls);
         double last1, last2;
         do
         {
@@ -49,9 +59,9 @@ internal static class Faster
         while (!settling.Passed(last1 + last2));
 
         int n1 = Calls(last1), n2 = Calls(last2);
-        var a = new double[Rounds];
-        var b = new double[Rounds];
-        for (int r = 0; r < Rounds; r++)
+        var a = new double[TimeRounds];
+        var b = new double[TimeRounds];
+        for (int r = 0; r < TimeRounds; r++)
         {
             if (r % 2 == 0)
             {
@@ -71,7 +81,7 @@ internal static class Faster
 
         Array.Sort(a);
         Array.Sort(b);
-        return (a[Rounds / 2], b[Rounds / 2]);
+        return (a[TimeRounds / 2], b[TimeRounds / 2]);
     }
 
     /// <summary>
@@ -114,7 +124,7 @@ internal static class Faster
             run();                                                         // outside any timing: its choices, its kernels
             backend.Synchronize();
             _clock = backend.DeviceTiming is { } clock && clock.TimeQueued(run, 1) is not null ? clock : null;
-            var settling = new Settling();
+            var settling = new Settling(agree: true, QuietMs, 1);
             double last;
             do
             {
@@ -154,34 +164,57 @@ internal static class Faster
         }
     }
 
+    // The runtime's compiled-method count as a settling last saw it, and when the count was last seen to change (a
+    // Stopwatch timestamp): one observation of the runtime, kept for the process. A settling that starts with the count
+    // unchanged counts its quiet time from that change, so code an earlier settling saw compiled and recompiled is not
+    // waited for again.
+    private static long s_compiled = -1, s_compiledAt;
+    private static readonly Lock s_compiles = new();
+
+    // The quiet time's start for a compiled-method count `now` seen now: the last change seen where the count is unchanged,
+    // else now (recorded).
+    private static long QuietSince(long now)
+    {
+        lock (s_compiles)
+        {
+            if (now != s_compiled)
+            {
+                (s_compiled, s_compiledAt) = (now, Stopwatch.GetTimestamp());
+            }
+
+            return s_compiledAt;
+        }
+    }
+
     /// <summary>
-    /// A settling: passes timed one after another until at least <see cref="SettleMs"/> of wall time has gone, two windows of
-    /// about <see cref="WindowMs"/> (of the passes' own times) take the same time a pass within <see cref="Agree"/>, and the
-    /// runtime has compiled nothing for <see cref="QuietMs"/> of wall time (longer than .NET's tiering delay, so the code in
-    /// use is timed as recompiled, not as first compiled); at most <see cref="MaxSettleMs"/> of wall time.
+    /// A settling: passes timed one after another until the runtime has compiled nothing for its quiet time of wall time
+    /// (longer than .NET's tiering delay, so the code in use is timed as recompiled, not as first compiled; counted from the
+    /// last change of the compiled-method count any settling saw, <see cref="QuietSince"/>) and its fewest passes have run;
+    /// with <c>agree</c>, also at least <see cref="SettleMs"/> of wall time and two windows of about <see cref="WindowMs"/>
+    /// (of the passes' own times) taking the same time a pass within <see cref="Agree"/> (a device's clocks, a cache); at
+    /// most <see cref="MaxSettleMs"/> of wall time.
     /// </summary>
-    private sealed class Settling
+    private sealed class Settling(bool agree, double quietMs, int passes)
     {
         private readonly long _begun = Stopwatch.GetTimestamp();
-        private long _quietFrom, _compiled = System.Runtime.JitInfo.GetCompiledMethodCount();
+        private long _quietFrom = QuietSince(System.Runtime.JitInfo.GetCompiledMethodCount());
         private double _window, _previous = double.NaN;
-        private int _passes;
-
-        public Settling() => _quietFrom = _begun;
+        private int _passes, _all;
 
         /// <summary>Whether the times have settled, after a pass that took <paramref name="passMs"/> by its timer.</summary>
         public bool Passed(double passMs)
         {
-            long now = System.Runtime.JitInfo.GetCompiledMethodCount();
-            if (now != _compiled)
-            {
-                (_compiled, _quietFrom) = (now, Stopwatch.GetTimestamp());
-            }
-
+            _quietFrom = QuietSince(System.Runtime.JitInfo.GetCompiledMethodCount());
             double wall = Stopwatch.GetElapsedTime(_begun).TotalMilliseconds;
             if (wall >= MaxSettleMs)
             {
                 return true;
+            }
+
+            bool quiet = ++_all >= passes && Stopwatch.GetElapsedTime(_quietFrom).TotalMilliseconds >= quietMs;
+            if (!agree)
+            {
+                return quiet && wall >= TierWallMs;
             }
 
             (_window, _passes) = (_window + passMs, _passes + 1);
@@ -191,8 +224,7 @@ internal static class Faster
             }
 
             double perPass = _window / _passes;
-            bool settled = wall >= SettleMs && Stopwatch.GetElapsedTime(_quietFrom).TotalMilliseconds >= QuietMs && !double.IsNaN(_previous)
-                           && Math.Abs(perPass - _previous) <= Agree * _previous;
+            bool settled = quiet && wall >= SettleMs && !double.IsNaN(_previous) && Math.Abs(perPass - _previous) <= Agree * _previous;
             (_previous, _window, _passes) = (perPass, 0, 0);
             return settled;
         }

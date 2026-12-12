@@ -206,7 +206,10 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
     /// byte as memory (the two largest blocks' steps), no resolved slow step below it. A probe is disturbed (other work on
     /// the device: VK3B's trace once read 0 MiB under contention, 32 MiB alone) where those two memory steps differ by more
     /// than a quarter or a resolved step is not positive; the probe runs again until two undisturbed probes agree (at most
-    /// eight), so no 0 is kept from a disturbed one (ProbeL2).
+    /// eight), so no 0 is kept from a disturbed one (ProbeL2). The doubling only brackets the knee: an L2 between two powers
+    /// of two (48 MiB) read as the lower one (32 MiB), and a read of twice that left a third of the L2 warm. So each probe
+    /// resolves the knee inside its bracket in steps of an eighth of it (Refined), and the L2 is the knee's upper end: the
+    /// first step past the largest block the L2 holds, within an eighth above it, the margin a flush of twice it keeps.
     /// </summary>
     internal long L2Bytes
     {
@@ -217,7 +220,7 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
                 _l2Bytes = MeasureL2();
                 if (LogTuning)
                 {
-                    Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"idrak tune L2 of {Name}: {_l2Bytes >> 20} MiB as measured"));
+                    Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"idrak tune L2 of {Name}: {_l2Bytes / 1048576.0:0.###} MiB as measured"));
                 }
             }
 
@@ -323,24 +326,7 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
         var spread = new double[sizes.Count];
         for (int i = 0; i < sizes.Count; i++)
         {
-            int floats = (int)(sizes[i] / sizeof(float));
-            var times = new double[9];                                     // (5 let one slow step end the run: 4 MiB's at 1088 ns a MiB once)
-            for (int r = 0; r < times.Length; r++)
-            {
-                ReadThrough(block, floats);                                // brings it into the L2 as far as it fits
-                WriteTimestamp(TimerStart, serial: true);
-                ReadThrough(block, floats);
-                WriteTimestamp(TimerEnd, serial: false);
-                lock (_gate)
-                {
-                    SubmitAndWait();
-                }
-
-                times[r] = Elapsed(TimerStart, TimerEnd);
-            }
-
-            Array.Sort(times);
-            (whole[i], spread[i]) = (times[4], times[6] - times[2]);
+            (whole[i], spread[i]) = SecondRead(block, sizes[i]);
         }
 
         // A read's time is a fixed cost (its dispatch and the timestamps' barrier: about 6.5 us on this machine's vulkan:0,
@@ -378,16 +364,67 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
             l2 = sizes[i];
         }
 
+        long bracket = l2;
+        if (!disturbed && l2 > 0)
+        {
+            l2 = Refined(block, l2, memory);
+        }
+
         if (LogTuning)
         {
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             Console.Error.WriteLine("idrak tune L2 probe (ns a MiB: the second read's whole time, its step from the block before, * where resolved): " + string.Join(", ",
                 sizes.Select((s, i) => string.Create(inv,
                     $"{s >> 20} MiB {whole[i] / s * 1e6 * (1 << 20):F1} / {(i == 0 ? "-" : (step[i] * 1e6 * (1 << 20)).ToString("F1", inv) + (resolved[i] ? "*" : ""))}")))
-                + string.Create(inv, $"; {l2 >> 20} MiB{(disturbed ? ", disturbed (not kept)" : "")}"));
+                + string.Create(inv, $"; held up to {bracket >> 20} MiB, the knee's upper end {l2 / 1048576.0:0.###} MiB{(disturbed ? ", disturbed (not kept)" : "")}"));
         }
 
         return (l2, disturbed);
+    }
+
+    // The knee inside (low, 2 · low], `low` the largest block of the doubling the L2 held: blocks of low + j · low / 8 (j = 1
+    // .. 8), each read twice and its second read timed (SecondRead), each one's bytes past low rated by the step of its time
+    // from low's (low's own read timed again beside them, so the fixed cost of a read is taken out). The first block whose
+    // step is not 1.5 times as fast a byte as memory's (`memory`, ms a byte) is the knee's upper end, returned: the largest
+    // block the L2 holds lies within an eighth of low below it. 2 · low where every step reads from the L2.
+    private long Refined(Storage block, long low, double memory)
+    {
+        double start = SecondRead(block, low).Median;
+        long step = low / 8 / sizeof(float) * sizeof(float);
+        for (int j = 1; j <= 8 && step > 0; j++)
+        {
+            long size = low + j * step;
+            if ((SecondRead(block, size).Median - start) / (size - low) * 1.5 >= memory)
+            {
+                return size;
+            }
+        }
+
+        return 2 * low;
+    }
+
+    // The second of two reads of the first `bytes` of `block` timed (ms; the median of 9, and the spread of its middle five),
+    // the first bringing them into the L2 as far as it holds them.
+    private (double Median, double Spread) SecondRead(Storage block, long bytes)
+    {
+        int floats = (int)(bytes / sizeof(float));
+        var times = new double[9];                                         // (5 let one slow step end the run: 4 MiB's at 1088 ns a MiB once)
+        for (int r = 0; r < times.Length; r++)
+        {
+            ReadThrough(block, floats);                                    // brings it into the L2 as far as it fits
+            WriteTimestamp(TimerStart, serial: true);
+            ReadThrough(block, floats);
+            WriteTimestamp(TimerEnd, serial: false);
+            lock (_gate)
+            {
+                SubmitAndWait();
+            }
+
+            times[r] = Elapsed(TimerStart, TimerEnd);
+        }
+
+        Array.Sort(times);
+        return (times[4], times[6] - times[2]);
     }
 
     // The device's memory (its device-local heaps), for the probe's bound.

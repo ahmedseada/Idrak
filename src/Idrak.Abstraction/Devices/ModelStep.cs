@@ -42,6 +42,12 @@ internal static class ModelStep
     // The largest share of the memory the device and the host report available the weight takes (each side holds one).
     private const int MemoryShare = 8;
 
+    // A weight's sides are whole multiples of this many values (and of the type's unit), as a model's are (its heads times
+    // their size, its feed-forward width: 1024, 2048, 3072, 4096, 6144, ...): a side off that grid times a device's lanes
+    // for odd widths, which a model does not run (CUDA's float32 prompt at 3547 x 3547 ran 4.6 TFLOP/s against 17.8 at 3072
+    // and 18.9 at 4096, Vulkan's 7.8 against 8.9).
+    private const int WidthGrain = 256;
+
     /// <summary>
     /// The step's types among <paramref name="types"/> (the types a device proves as it opens): each the device reads where
     /// it lives whose values are a weight's (<see cref="Weighted"/>), each asked through its description.
@@ -65,7 +71,8 @@ internal static class ModelStep
 
     /// <summary>
     /// The weight of the step's product of <paramref name="rows"/> rows of <paramref name="type"/> on
-    /// <paramref name="backend"/>: n rows of k values, about square (k whole units of the type), its bytes a number of times
+    /// <paramref name="backend"/>: n rows of k values, about square (each side a whole multiple of <see cref="WidthGrain"/>
+    /// values, k of the type's unit too), its bytes a number of times
     /// the largest cache a read of it passes through (the device's last, <see cref="IDeviceTiming.LastCacheBytes"/>; the
     /// machine's last level, or its cores' L2 where it reports none): <see cref="DecodeCaches"/> for a decoding product (one
     /// row), <see cref="PromptCaches"/> for a prompt's; at most <see cref="MemoryShare"/>'s share of the memory the device
@@ -86,10 +93,13 @@ internal static class ModelStep
         int unit = Math.Max(1, type.Description.UnitValues);
         long unitBytes = Math.Max(1, type.ByteCount(unit));
         long values = Math.Clamp(bytes / unitBytes, 1, int.MaxValue / unit) * unit;
-        int k = (int)Math.Max(unit, (long)Math.Sqrt(values) / unit * unit);
-        int n = (int)Math.Clamp(values / k, 1, int.MaxValue / k);
+        long grain = (long)unit / Gcd(unit, WidthGrain) * WidthGrain;
+        int k = (int)Math.Min(Math.Max(grain, (long)Math.Sqrt(values) / grain * grain), int.MaxValue / WidthGrain);
+        int n = (int)Math.Clamp(values / k / WidthGrain * WidthGrain, WidthGrain, int.MaxValue / k);
         return (n, k);
     }
+
+    private static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
 
     /// <summary>
     /// <paramref name="count"/> values of <paramref name="type"/> stored, as words (written from seeded values in [-1, 1)
