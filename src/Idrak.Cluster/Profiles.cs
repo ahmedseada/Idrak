@@ -62,20 +62,71 @@ public static class BuiltInLinks
         return Math.Max(4096, bytes / sizeof(float) * sizeof(float));
     }
 
-    // The median of three timed calls after one warm call (rule 76: the first pays for compiling).
+    // The rounds a call is timed in (odd: a median), and the time each round fills, about (ms).
+    private const int LinkRounds = 15;
+    private const double LinkRoundMs = 5;
+
+    // The time `call` takes (seconds), settled: it runs until its times settle (Settle: a link is measured at its first
+    // use, early in a process, its code as first compiled; warmed once and timed as the median of three, a device's
+    // round trip through the host came out several times its settled time), then LinkRounds rounds, each after an
+    // untimed call and each timing as many calls back to back as fill about LinkRoundMs, the median of the rounds' time
+    // a call.
     private static double Median(Action call)
     {
-        call();
-        Span<double> times = stackalloc double[3];
-        for (int i = 0; i < times.Length; i++)
+        double Once()
         {
             long start = Stopwatch.GetTimestamp();
             call();
-            times[i] = Stopwatch.GetElapsedTime(start).TotalSeconds;
+            return Stopwatch.GetElapsedTime(start).TotalSeconds;
         }
 
-        times.Sort();
-        return Math.Max(times[1], 1e-9);
+        int calls = (int)Math.Clamp(Math.Ceiling(LinkRoundMs / 1e3 / Math.Max(Settle(Once), 1e-9)), 1, 1 << 20);
+        Span<double> rounds = stackalloc double[LinkRounds];
+        for (int i = 0; i < rounds.Length; i++)
+        {
+            call();                                                         // untimed
+            long start = Stopwatch.GetTimestamp();
+            for (int c = 0; c < calls; c++)
+            {
+                call();
+            }
+
+            rounds[i] = Stopwatch.GetElapsedTime(start).TotalSeconds / calls;
+        }
+
+        rounds.Sort();
+        return Math.Max(rounds[LinkRounds / 2], 1e-9);
+    }
+
+    // Runs `once` (seconds a run) until its times settle: at least `minMs` of runs, then until two windows of about 25 ms
+    // take the same time a run within 2 % and the runtime compiled nothing during the second (code still being
+    // recompiled runs at its first compilation's speed until the new code is in), at most `maxMs` in all. Returns the last
+    // window's time a run (seconds).
+    private static double Settle(Func<double> once, double minMs = 300, double maxMs = 2000)
+    {
+        double total = 0, window = 0, previous = double.NaN;
+        int runs = 0;
+        long compiled = System.Runtime.JitInfo.GetCompiledMethodCount();
+        while (total < maxMs)
+        {
+            double ms = once() * 1e3;
+            (total, window, runs) = (total + ms, window + ms, runs + 1);
+            if (window < 25)
+            {
+                continue;
+            }
+
+            double perRun = window / runs;
+            long now = System.Runtime.JitInfo.GetCompiledMethodCount();
+            if (total >= minMs && now == compiled && !double.IsNaN(previous) && Math.Abs(perRun - previous) <= 0.02 * previous)
+            {
+                return perRun / 1e3;
+            }
+
+            (previous, window, runs, compiled) = (perRun, 0, 0, now);
+        }
+
+        return (double.IsNaN(previous) ? total / Math.Max(runs, 1) : previous) / 1e3;
     }
 
     private static (double Bandwidth, TimeSpan Latency) MeasureSameDevice(Device device)
