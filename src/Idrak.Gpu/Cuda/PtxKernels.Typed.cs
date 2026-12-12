@@ -1586,7 +1586,8 @@ internal static partial class PtxKernels
             Made(DescribedWidenName(p, align, pairs), DescribedRole.Widen, 0, 0);
         }
 
-        if (pairs && align == 16 && DescribedTileReads(p))
+        // The float tile in every module of a plan it reads: its loads as wide as the module's rows' alignment lets them be.
+        if (DescribedTileReads(p) && align >= p.Description.Bytes)
         {
             for (int shape = 0; shape < DescribedTiles.Length; shape++)
             {

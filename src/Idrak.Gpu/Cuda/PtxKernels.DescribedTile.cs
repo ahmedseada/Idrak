@@ -13,7 +13,12 @@ namespace Idrak.Gpu.Cuda;
 // multiplied from shared memory. W's step: thread c < Columns reads its row's 8 values as stored (16 bytes of 16-bit codes,
 // 32 of float32) and stores them as stored, transposed ([k][column]: 16-bit codes as 16 bits); each thread widens the
 // values it multiplies in registers as it reads them from shared memory (float16 by cvt.f32.f16, bfloat16 by its bits
-// shifted into float32's high half: exact), so no wider copy of a weight is made anywhere. Each output adds its k terms in
+// shifted into float32's high half: exact), so no wider copy of a weight is made anywhere. Any k and any n: a step's loads
+// are as wide as the rows' alignment lets them be (the module's: W's rows `align` bytes, x's float32 rows the same k's,
+// 16 bytes at most; narrower loads, down to a value each, where k is not a multiple of 8), each load predicated on its own
+// first value inside the split (k a multiple of its values, so a load lies wholly inside or wholly past it), the values
+// past k, past the split, past m's rows and past n's rows zeros that are never stored: k's tail is the last step's, done
+// by the same lane, and the zeros it adds leave every sum as it was. Each output adds its k terms in
 // k's order (fma.rn: x's value times W's) into a fresh partial a block of Block values of k, the partial added to the
 // output's float32 sum at the block's end; one sum a split: k split over the grid's z (p_per values a split, a multiple of
 // 8), each split's sums into its own [m, n] (p_mn floats apart), added in split order afterwards (SplitSum).
@@ -36,7 +41,7 @@ internal static partial class PtxKernels
         && d.Code.Width == 1 && plane.Bits == d.Code.Bits && d.Bytes * 8 == plane.Bits
         && (p.CodeRead == DescribedPlan.Read.Half && plane.Bits == 16 || p.CodeRead == DescribedPlan.Read.High && plane.Bits == 16 || p.CodeRead == DescribedPlan.Read.Float32);
 
-    /// <summary>The float tile's kernel in tile shape <paramref name="shape"/> (DescribedTiles).</summary>
+    /// <summary>The float tile's kernel in tile shape <paramref name="shape"/> (DescribedTiles) for rows of <paramref name="align"/> bytes' alignment.</summary>
     internal static string DescribedTileName(DescribedPlan p, int align, int shape) =>
         DescribedModuleName(p, align, true) + string.Create(CultureInfo.InvariantCulture, $"_tile{DescribedTiles[shape].Rows}x{DescribedTiles[shape].Columns}b{DescribedTiles[shape].Block}");
 
@@ -46,6 +51,9 @@ internal static partial class PtxKernels
         var (rows, columns, block) = DescribedTiles[shape];
         int tm = rows / 16, tn = columns / 16, halvesM = tm / 4, halvesN = tn / 4, strideM = rows / halvesM, strideN = columns / halvesN;
         int codeBytes = p.Description.Bytes, stepBytes = K * codeBytes;
+        // A load's width from the rows' alignment: W's `align` bytes (a row of k codes; at most 16), x's float32 rows those of
+        // the same k (4 / codeBytes times W's, at most 16): its values a load, a multiple of which k is.
+        int wBytes = Math.Min(16, align), wValues = wBytes / codeBytes, xValues = Math.Min(16, align * (4 / codeBytes)) / 4;
         string name = DescribedTileName(p, align, shape);
         var s = new StringBuilder();
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
@@ -55,7 +63,7 @@ internal static partial class PtxKernels
             )
             .maxntid {{Threads}}, 1, 1
             {
-                .reg .pred %p<16>;
+                .reg .pred %p<26>;
                 .reg .f32 %acc<{{tm * tn}}>;
                 .reg .f32 %part<{{tm * tn}}>;
                 .reg .f32 %fa<{{tm}}>;
@@ -63,6 +71,7 @@ internal static partial class PtxKernels
                 .reg .f32 %la<4>;
                 .reg .b32 %w<8>;
                 .reg .b16 %h<2>;
+                .reg .b16 %c<8>;
                 .reg .b32 %r<56>;
                 .reg .b64 %rd<32>;
                 .shared .align 16 .f32 {{name}}_as[{{2 * K * rows}}];
@@ -165,7 +174,12 @@ internal static partial class PtxKernels
 
             return w.ToString();
         }
-        // A step's loads at k %r30 (into %la, %w; zeros outside x, W or the split) and their stores into stage %r31.
+        // A step's loads at k %r30 (into %la, %w; zeros outside x, W or the split) and their stores into stage %r31. Each load
+        // as wide as the rows' alignment lets it be, predicated on its first value inside the split and its row inside x or
+        // W (a later load's first value counted in a temporary: no register held across the loop for it): x's 4 values of
+        // the step (from %r32) in loads of xValues, W's 8 (from %r30) in loads of wBytes (16-bit codes one at a time where a
+        // row is 2-byte aligned: into %c, then paired into the step's words as a wider load leaves them, the earlier code the
+        // lower half).
         string Loads()
         {
             var l = new StringBuilder();
@@ -180,7 +194,29 @@ internal static partial class PtxKernels
                     mov.f32 %la1, 0f00000000;
                     mov.f32 %la2, 0f00000000;
                     mov.f32 %la3, 0f00000000;
-                    @%p5 ld.global.nc.v4.f32 {%la0, %la1, %la2, %la3}, [%rd12];
+                """);
+            for (int j = 0; j < 4 / xValues; j++)
+            {
+                // Load j's predicate: %p5 for the first; the next ones' own (%p16 ..), its first value inside the split.
+                string inside = j == 0 ? "%p5" : string.Create(CultureInfo.InvariantCulture, $"%p{15 + j}");
+                if (j > 0)
+                {
+                    l.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 %r47, %r32, {j * xValues};");
+                    l.AppendLine(CultureInfo.InvariantCulture, $"    setp.lt.u32 {inside}, %r47, %r12;");
+                    l.AppendLine(CultureInfo.InvariantCulture, $"    and.pred {inside}, {inside}, %p2;");
+                    l.AppendLine(CultureInfo.InvariantCulture, $"    and.pred {inside}, {inside}, %p1;");
+                }
+
+                string into = xValues switch
+                {
+                    4 => "v4.f32 {%la0, %la1, %la2, %la3}",
+                    2 => string.Create(CultureInfo.InvariantCulture, $"v2.f32 {{%la{2 * j}, %la{2 * j + 1}}}"),
+                    _ => string.Create(CultureInfo.InvariantCulture, $"f32 %la{j}"),
+                };
+                l.AppendLine(CultureInfo.InvariantCulture, $"    @{inside} ld.global.nc.{into}, {At("%rd12", 4 * j * xValues)};");
+            }
+
+            l.AppendLine("""
                     setp.lt.u32 %p6, %r30, %r12;
                     and.pred %p6, %p6, %p3;
                 """);
@@ -191,13 +227,42 @@ internal static partial class PtxKernels
                 l.AppendLine(CultureInfo.InvariantCulture, $"    mov.b32 %w{v}, 0;");
             }
 
-            for (int q = 0; q < stepBytes / 16; q++)
+            for (int c = 0; wBytes == 2 && c < K; c++)
             {
-                l.AppendLine(CultureInfo.InvariantCulture, $"    @%p6 ld.global.nc.v4.u32 {{%w{4 * q}, %w{4 * q + 1}, %w{4 * q + 2}, %w{4 * q + 3}}}, [%rd13+{16 * q}];");
+                l.AppendLine(CultureInfo.InvariantCulture, $"    mov.b16 %c{c}, 0;");
+            }
+
+            for (int q = 0; q < stepBytes / wBytes; q++)
+            {
+                // Load q's predicate: %p6 for the first; the next ones' own (%p19 ..), its first value inside the split.
+                string inside = q == 0 ? "%p6" : string.Create(CultureInfo.InvariantCulture, $"%p{18 + q}");
+                if (q > 0)
+                {
+                    l.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 %r48, %r30, {q * wValues};");
+                    l.AppendLine(CultureInfo.InvariantCulture, $"    setp.lt.u32 {inside}, %r48, %r12;");
+                    l.AppendLine(CultureInfo.InvariantCulture, $"    and.pred {inside}, {inside}, %p3;");
+                }
+
+                string into = wBytes switch
+                {
+                    16 => string.Create(CultureInfo.InvariantCulture, $"v4.u32 {{%w{4 * q}, %w{4 * q + 1}, %w{4 * q + 2}, %w{4 * q + 3}}}"),
+                    8 => string.Create(CultureInfo.InvariantCulture, $"v2.u32 {{%w{2 * q}, %w{2 * q + 1}}}"),
+                    4 => string.Create(CultureInfo.InvariantCulture, $"u32 %w{q}"),
+                    _ => string.Create(CultureInfo.InvariantCulture, $"b16 %c{q}"),
+                };
+                l.AppendLine(CultureInfo.InvariantCulture, $"    @{inside} ld.global.nc.{into}, [%rd13+{wBytes * q}];");
+            }
+
+            for (int v = 0; wBytes == 2 && v < stepBytes / 4; v++)
+            {
+                l.AppendLine(CultureInfo.InvariantCulture, $"    mov.b32 %w{v}, {{%c{2 * v}, %c{2 * v + 1}}};");
             }
 
             return l.ToString();
         }
+
+        // An address operand: `register` plus `bytes` (none where 0).
+        static string At(string register, int bytes) => bytes == 0 ? $"[{register}]" : string.Create(CultureInfo.InvariantCulture, $"[{register}+{bytes}]");
 
         string Stores()
         {

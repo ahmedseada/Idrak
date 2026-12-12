@@ -1856,13 +1856,24 @@ internal sealed unsafe partial class CudaBackend
     private static readonly int TileLaneEnd = DescribedTileLane + 4 * PtxKernels.DescribedTiles.Length;
 
     // Whether the float tile in tile shape `shape` takes the product (PtxKernels.DescribedTileReads: a plain float weight):
-    // prompts, k a multiple of 8 (a step's 8 values of a row one aligned load), the module has the kernel.
-    private bool DescribedTileTakes(DescribedPlan plan, TypeDescription description, int m, int k, int shape) =>
-        m > PtxKernels.TypedGemvRows[^1] && k % 8 == 0 && PtxKernels.DescribedTileReads(plan) && DescribedRow(plan, description, k, out _, out int align)
-        && align == 16 && (long)m * k <= int.MaxValue && Described(plan, align, true) is { } functions && functions.Tile[shape] != 0;
+    // prompts, any k and n (the kernel's loads as wide as the rows' alignment lets them be, k's tail its last step, n's
+    // and m's edges inside it), the module of the rows' alignment (the rows product's) has the kernel; its kernels.
+    private bool DescribedTileTakes(DescribedPlan plan, TypeDescription description, int m, int k, int shape,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DescribedFunctions? functions)
+    {
+        functions = m > PtxKernels.TypedGemvRows[^1] && k > 0 && PtxKernels.DescribedTileReads(plan) && DescribedRow(plan, description, k, out _, out int align)
+            && (long)m * k <= int.MaxValue ? Described(plan, align, k % 2 == 0) : null;
+        return functions is not null && functions.Tile[shape] != 0;
+    }
 
-    // The float tile in tile shape `shape`, k split in up to `splits` parts (each whole steps of 8; their sums added in order
-    // by SplitSum): x float32 as it is, W's stored values widened in registers (PtxKernels.DescribedTile). R5: K2 measured
+    // The float tile's k splits a shape is offered (each part at least two steps of 8, k's tail one).
+    private static bool TileSplits(int k, int splits) => splits == 1 || (k + 7) / 8 >= 2 * splits;
+
+    // The float tile in tile shape `shape`, k split in up to `splits` parts (each whole steps of 8, the last split's last step
+    // k's tail; their sums added in order by SplitSum): x float32 as it is, W's stored values widened in registers
+    // (PtxKernels.DescribedTile). Its loads as wide as the rows' alignment lets them be: at a k off the grid of 8 (3547: a
+    // float32 row of 14188 bytes, 4-byte aligned) the same lane in its order (the zeros past k add nothing), where it was not
+    // offered before and the rows product took the prompt. R5: K2 measured
     // the float32 SIMT tile with 16-bit weights widened in registers faster than its research kernel's 16-bit tensor-core
     // routes that pass the 1e-6 floor (f16 x 2 terms, bf16 x 3 terms); Idrak's own (the term lanes, CudaBackend.Terms.cs)
     // are measured beside it, the tile the first candidate. One float32 sum over k = 6144 fails the floor on a real down
@@ -1870,7 +1881,7 @@ internal sealed unsafe partial class CudaBackend
     // candidates.
     private bool RunDescribedTile(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
     {
-        if (!DescribedTileTakes(plan, w.Description!, m, k, shape) || Described(plan, 16, true) is not { } functions)
+        if (!DescribedTileTakes(plan, w.Description!, m, k, shape, out var functions))
         {
             return false;
         }
@@ -1880,10 +1891,10 @@ internal sealed unsafe partial class CudaBackend
             return true;
         }
 
-        // The splits' partials one scratch block at most (an int's count of floats).
+        // The splits' partials one scratch block at most (an int's count of floats); k's steps of 8, its tail one.
         var (rows, columns, _) = PtxKernels.DescribedTiles[shape];
         splits = (int)Math.Clamp(int.MaxValue / Math.Max(1L, (long)m * n), 1, splits);
-        int steps = k / 8, per = (steps + splits - 1) / splits * 8, used = (k + per - 1) / per;
+        int steps = (k + 7) / 8, per = (steps + splits - 1) / splits * 8, used = (k + per - 1) / per;
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
         Launch(functions.Tile[shape], (uint)((n + columns - 1) / columns), (uint)((m + rows - 1) / rows), (uint)used, 256, 1,
             P(x), P(w), P(target), U(m), U(n), U(k), U(per), used == 1 ? 0UL : (ulong)m * (ulong)n);
@@ -2133,11 +2144,11 @@ internal sealed unsafe partial class CudaBackend
 
         for (int shape = 0; shape < PtxKernels.DescribedTiles.Length; shape++)
         {
-            if (DescribedTileTakes(plan, description, m, k, shape))
+            if (DescribedTileTakes(plan, description, m, k, shape, out _))
             {
                 for (int s = 0; s < DescribedSplits.Length; s++)
                 {
-                    if (DescribedSplits[s] == 1 || k / 8 >= 2 * DescribedSplits[s])
+                    if (TileSplits(k, DescribedSplits[s]))
                     {
                         into[count++] = DescribedTileLane + 4 * shape + s;
                     }
@@ -2371,6 +2382,32 @@ internal sealed unsafe partial class CudaBackend
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"{RoutedName(lane)}, sizes: {sizes.Stages} stages, spans of {sizes.Span} pattern blocks, {sizes.Turn} a turn, {sizes.Ahead} ahead, {sizes.Lanes} lanes a row, {sizes.Warps} warps a block")
             : null;
+    }
+
+    /// <summary>
+    /// Runs the float tile (a plain float weight's prompts) in tile shape <paramref name="shape"/> (PtxKernels.DescribedTiles),
+    /// k split in up to <paramref name="splits"/> parts, as its lane runs it (tests: each shape and split at any width); false
+    /// where it does not take the product.
+    /// </summary>
+    internal bool FloatTile(int shape, int splits, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        ArgumentNullException.ThrowIfNull(weight);
+        using var operation = EnterOperation();
+        return weight.Description is { } description && DescribedOf(description) is { } plan && RunDescribedTile(plan, shape, splits, x, weight, y, m, n, k);
+    }
+
+    /// <summary>The float tile's lanes among the measured choice's candidates at a shape (tests: each tile shape by its k splits).</summary>
+    internal int FloatTileLanes(TypeDescription description, int m, int k)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        Span<int> candidates = stackalloc int[RoutedLanes];
+        int count = DescribedOf(description) is { } plan ? AddDescribed(plan, description, m, k, candidates) : 0, tiles = 0;
+        foreach (int lane in candidates[..count])
+        {
+            tiles += lane >= DescribedTileLane && lane < TileLaneEnd ? 1 : 0;
+        }
+
+        return tiles;
     }
 
     /// <summary>

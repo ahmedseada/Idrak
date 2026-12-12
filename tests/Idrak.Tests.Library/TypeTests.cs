@@ -29,6 +29,7 @@ internal abstract partial class Tests
         ("types: 32- and 64-bit machine formats written from float64 and read back without narrowing", TypesNoNarrowing),
         ("types: a type defined outside the library is read, written and multiplied through the interface alone", TypesOutside),
         ("types: a float16 or bfloat16 prompt's product against a float64 reference, a row of x past float16's range and a row of tiny values included", TypesHalfPrompt),
+        ("types: CUDA's float tile at widths off its grid of 8 (k's tail of 1 to 7 values; float32 rows of 4-, 8- and 16-byte alignment, float16 and bfloat16 rows of 2, 4 and 8; m and n past its tiles): every tile shape and k split offered and taking the product, each output within float32's rounding of the float64 sum, the bits the same lane gives over x and W with zero columns to the next multiple of 8", TypesFloatTileOffGrid),
         ("types: a typed tensor holds its type's bytes and reads back through its type", TypesTypedTensors),
         ("types: a stored tensor made a piece of rows at a time holds the bytes every built-in type writes whole, and reads back a piece at a time", TypesStoredPieces),
         ("types: a stored tensor past 2 GiB (int64, float64, float32) is made, read back, looked up and multiplied by every lane, every output exact", TypesPastTwoGiB),
@@ -909,6 +910,91 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine($"  {device}, {m}x{k}->{n} against float64: {string.Join("; ", report)}");
+    }
+
+    // CUDA's float tile (a plain float weight's prompts: PtxKernels.DescribedTile) at widths off its grid of 8: k one step
+    // and a tail, a few steps and a tail, about a thousand values and a tail of each length, so its loads are as narrow as
+    // the rows' alignment makes them (float32 rows 4-, 8- and 16-byte aligned, the last with half a step past k; 16-bit rows
+    // 2-, 4- and 8-byte aligned), m and n past its tiles' edges. Each tile shape by its k splits is among the measured
+    // choice's candidates (where each part holds two steps), takes the product, and gives every output within float32's
+    // rounding of the float64 sum of the stored values times x (each block's sums in k's order), and the bits it gives over
+    // x and W with zero columns to the next multiple of 8 (the aligned lane in the same order: the zeros add nothing; the
+    // widened copies are the test's own, the lane reads the rows as stored).
+    private static void TypesFloatTileOffGrid(Device device)
+    {
+        if (device.Backend is not Idrak.Gpu.Cuda.CudaBackend cuda)
+        {
+            Console.WriteLine($"  {device.Backend.Name}: CUDA's float tile only");
+            return;
+        }
+
+        const int M = 37, N = 75;
+        int[] splits = [1, 2, 4, 8];
+        int shapes = Idrak.Gpu.Cuda.PtxKernels.DescribedTiles.Length, runs = 0;
+        var random = new Random(31);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+        foreach (var type in new IElementType[] { F32.Type, F16.Type, BF16.Type })
+        {
+            foreach (int k in (int[])[5, 19, 1025, 1026, 1028, 1031, 1036])
+            {
+                int wide = (k + 7) / 8 * 8;
+                using var weight = Tensor.Stored(type, Values(N * k), [N, k], device);
+                var stored = weight.ToArray();
+                var xs = Values(M * k);
+                float[] storedWide = new float[N * wide], xsWide = new float[M * wide];
+                for (int j = 0; j < N; j++)
+                {
+                    Array.Copy(stored, j * k, storedWide, j * wide, k);
+                }
+
+                for (int i = 0; i < M; i++)
+                {
+                    Array.Copy(xs, i * k, xsWide, i * wide, k);
+                }
+
+                using var weightWide = Tensor.Stored(type, storedWide, [N, wide], device);
+                using var x = Tensor.From(xs, [M, k], device);
+                using var xWide = Tensor.From(xsWide, [M, wide], device);
+                var sums = new double[M * N];
+                var sizes = new double[M * N];
+                for (int o = 0; o < M * N; o++)
+                {
+                    for (int p = 0; p < k; p++)
+                    {
+                        double t = (double)xs[o / N * k + p] * stored[o % N * k + p];
+                        sums[o] += t;
+                        sizes[o] += Math.Abs(t);
+                    }
+                }
+
+                int offered = cuda.FloatTileLanes(type.Description, M, k), expected = shapes * splits.Count(s => s == 1 || (k + 7) / 8 >= 2 * s);
+                Check(offered == expected, $"{type.Name}, {M}x{k}->{N}: {offered} of the float tile's lanes among the candidates, {expected} expected");
+                for (int shape = 0; shape < shapes; shape++)
+                {
+                    foreach (int split in splits)
+                    {
+                        using var y = Tensor.Zeros([M, N], device);
+                        using var yWide = Tensor.Zeros([M, N], device);
+                        string what = $"{type.Name}, {M}x{k}->{N}, tile shape {shape}, k split in {split}";
+                        Check(cuda.FloatTile(shape, split, x.Storage, weight.Storage, y.Storage, M, N, k), $"{what}: the tile does not take the product");
+                        Check(cuda.FloatTile(shape, split, xWide.Storage, weightWide.Storage, yWide.Storage, M, N, wide), $"{what}: the tile does not take it at k {wide}");
+                        float[] got = y.ToArray(), aligned = yWide.ToArray();
+                        int off = -1, apart = -1;
+                        for (int o = 0; o < M * N && (off < 0 || apart < 0); o++)
+                        {
+                            off = off < 0 && !(Math.Abs(got[o] - sums[o]) <= 1e-5 * sizes[o] + 1e-30) ? o : off;
+                            apart = apart < 0 && BitConverter.SingleToInt32Bits(got[o]) != BitConverter.SingleToInt32Bits(aligned[o]) ? o : apart;
+                        }
+
+                        Check(off < 0, off < 0 ? "" : $"{what}: output ({off / N}, {off % N}) is {got[off]:R}, the float64 sum {sums[off]:R} (terms' size {sizes[off]:R})");
+                        Check(apart < 0, apart < 0 ? "" : $"{what}: output ({apart / N}, {apart % N}) is {got[apart]:R}, {aligned[apart]:R} over zero columns to k {wide}");
+                        runs++;
+                    }
+                }
+            }
+        }
+
+        Console.WriteLine($"  {runs} runs of the float tile at widths off its grid: every output within float32's rounding of the float64 sum, the bits of the same lane over zero columns to the grid");
     }
 
     private static void TypesTypedTensors(Device device)
