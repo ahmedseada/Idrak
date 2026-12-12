@@ -64,7 +64,7 @@ internal sealed partial class CpuBackend
 
     /// <summary>
     /// The width <paramref name="run"/> takes at its shape: kept from this process or this machine's file, or measured now
-    /// (every width that runs here timed alike, CpuChoices.RoundTimes, on the real inputs with the outputs in scratch);
+    /// (every width that runs here timed alike, CpuChoices.RoundTimes and Pick, on the real inputs with the outputs in scratch);
     /// without measuring (IDRAK_AUTOTUNE=0) the widest.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -113,8 +113,8 @@ internal sealed partial class CpuBackend
             measured.Redirect(ref scratch);
             var each = new LanesCandidates<TR>(measured, candidates[..count].ToArray());
             var times = CpuChoices.RoundTimes(ref each, count);
+            int at = CpuChoices.Pick(ref each, times);                     // a tie re-timed, its outputs in scratch too
             scratch.End();
-            int at = CpuChoices.Lowest(times);
             best = candidates[at];
             var listed = new System.Text.StringBuilder();
             for (int c = 0; c < count; c++)

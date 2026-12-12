@@ -17,7 +17,7 @@ internal abstract partial class Tests
         ("cpu tuning: the machine's report parses", CpuTuningCache),
         ("cpu tuning: the CPU's memory is the system's (/proc/meminfo, the lowest cgroup v1 or v2 limit above the process with its usage less inactive file cache) where the runtime's figure is its heap budget (Mono), held to the runtime's heap limit where it has one (CoreCLR: unchanged), the runtime's where the system reports none; both listed, labelled", CpuSystemMemory),
         ("cpu tuning: the cores are named by their groups from /proc/cpuinfo and cpufreq (part numbers and highest frequencies, raw; the system's name where given; x86's model name as before)", CpuCoreGroups),
-        ("cpu tuning: the measured choices are timed alike (every candidate warmed once, then the same rounds in the same order) and kept per machine (a file of its own, its identity the processor, threads and instruction sets) under the vector paths setting: a scalar choice never taken under auto, nor auto's under scalar; IDRAK_TUNING_CACHE=0 keeps none", CpuChoicesKept),
+        ("cpu tuning: the measured choices are timed alike (every candidate settled in turns, then the same rounds forwards and backwards; a tie within 3 % re-timed head to head, the faster winning) and kept per machine (a file of its own, its identity the processor, threads and instruction sets) under the vector paths setting: a scalar choice never taken under auto, nor auto's under scalar; IDRAK_TUNING_CACHE=0 keeps none", CpuChoicesKept),
         ("cpu tuning: a kept choice names what its candidates are (their code, CpuCode's fingerprint of the IL they reach with every token named, and their names): read under the same, measured again under any other, each shape keeping its four most recently measured; the described lane's code reaches every instruction set's kernels and the float32 product, and no attention", CpuChoicesNamed),
         ("cpu tuning: the vector paths (IDRAK_CPU_VECTORS auto, native, portable, scalar) parse; portable 128-bit vectors where the runtime reports no NEON; the description says what runs", CpuVectorPathsChosen),
         ("cpu tuning: one result on every CPU (plan 37, P0 and P0b): exp, log, the sigmoids, GELU, softmax, log-softmax, sin, cos and pow with their gradients, layer norm, batch statistics over short runs in chunks, the gated activations, few-row products, the sums past one chunk, the sampler's weights and the host's double functions (PortableMath) hash to the pinned bits (the same with DOTNET_EnableAVX512=0, DOTNET_EnableAVX2=0, DOTNET_EnableHWIntrinsic=0 and IDRAK_CPU_VECTORS=scalar, portable or native)", CpuOneResult),
@@ -43,6 +43,11 @@ internal abstract partial class Tests
         var times = CpuChoices.RoundTimes(ref counted, 3);
         Check(times.Length == 3 && counted.Runs[0] == counted.Runs[1] && counted.Runs[1] == counted.Runs[2] && counted.Runs[0] >= 10,
             $"every candidate run alike: {string.Join(", ", counted.Runs)} runs");
+        var picked = new CountedRuns { Runs = new int[3] };
+        Check(CpuChoices.Pick(ref picked, [3.0, 1.0, 2.0]) == 1 && picked.Runs.Sum() == 0, "no tie: the fastest kept, nothing re-timed");
+        int tie = CpuChoices.Pick(ref picked, [1.0, 1.02, 5.0]);
+        Check(tie is 0 or 1 && picked.Runs[0] == picked.Runs[1] && picked.Runs[0] > 0 && picked.Runs[2] == 0,
+            $"a tie within 3 %: the tied re-timed head to head alike (whichever is faster wins), the rest not: {string.Join(", ", picked.Runs)} runs");
 
         string folder = Path.Combine(Path.GetTempPath(), "idrak-cpu-choices-" + Guid.NewGuid().ToString("N"));
         string? setting = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");

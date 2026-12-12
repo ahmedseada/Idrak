@@ -13,7 +13,8 @@ namespace Idrak.Abstraction.Devices.Cpu;
 
 /// <summary>
 /// The CPU's measured choices kept per machine: each shape's candidate (a width of the float lanes, a lane of the
-/// described lane), measured once with every candidate timed alike (<see cref="RoundTimes{TC}"/>) and kept in a file of
+/// described lane), measured once with every candidate timed alike (<see cref="RoundTimes{TC}"/>, a tie within 3 % re-timed
+/// head to head: <see cref="Pick{TC}"/>) and kept in a file of
 /// this machine's own (the processor, its threads and the instruction sets the runtime runs with), so the next process
 /// reads it instead of measuring again. The key holds the vector paths setting (IDRAK_CPU_VECTORS): a choice made under
 /// one setting is never taken under another; and the code its candidates ran (CpuCode's fingerprint of their IL: a
@@ -28,6 +29,17 @@ internal static class CpuChoices
 
     // Rounds RoundTimes takes: each candidate's median over them.
     private const int Rounds = 9;
+
+    // RoundTimes' settling: every candidate in turns, at least SettleMs, then until two windows of about WindowMs take
+    // the same time a pass within Agree and the runtime has compiled nothing for QuietMs (longer than .NET's tiering delay,
+    // 100 ms with no new code compiled before the code in use is recompiled, so no candidate is timed as first compiled),
+    // at most MaxSettleMs; all of it wall time.
+    private const double SettleMs = 100, QuietMs = 250, MaxSettleMs = 2000, WindowMs = 25, Agree = 0.02;
+
+    // A tie (Pick): a candidate whose median is within 3 % of the fastest's (the owner's tie rule), re-timed head to head
+    // over HeadToHeadRounds rounds.
+    private const double TieMargin = 0.97;
+    private const int HeadToHeadRounds = 8;
 
     // A round's run of a candidate at least this long (its calls repeated, every candidate the same number of times).
     private const double SampleMs = 0.05;
@@ -238,27 +250,67 @@ internal static class CpuChoices
     }
 
     /// <summary>
-    /// Every candidate timed alike, none against a holder and none given a head start: each run once (compiled and warmed),
-    /// then <see cref="Rounds"/> rounds of every candidate in the same order, each round's run of a candidate repeated as
-    /// often as the others' (enough that the fastest warm run fills <see cref="SampleMs"/>), each candidate's median over
-    /// the rounds in ms a call.
+    /// Every candidate timed alike, none against a holder and none given a head start: all run in turns until their times
+    /// settle (at least <see cref="SettleMs"/>, then until two windows agree and the runtime has compiled nothing for
+    /// <see cref="QuietMs"/>: a choice is measured at its first use, early in a process, and timed sooner its candidates
+    /// run as first compiled; so timed, warmed once, a product's lane came out differently from process to process), then
+    /// <see cref="Rounds"/> rounds, the candidates forwards in even rounds and backwards in odd ones, each one's run after an
+    /// untimed one and repeated as often as the others' (enough that the fastest settled run fills
+    /// <see cref="SampleMs"/>), each candidate's median over the rounds in ms a call. <see cref="Pick{TC}"/> chooses from them.
     /// </summary>
     public static double[] RoundTimes<TC>(ref TC candidates, int count) where TC : struct, ICandidates
     {
-        double fastest = double.MaxValue;
-        for (int c = 0; c < count; c++)
+        double fastest = double.MaxValue, window = 0, previous = double.NaN;
+        int passes = 0;
+        long compiled = System.Runtime.JitInfo.GetCompiledMethodCount();
+        long begun = System.Diagnostics.Stopwatch.GetTimestamp(), quietFrom = begun;
+        for (int pass = 0; pass < 100_000; pass++)
         {
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            candidates.Run(c);
-            fastest = Math.Min(fastest, System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+            long p0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            fastest = double.MaxValue;
+            for (int c = 0; c < count; c++)
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                candidates.Run(c);
+                fastest = Math.Min(fastest, System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+            }
+
+            (window, passes) = (window + System.Diagnostics.Stopwatch.GetElapsedTime(p0).TotalMilliseconds, passes + 1);
+            long now = System.Runtime.JitInfo.GetCompiledMethodCount();
+            if (now != compiled)
+            {
+                (compiled, quietFrom) = (now, System.Diagnostics.Stopwatch.GetTimestamp());
+            }
+
+            double wall = System.Diagnostics.Stopwatch.GetElapsedTime(begun).TotalMilliseconds;
+            if (wall >= MaxSettleMs)
+            {
+                break;
+            }
+
+            if (window < WindowMs)
+            {
+                continue;
+            }
+
+            double perPass = window / passes;
+            if (wall >= SettleMs && System.Diagnostics.Stopwatch.GetElapsedTime(quietFrom).TotalMilliseconds >= QuietMs && !double.IsNaN(previous)
+                && Math.Abs(perPass - previous) <= Agree * previous)
+            {
+                break;
+            }
+
+            (previous, window, passes) = (perPass, 0, 0);
         }
 
         int calls = (int)Math.Clamp(Math.Ceiling(SampleMs / Math.Max(fastest, 1e-5)), 1, 64);
         var rounds = new double[count * Rounds];
         for (int r = 0; r < Rounds; r++)
         {
-            for (int c = 0; c < count; c++)
+            for (int k = 0; k < count; k++)
             {
+                int c = r % 2 == 0 ? k : count - 1 - k;
+                candidates.Run(c);                                         // untimed
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 for (int i = 0; i < calls; i++)
                 {
@@ -280,8 +332,14 @@ internal static class CpuChoices
         return times;
     }
 
-    /// <summary>The index of the lowest of <paramref name="times"/> (the first of equal ones).</summary>
-    public static int Lowest(ReadOnlySpan<double> times)
+    /// <summary>
+    /// The candidate to keep from <paramref name="times"/> (<see cref="RoundTimes{TC}"/>): the fastest median, and where
+    /// others come within 3 % of it (<see cref="TieMargin"/>) they tie, whatever their order, and are re-timed head to head
+    /// (<see cref="HeadToHeadRounds"/> rounds, the tied forwards in even rounds and backwards in odd ones, each one's run
+    /// after an untimed one and repeated as in the rounds); the least total wins by any amount (the owner's tie rule:
+    /// neither the earlier candidate nor a lucky median settles a tie).
+    /// </summary>
+    public static int Pick<TC>(ref TC candidates, ReadOnlySpan<double> times) where TC : struct, ICandidates
     {
         int best = 0;
         for (int c = 1; c < times.Length; c++)
@@ -292,6 +350,47 @@ internal static class CpuChoices
             }
         }
 
-        return best;
+        var tied = new List<int>();
+        for (int c = 0; c < times.Length; c++)
+        {
+            if (times[best] >= TieMargin * times[c])
+            {
+                tied.Add(c);
+            }
+        }
+
+        if (tied.Count < 2)
+        {
+            return best;
+        }
+
+        int calls = (int)Math.Clamp(Math.Ceiling(SampleMs / Math.Max(times[best], 1e-5)), 1, 64);
+        var totals = new double[tied.Count];
+        for (int r = 0; r < HeadToHeadRounds; r++)
+        {
+            for (int k = 0; k < tied.Count; k++)
+            {
+                int t = r % 2 == 0 ? k : tied.Count - 1 - k;
+                candidates.Run(tied[t]);                                   // untimed
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                for (int i = 0; i < calls; i++)
+                {
+                    candidates.Run(tied[t]);
+                }
+
+                totals[t] += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            }
+        }
+
+        int won = 0;
+        for (int t = 1; t < totals.Length; t++)
+        {
+            if (totals[t] < totals[won])
+            {
+                won = t;
+            }
+        }
+
+        return tied[won];
     }
 }

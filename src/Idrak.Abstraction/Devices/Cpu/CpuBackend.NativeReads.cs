@@ -55,7 +55,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 var each = new ReadCandidates(type, key.Kind, s, stored.Length, v, count);
                 var times = CpuChoices.RoundTimes(ref each, 2);
-                native = CpuChoices.Lowest(times) == 1;
+                native = CpuChoices.Pick(ref each, times) == 1;
                 ProductRoutes.Chose("cpu", shape, string.Create(CultureInfo.InvariantCulture,
                     $"{(native ? "the kind's lane" : "the type's read")} (the type's read {times[0]:0.####} ms, the kind's lane {times[1]:0.####} ms)"));
             }

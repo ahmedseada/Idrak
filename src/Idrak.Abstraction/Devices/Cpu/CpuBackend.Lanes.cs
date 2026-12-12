@@ -2135,11 +2135,12 @@ internal sealed partial class CpuBackend
         }
         else if (CpuTuning.Autotune)
         {
-            // Every candidate timed alike (CpuChoices.RoundTimes: warmed once, then rounds in the same order, each one's
-            // median), none timed against a holder and none given a head start; the lowest kept for the machine.
+            // Every candidate timed alike (CpuChoices.RoundTimes: settled in turns, then rounds forwards and backwards,
+            // each one's median), none timed against a holder and none given a head start; the fastest kept for the
+            // machine, a tie within 3 % re-timed head to head (CpuChoices.Pick).
             var each = new ChoiceRuns<TC>(product);
             var times = CpuChoices.RoundTimes(ref each, count);
-            best = product.Candidate(CpuChoices.Lowest(times));
+            best = product.Candidate(CpuChoices.Pick(ref each, times));
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k),
                 string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"{LaneName(best)} ({string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));
