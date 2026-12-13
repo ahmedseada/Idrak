@@ -144,9 +144,12 @@ internal static class OperationIndex
     public const int StoredMatMulAddRmsNorm = 128;
     public const int ExpertStoredGatedPair = 129;
     public const int ExpertStoredMatMul = 130;
+    public const int AddRmsNormAffineDigits = 131;
+    public const int GatedActivationDigits = 132;
+    public const int StoredMatMulOnDigits = 133;
 
     /// <summary>The number of operations.</summary>
-    public const int Count = 131;
+    public const int Count = 134;
 }
 
 /// <summary>
@@ -1179,6 +1182,32 @@ public static class OperationKernels
     /// device's product of stored weights (<see cref="Backend.StoredMatMul"/>) by one of its lanes over just those rows gives.
     /// </summary>
     public delegate void ExpertStoredMatMul(Backend backend, Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.AddRmsNormAffineDigits"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// <see cref="Backend.AddRmsNormAffineKernel"/> with y also written as digits in <paramref name="layout"/> (as the products
+    /// that asked for it round y themselves): the digits, or null where the device's norm does not write them for these rows
+    /// (nothing is run then: the caller runs <see cref="Backend.AddRmsNormAffine"/>).
+    /// </summary>
+    public delegate XDigits? AddRmsNormAffineDigits(Backend backend, Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitLayout layout);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.GatedActivationDigits"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// <see cref="Backend.GatedActivationKernel"/> with y also written as digits in <paramref name="layout"/> (as the product that
+    /// asked for it rounds y itself): the digits, or null where the device's gated activation does not write them for
+    /// these outputs (nothing is run then: the caller runs <see cref="Backend.GatedActivation"/>).
+    /// </summary>
+    public delegate XDigits? GatedActivationDigits(Backend backend, Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.StoredMatMulOnDigits"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// The stored products of x [<paramref name="m"/>, <paramref name="k"/>] by 1 to 3 weights of one description (as
+    /// <see cref="Backend.StoredMatMulKernel"/> for one, <see cref="Backend.StoredMatMulManyKernel"/> for a group), each lane that takes x
+    /// in the layout of <paramref name="digits"/> reading those digits instead of rounding x itself; each output exactly as
+    /// its own product computes it. False where the device has no such pass for them (nothing is run then: the caller runs
+    /// the products on x).
+    /// </summary>
+    public delegate bool StoredMatMulOnDigits(Backend backend, Storage x, XDigits digits, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products);
 }
 
 /// <summary>
@@ -2081,6 +2110,29 @@ public static partial class Ops
     /// </summary>
     public static readonly Operation<OperationKernels.ExpertStoredMatMul> ExpertStoredMatMul = new("ExpertStoredMatMul", OperationIndex.ExpertStoredMatMul, KernelSource.Host);
 
+    /// <summary>
+    /// <see cref="Backend.AddRmsNormAffineKernel"/> with y also written as digits in <c>layout</c> (as the products
+    /// that asked for it round y themselves): the digits, or null where the device's norm does not write them for these rows
+    /// (nothing is run then: the caller runs <see cref="Backend.AddRmsNormAffine"/>).
+    /// </summary>
+    public static readonly Operation<OperationKernels.AddRmsNormAffineDigits> AddRmsNormAffineDigits = new("AddRmsNormAffineDigits", OperationIndex.AddRmsNormAffineDigits, KernelSource.Composed);
+
+    /// <summary>
+    /// <see cref="Backend.GatedActivationKernel"/> with y also written as digits in <c>layout</c> (as the product that
+    /// asked for it rounds y itself): the digits, or null where the device's gated activation does not write them for
+    /// these outputs (nothing is run then: the caller runs <see cref="Backend.GatedActivation"/>).
+    /// </summary>
+    public static readonly Operation<OperationKernels.GatedActivationDigits> GatedActivationDigits = new("GatedActivationDigits", OperationIndex.GatedActivationDigits, KernelSource.Composed);
+
+    /// <summary>
+    /// The stored products of x [<c>m</c>, <c>k</c>] by 1 to 3 weights of one description (as
+    /// <see cref="Backend.StoredMatMulKernel"/> for one, <see cref="Backend.StoredMatMulManyKernel"/> for a group), each lane that takes x
+    /// in the layout of <c>digits</c> reading those digits instead of rounding x itself; each output exactly as
+    /// its own product computes it. False where the device has no such pass for them (nothing is run then: the caller runs
+    /// the products on x).
+    /// </summary>
+    public static readonly Operation<OperationKernels.StoredMatMulOnDigits> StoredMatMulOnDigits = new("StoredMatMulOnDigits", OperationIndex.StoredMatMulOnDigits, KernelSource.None);
+
     /// <summary>Every operation, by <see cref="Operation.Index"/>.</summary>
     public static IReadOnlyList<Operation> All { get; } =
     [
@@ -2215,5 +2267,8 @@ public static partial class Ops
         StoredMatMulAddRmsNorm,
         ExpertStoredGatedPair,
         ExpertStoredMatMul,
+        AddRmsNormAffineDigits,
+        GatedActivationDigits,
+        StoredMatMulOnDigits,
     ];
 }

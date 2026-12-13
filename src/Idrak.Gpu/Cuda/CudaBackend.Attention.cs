@@ -478,23 +478,22 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
     // Runs decoding lane `choice` (lane · 128 + splits): 0 attention_decode_f32 with `existing`'s splits; 1 the tensor
     // cores combined in one kernel (splits = the cluster); 2 the tensor cores' parts and the combine; 3 SIMT (one split:
-    // written directly; else the parts and the combine). The final writer rounds y's x digits for the product after it
-    // where one is known (DecodeRounding).
+    // written directly; else the parts and the combine). `written`: y's digits written by the final writer too, into it
+    // (asked for explicitly: the writers' proof), else none.
     private void RunLane(int choice, in LaneAttention a, AttentionLanes lanes, ulong at,
-        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing)
+        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing, Written? written = null)
     {
         int lane = choice / 128, splits = Math.Max(1, choice % 128);
         if (lane == 0)
         {
             var (attention, counters, (s, chunk)) = existing ?? throw new InvalidOperationException("The decoding lane 0 runs attention_decode_f32 over a float32 cache only.");
-            RunDecode(attention, counters, s, chunk, at);
+            RunDecode(attention, counters, s, chunk, at, written);
             return;
         }
 
         int rows = a.Heads * a.RowsPerHead, zb = (a.RowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows;
         uint gridX = (uint)(a.Heads * zb);
-        WrittenByRounder(a.Y);
-        var rounded = DecodeRounding(rows * a.Dim, a.Dim);
+        var rounded = written is { Layout.Float4: null } w0 && a.Dim % 32 == 0 ? w0 : (Written?)null;
         int digits = rounded?.Layout.Digits ?? 0;
         bool direct = lane == 1 || (lane == 3 && splits == 1);
         Storage? part = direct ? null : Allocate(rows * splits * (a.Dim + 2), zeroed: false);
@@ -562,11 +561,6 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
                 args[n++] = U(rows);
                 Launch(lanes.Plain[PtxKernels.CombineSlot + digits], (uint)rows, 1, 1, (uint)a.Dim, 1, args[..n]);
-            }
-
-            if (rounded is { } kept)
-            {
-                _rounded = (a.Y, kept.Rows, kept.Layout, Volatile.Read(ref _launches), kept.Codes, kept.Scales, kept.Sums);
             }
         }
         finally

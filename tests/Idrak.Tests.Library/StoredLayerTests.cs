@@ -58,7 +58,7 @@ internal abstract partial class Tests
                 long calls;
                 using (var trace = Kernels.Trace(device.Backend))
                 {
-                    fused = block.DownAddNorm(input, residual, norm);
+                    fused = block.DownAddNorm(input, residual, norm) is { } down ? (down.Sum, down.Normalized) : null;   // (no readers: no digits)
                     projected = Linear.StoredAddRmsNorm(input, output, residual, norm);
                     calls = trace.Calls(Ops.StoredMatMulAddRmsNorm);
                 }

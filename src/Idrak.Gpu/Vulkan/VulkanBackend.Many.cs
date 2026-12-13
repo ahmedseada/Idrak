@@ -171,6 +171,56 @@ internal sealed partial class VulkanBackend
         return [.. candidates];
     }
 
+    // Each product of a group by its own measured lane (asked once each, first), x's digits made once in the format of the
+    // first lane that takes x as int8 digits and read by every lane taking that format (released after the last); false
+    // where a product is not one this device takes (ManyShape held for all of them).
+    private bool EachProduct(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        Span<int> choices = stackalloc int[3], formulas = stackalloc int[3];
+        VulkanReader reader = null!;
+        (long RowBytes, int Blocks) shape = default;
+        for (int p = 0; p < products.Length; p++)
+        {
+            var (values, output, columns) = products[p];
+            if (!ProductChoice(x, values, output, m, columns, k, out reader, out shape.RowBytes, out shape.Blocks, out choices[p], out formulas[p]))
+            {
+                return false;
+            }
+        }
+
+        MadeDigits? digits = null;
+        try
+        {
+            for (int p = 0; p < products.Length && digits is null; p++)
+            {
+                if (DotLane(reader, choices[p] / 16))
+                {
+                    digits = MakeDigits(x, m, k, DotFormat(reader, choices[p] / 16));
+                }
+            }
+
+            for (int p = 0; p < products.Length; p++)
+            {
+                var (values, output, columns) = products[p];
+                if (!RunProduct(choices[p], reader, x, values, output, m, columns, k, shape.RowBytes, shape.Blocks, digits)
+                    && !RunProduct(formulas[p], reader, x, values, output, m, columns, k, shape.RowBytes, shape.Blocks, digits))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            digits?.Release();
+        }
+    }
+
+    /// <summary>Tests: a few rows' group's split runs (each product by its own lane, x's digits made once for the lanes taking them), not measured.</summary>
+    internal bool StoredGroupSplitForTests(Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products) =>
+        ManyShape(x, m, k, products, out _, out _, out _) && EachProduct(x, m, k, products);
+
     // A group's key: the rows lane's route variant 6000 + the weights' count, m, each weight's rows (the third 0 for a
     // pair), k and the description's key number.
     private static VulkanTuneKey ManyKey(VulkanReader reader, int m, int k, (Storage Values, Storage Output, int Columns)[] products) =>
@@ -183,15 +233,7 @@ internal sealed partial class VulkanBackend
     {
         if (choice == ManySplit)
         {
-            foreach (var (values, output, columns) in products)
-            {
-                if (!StoredProduct(x, values, output, m, columns, k))
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            return EachProduct(x, m, k, products);
         }
 
         int place = choice - 1, classAt = RowClassAt(m);
@@ -213,7 +255,6 @@ internal sealed partial class VulkanBackend
         }
 
         uint groups = (uint)Math.Clamp(workgroups, 1, Limits.MaxGroupsX);
-        DigitsUnused(x);                                                       // x exact: digits a writer kept of it go unused
         Span<byte> b = stackalloc byte[4 * (5 + products.Length)];
         for (int first = 0; first < m; first += rowClass)
         {
@@ -326,7 +367,6 @@ internal sealed partial class VulkanBackend
         }
 
         var count = _epilogueCount ??= Allocate(1, zeroed: true);
-        DigitsUnused(x);                                                       // x exact: digits a writer kept of it go unused
         int rowClass = VulkanKernels.DescribedRowClasses[classAt];
         int rowsPer = DescribedWidth / GroupOf(place);
         uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
@@ -401,7 +441,6 @@ internal sealed partial class VulkanBackend
         int rowClass = VulkanKernels.DescribedRowClasses[classAt];
         int rowsPer = DescribedWidth / GroupOf(place);
         uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
-        DigitsUnused(x);                                                       // x exact: digits a writer kept of it go unused
         Span<byte> b = stackalloc byte[36];
         for (int first = 0; first < m; first += rowClass)
         {

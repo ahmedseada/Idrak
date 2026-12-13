@@ -1085,7 +1085,6 @@ internal sealed unsafe partial class CudaBackend
         }
 
         t_sharedBytes = (uint)shared;
-        _unrounded = hidden;                                               // (x for the down projection, not rounded here)
         Launch(kernel, (uint)((n + perBlock - 1) / perBlock), 1, (uint)z.Threads, 1, P(input), P(gate.Values),
             P(hidden), P(up.Values), U(m), U(n), U(k), U(rowBytes), U(split), U(activation));
         return true;
@@ -1132,7 +1131,6 @@ internal sealed unsafe partial class CudaBackend
 
         var parts = _describedNormParts.Get(this, blocks * m);
         t_sharedBytes = (uint)shared;
-        _unrounded = normalized;                                           // (x for the products after it, not rounded here)
         Launch(kernel, (uint)blocks, 1, (uint)z.Threads, 1, P(input), P(weight), P(residual), P(sum), P(gain), P(normalized),
             P(parts), EpilogueCount(), U(m), U(n), U(k), U(rowBytes), U(split), F(eps), F(offset));
         return true;
@@ -1330,37 +1328,15 @@ internal sealed unsafe partial class CudaBackend
 
     // x rounded to int8 for the integer products (DescribedQuant), a call's: the codes [m, kp], the blocks' scales
     // [kp / 32, ms] and (minimums) the chunks' code sums [kp / chunk, ms], ms the rows rounded up to 4. Its scratch and
-    // the launch; the scales' and sums' addresses.
+    // the launch; the scales' and sums' addresses. A group of products of one x (CudaBackend.Many.cs) rounds it once and
+    // hands the rounding to each; a product alone rounds its own.
     private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, IntPtr quantKernel, Storage x, int m, int k, int kp, bool sums)
     {
         int digits = Math.Max(1, plan.XDigits), ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = digits * m * kp / 4;
-        var layout = new Rounding(k, kp, chunk, sums, digits);
-        if (_rounded is { } kept && ReferenceEquals(kept.X, x) && kept.M == m && kept.Layout == layout && kept.Launch == Volatile.Read(ref _launches))
-        {
-            _rounded = null;
-            return (kept.Codes, kept.Scales, kept.Sums);                     // the norm that wrote x rounded it so (RoundingAhead)
-        }
-
-        _rounded = null;
-        KeepLayout(layout, few: m <= PtxKernels.TypedGemvRows[^1]);
         var quant = _describedQuant.Get(this, codes + kp / 32 * ms + (sums ? kp / chunk * ms : 0));
         ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = sums ? s + (ulong)(kp / 32 * ms) * sizeof(float) : 0UL;
         Launch(quantKernel, (uint)(((long)m * kp / 4 + 255) / 256), 1, 256, 1, P(x), q, s, sumsAt, U(m), U(k), U(kp));
         return (q, s, sumsAt);
-    }
-
-    // A layout a rounding of x leaves for the writers of the next x of its row length (the latest first, the last two row
-    // lengths' kept: a prompt's, or few rows' apart).
-    private void KeepLayout(Rounding layout, bool few)
-    {
-        ref var latest = ref few ? ref _roundingFew0 : ref _rounding0;
-        ref var before = ref few ? ref _roundingFew1 : ref _rounding1;
-        if (latest is { } last && last.K != layout.K)
-        {
-            before = last;
-        }
-
-        latest = layout;
     }
 
     // x's int8 rounding for the integer products over narrow codes, as DescribedQuantize lays it out: rows of K values in
@@ -1368,97 +1344,49 @@ internal sealed unsafe partial class CudaBackend
     // Digits E2M1 digits a block of 16, as Float4Quantize lays them out (K = Kp, no chunks); its writers are that module's.
     private readonly record struct Rounding(int K, int Kp, int Chunk, bool Sums, int Digits = 1, Float4Functions? Float4 = null);
 
-    // The layouts of the last two prompt roundings of different row lengths (the latest first): a norm writing rows of one
-    // of those lengths rounds them so as it writes them (RoundingAhead), for the products after it. Few rows (a decoding
-    // step's) keep their own two (_roundingFew0, RoundingAheadFew): its q/k/v and gate/up take x from the norm's rounding,
-    // as a prompt's do, no rounding launch of their own.
-    private Rounding? _rounding0, _rounding1;
-
-    // The rounding a norm made of its output (AddRmsNormRounded): taken by the next DescribedQuantize of that output in that
-    // layout when no kernel was launched between them (the launches' count unchanged: nothing wrote x or the scratch).
-    private (Storage X, int M, Rounding Layout, long Launch, ulong Codes, ulong Scales, ulong Sums)? _rounded;
-
-    // Kernels launched on this backend (each launch counts one): what a kept rounding is checked against.
+    // Kernels launched on this backend (each launch counts one): what a repeatable launch and a pass's retiming count.
     private long _launches;
 
-    // The output a fused rows pass wrote last for the products after it (RunDescribedGated's act(gate) · up for the down
-    // projection, RunDescribedAddNorm's norm for the next group), which it does not round: until a kernel that rounds x as
-    // it writes it (a norm, the gated activation, the decoding attention) writes it again, its products' dp4a lanes round it with a launch of
-    // their own, and their measurements time them so (DotRounding leaves it to them).
-    private Storage? _unrounded;
+    // x's digits a kernel writes as it writes x (the norm, the gated activation, the decoding attention's writers), asked for
+    // explicitly with their layout (Backend.AddRmsNormAffineDigits, GatedActivationDigits; the writers' proof): their own
+    // scratch, apart from the products' own roundings' (DescribedQuantize, Float4Quantize), so a product that rounds
+    // another x between the writer and the products it wrote for leaves them as they are.
+    private readonly KeptScratch _writtenX = new();
 
-    // `y` is written by a kernel that rounds x as it writes it for the products after it (where it knows their layout):
-    // not a fused pass's unrounded output any more.
-    private void WrittenByRounder(Storage y)
+    // x's digits a writer wrote: their layout, rows and scratch (WrittenScratch), handed to the products of x.
+    private readonly record struct Written(Rounding Layout, int Rows, ulong Codes, ulong Scales, ulong Sums);
+
+    // The scratch x's digits of `rows` rows are written into in `layout`, as DescribedQuantize or Float4Quantize lays them
+    // out (the digits' codes, the scales, and the chunks' sums or the rows' powers of two).
+    private Written WrittenScratch(Rounding layout, int rows)
     {
-        if (ReferenceEquals(_unrounded, y))
+        if (layout.Float4 is not null)
         {
-            _unrounded = null;
+            long codes4 = (long)layout.Digits * rows * layout.K / 2, scales4 = (long)layout.Digits * rows * layout.K / 16;
+            var scratch = _writtenX.Get(this, (int)((codes4 + scales4 + 4L * rows + sizeof(float) - 1) / sizeof(float)));
+            ulong q4 = P(scratch), s4 = q4 + (ulong)codes4;
+            return new Written(layout, rows, q4, s4, s4 + (ulong)scales4);
         }
+
+        int ms = (rows + 3) & ~3, cols = layout.K, codes = layout.Digits * rows * cols / 4;
+        var quant = _writtenX.Get(this, codes + cols / 32 * ms + (layout.Sums ? cols / layout.Chunk * ms : 0));
+        ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = layout.Sums ? s + (ulong)(cols / 32 * ms) * sizeof(float) : 0UL;
+        return new Written(layout, rows, q, s, sumsAt);
     }
 
-    private Rounding? RoundingAhead(int cols) => _rounding0 is { } a && a.K == cols ? a : _rounding1 is { } b && b.K == cols ? b : null;
-
-    private Rounding? _roundingFew0, _roundingFew1;
-
-    private Rounding? RoundingAheadFew(int cols) => _roundingFew0 is { } a && a.K == cols ? a : _roundingFew1 is { } b && b.K == cols ? b : null;
-
-    // The layout an output of n values written by a kernel before a product is rounded in for it (GatedRounded,
-    // DecodeRounding): of the last roundings (a prompt's two, or few rows' two), the longest row whose length divides n into
-    // whole rows (n / length of a prompt's rows or of few rows as the layout's own), a multiple of `unit` (a block of 32, a
-    // writer's own unit) whose codes are not padded, an integer lane's in one or two digits or (`float4`: the writer has
-    // the float4 lane's form) the float4 lane's; with its rows and the scratch it is rounded into (as DescribedQuantize or
-    // Float4Quantize lays it out: the digits' codes, the scales, and the chunks' sums or the rows' powers of two). Null
-    // where none is known.
-    private (Rounding Layout, int Rows, ulong Codes, ulong Scales, ulong Sums)? RoundingFor(int n, int unit, bool float4 = false)
+    // act(gate) · up, its outputs also rounded to int8 (gated_act_quant_f32: the codes DescribedQuant makes of them) into
+    // `into` (WrittenScratch: its layout, rows and scratch), or to the float4 lane's E2M1 digits (its module's gated writer:
+    // the digits Float4Quantize makes of them, a block of 256 threads a row). Asked for explicitly with its target. False
+    // where the layout does not take the outputs or the launch's blocks are not whole warps (nothing launched).
+    private bool GatedRounded(Storage gate, Storage up, Storage y, int n, int kind, Written into)
     {
-        Rounding? chosen = null;
-        int rows = 0;
-        foreach (var (candidate, few) in (ReadOnlySpan<(Rounding?, bool)>)[(_rounding0, false), (_rounding1, false), (_roundingFew0, true), (_roundingFew1, true)])
-        {
-            if (candidate is { } layout && layout.Kp == layout.K && layout.K % 32 == 0 && layout.K % unit == 0
-                && (layout.Float4 is null ? layout.Digits is 1 or 2 : float4) && n > 0
-                && n % layout.K == 0 && n / layout.K <= PtxKernels.TypedGemvRows[^1] == few && (chosen is null || layout.K > chosen.Value.K))
-            {
-                (chosen, rows) = (layout, n / layout.K);
-            }
-        }
-
-        if (chosen is not { } rounding)
-        {
-            return null;
-        }
-
-        if (rounding.Float4 is not null)
-        {
-            var (codesAt, scalesAt, rowsAt) = Float4Scratch(rounding.Digits, rows, rounding.K);
-            return (rounding, rows, codesAt, scalesAt, rowsAt);
-        }
-
-        int ms = (rows + 3) & ~3, cols = rounding.K, codes = rounding.Digits * rows * cols / 4;
-        var quant = _describedQuant.Get(this, codes + cols / 32 * ms + (rounding.Sums ? cols / rounding.Chunk * ms : 0));
-        ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = rounding.Sums ? s + (ulong)(cols / 32 * ms) * sizeof(float) : 0UL;
-        return (rounding, rows, q, s, sumsAt);
-    }
-
-    // A decoding attention's outputs (n values, rows of dim) rounded as they are written (attention_decode_quant_f32): the
-    // layout and scratch, or null (none known, or dim not whole blocks of 32).
-    private (Rounding Layout, int Rows, ulong Codes, ulong Scales, ulong Sums)? DecodeRounding(int n, int dim) =>
-        dim % 32 == 0 ? RoundingFor(n, dim) : null;
-
-    // act(gate) · up, its outputs also rounded to int8 (gated_act_quant_f32: the codes DescribedQuant makes of them) in
-    // RoundingFor's layout, or to the float4 lane's E2M1 digits (its module's gated writer: the digits Float4Quantize makes
-    // of them, a block of 256 threads a row), kept for the product after it (_rounded: the down projection takes them, no
-    // rounding launch of its own). False where no layout is known or the launch's blocks are not whole warps.
-    private bool GatedRounded(Storage gate, Storage up, Storage y, int n, int kind)
-    {
-        if (_shapes.BlockSize % 32 != 0 || RoundingFor(n, 32, float4: true) is not { } found)
+        var (rounding, rows, q, s, sumsAt) = into;
+        int cols = rounding.K;
+        if (_shapes.BlockSize % 32 != 0 || cols % 32 != 0 || rounding.Kp != cols || (long)rows * cols != n)
         {
             return false;
         }
 
-        var (rounding, rows, q, s, sumsAt) = found;
-        int cols = rounding.K;
         if (rounding.Float4 is { } float4)
         {
             if (float4.Gated == IntPtr.Zero || kind is < 0 or > 3)
@@ -1468,43 +1396,41 @@ internal sealed unsafe partial class CudaBackend
 
             MarkRepeatable([P(y), q, s, sumsAt], [P(gate), P(up)]);
             Launch(float4.Gated, (uint)rows, 1, 256, 1, P(gate), P(up), P(y), q, s, sumsAt, U(rows), U(cols), U(kind));
-            _rounded = (y, rows, rounding, Volatile.Read(ref _launches), q, s, sumsAt);
             return true;
+        }
+
+        if (rounding.Digits is < 1 or > 2)
+        {
+            return false;
         }
 
         MarkRepeatable([P(y), q, s], [P(gate), P(up)]);
         Launch1D(K(rounding.Digits == 1 ? "gated_act_quant_f32" : "gated_act_quant2_f32"), n, P(gate), P(up), P(y), q, s, sumsAt, U(kind), U(cols),
             U(rounding.Sums ? rounding.Chunk : 0), U(rows), U(n));
-        _rounded = (y, rows, rounding, Volatile.Read(ref _launches), q, s, sumsAt);
         return true;
     }
 
-    // residual + y and its RMS norm, its outputs also rounded to int8 in `layout` (add_rms_norm_affine_quant_f32_v4: the codes
-    // DescribedQuant makes of them) or to the float4 lane's E2M1 digits (its module's norm: the digits Float4Quantize makes
-    // of them), kept for the products after it (_rounded). False where the layout's rows are not the norm's columns
-    // (padded codes) or the norm does not take the row.
+    // residual + y and its RMS norm, its outputs also rounded into `into` (WrittenScratch): to int8 in its layout
+    // (add_rms_norm_affine_quant_f32_v4: the codes DescribedQuant makes of them) or to the float4 lane's E2M1 digits (its
+    // module's norm: the digits Float4Quantize makes of them). Asked for explicitly with its target. False where the
+    // layout's rows are not the norm's columns (padded codes) or the norm does not take the row (nothing launched).
     // `stored`: a gain kept as stored in a type of its own, its norms' writers those reading it through its type (null: float32's;
     // the float4 lane's norm reads a float32 gain only).
-    private bool AddRmsNormRounded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, Rounding layout,
+    private bool AddRmsNormRounded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, Written into,
         StoredGainFunctions? stored = null)
     {
+        var (layout, written, q, s, sumsAt) = into;
+        if (written != rows || layout.K != cols)
+        {
+            return false;
+        }
+
         if (layout.Float4 is { } float4)
         {
             // (its block's norm_most beside the chunks' sums)
-            if (stored is not null || layout.K != cols || cols % 32 != 0 || float4.Norm == IntPtr.Zero || (long)layout.Digits * rows * cols / 2 > int.MaxValue
-                || 4L * ((cols + PtxKernels.NormChunk - 1) / PtxKernels.NormChunk) + 128 > _limits.SharedPerBlock)
-            {
-                return false;
-            }
-
-            var (codesAt, scalesAt, rowsAt) = Float4Scratch(layout.Digits, rows, cols);
-            if (!LaunchNorm(float4.Norm, rows, cols, P(a), P(b), P(sum), P(gain), P(y), codesAt, scalesAt, rowsAt, U(cols), F(eps), F(offset), U(rows)))
-            {
-                return false;
-            }
-
-            _rounded = (y, rows, layout, Volatile.Read(ref _launches), codesAt, scalesAt, rowsAt);
-            return true;
+            return stored is null && cols % 32 == 0 && float4.Norm != IntPtr.Zero && (long)layout.Digits * rows * cols / 2 <= int.MaxValue
+                && 4L * ((cols + PtxKernels.NormChunk - 1) / PtxKernels.NormChunk) + 128 <= _limits.SharedPerBlock
+                && LaunchNorm(float4.Norm, rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt, U(cols), F(eps), F(offset), U(rows));
         }
 
         if (layout.Kp != cols || layout.Digits is < 1 or > 2 || cols % 32 != 0 || (long)rows * cols > int.MaxValue / 4)
@@ -1512,28 +1438,19 @@ internal sealed unsafe partial class CudaBackend
             return false;                                                  // (its kernels write x's first one or two digits)
         }
 
-        int ms = (rows + 3) & ~3, codes = layout.Digits * rows * cols / 4;
-        var quant = _describedQuant.Get(this, codes + cols / 32 * ms + (layout.Sums ? cols / layout.Chunk * ms : 0));
-        ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = layout.Sums ? s + (ulong)(cols / 32 * ms) * sizeof(float) : 0UL;
         var writer = stored is { } own ? layout.Digits == 1 ? own.Quant : own.Quant2
             : K(layout.Digits == 1 ? "add_rms_norm_affine_quant_f32_v4" : "add_rms_norm_affine_quant2_f32_v4");
-        if (!LaunchNorm(writer, rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt,
-            U(cols), F(eps), F(offset), U(cols),
-            U(layout.Sums ? layout.Chunk / 4 : 0), U(rows)))
-        {
-            return false;
-        }
-
-        _rounded = (y, rows, layout, Volatile.Read(ref _launches), q, s, sumsAt);
-        return true;
+        return LaunchNorm(writer, rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt, U(cols), F(eps), F(offset), U(cols), U(layout.Sums ? layout.Chunk / 4 : 0), U(rows));
     }
 
     // ------------------------------------------------------------------ the proof of the kernels that round x as they write it
 
     // The kernels that round x for a plan's integer lane over narrow codes as they write it (one or two int8 digits, as
-    // DescribedQuant does), each at a prompt's rows and at a decoding step's few: the norm (AddRmsNormRounded) at 19 rows
-    // and 3, the gated activation (GatedRounded) at 19 and 3, the decoding attention (DecodeRounding: 2 rows of 4 heads of
-    // 128) in one split (the split's rounding) and in four (the merge's); the attention lanes' writers (2 rows of 4 cache
+    // DescribedQuant does), each asked with its target explicitly, at a prompt's rows and at a decoding step's few: the norm
+    // (AddRmsNormRounded) at 19 rows and 3, the gated activation (GatedRounded) at 19 and 3, the decoding attention
+    // (attention_decode_quant: 2 rows of 4 heads of 128) in one split (the split's rounding) and in four (the merge's); the
+    // attention's writers no step asks for (their ops carry no layout), proven so they stay as the products' own rounding
+    // where one asks them; the attention lanes' writers (2 rows of 4 cache
     // heads of 2 query heads of 128): SIMT over a float32 cache in one split and in four (the combine's), SIMT over a
     // float16 cache, and the tensor cores over a float16 cache in one block, in a cluster and in three splits (the combine's).
     // Then (Float4Writers) the kernels that round x for the plan's float4 lane as they write it (its E2M1 digits, as
@@ -1603,17 +1520,12 @@ internal sealed unsafe partial class CudaBackend
             return storage;
         }
 
-        var kept = (_rounding0, _rounding1, _roundingFew0, _roundingFew1);
         try
         {
-            // The writer's layout the only one known (RoundingFor, RoundingAhead), at a prompt's rows or few.
-            _rounding0 = prompt ? layout : null;
-            _roundingFew0 = prompt ? null : layout;
-            _rounding1 = null;
-            _roundingFew1 = null;
-            _rounded = null;
+            // Each writer asked for its rounding in the layout explicitly (into its scratch: WrittenScratch).
             Storage y;
             string name;
+            var written = WrittenScratch(layout, rows);
             switch (writer)
             {
                 case 0 or 1 or XRoundingWriterCount:
@@ -1623,7 +1535,7 @@ internal sealed unsafe partial class CudaBackend
                     y = Values(rows * cols, 0f);
                     name = float4 ? $"the norm rounding x to {layout.Digits} E2M1 digits ({PtxKernels.Float4NormName(plan)}_v4), {rows}x{cols}"
                         : $"the norm rounding x (add_rms_norm_affine_quant{(layout.Digits == 2 ? "2" : "")}_f32_v4), {rows}x{cols}";
-                    if (!AddRmsNormRounded(a, b, sum, gain, y, rows, cols, 1e-6f, 0f, layout))
+                    if (!AddRmsNormRounded(a, b, sum, gain, y, rows, cols, 1e-6f, 0f, written))
                     {
                         return null;
                     }
@@ -1637,7 +1549,7 @@ internal sealed unsafe partial class CudaBackend
                     y = Values(rows * cols, 0f);
                     name = float4 ? $"the gated activation rounding x to {layout.Digits} E2M1 digits ({PtxKernels.Float4GatedName(plan)}), {rows}x{cols}"
                         : $"the gated activation rounding x (gated_act_quant{(layout.Digits == 2 ? "2" : "")}_f32), {rows}x{cols}";
-                    if (!GatedRounded(gate, up, y, rows * cols, 0))
+                    if (!GatedRounded(gate, up, y, rows * cols, 0, written))
                     {
                         return null;
                     }
@@ -1685,7 +1597,7 @@ internal sealed unsafe partial class CudaBackend
                     y = Values(queries * dim, 0f);
                     name = $"the attention lane rounding x ({what}), {cacheHeads} cache heads of {rowsPerHead} query rows of {dim}";
                     RunLane(choice, new LaneAttention(form, q, keys, values, y, cacheHeads, rowsPerHead, 1, capacity, dim, 1f / MathF.Sqrt(dim), default), lanes,
-                        P(position), null);
+                        P(position), null, written);
                     break;
                 }
 
@@ -1698,31 +1610,25 @@ internal sealed unsafe partial class CudaBackend
                     Upload([capacity - 57f], position);
                     y = Values(heads * dim, 0f);
                     name = $"the decoding attention rounding x (attention_decode_quant{(layout.Digits == 2 ? "2" : "")}_f32), {heads} heads of {dim}, {splits} split{(splits == 1 ? "" : "s")}";
-                    RunDecode(new DecodeAttention(0, q, keys, values, y, 1, 1, capacity, dim, 1f / MathF.Sqrt(dim), default, heads), SplitCounters(heads), splits, 1, P(position));
+                    RunDecode(new DecodeAttention(0, q, keys, values, y, 1, 1, capacity, dim, 1f / MathF.Sqrt(dim), default, heads), SplitCounters(heads), splits, 1, P(position), written);
                     break;
                 }
             }
 
-            if (_rounded is not { } written || !ReferenceEquals(written.X, y) || written.M != rows || written.Layout != layout)
-            {
-                return null;                                               // the writer did not round x here
-            }
-
+            var rounded = written;
             var x = new float[rows * cols];
             Synchronize();
             Download(y, x);
             if (layout.Float4 is { } float4Functions)
             {
-                var (codes4, scales4, rows4) = Float4Read(layout.Digits, rows, cols, written.Codes, written.Scales, written.Sums);
-                _rounded = null;
+                var (codes4, scales4, rows4) = Float4Read(layout.Digits, rows, cols, rounded.Codes, rounded.Scales, rounded.Sums);
                 var own4 = Float4Quantize(plan, float4Functions, y, rows, cols);
                 Synchronize();
                 var (ownCodes4, ownScales4, ownRows4) = Float4Read(layout.Digits, rows, cols, own4.Codes, own4.Scales, own4.Rows);
                 return new XRoundingRun(name, rows, cols, layout.Digits, 0, x, codes4, scales4, rows4, ownCodes4, ownScales4, ownRows4) { Form = XForm.E2M1Blocks16 };
             }
 
-            var (codes, scales, chunkSums) = XRoundingRead(layout, rows, written.Codes, written.Scales, written.Sums);
-            _rounded = null;
+            var (codes, scales, chunkSums) = XRoundingRead(layout, rows, rounded.Codes, rounded.Scales, rounded.Sums);
             var own = DescribedQuantize(plan, functions!.Quant, y, rows, cols, cols, sums);
             Synchronize();
             var (ownCodes, ownScales, ownSums) = XRoundingRead(layout, rows, own.Codes, own.Scales, own.Sums);
@@ -1731,8 +1637,6 @@ internal sealed unsafe partial class CudaBackend
         finally
         {
             Synchronize();
-            (_rounding0, _rounding1, _roundingFew0, _roundingFew1) = kept;
-            _rounded = null;
             foreach (var storage in made)
             {
                 storage.Release();
@@ -2039,15 +1943,18 @@ internal sealed unsafe partial class CudaBackend
     /// The product of a stored weight by the described lane: its variants that take the shape, the fastest measured once
     /// on the real operands (Tune). False where the described lane does not read the weight's description.
     /// </summary>
-    // `rounded`: x as DescribedQuantize rounded it already (a measurement's, for a dp4a lane).
-    private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
+    // `written`: x's digits a writer wrote for this product (Backend.StoredMatMulOnDigits), read where its lane takes x in
+    // their layout (else it rounds x itself).
+    private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k, Written? written = null)
     {
         if (RoutedLane(x, weight, y, m, n, k, out int carveout) is not { } lane)
         {
             return false;
         }
 
-        return m == 0 || n == 0 || WithLaneCarveout(carveout, () => RunRouted(lane, DescribedOf(weight.Description), x, weight, y, m, n, k, sized: true, rounded));
+        var plan = DescribedOf(weight.Description);
+        var rounded = plan is null ? null : WrittenFor(written, lane, plan, m, k);
+        return m == 0 || n == 0 || WithLaneCarveout(carveout, () => RunRouted(lane, plan, x, weight, y, m, n, k, sized: true, rounded));
     }
 
     private int? RoutedLane(Storage x, Storage weight, Storage y, int m, int n, int k) => RoutedLane(x, weight, y, m, n, k, out _);
@@ -2085,14 +1992,7 @@ internal sealed unsafe partial class CudaBackend
             if (!TryTuned(key, candidates[..count], candidates[0], out lane))
             {
                 using var from = MeasuredFrom();                           // the product's neighbour, before anything is measured
-                var layouts = (_roundingFew0, _roundingFew1);
                 lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k);
-                if (few && !IsDotLane(lane))
-                {
-                    // The dp4a lanes' runs left their layout for the writers of x (a norm rounding what it writes): not chosen,
-                    // nothing should round x for them.
-                    (_roundingFew0, _roundingFew1) = layouts;
-                }
             }
         }
 
@@ -2317,23 +2217,6 @@ internal sealed unsafe partial class CudaBackend
         return true;
     }
 
-    // x rounded once for the dp4a lanes among `candidates` (null where none is one): their measurement times them on it,
-    // as a step runs them, where the kernel that writes x (a norm, the decoding attention, the gated activation) rounds it
-    // as it writes it (RoundingAheadFew, DecodeRounding, GatedRounded: the layout this rounding leaves). Null where a fused
-    // rows pass wrote x (_unrounded): nothing rounds it before its products, so each dp4a lane's measured run rounds it
-    // itself, as the step's run then does.
-    private (ulong Codes, ulong Scales, ulong Sums)? DotRounding(DescribedPlan? plan, int[] candidates, Storage x, int m, int k)
-    {
-        if (plan is null || ReferenceEquals(_unrounded, x) || !candidates.Any(IsDotLane) || !RowsRow(plan, plan.Description, k, out _, out int align) || Described(plan, align, k % 2 == 0) is not { } functions
-            || GenerationOf(plan, align, k % 2 == 0, functions) is not { } generation)
-        {
-            return null;
-        }
-
-        IntPtr quant = functions.Quant != IntPtr.Zero ? functions.Quant : generation.Quant;
-        return quant == IntPtr.Zero ? null : DescribedQuantize(plan, quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
-    }
-
     // Each lane at its own measured sizes (a rows lane's sizes measured in its first run), as a pass runs it (ProductReplay):
     // at the module's sizes the lanes' order is not theirs (Q5_0's 1x6144->2048: the direct lane of one warp a group of 8
     // rows far slower than the staged lane at the module's sizes, at 32 lanes a row and 32 warps a block the faster of
@@ -2343,14 +2226,15 @@ internal sealed unsafe partial class CudaBackend
     {
         var plan = DescribedOf(weight.Description);
         var spacer = Spacer(x, m, k);
-        var rounded = m <= PtxKernels.TypedGemvRows[^1] ? DotRounding(plan, candidates, x, m, k) : null;
-        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true, rounded), cold: true, before: spacer,
-            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true, rounded), spacer, m), inPass: true);
+        // Each candidate rounds x itself where it takes x as digits, as a product alone does in the step: timed alike.
+        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true), cold: true, before: spacer,
+            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true), spacer, m), inPass: true);
     }
 
     // One variant of the described lane's product (StoredRouted's candidates); `sized`: a rows lane in the sizes measured
     // for it at the shape (RoutedSizes), else the module's own.
-    // `rounded`: x as DescribedQuantize rounded it already (a dp4a lane's).
+    // `rounded`: x's digits in the lane's layout made already (a group's rounding, or a writer's: WrittenFor), read by a
+    // lane that takes x as digits (dp4a, the narrow lanes, the float4 lane) instead of rounding x itself.
     private bool RunRouted(int lane, DescribedPlan? plan, Storage x, Storage weight, Storage y, int m, int n, int k, bool sized = false,
         (ulong Codes, ulong Scales, ulong Sums)? rounded = null) => lane switch
     {
@@ -2363,9 +2247,9 @@ internal sealed unsafe partial class CudaBackend
         >= DescribedMmaLane and < DescribedMmaLane + 16 => RunDescribedMma(plan!, (lane - DescribedMmaLane) / 4, DescribedSplits[(lane - DescribedMmaLane) % 4], false, x, weight, y, m, n, k),
         >= DescribedHalfLane and < DescribedHalfLane + 16 => RunDescribedMma(plan!, (lane - DescribedHalfLane) / 4, DescribedSplits[(lane - DescribedHalfLane) % 4], true, x, weight, y, m, n, k),
         >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
-        _ when IsNarrowLane(lane) => RunNarrowLane(lane, plan!, x, weight, y, m, n, k),
+        _ when IsNarrowLane(lane) => RunNarrowLane(lane, plan!, x, weight, y, m, n, k, rounded),
         _ when lane >= DescribedTileLane && lane < TileLaneEnd => RunDescribedTile(plan!, (lane - DescribedTileLane) / 4, DescribedSplits[(lane - DescribedTileLane) % 4], x, weight, y, m, n, k),
-        _ when IsFloat4Lane(lane) => RunFloat4(lane, plan!, x, weight, y, m, n, k),
+        _ when IsFloat4Lane(lane) => RunFloat4(lane, plan!, x, weight, y, m, n, k, rounded),
         _ when IsTermLane(lane) => RunTerms(lane, plan!, x, weight, y, m, n, k),
         _ => false,
     };

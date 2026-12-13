@@ -199,18 +199,19 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     private readonly record struct DecodeAttention(int Format, Storage Q, Storage Keys, Storage Values, Storage Y, int RowsPerHead, int Steps, int Capacity,
         int Dim, float Scale, AttentionVariant Variant, int Rows, Storage? Starts = null, int HeadsPerRow = 1);
 
-    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at)
+    // `rounded`: y's digits written into it too (asked for explicitly: the writers' proof), else none.
+    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at, Written? rounded = null)
     {
         if (splits == 1)
         {
-            LaunchDecode(a, 1, 1, a.Y, counters, at);
+            LaunchDecode(a, 1, 1, a.Y, counters, at, rounded);
             return;
         }
 
         var part = Allocate(a.Rows * splits * (a.Dim + 2), zeroed: false);
         try
         {
-            LaunchDecode(a, splits, minChunk, part, counters, at);
+            LaunchDecode(a, splits, minChunk, part, counters, at, rounded);
         }
         finally
         {
@@ -218,7 +219,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
     }
 
-    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at)
+    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at, Written? written = null)
     {
         if (a.Format == 3)
         {
@@ -228,16 +229,14 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
-        WrittenByRounder(a.Y);
-        if (DecodeRounding(a.Rows * a.Dim, a.Dim) is { } rounded)
+        if (written is { } rounded && a.Dim % 32 == 0 && rounded.Layout.Float4 is null)
         {
-            // The outputs also rounded to int8 for the product after it (attention_decode_quant_f32: the codes DescribedQuant
-            // makes of them; GatedRounded's layout choice), kept for that product's DescribedQuantize.
+            // The outputs also rounded to int8 into `written` (attention_decode_quant_f32: the codes DescribedQuant makes of
+            // them), asked for explicitly.
             var (layout, rows, q, s, sums) = rounded;
             Launch(K(layout.Digits == 1 ? "attention_decode_quant_f32" : "attention_decode_quant2_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
                 P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), q, s, sums, U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale),
                 U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(layout.K), U(layout.Sums ? layout.Chunk : 0), U(rows), U(a.Rows));
-            _rounded = (a.Y, rows, layout, Volatile.Read(ref _launches), q, s, sums);
             return;
         }
 
@@ -488,12 +487,6 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
-        WrittenByRounder(y);
-        if (GatedRounded(gate, up, y, n, kind))
-        {
-            return;
-        }
-
         MarkRepeatable([P(y)], [P(gate), P(up)]);
         Launch1D(K("gated_act_f32"), n, P(gate), P(up), P(y), U(kind), U(n));
     }
@@ -605,15 +598,8 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        WrittenByRounder(y);
         var stored = StoredGainNorms(gain);
         bool whole = Whole(cols, a, b, sum, gain, y);
-        if (stored is not { Loaded: false } && whole && (rows > PtxKernels.TypedGemvRows[^1] ? RoundingAhead(cols) : RoundingAheadFew(cols)) is { } layout
-            && AddRmsNormRounded(a, b, sum, gain, y, rows, cols, eps, offset, layout, stored))
-        {
-            return;
-        }
-
         if (stored is { Loaded: false } && BlockGainNorm(a, b, sum, gain, y, rows, cols, eps, offset))
         {
             return;

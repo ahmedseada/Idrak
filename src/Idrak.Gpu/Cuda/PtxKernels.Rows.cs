@@ -1986,7 +1986,7 @@ internal static partial class PtxKernels
     // quantDigits (attention_decode_quant_f32, quant2: 1 or 2): each output of a row also rounded to int8 as the described
     // lane's DescribedQuant rounds x (WarpRounding: the outputs [rows · dim] read as x [p_wrows, p_wk], dim a multiple of
     // 32, so a warp's dimensions are one block of 32), as it is written (the one split's, or the merge's), for the product
-    // after it (CudaBackend.DecodeRounding).
+    // after it where one asks for them with their target (CudaBackend.LaunchDecode's `written`).
     private static void AttentionDecode(StringBuilder sb, bool rows = false, int quantDigits = 0)
     {
         const int Stride = (2 + DecodeMaxDim) * 4;

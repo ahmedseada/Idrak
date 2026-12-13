@@ -1057,6 +1057,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     public override void Return(Storage storage)
     {
         var s = (CudaStorage)storage;
+        Interlocked.Increment(ref _returned);                              // (no launch before it runs again: Predecessor)
         lock (_pool)
         {
             if (IsDisposed)
@@ -1837,17 +1838,25 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         t_repeatable = true;
     }
 
-    // The last launch where it was repeatable (its launch index, function, grid, block, shared bytes, arguments), else none.
-    private (long Index, IntPtr Function, uint GridX, uint GridY, uint GridZ, uint BlockX, uint BlockY, uint BlockZ, uint Shared, ulong[] Args)? _lastRepeatable;
+    // The last launch where it was repeatable (its launch index, the storages given back before it, function, grid, block,
+    // shared bytes, arguments), else none.
+    private (long Index, long Returned, IntPtr Function, uint GridX, uint GridY, uint GridZ, uint BlockX, uint BlockY, uint BlockZ, uint Shared, ulong[] Args)? _lastRepeatable;
+
+    // Storages given back to the pool (Return; any thread, the finalizer's too): a launch is run again only while none was
+    // given back since it ran (Predecessor).
+    private long _returned;
 
     private void KeepLast(bool repeatable, long index, IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared,
         ReadOnlySpan<ulong> args) =>
-        _lastRepeatable = repeatable ? (index, function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args.ToArray()) : null;
+        _lastRepeatable = repeatable ? (index, Volatile.Read(ref _returned), function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args.ToArray()) : null;
 
-    // The launch right before now where it was repeatable (no launch since), to run again before a measurement's runs; else null.
+    // The launch right before now where it was repeatable (no launch since), to run again before a measurement's runs; else
+    // null. Not where a storage was given back since it ran: its block may hold another tensor's values by then (a pass's
+    // product freed once the pass read it, then another's allocated there), and running the launch again would write the
+    // outputs its caller still holds from them.
     private Action? Predecessor()
     {
-        if (_lastRepeatable is not { } last || last.Index != Volatile.Read(ref _launches))
+        if (_lastRepeatable is not { } last || last.Index != Volatile.Read(ref _launches) || last.Returned != Volatile.Read(ref _returned))
         {
             return null;
         }

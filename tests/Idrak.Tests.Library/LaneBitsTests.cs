@@ -13,6 +13,7 @@ internal abstract partial class Tests
     [
         ("lane bits: the CPU's described lane over stored weights (q4_k, q4_0, mxfp4, q6_k, bfloat16, float64, int2 and int64 from their types' descriptions, the codebooks with sign vectors iq2_xxs, iq2_xs, iq2_s, iq3_xxs and iq3_s, a row of x alone by the deposit lanes too, and float8_e4m3 and float8_e5m2, one-byte codes read through their table by the float32 lane's kernels; the types made of a description alone, int8 groups under a shared float32 level among them, and the fallbacks' types, each taking the reading no built-in type takes (codes one value at a time, through the byte table, a codebook's entries of 2 and 1 values, factors a lane at a time), by 128 rows too; 1, 3, 4, 5, 9 and 70 rows of fixed operands) gives commit 3f1c53e2's recorded bits (the shared levels' and the fallbacks' recorded since) by every instruction set that runs here, and the new design's operations (element-wise, rows, products, attention, sums) give one hash each by every width (512, 256, 128 bits, one float): the same list on any CPU", LaneBits),
         ("lane bits: the gate/up pair's one pass over stored weights (StoredMatMulGatedPair: q4_k, q8_0, tq1_0, iq1_s, q5_0, int8 rows under a float32 scale, float16, bfloat16 and float32; 1, 3, 70 and 128 rows; SiLU, GELU, ReLU and tanh · sigmoid) gives act(gate) · up as the two products alone and GatedActivation give it, bit for bit, and the grouped products (StoredMatMulMany: the two, and three of 75, 75 and 29 rows as a block's queries, keys and values are) each product's own bits", GatedPairBits),
+        ("x digits: a group of products of one x (queries, keys and values of 256, 128 and 128 rows; q4_k, q8_0, iq1_s and mxfp4; 3, 19, 70 and 128 rows) gives each product's own bits, by the group's split runs (x rounded once for all of them: a prompt's grouped pass, a few rows' split launches) and, where the device writes x's digits for them (Backend.StoredXLayout), by the residual norm writing x with its digits then the products over those digits (StoredMatMulOnDigits), the norm's x its plain pass's; the gated activation writing its digits for the down projection likewise; on CUDA some of them read digits a writer wrote (their measured lanes taking x as digits; unless IDRAK_CUDA_HIDE=writers)", GroupDigitsBits),
         ("lane bits: float16 rows holding infinities, NaNs (in some spans of 1024 values, so a span's plain read and one with its specials both run), subnormals and signed zeros, by every lane that reads them at 1, 8 and 37 rows of x: each output the float64 sum of the stored values times x within float32's rounding, an infinity or a NaN where that sum is one", HalfSpecialsRead),
     ];
 
@@ -77,6 +78,151 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine($"    {checkedOutputs} outputs over float16 rows with infinities, NaNs, subnormals and signed zeros, each the float64 sum's (within float32's rounding) or its special");
+    }
+
+    // A group of products of one x against each product alone (the grouped pass, and the products over the digits a norm
+    // wrote for them where the device writes them), and the down projection over the gated activation's digits, on a GPU.
+    internal static void GroupDigitsBits(Device device)
+    {
+        if (device.Backend is CpuBackend)
+        {
+            return;                                                              // (the CPU's group is LaneBits' and GatedPairBits')
+        }
+
+        var backend = device.Backend;
+        const int K = 512, H = 256;
+        const float Eps = 1e-6f;
+        int[] columns = [256, 128, 128];
+        static bool Same(float[] a, float[] b) => a.AsSpan().SequenceEqual(b);
+        int grouped = 0, written = 0, gatedWritten = 0;
+        foreach (string name in (string[])["q4_k", "q8_0", "iq1_s", "mxfp4"])
+        {
+            if (Idrak.BuiltInTypes.All.Types.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)) is not { } type || !backend.Reads(type.Description))
+            {
+                continue;
+            }
+
+            var random = new Random(LaneBitsSeed("group digits " + name));
+            using var noGrad = Autograd.NoGrad();
+            var weights = columns.Select(n => Tensor.Stored(type, LaneBitsBytes(type.Description, K, n, random), [n, K], device)).ToArray();
+            using var down = Tensor.Stored(type, LaneBitsBytes(type.Description, H, 64, random), [64, H], device);
+            using var gain = Tensor.From([.. Enumerable.Range(0, K).Select(_ => random.NextSingle() + 0.5f)], [K], device);
+            try
+            {
+                foreach (int m in (int[])[3, 19, 70, 128])
+                {
+                    string what = $"{name}, {m} rows";
+                    using var a = Tensor.From(LaneBitsValues(random, (long)m * K), [m, K], device);
+                    using var b = Tensor.From(LaneBitsValues(random, (long)m * K), [m, K], device);
+                    using var sum = Tensor.Empty([m, K], device);
+                    using var y = Tensor.Empty([m, K], device);
+                    backend.AddRmsNormAffine(a.Storage, b.Storage, sum.Storage, gain.Storage, y.Storage, m, K, Eps, 0f);
+                    var own = new float[3][];
+                    var outputs = columns.Select(n => Tensor.Empty([m, n], device)).ToArray();
+                    try
+                    {
+                        // Each product alone (measured the first time: its lane settled), then the group's pass.
+                        for (int j = 0; j < 3; j++)
+                        {
+                            backend.StoredMatMul(y.Storage, weights[j].Storage, outputs[j].Storage, m, columns[j], K);
+                            own[j] = outputs[j].ToArray();
+                        }
+
+                        // The group's split runs: a prompt's grouped pass (each product by its own lane), a few rows' split launches
+                        // (a few rows' measured pass may be a one launch of the rows lane: its own lane's bits, proven by the
+                        // groups' tests).
+                        (Storage Values, Storage Output, int Columns)[] group = [.. Enumerable.Range(0, 3).Select(j => (weights[j].Storage, outputs[j].Storage, columns[j]))];
+                        foreach (var output in outputs)
+                        {
+                            backend.Fill(output.Storage, output.Size, float.NaN);
+                        }
+
+                        bool? split = m > 8 ? (bool?)(backend.StoredMatMulManyAvailable(m) && backend.StoredMatMulMany(y.Storage, m, K, group))
+                            : backend switch
+                            {
+                                Idrak.Gpu.Cuda.CudaBackend cuda => cuda.StoredGroupSplitForTests(y.Storage, m, K, group),
+                                Idrak.Gpu.Vulkan.VulkanBackend vulkan => vulkan.StoredGroupSplitForTests(y.Storage, m, K, group),
+                                _ => null,
+                            };
+                        if (split == true)
+                        {
+                            Check(Enumerable.Range(0, 3).All(j => Same(outputs[j].ToArray(), own[j])), $"{what}: the group's split runs give each product's own bits");
+                            grouped++;
+                        }
+
+                        if (m <= 8 && backend.StoredMatMulManyAvailable(m))
+                        {
+                            _ = backend.StoredMatMulMany(y.Storage, m, K, group);          // (the few rows' group measured: its choice settled)
+                        }
+
+                        // The norm writing x's digits in the layout the group takes, then the group over them.
+                        if (backend.StoredXLayout(m, K, [(weights[0].Storage, columns[0]), (weights[1].Storage, columns[1]), (weights[2].Storage, columns[2])]) is { } layout)
+                        {
+                            using var sum2 = Tensor.Empty([m, K], device);
+                            using var y2 = Tensor.Empty([m, K], device);
+                            using var digits = backend.AddRmsNormAffineDigits(a.Storage, b.Storage, sum2.Storage, gain.Storage, y2.Storage, m, K, Eps, 0f, layout);
+                            if (digits is not null)
+                            {
+                                Check(Same(y2.ToArray(), y.ToArray()) && Same(sum2.ToArray(), sum.ToArray()), $"{what}: the norm writing digits gives its plain pass's x and sum");
+                                foreach (var output in outputs)
+                                {
+                                    backend.Fill(output.Storage, output.Size, float.NaN);
+                                }
+
+                                Check(backend.StoredMatMulOnDigits(y2.Storage, digits, m, K, group), $"{what}: the products over the norm's digits run");
+                                Check(Enumerable.Range(0, 3).All(j => Same(outputs[j].ToArray(), own[j])), $"{what}: the products over the norm's digits give each product's own bits");
+                                written++;
+                            }
+                        }
+
+                        // The gated activation writing its digits for the down projection, then the down projection over them.
+                        using var gateIn = Tensor.From(LaneBitsValues(random, (long)m * H), [m, H], device);
+                        using var upIn = Tensor.From(LaneBitsValues(random, (long)m * H), [m, H], device);
+                        using var hidden = Tensor.Empty([m, H], device);
+                        using var downOwn = Tensor.Empty([m, 64], device);
+                        backend.GatedActivation(gateIn.Storage, upIn.Storage, hidden.Storage, m * H, 0);
+                        backend.StoredMatMul(hidden.Storage, down.Storage, downOwn.Storage, m, 64, H);
+                        if (backend.StoredXLayout(m, H, [(down.Storage, 64)]) is { } downLayout)
+                        {
+                            using var hidden2 = Tensor.Empty([m, H], device);
+                            using var downOut = Tensor.Empty([m, 64], device);
+                            using var digits = backend.GatedActivationDigits(gateIn.Storage, upIn.Storage, hidden2.Storage, m * H, 0, downLayout);
+                            if (digits is not null)
+                            {
+                                Check(Same(hidden2.ToArray(), hidden.ToArray()), $"{what}: the gated activation writing digits gives its plain pass's outputs");
+                                Check(backend.StoredMatMulOnDigits(hidden2.Storage, digits, m, H, [(down.Storage, downOut.Storage, 64)]), $"{what}: the down projection over the activation's digits runs");
+                                Check(Same(downOut.ToArray(), downOwn.ToArray()), $"{what}: the down projection over the activation's digits gives its own bits");
+                                gatedWritten++;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        foreach (var output in outputs)
+                        {
+                            output.Dispose();
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var weight in weights)
+                {
+                    weight.Dispose();
+                }
+            }
+        }
+
+        Console.WriteLine($"    {grouped} groups' split runs, {written} groups and {gatedWritten} down projections over digits their writer wrote: each product's own bits");
+        bool cudaWriters = device.Backend is Idrak.Gpu.Cuda.CudaBackend
+                           && !(Environment.GetEnvironmentVariable("IDRAK_CUDA_HIDE") ?? "").Split(',').Any(s => s.Trim() == "writers");
+        if (cudaWriters)
+        {
+            Check(written + gatedWritten > 0, $"CUDA wrote x's digits for {written} groups and {gatedWritten} down projections: none");
+        }
+
+        Check(grouped > 0, $"no group's split runs on {device}");
     }
 
     internal static void GatedPairBits(Device device)

@@ -124,6 +124,7 @@ internal sealed class DecoderLayers
             var next = i + 1 < count ? NormOf(i + 1) : _finalNorm;
             var nextTarget = i + 1 < count ? Target(i + 1) : Device;
             block.NextNorm = next is not null && nextTarget == target ? next as RMSNorm : null;
+            block.NextReaders = block.NextNorm is not null && i + 1 < count && _slots[i + 1] is DecoderBlock nextBlock ? nextBlock.Attention.Projections : null;
         }
     }
 

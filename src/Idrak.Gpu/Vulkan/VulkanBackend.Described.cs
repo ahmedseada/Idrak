@@ -340,17 +340,29 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The stored product: the measured lane of the shape (the formula's while it cannot be measured), in passes of 8 rows.
-    private bool StoredProduct(Storage x, Storage weight, Storage y, int m, int n, int k)
+    // `given`: x's digits a group of products of x made for all of them (read by an integer lane in their format).
+    private bool StoredProduct(Storage x, Storage weight, Storage y, int m, int n, int k, MadeDigits? given = null) =>
+        ProductChoice(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks, out int choice, out int formula)
+        && (RunProduct(choice, reader, x, weight, y, m, n, k, rowBytes, blocks, given) || RunProduct(formula, reader, x, weight, y, m, n, k, rowBytes, blocks, given));
+
+    // The stored product's choice at the shape (measured the first time, asked once a use), the formula's beside it, and
+    // what the product reads; false where this device does not take it.
+    private bool ProductChoice(Storage x, Storage weight, Storage y, int m, int n, int k, out VulkanReader reader, out long rowBytes, out int blocks, out int choice,
+        out int formula)
     {
-        if (!ProductShape(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks))
+        (choice, formula) = (0, 0);
+        if (!ProductShape(x, weight, y, m, n, k, out reader, out rowBytes, out blocks))
         {
             return false;
         }
 
+        var (shaped, shapedBytes, shapedBlocks) = (reader, rowBytes, blocks);
+
         var plan = VulkanTypePlan.Of(weight.Description!);
         var candidates = ProductCandidates(reader, blocks);
+        formula = candidates[0];
         var key = new VulkanTuneKey(VulkanTuneOp.ProductRoute, 6000, m <= 8 ? m : 8 + RowClassAt(m), n, k, 0, 0, plan.KeyNumber);
-        if (!TryTuned(key, out int choice) || !ValidChoice(reader, choice))
+        if (!TryTuned(key, out choice) || !ValidChoice(reader, choice))
         {
             choice = candidates[0];
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
@@ -361,20 +373,25 @@ internal sealed unsafe partial class VulkanBackend
                 // (CUDA's MeasureRouted likewise).
                 var saved = new[] { x, weight, y };
                 choice = TuneWithScratch(key, candidates, candidates[0], saved, 1UL << 2,
-                    (candidate, bound) => RunProduct(candidate, reader, bound[0], bound[1], bound[2], m, n, k, rowBytes, blocks), rotated: 1UL << 1, inPass: true);
+                    (candidate, bound) => RunProduct(candidate, shaped, bound[0], bound[1], bound[2], m, n, k, shapedBytes, shapedBlocks), rotated: 1UL << 1, inPass: true);
             }
         }
 
-        return RunProduct(choice, reader, x, weight, y, m, n, k, rowBytes, blocks)
-               || RunProduct(candidates[0], reader, x, weight, y, m, n, k, rowBytes, blocks);
+        return true;
     }
+
+    // The format an integer lane (LaneDot1, LaneDot2: its digits) takes x in for a reader: the chunk sums where the
+    // description has minimums.
+    private static XDigitFormat DotFormat(VulkanReader reader, int lane) => new(lane, reader.MinStep > 0 ? reader.Narrow!.Chunk : 0);
 
     // Whether a stored choice is one of this lane set's (an older one is measured again).
     private bool ValidChoice(VulkanReader reader, int choice) => choice >= 0
         && (choice / 16 == LaneRows ? RowsPlace(reader, choice % 16) : DotLane(reader, choice / 16) && choice % 16 < VulkanKernels.DescribedGroups.Length);
 
-    // Runs the product with `choice`; false where its kernel is not made here.
-    private bool RunProduct(int choice, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k, long rowBytes, int blocks)
+    // Runs the product with `choice` (`given`: x's digits a group of products of x made, read by an integer lane in their
+    // format; else it makes its own and releases them after its passes); false where its kernel is not made here.
+    private bool RunProduct(int choice, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k, long rowBytes, int blocks,
+        MadeDigits? given = null)
     {
         int lane = choice / 16, place = choice % 16, classAt = RowClassAt(m);
         var kernels = Kept(VulkanTypePlan.Of(weight.Description!)).Form(VulkanForm.Decode, static () => new ProductKernels());
@@ -389,7 +406,6 @@ internal sealed unsafe partial class VulkanBackend
         uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
         if (lane == LaneRows)
         {
-            DigitsUnused(x);                                                   // x exact: digits a writer kept of it go unused
             Span<byte> b = stackalloc byte[24];
             for (int first = 0; first < m; first += rowClass)
             {
@@ -399,29 +415,33 @@ internal sealed unsafe partial class VulkanBackend
             return true;
         }
 
-        // x as int8 digits (XDigitFormat), written once for every row (or by the kernel that wrote x, or for a product of x
-        // before: DigitsOf, which holds them), then the passes over them.
-        var narrow = reader.Narrow!;
-        bool mins = reader.MinStep > 0;
-        var format = new XDigitFormat(lane, mins ? narrow.Chunk : 0);
-        if (DigitsOf(x, m, k, format) is not { } rounded)
+        // x as int8 digits (XDigitFormat), written once for every row (or once for a group of products of x: `given`), then
+        // the passes over them.
+        if (DigitsFor(x, m, k, DotFormat(reader, lane), given, out var own) is not { } rounded)
         {
             return false;
         }
 
         var (digits, scales, sums) = rounded;
         Span<byte> pushed = stackalloc byte[24];
-        for (int first = 0; first < m; first += rowClass)
+        try
         {
-            var push = new Push(pushed).I(m).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).Bytes;
-            if (sums is null)
+            for (int first = 0; first < m; first += rowClass)
             {
-                Dispatch(kernel, groups, 1, 1, [digits, scales, weight, y], push);
+                var push = new Push(pushed).I(m).I(n).I(k).U((uint)rowBytes).I(blocks).I(first).Bytes;
+                if (sums is null)
+                {
+                    Dispatch(kernel, groups, 1, 1, [digits, scales, weight, y], push);
+                }
+                else
+                {
+                    Dispatch(kernel, groups, 1, 1, [digits, scales, sums, weight, y], push);
+                }
             }
-            else
-            {
-                Dispatch(kernel, groups, 1, 1, [digits, scales, sums, weight, y], push);
-            }
+        }
+        finally
+        {
+            own?.Release();                                                    // made for this product alone
         }
 
         return true;

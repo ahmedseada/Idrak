@@ -17,12 +17,11 @@ internal abstract partial class Tests
         ("vulkan fused passes: a stored weight's product with its residual and RMS norm in one dispatch (the workgroups counting themselves, the last one normalizing) at each group gives y, residual + y and the norm the bits of the rows lane's own dispatch there then add_rms_norm_affine (1, 3 and 8 rows, rows wider than a workgroup), the same bits when run again, and the measured pass the bits of one of its lanes; without the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel) the caller composes", VulkanStoredAddNorm),
         ("vulkan fused passes: decoding attention's block lane (blocks of 32 positions, a workgroup a row's block, the row's last workgroup merging them in the tree of their indices) over float32 and float16 caches (head sizes 64, 128 and 256; one row and grouped rows; capacities past several blocks; a window with a soft-cap) is within float32's rounding of the other decoding lanes, gives the same bits when run again (its counts back at zero), and is not offered without the Vulkan memory model", VulkanAttentionBlocks),
         ("vulkan fused passes: decoding attention's block lane forced against the float64 reference of decoding attention, within every decoding lane's bounds (a float32 cache 1e-6 of the rms; a float16 cache 1e-5 of the cache as stored, 6e-4 of the keys and values as given): positions on and around the blocks' edges from one position to a full cache, a window of whole blocks with a soft-cap at its edges, 2 to 8 heads, one row a head and grouped rows, head sizes 64, 128 and 256", VulkanAttentionBlocksReference),
-        ("vulkan x-rounding writers: the norms, the residual norms, the gated activation and the decoding attention's combine write x's int8 digits beside x where a product's int8 lane takes them, bit for bit as the standalone digit kernel rounds what they wrote (1 and 2 digits, chunk sums, a decoding step's rows and a prompt's), the norms over a gain kept in the type too; every way of the product after a norm gives the same bits whether x's digits come from the norm or from its own rounding; a product right after the norm that takes x exact leaves its digits unused: released, and the layout that made the norm write them forgotten", VulkanXRoundingWriters),
+        ("vulkan x-rounding writers: the norms, the residual norms, the gated activation and the decoding attention's combine, asked for x's int8 digits in a format explicitly, write them beside x bit for bit as the standalone digit kernel rounds what they wrote (1 and 2 digits, chunk sums, a decoding step's rows and a prompt's), the norms over a gain kept in the type too, their x the norm's own", VulkanXRoundingWriters),
     ];
 
-    // The writers of x that round it for the product after them (VulkanBackend.Writers.cs): the proof's runs (each against
-    // the standalone kernel's rounding of what it wrote), the norms over a gain kept in the type, and every product way
-    // after a norm with x's digits from the norm against the same way after the norm alone.
+    // The writers of x that round it as they write it, asked explicitly (VulkanBackend.Writers.cs): the proof's runs (each
+    // against the standalone kernel's rounding of what it wrote) and the norms over a gain kept in the type.
     internal static void VulkanXRoundingWriters(Device device)
     {
         if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
@@ -32,8 +31,8 @@ internal abstract partial class Tests
         }
 
         var random = new Random(71);
-        int runs = 0, gains = 0, ways = 0;
-        const int K = 512, N = 64;
+        int runs = 0, gains = 0;
+        const int K = 512;
         const float Eps = 1e-6f, Offset = 1f;
         static uint[] Bits(float[] values) => [.. values.Select(BitConverter.SingleToUInt32Bits)];
         static bool Same(Tensor a, Tensor b) => a.ToArray().AsSpan().SequenceEqual(b.ToArray());
@@ -75,22 +74,16 @@ internal abstract partial class Tests
                 {
                     Tensor.From(Values(m * K, 3, 0), [m, K], device),
                     Tensor.Stored(type, Values(K, 0.5f, 1), [K], device),
-                    Tensor.Stored(type, Values(N * K, 0.5f, 0), [N, K], device),
                     Tensor.Zeros([m, K], device),
                     Tensor.Zeros([m, K], device),
-                    Tensor.Zeros([m, N], device),
-                    Tensor.Zeros([m, N], device),
                 };
-                var (x, gain, weight, y, plain, out1, out2) = (made[0], made[1], made[2], made[3], made[4], made[5], made[6]);
+                var (x, gain, y, plain) = (made[0], made[1], made[2], made[3]);
                 try
                 {
                     // The norm over the gain kept in the type, writing x's digits: its y the norm's own, its digits the standalone kernel's.
                     string what = $"{type.Name}, {m} rows, a gain kept as {type.Name}";
-                    backend.KeepRoundingForTests(format, K, few: m <= 8);
-                    device.Backend.RmsNormAffine(x.Storage, gain.Storage, y.Storage, m, K, Eps, Offset);
-                    var taken = backend.TakeWrittenForTests();
+                    var taken = backend.NormRoundedForTests(x.Storage, gain.Storage, y.Storage, m, K, Eps, Offset, format);
                     Check(taken is not null, $"{what}: the norm wrote x's digits");
-                    backend.ForgetRoundingsForTests();
                     device.Backend.RmsNormAffine(x.Storage, gain.Storage, plain.Storage, m, K, Eps, Offset);
                     Check(Same(y, plain), $"{what}: the writer's x is the norm's own");
                     if (taken is { } written)
@@ -114,43 +107,16 @@ internal abstract partial class Tests
                         }
                         finally
                         {
-                            written.Digits.Release();
-                            written.Scales.Release();
-                            written.Sums?.Release();
+                            written.Release();
                             foreach (var s in own)
                             {
                                 s.Release();
                             }
                         }
                     }
-
-                    // Every way of the product after a float32-gain norm: x's digits from the norm, then from the way's own rounding.
-                    using var floatGain = Tensor.From(Values(K, 0.5f, 1), [K], device);
-                    for (int way = 0; way < backend.StoredProductWays(type.Description, m, K); way++)
-                    {
-                        backend.KeepRoundingForTests(format, K, few: m <= 8);
-                        device.Backend.RmsNormAffine(x.Storage, floatGain.Storage, y.Storage, m, K, Eps, Offset);
-                        var said = backend.StoredProductWay(way, y.Storage, weight.Storage, out1.Storage, m, N, K);
-                        backend.ForgetRoundingsForTests();
-                        device.Backend.RmsNormAffine(x.Storage, floatGain.Storage, y.Storage, m, K, Eps, Offset);
-                        var again = backend.StoredProductWay(way, y.Storage, weight.Storage, out2.Storage, m, N, K);
-                        Check(said == again && (said is null || Same(out1, out2)), $"{type.Name}, {m} rows, way {way} ({said ?? "not here"}): the same bits with x's digits from the norm");
-                        ways += said is null ? 0 : 1;
-                    }
-
-                    // The rows lane (x exact) right after the writer: its digits go unused, so they are released and the
-                    // layout that made the norm write them is forgotten (the next norm of rows of K writes x alone).
-                    backend.KeepRoundingForTests(format, K, few: m <= 8);
-                    device.Backend.RmsNormAffine(x.Storage, floatGain.Storage, y.Storage, m, K, Eps, Offset);
-                    bool wrote = backend.WrittenForTests is not null;
-                    bool exact = backend.StoredRowsLane(0, y.Storage, weight.Storage, out1.Storage, m, N, K);
-                    Check(wrote && exact && backend.WrittenForTests is null && !backend.AheadForTests(m, K),
-                        $"{type.Name}, {m} rows: the rows lane after the norm's digits ({(wrote ? "written" : "not written")}, {(exact ? "ran" : "did not run")}) leaves no digits kept and no layout for rows of {K}");
-                    backend.ForgetRoundingsForTests();
                 }
                 finally
                 {
-                    backend.ForgetRoundingsForTests();
                     foreach (var t in made)
                     {
                         t.Dispose();
@@ -160,7 +126,7 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine(runs == 0 ? $"  no type here has an int8 lane of x on {device}: no writer"
-            : $"  {runs} writer runs, {gains} norms over a stored gain and {ways} product ways after a norm: the standalone kernel's bits");
+            : $"  {runs} writer runs and {gains} norms over a stored gain: the standalone kernel's bits");
     }
 
     // Decoding attention's block lane (VulkanBackend.Blocks.cs) forced on, against the other lanes forced to run (the SIMT

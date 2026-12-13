@@ -124,7 +124,6 @@ internal sealed partial class VulkanBackend
         int original = Limits.Width;
         bool timing = t_timing;
         t_timing = true;
-        var rounding = HoldRounding();                                     // the candidates leave the step's writers as they were
         try
         {
             for (int i = 0; i < s.Length; i++)
@@ -347,7 +346,6 @@ internal sealed partial class VulkanBackend
         }
         finally
         {
-            RestoreRounding(rounding);
             t_timing = timing;
             SetWidth(original);
             foreach (var storage in s)

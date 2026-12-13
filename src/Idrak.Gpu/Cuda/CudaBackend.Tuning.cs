@@ -160,12 +160,13 @@ internal sealed unsafe partial class CudaBackend
     // The device (its compute capability as the backend runs it), the driver (its CUDA version, the highest PTX ISA it
     // takes), and the kernels: the build, the main module's hash, and the PTX ISA, target and features the modules are
     // generated and loaded at (IDRAK_CUDA_HIDE's lowering among them): choices and proofs made with other kernels are not read.
-    // The token loop (CudaFeatures.GraphLoop) changes no kernel and no other choice: a run without it (IDRAK_CUDA_HIDE=loop)
+    // The token loop (CudaFeatures.GraphLoop) and the digits' writers (CudaFeatures.XWriters: the same digits, each
+    // candidate measured without them) change no kernel and no choice: a run without them (IDRAK_CUDA_HIDE=loop, writers)
     // reads the same file, its steps through the same kernels.
     internal TuningIdentity TuningIdentity => new(
         $"{_deviceName}; compute {_computeMajor}.{_computeMinor}; {_multiprocessors} SMs; {_totalMemory >> 20} MiB; power {PowerSource.Current}",
         $"CUDA {_driverVersion}; PTX {CudaDeviceLimits.Dotted(_limits.DriverPtxVersion)}; {TuningCache.DriverRelease()}",
-        $"{TuningCache.LibraryBuild(PtxKernels.SourceFor(_shapes))}; PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target}; {CudaDeviceLimits.NamesOf(_limits.Features & ~CudaFeatures.GraphLoop)}");
+        $"{TuningCache.LibraryBuild(PtxKernels.SourceFor(_shapes))}; PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target}; {CudaDeviceLimits.NamesOf(_limits.Features & ~(CudaFeatures.GraphLoop | CudaFeatures.XWriters))}");
 
     /// <summary>The library build and its kernels' hash, as the tuning file's identity names them: a proof made with other kernels is not read.</summary>
     public override string KernelsIdentity => TuningIdentity.Library;

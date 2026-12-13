@@ -26,7 +26,6 @@ internal abstract partial class Tests
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
         ("tuning: a convolution or a float32 product at a size class none measured takes the choice of the nearest measured class of its shape within ComputeResources.TuningNeighbourOctaves (IDRAK_TUNE_NEIGHBOUR_OCTAVES) instead of measuring, a class farther away is measured, 0 measures every class, and the lent choice gives the CPU's result; each measured tuning is a TuningCompleted telemetry event", ConvNeighbourClasses),
         ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept", TuneBudgetPrunes),
-        ("tuning: a measurement leaves the step as it found it: a decoding step's stored product measured afresh leaves a layout of x's digits for the writers after it only where its chosen lane rounds x, whatever lanes its candidates were (Vulkan), so a later process reading the choice runs the step the measuring one ran", TuneLeavesWriters),
     ];
 
     // TuneTiming.Survivors: the budget prunes only clearly slower candidates (no device).
@@ -53,68 +52,6 @@ internal abstract partial class Tests
         n = TuneTiming.Survivors(once, 2, 0.001, 7.0, into);
         Check(n == 5 && !into.AsSpan(0, n).Contains(5), $"margin 7: all but the 18x one: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
         Check(TuneTiming.Survivors([4.0], 2, 0.001, 2.0, into) == 1 && into[0] == 0, "one candidate");
-    }
-
-    // A decoding step's stored product (1 row) measured afresh on Vulkan: the writers' layout of x's digits after it is the
-    // chosen lane's own (kept where it rounds x, none where it takes x exact), not a candidate's (VulkanBackend.HoldRounding).
-    internal static void TuneLeavesWriters(Device device)
-    {
-        if (device.Backend is not Idrak.Gpu.Vulkan.VulkanBackend vulkan || VulkanKernelsOff)
-        {
-            return;                                                              // only Vulkan's writers learn a layout
-        }
-
-        bool autotune = Idrak.Gpu.Vulkan.VulkanBackend.Autotune;
-        string? vulkanCache = Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile;
-        string cache = Path.Combine(Path.GetTempPath(), $"idrak-writers-tuning-{Environment.ProcessId}.tsv");
-        const int K = 512, N = 256;
-        var random = new Random(29);
-        float[] Values(int count, float scale) => [.. Enumerable.Range(0, count).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale)];
-        int measured = 0, rounding = 0;
-        try
-        {
-            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = true;
-            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = cache;
-            foreach (var type in new[] { "q4_k", "q8_0", "iq4_nl" }.Select(name => BuiltInTypes.All.Types.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))))
-            {
-                if (type is null || !vulkan.Reads(type.Description))
-                {
-                    continue;
-                }
-
-                vulkan.ForgetTuning();
-                vulkan.ForgetRoundingsForTests();
-                using var noGrad = Autograd.NoGrad();
-                using var x = Tensor.From(Values(K, 3f), [1, K], device);
-                using var w = Tensor.Stored(type, Values(N * K, 0.5f), [N, K], device);
-                using var y = Tensor.Zeros([1, N], device);
-                long before = vulkan.Measurements;
-                device.Backend.StoredMatMul(x.Storage, w.Storage, y.Storage, 1, N, K);
-                if (vulkan.Measurements == before)
-                {
-                    continue;                                                    // one lane here: nothing measured
-                }
-
-                measured++;
-                bool rounds = vulkan.StoredProductRounding(-1, type.Description, 1, N, K) is { } chosen && chosen != XRounding.Exact;
-                rounding += rounds ? 1 : 0;
-                Check(vulkan.AheadForTests(1, K) == rounds,
-                    $"{type.Name}, 1 row: the writers {(vulkan.AheadForTests(1, K) ? "know" : "know no")} layout of x's digits after the measurement; its chosen lane {(rounds ? "rounds x" : "takes x exact")}");
-            }
-
-            Console.WriteLine(measured == 0 ? $"  no product measured on {device}" : $"  {measured} products measured, {rounding} of them choosing a lane that rounds x");
-        }
-        finally
-        {
-            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = autotune;
-            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = vulkanCache;
-            vulkan.ForgetTuning();
-            vulkan.ForgetRoundingsForTests();
-            if (File.Exists(cache))
-            {
-                File.Delete(cache);
-            }
-        }
     }
 
     internal static void ConvNeighbourClasses(Device device)

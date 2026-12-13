@@ -48,11 +48,29 @@ public sealed partial class RMSNorm : Module, INamedWeights
     public Tensor Gain { get; private set; }
 
     // A normalization computed ahead by the layer before (a decoder block's residual addition fused with this norm):
-    // used when this norm is next called with exactly that input on the same thread.
+    // used when this norm is next called with exactly that input on the same thread. Digits: the normalized rows' digits
+    // written with it for the products that read them next (Linear.AddRmsNormFor), taken by the block that runs them.
     [ThreadStatic]
-    private static (RMSNorm Norm, Tensor Input, Tensor Output)? t_handoff;
+    private static (RMSNorm Norm, Tensor Input, Tensor Output, XDigits? Digits)? t_handoff;
 
-    internal static void HandOff(RMSNorm norm, Tensor input, Tensor output) => t_handoff = (norm, input, output);
+    internal static void HandOff(RMSNorm norm, Tensor input, Tensor output, XDigits? digits = null)
+    {
+        t_handoff?.Digits?.Dispose();                                          // a hand-off's digits nobody took
+        t_handoff = (norm, input, output, digits);
+    }
+
+    // The digits handed off with the normalization of `input` by `norm` (for the products that read it next), taken: the
+    // caller hands them to those products, which dispose of them. Null where none were written.
+    internal static XDigits? TakeHandedDigits(RMSNorm norm, Tensor input)
+    {
+        if (t_handoff is { Digits: { } digits } handoff && ReferenceEquals(handoff.Norm, norm) && ReferenceEquals(handoff.Input, input))
+        {
+            t_handoff = (handoff.Norm, handoff.Input, handoff.Output, null);
+            return digits;
+        }
+
+        return null;
+    }
 
     // The normalization handed off for `input`, still to be read by its norm, or null.
     internal static Tensor? HandedOff(Tensor input) =>
@@ -69,6 +87,7 @@ public sealed partial class RMSNorm : Module, INamedWeights
         if (t_handoff is { } handoff && ReferenceEquals(handoff.Norm, this))
         {
             t_handoff = null;
+            handoff.Digits?.Dispose();                                          // (digits nobody took)
             if (ReferenceEquals(handoff.Input, input) && !Autograd.IsEnabled && !handoff.Output.IsDisposed)
             {
                 return handoff.Output;                                          // computed with the residual addition before it
@@ -447,8 +466,13 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <inheritdoc />
     public Tensor ForwardCached(Tensor input, DecodingContext context) => Output.Forward(HeadsCached(input, context));
 
-    // ForwardCached without the output projection: the heads' results side by side, [n, t, heads·d].
-    internal Tensor HeadsCached(Tensor input, DecodingContext context)
+    // The queries', keys' and values' projections (Linear.ForwardMany's group), for the block before to write their input's
+    // digits for them (Linear.AddRmsNormFor).
+    internal Linear[] Projections => _projections;
+
+    // ForwardCached without the output projection: the heads' results side by side, [n, t, heads·d]. `digits`: the input's
+    // digits written for the projections (the block hands them on; disposed of after them).
+    internal Tensor HeadsCached(Tensor input, DecodingContext context, XDigits? digits = null)
     {
         int n = input.Shape[0], t = input.Shape[1];
         var positions = context.Positions ?? throw new InvalidOperationException("Call DecodingContext.BeginStep first.");
@@ -502,7 +526,8 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 
         // The rotary positions: the pass's own rows (images on several axes), the context's (after them), or the positions.
         bool perToken = rotary is not null || context.RotaryPositions is { } rp && n > 1 && rp.Size == n * t;
-        var (q, k, v) = Project(input, rotary?.Index ?? context.RotaryPositions ?? positions, cache, context.PositionOf(cache), packed: perToken, rotary: rotary);
+        var (q, k, v) = Project(input, rotary?.Index ?? context.RotaryPositions ?? positions, cache, context.PositionOf(cache), packed: perToken, rotary: rotary,
+            digits: digits);
         float scale = ScoreScale;
         if (k is not null)
         {
@@ -641,12 +666,13 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     // packed: positions hold one entry per token of the [n, t] batch (PackedSequences) instead of one per step.
     // rotary: the pass's own rotary rows (images on several axes; positions then index them, one per token), else the
     // layer's tables.
+    // digits: the input's digits written for the projections (Linear.ForwardOnDigits takes them and disposes of them).
     private (Tensor Q, Tensor? K, Tensor? V) Project(Tensor input, Tensor positions, KeyValueCache? cache = null, Tensor? position = null, bool packed = false,
-        (Tensor Cos, Tensor Sin, Tensor Index)? rotary = null)
+        (Tensor Cos, Tensor Sin, Tensor Index)? rotary = null, XDigits? digits = null)
     {
         int n = input.Shape[0], t = input.Shape[1], d = HeadDim;
         var (cosTable, sinTable) = rotary is { } rows ? (rows.Cos, rows.Sin) : (_cos, _sin);
-        var projected = Linear.ForwardMany(input, _projections);
+        var projected = digits is null ? Linear.ForwardMany(input, _projections) : Linear.ForwardOnDigits(input, digits, _projections);
         if (!Autograd.IsEnabled && !packed && RMSNorm.NormRopeHeads(projected[0], projected[1], projected[2], Heads, KvHeads, d, QueryNorm, KeyNorm,
                 Rope is null ? null : cosTable, Rope is null ? null : sinTable, positions, Rope?.Interleaved ?? false,
                 cache is { FusedWriteLayout: not null } ? cache : null, cache is { FusedWriteLayout: not null } ? position : null) is { } heads)
@@ -852,9 +878,43 @@ public sealed class FeedForward : Module
     /// <inheritdoc />
     public override IEnumerable<Module> Children() => Gate is null ? [Up, Down] : [Gate, Up, Down];
 
+    // The input's digits the step wrote for the gate and up projections (HandInputDigits), for this block's next forward
+    // on this thread: taken as it starts, handed to them, disposed of after them.
+    [ThreadStatic]
+    private static (FeedForward Block, XDigits Digits)? t_inputDigits;
+
+    /// <summary>
+    /// The gate and up projections where the step may write the block's input's digits for them (Linear.AddRmsNormFor) at
+    /// <paramref name="rows"/> rows: the pair the block runs as a group (Linear.ForwardMany), not the fused pass of the
+    /// products and the activation (which reads x as it is); null where neither applies.
+    /// </summary>
+    internal Linear[]? InputReaders(int rows) =>
+        Gate is not null && !Autograd.IsEnabled && Gate.Stored is { Storage.Description: { } description } gate
+        && gate.Device.Backend.StoredEpilogueFused(0, (int)Activation, description, rows, gate.Shape[0], gate.Shape[1]) == false ? _gateUp : null;
+
+    /// <summary>Hands the block's next forward on this thread its input's digits (for the gate and up projections; null: none).</summary>
+    internal void HandInputDigits(XDigits? digits)
+    {
+        t_inputDigits?.Digits.Dispose();                                       // digits a forward did not take
+        t_inputDigits = digits is null ? null : (this, digits);
+    }
+
+    // The digits handed to this block's forward, taken (null where none).
+    private XDigits? TakeInputDigits()
+    {
+        if (t_inputDigits is { } handed && ReferenceEquals(handed.Block, this))
+        {
+            t_inputDigits = null;
+            return handed.Digits;
+        }
+
+        return null;
+    }
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
     {
+        using var inputDigits = TakeInputDigits();
         Tensor hidden;
         if (Gate is null)
         {
@@ -867,8 +927,16 @@ public sealed class FeedForward : Module
                 return Down.Forward(paired);                               // the products and act(gate) · up in one pass
             }
 
-            var projected = Linear.ForwardMany(input, _gateUp);
+            var projected = inputDigits is null ? Linear.ForwardMany(input, _gateUp) : Linear.ForwardOnDigits(input, inputDigits, _gateUp);
             var (gate, up, kind) = (projected[0], projected[1], Activation);
+            if (!Autograd.IsEnabled)
+            {
+                // Inference: act(gate) · up in one kernel, its digits written for the down projection where the device
+                // writes them in the layout it takes (Linear.GatedFor), handed to it.
+                var (gated, downDigits) = Linear.GatedFor(gate, up, kind, Down);
+                return Linear.ForwardOnDigits(gated, downDigits, Down)[0];
+            }
+
             bool recompute = ActivationMemory.RecomputeFeedForward && Autograd.IsEnabled;
             hidden = Tensor.GatedActivation(gate, up, kind);               // act(gate) · up in one kernel
             if (recompute)
@@ -884,21 +952,25 @@ public sealed class FeedForward : Module
         return Down.Forward(hidden);
     }
 
-    // The down projection's input at inference: act(gate) · up, or act(up).
-    internal Tensor DownInput(Tensor input)
+    // The down projection's input at inference: act(gate) · up, or act(up). `digits`: the input's digits written for the
+    // gate and up projections (disposed of here).
+    internal Tensor DownInput(Tensor input, XDigits? digits = null)
     {
-        if (Gate is null)
+        using (digits)
         {
-            return Activate(Up.Forward(input));
-        }
+            if (Gate is null)
+            {
+                return Activate(Up.Forward(input));
+            }
 
-        if (Linear.StoredGatedPair(input, _gateUp, Activation) is { } paired)
-        {
-            return paired;
-        }
+            if (Linear.StoredGatedPair(input, _gateUp, Activation) is { } paired)
+            {
+                return paired;
+            }
 
-        var projected = Linear.ForwardMany(input, _gateUp);
-        return Tensor.GatedActivation(projected[0], projected[1], Activation);
+            var projected = digits is null ? Linear.ForwardMany(input, _gateUp) : Linear.ForwardOnDigits(input, digits, _gateUp);
+            return Tensor.GatedActivation(projected[0], projected[1], Activation);
+        }
     }
 
     /// <summary>
@@ -908,15 +980,20 @@ public sealed class FeedForward : Module
     /// <see cref="Tensor.AddRmsNormAffine"/>; null where the device does not offer it (the caller runs the block, then the
     /// addition and the norm).
     /// </summary>
-    internal (Tensor Sum, Tensor Normalized)? DownAddNorm(Tensor input, Tensor residual, RMSNorm norm)
+    // `digits`: the input's digits written for the gate and up projections (taken only where the pass runs: disposed of
+    // there); `readers`: the products that read the normalized output next, for its digits (the third result; the caller
+    // hands them on).
+    internal (Tensor Sum, Tensor Normalized, XDigits? Digits)? DownAddNorm(Tensor input, Tensor residual, RMSNorm norm, XDigits? digits = null,
+        Linear[]? readers = null)
     {
         if (!Linear.StoredAddNormOffered(Down, input.Size / Math.Max(1, input.Shape[^1]), input.Device))
         {
             return null;
         }
 
-        var hidden = DownInput(input);
-        return Linear.StoredAddRmsNorm(hidden, Down, residual, norm) ?? Tensor.AddRmsNormAffine(residual, Down.Forward(hidden), norm.Gain, norm.Epsilon, norm.Offset);
+        var hidden = DownInput(input, digits);
+        return Linear.StoredAddRmsNorm(hidden, Down, residual, norm) is { } fused ? (fused.Sum, fused.Normalized, null)
+            : Linear.AddRmsNormFor(residual, Down.Forward(hidden), norm, readers);
     }
 
     private Tensor Activate(Tensor x) => Activation switch
@@ -1037,6 +1114,13 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
     /// </summary>
     internal RMSNorm? NextNorm { get; set; }
 
+    /// <summary>
+    /// The products that read <see cref="NextNorm"/>'s output next (the next block's queries, keys and values), set with it:
+    /// the block writes that output's digits for them where the device writes them in the layout they take
+    /// (Linear.AddRmsNormFor), handed off with the normalization; null where none.
+    /// </summary>
+    internal Linear[]? NextReaders { get; set; }
+
     /// <summary>True when attention and the feed-forward block read the same normalized input and are added together.</summary>
     public bool Parallel => FeedForwardNorm is null;
 
@@ -1111,19 +1195,34 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
     // residual addition and the next normalization where the device can (few rows).
     private Tensor Run(Tensor input, DecodingContext? context)
     {
+        // The digits of this block's normalized input the block before wrote for its queries, keys and values (handed off
+        // with the normalization), passed to them and disposed of after them.
+        using var qkvDigits = AttentionNorm is RMSNorm attentionNorm ? RMSNorm.TakeHandedDigits(attentionNorm, input) : null;
         var normalized = AttentionNorm.Forward(input);
         bool inference = !Autograd.IsEnabled && !Dropping;
         Tensor x, fedInput;
+        XDigits? fedDigits = null;
+        var feeding = FeedForward as Idrak.Layers.FeedForward;
         if (!Parallel && inference && Cross is null && FeedForwardNorm is RMSNorm norm)
         {
             // A norm after attention (a sandwich block) joins the pass: the projection, that norm, the residual addition and
-            // the next norm as one launch where the device can.
-            (x, fedInput) = context is not null && PostAttentionNorm is null or RMSNorm
-                ? AddProjected(Attention.HeadsCached(normalized, context), Attention.Output, input, norm, PostAttentionNorm as RMSNorm)
-                : Tensor.AddRmsNormAffine(input, Attend(normalized, context), norm.Gain, norm.Epsilon, norm.Offset);   // one pass
+            // the next norm as one launch where the device can; the normalized rows' digits written for the gate and up
+            // projections where the device writes them in the layout they take.
+            var readers = feeding?.InputReaders(input.Size / Math.Max(1, input.Shape[^1]));
+            if (context is not null && PostAttentionNorm is null or RMSNorm)
+            {
+                (x, fedInput, fedDigits) = AddProjected(Attention.HeadsCached(normalized, context, qkvDigits), Attention.Output, input, norm, PostAttentionNorm as RMSNorm,
+                    readers);
+            }
+            else
+            {
+                qkvDigits?.Dispose();                                          // (the attention's own forward rounds its input itself)
+                (x, fedInput, fedDigits) = Linear.AddRmsNormFor(input, Attend(normalized, context), norm, readers);   // one pass
+            }
         }
         else
         {
+            qkvDigits?.Dispose();
             var attended = Attend(normalized, context);
             if (Parallel)
             {
@@ -1150,11 +1249,17 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
 
         // The feed-forward block's down projection, the residual addition and the next norm as one pass where the device
         // offers it (FeedForward.DownAddNorm); else the block, then the addition and the norm.
-        if (NextNorm is { } after && inference && PostFeedForwardNorm is null && FeedForward is Idrak.Layers.FeedForward block
-            && block.DownAddNorm(fedInput, x, after) is { } handed)
+        if (NextNorm is { } after && inference && PostFeedForwardNorm is null && feeding is not null
+            && feeding.DownAddNorm(fedInput, x, after, fedDigits, NextReaders) is { } handed)
         {
-            RMSNorm.HandOff(after, handed.Sum, handed.Normalized);
+            RMSNorm.HandOff(after, handed.Sum, handed.Normalized, handed.Digits);
             return handed.Sum;
+        }
+
+        feeding?.HandInputDigits(fedDigits);                                    // taken by its forward (else disposed of here)
+        if (feeding is null)
+        {
+            fedDigits?.Dispose();
         }
 
         var fed = FeedForward.Forward(fedInput);
@@ -1170,8 +1275,8 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
 
         if (NextNorm is { } next && !Autograd.IsEnabled && !Dropping)
         {
-            var (output, nextInput) = Tensor.AddRmsNormAffine(x, fed, next.Gain, next.Epsilon, next.Offset);
-            RMSNorm.HandOff(next, output, nextInput);
+            var (output, nextInput, nextDigits) = Linear.AddRmsNormFor(x, fed, next, NextReaders);
+            RMSNorm.HandOff(next, output, nextInput, nextDigits);
             return output;
         }
 
@@ -1202,9 +1307,11 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock
     // residual + projection(h) and its normalization: the projection, the addition and the normalization as one pass where
     // the device offers it (Linear.StoredAddRmsNorm), else the projection followed by the fused addition and normalization.
     // With `after` (the norm after the projection in a sandwich block), residual + after(projection(h)).
-    private static (Tensor Sum, Tensor Normalized) AddProjected(Tensor h, Linear projection, Tensor residual, RMSNorm norm, RMSNorm? after = null) =>
-        after is null && Linear.StoredAddRmsNorm(h, projection, residual, norm) is { } fused ? fused
-            : Tensor.AddRmsNormAffine(residual, after is null ? projection.Forward(h) : after.Forward(projection.Forward(h)), norm.Gain, norm.Epsilon, norm.Offset);
+    // `readers`: the products that read the normalization next, for its digits (Linear.AddRmsNormFor; the third result).
+    private static (Tensor Sum, Tensor Normalized, XDigits? Digits) AddProjected(Tensor h, Linear projection, Tensor residual, RMSNorm norm, RMSNorm? after = null,
+        Linear[]? readers = null) =>
+        after is null && Linear.StoredAddRmsNorm(h, projection, residual, norm) is { } fused ? (fused.Sum, fused.Normalized, null)
+            : Linear.AddRmsNormFor(residual, after is null ? projection.Forward(h) : after.Forward(projection.Forward(h)), norm, readers);
 
     /// <inheritdoc />
     public override string ToString() => $"DecoderBlock({(Parallel ? "parallel" : "sequential")}{(Cross is null ? "" : ", cross-attention")})";

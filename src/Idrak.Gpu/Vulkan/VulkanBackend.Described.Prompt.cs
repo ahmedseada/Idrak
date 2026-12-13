@@ -465,9 +465,10 @@ internal sealed unsafe partial class VulkanBackend
 
     // A prompt's group of 2 or 3 products of one x over weights of one description (the queries', keys' and values'; the
     // gate's and the up's: Linear.StoredMany): each product's lane asked first (PromptLane: measured the first time), then
-    // x's terms made once where a lane is the staged term lane, each product run by its lane (the staged ones over those
-    // terms), the terms released after the last. False before anything runs where a weight is not one the prompt lanes
-    // read here (the caller runs each product on its own). Every output is what its own product gives.
+    // x's terms made once where a lane is the staged term lane and x's digits once where a lane takes x as int8 digits
+    // (every such lane of the reader takes them in one format), each product run by its lane over them, both released
+    // after the last. False before anything runs where a weight is not one the prompt lanes read here (the caller runs each
+    // product on its own). Every output is what its own product gives.
     private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
         if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description)
@@ -487,6 +488,7 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         MadeTerms? terms = null;
+        MadeDigits? digits = null;
         try
         {
             for (int p = 0; p < products.Length; p++)
@@ -495,12 +497,18 @@ internal sealed unsafe partial class VulkanBackend
                 {
                     terms = MakeTerms(kernels, form, x, m, k);
                 }
+
+                if (digits is null && DigitLaneTakes(kernels!, LaneOf(lanes[p]), k) && PromptDigitFormat(kernels!.Reader!) is var format
+                    && format.DigitWords(m, k) <= int.MaxValue && x.Length >= (long)m * k)
+                {
+                    digits = MakeDigits(x, m, k, format);
+                }
             }
 
             for (int p = 0; p < products.Length; p++)
             {
                 var (values, output, columns) = products[p];
-                if (lanes[p] >= 0 && !RunPrompt(lanes[p], kernels!, x, values, output, m, columns, k, terms))
+                if (lanes[p] >= 0 && !RunPrompt(lanes[p], kernels!, x, values, output, m, columns, k, terms, digits))
                 {
                     base.StoredMatMulKernel(x, values, output, m, columns, k);    // as a product alone whose lane did not run
                 }
@@ -511,6 +519,7 @@ internal sealed unsafe partial class VulkanBackend
         finally
         {
             terms?.Release();
+            digits?.Release();
         }
     }
 
@@ -524,9 +533,11 @@ internal sealed unsafe partial class VulkanBackend
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
         TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true);
 
-    // One prompt lane's product (a choice: its lane over its splits of k; the staged term lane over 	erms where a group of
-    // products of x made them, else its own); false where its grid passes the device's workgroup counts.
-    private bool RunPrompt(int choice, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k, MadeTerms? terms = null)
+    // One prompt lane's product (a choice: its lane over its splits of k; the staged term lane over `terms` and a lane over
+    // x's int8 digits over `digits` where a group of products of x made them, else its own); false where its grid passes
+    // the device's workgroup counts.
+    private bool RunPrompt(int choice, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k, MadeTerms? terms = null,
+        MadeDigits? digits = null)
     {
         int lane = LaneOf(choice), splits = SplitsOf(choice);
         if (splits > 1 && !SplitLane(lane))
@@ -548,23 +559,23 @@ internal sealed unsafe partial class VulkanBackend
         if ((uint)(lane - DotTileLane) < (uint)kernels.DotTiles.Length)
         {
             return DotTileTakes(kernels, k) && RunOnDigits(kernels.DotTiles[lane - DotTileLane], 4 * VulkanKernels.DotTileRows[lane - DotTileLane], VulkanKernels.DecodeTileColumns,
-                kernels.Reader!, x, weight, y, m, n, k, splits);
+                kernels.Reader!, x, weight, y, m, n, k, splits, digits);
         }
 
         if (lane == S8Lane)
         {
-            return S8Takes(kernels, k) && RunOnDigits(kernels.S8, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock, kernels.Reader!, x, weight, y, m, n, k, splits);
+            return S8Takes(kernels, k) && RunOnDigits(kernels.S8, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock, kernels.Reader!, x, weight, y, m, n, k, splits, digits);
         }
 
         if (lane == Coop2Lane)
         {
-            return Coop2Takes(kernels, k) && RunOnDigits(kernels.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits);
+            return Coop2Takes(kernels, k) && RunOnDigits(kernels.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits, digits);
         }
 
         if (lane == Coop2TallLane)
         {
             return Coop2Takes(kernels, k) && kernels.Coop2Tall is not null
-                && RunOnDigits(kernels.Coop2Tall, 2 * VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits);
+                && RunOnDigits(kernels.Coop2Tall, 2 * VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits, digits);
         }
 
         Span<byte> bytes = stackalloc byte[16];
@@ -601,7 +612,6 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
-        DigitsUnused(x);                                                       // x as it is (or its own terms): a writer's digits go unused
         DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [x, weight, y], push.Bytes);
         return true;
     }
@@ -671,7 +681,6 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
-        DigitsUnused(x);                                                       // x as its own terms: a writer's digits go unused
         try
         {
             Span<byte> bytes = stackalloc byte[16];
@@ -696,6 +705,18 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
     }
+    // Whether prompt lane `lane` (a choice's lane) takes x as int8 digits and takes the shape here: the integer-dot tile,
+    // the int8-matrix lane, the cooperative_matrix2 int8 lanes.
+    private bool DigitLaneTakes(PromptKernels kernels, int lane, int k) =>
+        (uint)(lane - DotTileLane) < (uint)kernels.DotTiles.Length ? DotTileTakes(kernels, k)
+        : lane == S8Lane ? S8Takes(kernels, k)
+        : lane == Coop2Lane ? Coop2Takes(kernels, k)
+        : lane == Coop2TallLane && Coop2Takes(kernels, k) && kernels.Coop2Tall is not null;
+
+    // The format the prompt lanes over x's int8 digits take x in for a reader: its narrow reading's digits, the chunk sums
+    // where the description has minimums.
+    private static XDigitFormat PromptDigitFormat(VulkanReader reader) => new(reader.Narrow!.Digits, reader.MinStep > 0 ? reader.Narrow.Chunk : 0);
+
     // Whether the integer-dot tile takes the shape here: its kernels made (an int8 reading the integer lanes take), integer
     // dot products enabled (IDRAK_VULKAN_HIDE dot), k a whole number of pattern blocks (so of x's blocks of 32).
     private bool DotTileTakes(PromptKernels kernels, int k) =>
@@ -740,13 +761,14 @@ internal sealed unsafe partial class VulkanBackend
 
     // A product over x's int8 digits (the integer-dot tile, the int8-matrix lane: `rows` of x by `columns` of W a
     // workgroup): x written in XDigitFormat (the digits the type's gate asks for, the chunk sums where the description has
-    // minimums; DigitsOf holds them for the products of x after it), then the kernel over them: over the whole of k, or
+    // minimums: `given`, made for a group of products of x, or made here for this product and released after it), then
+    // the kernel over them: over the whole of k, or
     // over `splits` runs of its pattern blocks (the grid's z, KSplit), each run's sums into a plane of a storage of the
     // call, the planes then added into y in their order (one split where the planes would not fit a binding or the
     // device's workgroups). False where its kernel is not made here, its grid passes the device's workgroup counts or a
     // row's bytes pass 32-bit offsets.
     private bool RunOnDigits(VulkanKernel? kernel, int rows, int columns, VulkanReader reader, Storage x, Storage weight, Storage y, int m, int n, int k,
-        int splits = 1)
+        int splits = 1, MadeDigits? given = null)
     {
         int blocks = k / reader.PatternValues, span = (blocks + splits - 1) / splits, planes = (blocks + span - 1) / span;
         long planeValues = (long)m * n;
@@ -758,16 +780,14 @@ internal sealed unsafe partial class VulkanBackend
 
         long groupsX = (n + (long)columns - 1) / columns, groupsY = (m + (long)rows - 1) / rows;
         long rowBytes = (long)k / reader.Description.UnitValues * reader.Description.UnitBytes;
-        var narrow = reader.Narrow!;
-        bool mins = reader.MinStep > 0;
-        var format = new XDigitFormat(narrow.Digits, mins ? narrow.Chunk : 0);
+        var format = PromptDigitFormat(reader);
         if (kernel is null || groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY || rowBytes * n > uint.MaxValue || rowBytes * n > weight.Length * 4L
             || x.Length < (long)m * k || y.Length < (long)m * n || format.DigitWords(m, k) > int.MaxValue)
         {
             return false;
         }
 
-        if (DigitsOf(x, m, k, format) is not { } rounded)                 // (or the digits the kernel that wrote x wrote, held there)
+        if (DigitsFor(x, m, k, format, given, out var own) is not { } rounded)
         {
             return false;
         }
@@ -798,6 +818,7 @@ internal sealed unsafe partial class VulkanBackend
         finally
         {
             part?.Release();                                                  // reused in queue order
+            own?.Release();                                                   // made for this product alone
         }
     }
 

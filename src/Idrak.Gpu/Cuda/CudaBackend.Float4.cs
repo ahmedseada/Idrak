@@ -200,27 +200,17 @@ internal sealed unsafe partial class CudaBackend
     private readonly KeptScratch _float4X = new();
 
     // x rounded to the plan's E2M1 digits (PtxKernels.DescribedFloat4Quant): codes [digits][m][k / 2] bytes, scales
-    // [digits][m][k / 16] bytes, the rows' powers of two [m] floats, one after another; their addresses. Where the kernel that
-    // wrote x rounded it so as it wrote it (a norm, the gated activation: Float4Rounded), its digits, nothing launched.
-    // The layout is kept for the writers of the next x of k values a row (RoundingAhead, RoundingFor), as an integer
-    // lane's (DescribedQuantize).
+    // [digits][m][k / 16] bytes, the rows' powers of two [m] floats, one after another; their addresses. A group of products
+    // of one x rounds it once for all of them; digits a writer wrote for the products (Float4Layout's) are handed to them
+    // explicitly instead (CudaBackend.Digits.cs).
     private (ulong Codes, ulong Scales, ulong Rows) Float4Quantize(DescribedPlan plan, Float4Functions functions, Storage x, int m, int k)
     {
-        var layout = Float4Layout(plan, functions, k);
-        if (_rounded is { } kept && ReferenceEquals(kept.X, x) && kept.M == m && kept.Layout == layout && kept.Launch == Volatile.Read(ref _launches))
-        {
-            _rounded = null;
-            return (kept.Codes, kept.Scales, kept.Sums);                     // the writer of x rounded it so
-        }
-
-        _rounded = null;
-        KeepLayout(layout, few: false);
         var (q, s, g) = Float4Scratch(plan.Float4Digits, m, k);
         Launch(functions.Quant, (uint)m, 1, 256, 1, P(x), q, s, g, U(m), U(k));
         return (q, s, g);
     }
 
-    // The float4 lane's layout of x's rounding (its digits a row of k values; Float4Quantize), as the writers of x know it.
+    // The float4 lane's layout of x's rounding (its digits a row of k values; Float4Quantize), as its writers take it.
     private static Rounding Float4Layout(DescribedPlan plan, Float4Functions functions, int k) => new(k, k, 0, false, plan.Float4Digits, functions);
 
     // The scratch x's E2M1 digits of m rows of k values go into (Float4Quantize's layout): the codes', scales' and rows' addresses.

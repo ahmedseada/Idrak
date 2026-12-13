@@ -5,26 +5,19 @@ using System.Runtime.InteropServices;
 
 namespace Idrak.Gpu.Vulkan;
 
-// The kernels that round x for a stored product as they write it (CUDA's writers, CudaBackend.Typed.cs): the norms
-// before queries, keys and values and before gate and up (rms_norm_affine, add_rms_norm_affine, over a float32 gain or
-// one kept as stored), the gated activation before down, and the decoding attention's combine before the output
-// projection. A product whose chosen lane takes x as int8 digits (the integer-dot lanes, the integer-dot tile, the int8
-// and cooperative_matrix2 lanes) rounds x itself (XDigits) and leaves its layout (the digits' format and the row length)
-// for the writers of the next x of that length; a writer that knows the layout writes x's digits beside x in it, the
-// standalone kernel's rounding block by block (VulkanKernels.XBlockOf), and every product of that x in that format takes
-// them while x is not written again (queries, keys and values all from one norm's digits; gate and up). Where no writer
-// knows the layout, or a writer does not take the shape, the first such product rounds x itself and the others take its
-// digits the same way.
+// x's digits for the products whose lanes take x as int8 digits (the integer-dot lanes, the integer-dot tile, the int8 and
+// cooperative_matrix2 lanes): made by the standalone rounding (XDigits) explicitly, once by a group of products of one x
+// for all of them (PromptMany, a few rows' group) or by a product alone for itself, and released by whoever made them
+// after the last product. Nothing here keeps digits or a layout between calls, or matches an incoming x.
+//
+// The kernels that round x as they write it (the norms, rms_norm_affine and add_rms_norm_affine over a float32 gain or
+// one kept as stored, the gated activation, the decoding attention's combine: the standalone kernel's rounding block by
+// block, VulkanKernels.XBlockOf) are run with an explicit format and return the digits they wrote (NormRounded,
+// GatedRounded, CombineRounded): the device proof runs each against the standalone rounding. No step asks them here (this
+// device answers no layout to Backend.StoredXLayout: its products round x themselves, measured as fast as with the
+// writers), so their kernels run only when asked so.
 internal sealed partial class VulkanBackend
 {
-    // The layouts of the last two roundings of x of different row lengths a product made itself (the latest first), a
-    // prompt's and few rows' (at most 8) apart: a writer of rows of one of those lengths rounds them so.
-    private (XDigitFormat Format, int Cols)? _ahead0, _ahead1, _aheadFew0, _aheadFew1;
-
-    // The digits of X [Rows, Cols] in Format a writer wrote, or a product rounded (their storages, held here and released
-    // when dropped), the span x's block was last written in when they were made, and whether a product took them: taken by
-    // every product of X in that format while X is not written again (its block's last write still in that span).
-    private (Storage X, int Rows, int Cols, XDigitFormat Format, ulong Span, Storage Digits, Storage Scales, Storage? Sums, bool Taken)? _written;
 
     // The float32-gain norms', the gated activation's and the combine's writers, made together the first time one is needed.
     private XWriterKernels? _xWriters;
@@ -102,157 +95,58 @@ internal sealed partial class VulkanBackend
 
     // ------------------------------------------------------------------ the products' side
 
-    // x [m, k]'s digits in `format` for a product's lane, held here (the caller does not release them): those a writer
-    // wrote or an earlier product of x rounded, while x is not written again, or x rounded here (XDigits), kept for the
-    // products of x after it and leaving the layout for the next writer of rows of k. Null where x cannot be rounded here.
-    private (Storage Digits, Storage Scales, Storage? Sums)? DigitsOf(Storage x, int m, int k, XDigitFormat format)
+    // x [m, k]'s digits in Format (their storages: the digits, the blocks' scales, the chunks' sums where the format keeps
+    // them), made explicitly (MakeDigits) by a product for itself or by a group of products of x once for all of them, and
+    // released by whoever made them after the last product (reused in queue order).
+    internal readonly record struct MadeDigits(XDigitFormat Format, Storage Digits, Storage Scales, Storage? Sums)
     {
-        // Inside a measurement each candidate rounds x itself (its digits kept only until the next, all dropped as it ends):
-        // the candidates timed alike, as before the digits were shared.
-        bool measuring = t_timing || t_firstRunsOf is not null;
-        if (!measuring && _written is { } w && ReferenceEquals(w.X, x) && w.Rows == m && w.Cols == k && w.Format == format && Unwritten(w.X, w.Span))
+        public void Release()
         {
-            w.Taken = true;
-            _written = w;
-            return (w.Digits, w.Scales, w.Sums);                           // its writer, or a product before, rounded x so
+            Digits.Release();
+            Scales.Release();
+            Sums?.Release();
         }
+    }
 
-        DropWritten();
-        KeepLayout(format, k, few: m <= 8);
-        var digits = Allocate((int)format.DigitWords(m, k), zeroed: false);
-        var scales = Allocate((int)format.ScaleCount(m, k), zeroed: false);
-        var sums = format.Chunk > 0 ? Allocate((int)format.SumCount(m, k), zeroed: false) : null;
-        if (!XDigits(x, digits, scales, sums, m, k, format))
+    // x [m, k] rounded to `format` by the standalone kernel (XDigits) into storages of its own; null where x cannot be
+    // rounded here (nothing run).
+    private MadeDigits? MakeDigits(Storage x, int m, int k, XDigitFormat format)
+    {
+        if (DigitStorages(format, m, k) is not { } to)
         {
-            digits.Release();
-            scales.Release();
-            sums?.Release();
             return null;
         }
 
-        _written = (x, m, k, format, BlockOf(x).WrittenIn, digits, scales, sums, true);
-        return (digits, scales, sums);
-    }
-
-    // Whether x's storage was not written since its digits were made in span `span` (a command writing it after them comes
-    // after a barrier, in a later span; a host write drops the digits: DigitsWrittenOver).
-    private bool Unwritten(Storage x, ulong span) => BlockOf(x).WrittenIn == span;
-
-    // The host writes `storage`: digits kept of it are dropped.
-    private void DigitsWrittenOver(Storage storage)
-    {
-        if (_written is { } w && ReferenceEquals(w.X, storage))
+        var made = new MadeDigits(format, to.Digits, to.Scales, to.Sums);
+        if (!XDigits(x, made.Digits, made.Scales, made.Sums, m, k, format))
         {
-            DropWritten();
+            made.Release();
+            return null;
         }
 
+        return made;
     }
 
-    // A layout the products' own rounding leaves for the writers of the next x of its row length (the latest first, the
-    // last two row lengths' kept, a prompt's and few rows' apart).
-    private void KeepLayout(XDigitFormat format, int cols, bool few)
+    // The digits a product of x in `format` reads: `given` (made for a group of products of x) where they are in that
+    // format, else made here (`own`: the caller releases them after its dispatches). Null where x cannot be rounded here.
+    private (Storage Digits, Storage Scales, Storage? Sums)? DigitsFor(Storage x, int m, int k, XDigitFormat format, MadeDigits? given, out MadeDigits? own)
     {
-        ref var latest = ref few ? ref _aheadFew0 : ref _ahead0;
-        ref var before = ref few ? ref _aheadFew1 : ref _ahead1;
-        if (latest is { } last && last.Cols != cols)
+        own = null;
+        if (given is { } shared && shared.Format == format)
         {
-            before = last;
+            return (shared.Digits, shared.Scales, shared.Sums);
         }
 
-        latest = (format, cols);
-    }
-
-    // A product reading x [rows, cols] as it is (x exact, or its own terms) while a writer's digits of x are kept and no
-    // product took them: they go unused, so the layout that made the writer write them is forgotten, and the digits
-    // released. The writers of rows of that length then write x alone until a product rounds such x itself again (a
-    // decoding step's norms before products that take x exact wrote digits on every layer, a product of the lm head's
-    // length having rounded x once a step).
-    private void DigitsUnused(Storage x)
-    {
-        if (_written is { } w && ReferenceEquals(w.X, x) && !w.Taken && Unwritten(w.X, w.Span))
+        if (MakeDigits(x, m, k, format) is not { } made)
         {
-            bool few = w.Rows <= 8;
-            ref var latest = ref few ? ref _aheadFew0 : ref _ahead0;
-            ref var before = ref few ? ref _aheadFew1 : ref _ahead1;
-            if (latest is { } last && last.Cols == w.Cols)
-            {
-                (latest, before) = (before, null);
-            }
-            else if (before is { } earlier && earlier.Cols == w.Cols)
-            {
-                before = null;
-            }
-
-            DropWritten();
-        }
-    }
-
-    // The digits kept, released.
-    private void DropWritten()
-    {
-        if (_written is { } w)
-        {
-            _written = null;
-            w.Digits.Release();
-            w.Scales.Release();
-            w.Sums?.Release();
-        }
-    }
-
-    // ------------------------------------------------------------------ a measurement leaves them as it found them
-
-    /// <summary>The writers' state a measurement holds aside while its candidates run: the kept layouts and the digits a writer kept.</summary>
-    private readonly record struct HeldRounding((XDigitFormat Format, int Cols)? Ahead0, (XDigitFormat Format, int Cols)? Ahead1,
-        (XDigitFormat Format, int Cols)? AheadFew0, (XDigitFormat Format, int Cols)? AheadFew1,
-        (Storage X, int Rows, int Cols, XDigitFormat Format, ulong Span, Storage Digits, Storage Scales, Storage? Sums, bool Taken)? Written);
-
-    // Holds the writers' state aside as a measurement starts: a candidate that rounds x itself (a lane the step may not
-    // choose) takes no writer's digits, and the layout it keeps lasts only until RestoreRounding. Without this, the fill's
-    // step went on with layouts no chosen lane leaves (its decoding norms then ran as writers where a later process's ran
-    // their own kernels, choices the fill never reached), so a measurement now leaves the step as a later process runs it.
-    private HeldRounding HoldRounding()
-    {
-        var held = new HeldRounding(_ahead0, _ahead1, _aheadFew0, _aheadFew1, _written);
-        _written = null;
-        return held;
-    }
-
-    // The writers' state as the measurement found it: what its candidates kept released, the layouts back, and the digits
-    // kept before it given back for the products after it (the candidates wrote only scratch storages, so x and its
-    // digits are as they were).
-    private void RestoreRounding(in HeldRounding held)
-    {
-        DropWritten();
-        (_ahead0, _ahead1, _aheadFew0, _aheadFew1) = (held.Ahead0, held.Ahead1, held.AheadFew0, held.AheadFew1);
-        _written = held.Written;
-    }
-
-    // ------------------------------------------------------------------ the writers' side
-
-    // The layout a writer of `rows` rows of `cols` rounds them in: the kept one of that row length (few rows' or a prompt's).
-    private XDigitFormat? Ahead(int rows, int cols)
-    {
-        bool few = rows <= 8;
-        var (a, b) = few ? (_aheadFew0, _aheadFew1) : (_ahead0, _ahead1);
-        return a is { } latest && latest.Cols == cols ? latest.Format : b is { } before && before.Cols == cols ? before.Format : null;
-    }
-
-    // The layout an output of n values is rounded in for the product after it (the gated activation, the combine): of the
-    // kept layouts, the longest row length dividing n into whole rows, few rows' for at most 8 rows. Null where none is known.
-    private (XDigitFormat Format, int Rows, int Cols)? AheadFor(long n)
-    {
-        (XDigitFormat Format, int Rows, int Cols)? chosen = null;
-        foreach (var (candidate, few) in (ReadOnlySpan<((XDigitFormat Format, int Cols)?, bool)>)[(_ahead0, false), (_ahead1, false), (_aheadFew0, true), (_aheadFew1, true)])
-        {
-            if (candidate is { } layout && n > 0 && n % layout.Cols == 0 && n / layout.Cols <= int.MaxValue && n / layout.Cols <= 8 == few
-                && (chosen is null || layout.Cols > chosen.Value.Cols))
-            {
-                chosen = (layout.Format, (int)(n / layout.Cols), layout.Cols);
-            }
+            return null;
         }
 
-        return chosen;
+        own = made;
+        return (made.Digits, made.Scales, made.Sums);
     }
+
+    // ------------------------------------------------------------------ the writers' side, asked explicitly
 
     // Storages for x [rows, cols]'s digits in `format`, or null where one would not fit a binding.
     private (Storage Digits, Storage Scales, Storage? Sums)? DigitStorages(XDigitFormat format, int rows, int cols)
@@ -276,9 +170,9 @@ internal sealed partial class VulkanBackend
         return (digits, scales, sums);
     }
 
-    // Dispatches writer `kernel` over `storages` and the digits' storages, and keeps what it wrote of y for the next product.
-    private void WriteRounded(VulkanKernel kernel, uint groups, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push, Storage y, int rows, int cols,
-        XDigitFormat format, (Storage Digits, Storage Scales, Storage? Sums) to)
+    // Dispatches writer `kernel` over `storages` and the digits' storages: the digits it wrote (the caller releases them).
+    private MadeDigits WriteRounded(VulkanKernel kernel, uint groups, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push, XDigitFormat format,
+        (Storage Digits, Storage Scales, Storage? Sums) to)
     {
         var bound = new Storage[storages.Length + (to.Sums is null ? 2 : 3)];
         storages.CopyTo(bound);
@@ -289,18 +183,17 @@ internal sealed partial class VulkanBackend
         }
 
         Dispatch(kernel, groups, 1, 1, bound, push);
-        DropWritten();
-        _written = (y, rows, cols, format, BlockOf(y).WrittenIn, to.Digits, to.Scales, to.Sums, false);
+        return new MadeDigits(format, to.Digits, to.Scales, to.Sums);
     }
 
-    // rms_norm_affine or add_rms_norm_affine (`kind`, its own bindings and push constants) writing x's digits for the
-    // product after it where a layout of its rows is known: a workgroup a row, over a float32 gain or one kept as stored
-    // (read by its type's reader). False where it does not (its own kernel runs then).
-    private bool NormRounded(int kind, Storage gain, ReadOnlySpan<Storage> storages, Storage y, int rows, int cols, ReadOnlySpan<byte> push)
+    // rms_norm_affine or add_rms_norm_affine (`kind`, its own bindings and push constants) also writing its rows' digits in
+    // `format`: a workgroup a row, over a float32 gain or one kept as stored (read by its type's reader). The digits, or
+    // null where it does not take the rows (nothing run).
+    private MadeDigits? NormRounded(int kind, Storage gain, ReadOnlySpan<Storage> storages, int rows, int cols, ReadOnlySpan<byte> push, XDigitFormat format)
     {
-        if (rows <= 0 || Ahead(rows, cols) is not { } format || !Fit(storages))
+        if (rows <= 0 || !Fit(storages))
         {
-            return false;
+            return null;
         }
 
         VulkanKernel? kernel;
@@ -308,7 +201,7 @@ internal sealed partial class VulkanBackend
         {
             if (ReaderOf(gain.Description) is not { } reader || !VulkanKernels.GainBlocks(reader, cols) || cols % VulkanKernels.DigitUnit(reader) != 0)
             {
-                return false;
+                return null;
             }
 
             kernel = Kept(VulkanTypePlan.Of(gain.Description!)).Form(VulkanForm.Writers, () => MakeGainWriters(reader))[kind, format];
@@ -318,45 +211,36 @@ internal sealed partial class VulkanBackend
             kernel = cols % XDigitFormat.Block == 0 ? XWriters()[kind, format] : null;
         }
 
-        if (kernel is null || DigitStorages(format, rows, cols) is not { } to)
-        {
-            return false;
-        }
-
-        WriteRounded(kernel, RowGroups(rows), storages, push, y, rows, cols, format, to);
-        return true;
+        return kernel is null || DigitStorages(format, rows, cols) is not { } to ? null : WriteRounded(kernel, RowGroups(rows), storages, push, format, to);
     }
 
-    // gated_activation writing x's digits for the product after it where a layout of its outputs is known. False where not.
-    private bool GatedRounded(Storage gate, Storage up, Storage y, int n, int kind)
+    // gated_activation also writing its outputs' digits in `format`, rows of `cols`: the digits, or null where it does not
+    // take them (nothing run).
+    private MadeDigits? GatedRounded(Storage gate, Storage up, Storage y, int n, int kind, XDigitFormat format, int cols)
     {
-        if (n <= 0 || AheadFor(n) is not { } layout || layout.Cols % XDigitFormat.Block != 0 || XWriters()[WriteGated, layout.Format] is not { } kernel
-            || !Fit(gate, up, y) || DigitStorages(layout.Format, layout.Rows, layout.Cols) is not { } to)
+        if (n <= 0 || cols <= 0 || n % cols != 0 || cols % XDigitFormat.Block != 0 || XWriters()[WriteGated, format] is not { } kernel || !Fit(gate, up, y)
+            || DigitStorages(format, n / cols, cols) is not { } to)
         {
-            return false;
+            return null;
         }
 
         Span<byte> b = stackalloc byte[12];
-        WriteRounded(kernel, GridGroups(n / XDigitFormat.Block), [gate, up, y], new Push(b).I(n).I(kind).I(layout.Cols).Bytes, y, layout.Rows, layout.Cols,
-            layout.Format, to);
-        return true;
+        return WriteRounded(kernel, GridGroups(n / XDigitFormat.Block), [gate, up, y], new Push(b).I(n).I(kind).I(cols).Bytes, format, to);
     }
 
-    // attention_combine writing x's digits for the product after it where a layout of the attention's outputs is known
-    // (dim whole blocks of 32, so a block lies in one row). False where not (attention_combine runs then).
-    private bool CombineRounded(Storage part, Storage y, int rows, int splits, int dim)
+    // attention_combine also writing its outputs' digits in `format`, rows of `cols` (dim whole blocks of 32, so a block
+    // lies in one row): the digits, or null where it does not take them (nothing run).
+    private MadeDigits? CombineRounded(Storage part, Storage y, int rows, int splits, int dim, XDigitFormat format, int cols)
     {
         long n = (long)rows * dim;
-        if (dim % XDigitFormat.Block != 0 || AheadFor(n) is not { } layout || layout.Cols % XDigitFormat.Block != 0
-            || XWriters()[WriteCombine, layout.Format] is not { } kernel || !Fit(part, y) || DigitStorages(layout.Format, layout.Rows, layout.Cols) is not { } to)
+        if (dim % XDigitFormat.Block != 0 || cols <= 0 || n % cols != 0 || cols % XDigitFormat.Block != 0 || XWriters()[WriteCombine, format] is not { } kernel
+            || !Fit(part, y) || DigitStorages(format, (int)(n / cols), cols) is not { } to)
         {
-            return false;
+            return null;
         }
 
         Span<byte> b = stackalloc byte[16];
-        WriteRounded(kernel, GridGroups(n / XDigitFormat.Block), [part, y], new Push(b).I(rows).I(splits).I(dim).I(layout.Cols).Bytes, y, layout.Rows, layout.Cols,
-            layout.Format, to);
-        return true;
+        return WriteRounded(kernel, GridGroups(n / XDigitFormat.Block), [part, y], new Push(b).I(rows).I(splits).I(dim).I(cols).Bytes, format, to);
     }
 
     // ------------------------------------------------------------------ the proof of the writers
@@ -407,13 +291,11 @@ internal sealed partial class VulkanBackend
             return storage;
         }
 
-        var kept = (_ahead0, _ahead1, _aheadFew0, _aheadFew1);
-        DropWritten();
         try
         {
-            // The writer's layout the only one known, at a prompt's rows or few.
-            (_ahead0, _ahead1, _aheadFew0, _aheadFew1) = (rows > 8 ? (format, cols) : null, null, rows <= 8 ? (format, cols) : null, null);
+            // Each writer asked for its digits in the format explicitly.
             Storage y;
+            MadeDigits? wrote;
             string name, digitsSaid = $"{format.Digits} digit{(format.Digits == 1 ? "" : "s")}{(format.Chunk > 0 ? $", chunk sums of {format.Chunk}" : "")}";
             Span<byte> p = stackalloc byte[16];
             switch (kind)
@@ -423,7 +305,7 @@ internal sealed partial class VulkanBackend
                     var (x, gain) = (Values(rows * cols, 4f), Values(cols, 1f, 1f));
                     y = Values(rows * cols, 0f);
                     name = $"the norm rounding x (rms_norm_affine, {digitsSaid}), {rows}x{cols}";
-                    NormRounded(WriteNorm, gain, [x, gain, y], y, rows, cols, new Push(p).I(rows).I(cols).F(1e-6f).F(0f).Bytes);
+                    wrote = NormRounded(WriteNorm, gain, [x, gain, y], rows, cols, new Push(p).I(rows).I(cols).F(1e-6f).F(0f).Bytes, format);
                     break;
                 }
 
@@ -433,7 +315,7 @@ internal sealed partial class VulkanBackend
                     var sum = Values(rows * cols, 0f);
                     y = Values(rows * cols, 0f);
                     name = $"the residual norm rounding x (add_rms_norm_affine, {digitsSaid}), {rows}x{cols}";
-                    NormRounded(WriteAddNorm, gain, [a, b, sum, gain, y], y, rows, cols, new Push(p).I(rows).I(cols).F(1e-6f).F(1f).Bytes);
+                    wrote = NormRounded(WriteAddNorm, gain, [a, b, sum, gain, y], rows, cols, new Push(p).I(rows).I(cols).F(1e-6f).F(1f).Bytes, format);
                     break;
                 }
 
@@ -442,7 +324,7 @@ internal sealed partial class VulkanBackend
                     var (gate, up) = (Values(rows * cols, 6f), Values(rows * cols, 3f));
                     y = Values(rows * cols, 0f);
                     name = $"the gated activation rounding x (gated_activation, SiLU, {digitsSaid}), {rows}x{cols}";
-                    GatedRounded(gate, up, y, rows * cols, 0);
+                    wrote = GatedRounded(gate, up, y, rows * cols, 0, format, cols);
                     break;
                 }
 
@@ -466,17 +348,16 @@ internal sealed partial class VulkanBackend
                     Upload(states, part);
                     y = Values(heads * dim, 0f);
                     name = $"the decoding attention's combine rounding x (attention_combine, {splits} splits of {heads} heads of {dim}, {digitsSaid})";
-                    CombineRounded(part, y, heads, splits, dim);
+                    wrote = CombineRounded(part, y, heads, splits, dim, format, cols);
                     break;
                 }
             }
 
-            if (_written is not { } written || !ReferenceEquals(written.X, y) || written.Rows != rows || written.Format != format)
+            if (wrote is not { } written)
             {
-                return null;                                               // the writer did not round x here
+                return null;                                               // the writer does not round x here
             }
 
-            _written = null;
             made.Add(written.Digits);
             made.Add(written.Scales);
             if (written.Sums is { } writtenSums)
@@ -505,8 +386,6 @@ internal sealed partial class VulkanBackend
         }
         finally
         {
-            (_ahead0, _ahead1, _aheadFew0, _aheadFew1) = kept;
-            DropWritten();
             foreach (var storage in made)
             {
                 storage.Release();
@@ -531,31 +410,13 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    /// <summary>Tests: the layout a product's own rounding leaves for a writer of rows of <paramref name="cols"/> (as a product would), and none kept.</summary>
-    internal void KeepRoundingForTests(XDigitFormat format, int cols, bool few)
+    /// <summary>
+    /// Tests: rms_norm_affine writing its rows' digits in <paramref name="format"/> beside y, over a float32 gain or one kept
+    /// as stored, asked explicitly: the digits (the caller releases them), or null where it does not take the rows.
+    /// </summary>
+    internal MadeDigits? NormRoundedForTests(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitFormat format)
     {
-        DropWritten();
-        KeepLayout(format, cols, few);
-    }
-
-    /// <summary>Tests: whether a writer of <paramref name="rows"/> rows of <paramref name="cols"/> knows a layout to round them in (a product's own rounding left it).</summary>
-    internal bool AheadForTests(int rows, int cols) => Ahead(rows, cols) is not null;
-
-    /// <summary>Tests: the digits a writer kept for the next product (its output, rows and format), or null.</summary>
-    internal (Storage X, int Rows, XDigitFormat Format)? WrittenForTests => _written is { } w ? (w.X, w.Rows, w.Format) : null;
-
-    /// <summary>Tests: takes the digits a writer kept (the caller releases them), or null.</summary>
-    internal (Storage Digits, Storage Scales, Storage? Sums)? TakeWrittenForTests()
-    {
-        var taken = _written is { } w ? (w.Digits, w.Scales, w.Sums) : ((Storage, Storage, Storage?)?)null;
-        _written = null;
-        return taken;
-    }
-
-    /// <summary>Tests: forgets the layouts the products' own roundings left, and the digits a writer kept.</summary>
-    internal void ForgetRoundingsForTests()
-    {
-        DropWritten();
-        (_ahead0, _ahead1, _aheadFew0, _aheadFew1) = (null, null, null, null);
+        Span<byte> b = stackalloc byte[16];
+        return NormRounded(WriteNorm, gain, [x, gain, y], rows, cols, new Push(b).I(rows).I(cols).F(eps).F(offset).Bytes, format);
     }
 }

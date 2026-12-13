@@ -150,6 +150,7 @@ internal sealed record CudaDeviceLimits
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
         ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
         ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters), ("loop", CudaFeatures.GraphLoop),
+        ("writers", CudaFeatures.XWriters),
     ];
 
     /// <summary>
@@ -184,7 +185,8 @@ internal sealed record CudaDeviceLimits
         | (capability >= 100 && ptx >= 92 ? CudaFeatures.ConvertFloat4 : 0)
         | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
         | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0)
-        | (ptx >= 83 ? CudaFeatures.GraphLoop : 0);
+        | (ptx >= 83 ? CudaFeatures.GraphLoop : 0)
+        | CudaFeatures.XWriters;
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -567,9 +569,17 @@ internal enum CudaFeatures
     /// </summary>
     GraphLoop = 131072,
 
+    /// <summary>
+    /// Not an instruction: the kernels that write x's digits as they write x (a norm, the gated activation) for the
+    /// products that read x next, where the step asks for them in the layout those take (Backend.StoredXLayout); every
+    /// device has them. Without it (IDRAK_CUDA_HIDE=writers) each product, or a group of products of one x once, rounds x
+    /// itself: the same digits.
+    /// </summary>
+    XWriters = 262144,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters,
 }
 
 /// <summary>

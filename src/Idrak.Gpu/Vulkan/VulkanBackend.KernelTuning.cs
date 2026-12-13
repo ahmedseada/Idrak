@@ -321,7 +321,6 @@ internal sealed unsafe partial class VulkanBackend
     private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay, bool inPass)
     {
         Interlocked.Increment(ref _measurements);
-        var rounding = HoldRounding();                                     // the candidates leave the step's writers as they were
         var all = candidates.ToArray();
         var outer = t_firstRunsOf;
         try
@@ -420,7 +419,6 @@ internal sealed unsafe partial class VulkanBackend
         }
         finally
         {
-            RestoreRounding(rounding);
             t_timing = false;
             t_firstRunsOf = outer;
         }

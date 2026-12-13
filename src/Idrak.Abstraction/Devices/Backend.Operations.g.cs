@@ -8072,6 +8072,141 @@ public abstract partial class Backend
         Cpu.CpuBackend.Instance.ExpertStoredMatMul(h[x], h[offsets], onExperts, h[y], rows, most, k, n);
     }
 
+    /// <summary>
+    /// <see cref="AddRmsNormAffineKernel"/> with y also written as digits in <paramref name="layout"/> (as the products
+    /// that asked for it round y themselves): the digits, or null where the device's norm does not write them for these rows
+    /// (nothing is run then: the caller runs <see cref="AddRmsNormAffine"/>).
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.AddRmsNormAffineDigits"/>: <c>AddRmsNormAffineDigitsKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public XDigits? AddRmsNormAffineDigits(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitLayout layout)
+    {
+        return _kernels is null && _moves is null ? AddRmsNormAffineDigitsKernel(a, b, sum, gain, y, rows, cols, eps, offset, layout) : ReferenceEquals(_kernels, s_guardedKernels) ? AddRmsNormAffineDigitsGuarded(a, b, sum, gain, y, rows, cols, eps, offset, layout) : AddRmsNormAffineDigitsScoped(a, b, sum, gain, y, rows, cols, eps, offset, layout);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private XDigits? AddRmsNormAffineDigitsScoped(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitLayout layout)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AddRmsNormAffineDigits);
+        if (Refused(OperationIndex.AddRmsNormAffineDigits))
+        {
+            return AddRmsNormAffineDigitsComposed(a, b, sum, gain, y, rows, cols, eps, offset, layout);
+        }
+
+        return RefusedKernelsFallBack ? AddRmsNormAffineDigitsGuarded(a, b, sum, gain, y, rows, cols, eps, offset, layout) : AddRmsNormAffineDigitsKernel(a, b, sum, gain, y, rows, cols, eps, offset, layout);
+    }
+
+    // AddRmsNormAffineDigits on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private XDigits? AddRmsNormAffineDigitsGuarded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitLayout layout)
+    {
+        try
+        {
+            return AddRmsNormAffineDigitsKernel(a, b, sum, gain, y, rows, cols, eps, offset, layout);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AddRmsNormAffineDigits))
+        {
+            FellBack(Ops.AddRmsNormAffineDigits.Name, refused, "its composed path");
+            return AddRmsNormAffineDigitsComposed(a, b, sum, gain, y, rows, cols, eps, offset, layout);
+        }
+    }
+
+    // The composed path of AddRmsNormAffineDigits (the default body of AddRmsNormAffineDigitsKernel), for a refused kernel (BuildsKernelsWhenUsed).
+    private XDigits? AddRmsNormAffineDigitsComposed(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitLayout layout)
+    => null;
+
+    /// <summary>
+    /// <see cref="GatedActivationKernel"/> with y also written as digits in <paramref name="layout"/> (as the product that
+    /// asked for it rounds y itself): the digits, or null where the device's gated activation does not write them for
+    /// these outputs (nothing is run then: the caller runs <see cref="GatedActivation"/>).
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.GatedActivationDigits"/>: <c>GatedActivationDigitsKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public XDigits? GatedActivationDigits(Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout)
+    {
+        return _kernels is null && _moves is null ? GatedActivationDigitsKernel(gate, up, y, n, kind, layout) : ReferenceEquals(_kernels, s_guardedKernels) ? GatedActivationDigitsGuarded(gate, up, y, n, kind, layout) : GatedActivationDigitsScoped(gate, up, y, n, kind, layout);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private XDigits? GatedActivationDigitsScoped(Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.GatedActivationDigits);
+        if (Refused(OperationIndex.GatedActivationDigits))
+        {
+            return GatedActivationDigitsComposed(gate, up, y, n, kind, layout);
+        }
+
+        return RefusedKernelsFallBack ? GatedActivationDigitsGuarded(gate, up, y, n, kind, layout) : GatedActivationDigitsKernel(gate, up, y, n, kind, layout);
+    }
+
+    // GatedActivationDigits on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private XDigits? GatedActivationDigitsGuarded(Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout)
+    {
+        try
+        {
+            return GatedActivationDigitsKernel(gate, up, y, n, kind, layout);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GatedActivationDigits))
+        {
+            FellBack(Ops.GatedActivationDigits.Name, refused, "its composed path");
+            return GatedActivationDigitsComposed(gate, up, y, n, kind, layout);
+        }
+    }
+
+    // The composed path of GatedActivationDigits (the default body of GatedActivationDigitsKernel), for a refused kernel (BuildsKernelsWhenUsed).
+    private XDigits? GatedActivationDigitsComposed(Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout)
+    => null;
+
+    /// <summary>
+    /// The stored products of x [<paramref name="m"/>, <paramref name="k"/>] by 1 to 3 weights of one description (as
+    /// <see cref="StoredMatMulKernel"/> for one, <see cref="StoredMatMulManyKernel"/> for a group), each lane that takes x
+    /// in the layout of <paramref name="digits"/> reading those digits instead of rounding x itself; each output exactly as
+    /// its own product computes it. False where the device has no such pass for them (nothing is run then: the caller runs
+    /// the products on x).
+    /// </summary>
+    /// <param name="x">The input [m, k] the digits round.</param>
+    /// <param name="digits">x's digits, written by the kernel that wrote x in the layout <see cref="StoredXLayout"/> gave.</param>
+    /// <param name="m">Rows of x.</param>
+    /// <param name="k">Columns of x, values of a weight row.</param>
+    /// <param name="products">Each weight's values, its output [m, n_j] and n_j.</param>
+    /// <remarks>Runs <see cref="Ops.StoredMatMulOnDigits"/>: <c>StoredMatMulOnDigitsKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool StoredMatMulOnDigits(Storage x, XDigits digits, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        return _kernels is null && _moves is null ? StoredMatMulOnDigitsKernel(x, digits, m, k, products) : ReferenceEquals(_kernels, s_guardedKernels) ? StoredMatMulOnDigitsGuarded(x, digits, m, k, products) : StoredMatMulOnDigitsScoped(x, digits, m, k, products);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool StoredMatMulOnDigitsScoped(Storage x, XDigits digits, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredMatMulOnDigits);
+        if (Refused(OperationIndex.StoredMatMulOnDigits))
+        {
+            return default;
+        }
+
+        return RefusedKernelsFallBack ? StoredMatMulOnDigitsGuarded(x, digits, m, k, products) : StoredMatMulOnDigitsKernel(x, digits, m, k, products);
+    }
+
+    // StoredMatMulOnDigits on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the caller's path when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool StoredMatMulOnDigitsGuarded(Storage x, XDigits digits, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        try
+        {
+            return StoredMatMulOnDigitsKernel(x, digits, m, k, products);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredMatMulOnDigits))
+        {
+            FellBack(Ops.StoredMatMulOnDigits.Name, refused, "the caller's path");
+            return default;
+        }
+    }
+
     private delegate void MaxPoolBackwardOwn(Storage dy, Storage argmax, Storage dx, int count);
 
     private delegate void MaxPoolBackward2Own(Storage dy, Storage argmax, Storage dx, in ConvGeometry g);
@@ -8211,6 +8346,9 @@ public abstract partial class Backend
         own[OperationIndex.StoredMatMulAddRmsNorm] = Overrides(b.StoredMatMulAddRmsNormKernel);
         own[OperationIndex.ExpertStoredGatedPair] = Overrides(b.ExpertStoredGatedPairKernel);
         own[OperationIndex.ExpertStoredMatMul] = Overrides(b.ExpertStoredMatMulKernel);
+        own[OperationIndex.AddRmsNormAffineDigits] = Overrides(b.AddRmsNormAffineDigitsKernel);
+        own[OperationIndex.GatedActivationDigits] = Overrides(b.GatedActivationDigitsKernel);
+        own[OperationIndex.StoredMatMulOnDigits] = Overrides(b.StoredMatMulOnDigitsKernel);
         return own;
     }
 }

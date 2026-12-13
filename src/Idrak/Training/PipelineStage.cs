@@ -257,6 +257,7 @@ public sealed class PipelineStage : IDisposable
             if (block.NextNorm is { } next && !inRange.Contains(next))
             {
                 block.NextNorm = null;
+                block.NextReaders = null;
             }
         }
 
