@@ -21,14 +21,16 @@ internal abstract partial class Tests
         ("operations: NormStats keeps its precision for one-element groups and large values with a small spread (variance from two passes), also over a group of many chunks (merged by count, mean and sum of squares)", NormStatsPrecision),
     ];
 
-    // Backend's public virtual members that are not operations: memory, copies and the questions a caller asks before
-    // choosing a path (plan 9: Backend keeps these). Graph capture, profiling, FP8, peer copies and the memory report are
-    // capability interfaces (plan 33), not virtual members.
+    // Backend's public virtual members that are not operations: memory, copies, the questions a caller asks before
+    // choosing a path (plan 9: Backend keeps these) and the marks of a prompt's pass a tuner times (PassBegins, PassEnds).
+    // Graph capture, profiling, FP8, peer copies and the memory report are capability interfaces (plan 33), not virtual
+    // members.
     internal static readonly string[] DevicePlumbing =
     [
         "CreateHostStaging", "PrefersComposedAttention", "Copy", "Copy2D",
         "ResetPeakMemoryUsage", "LiveStorages", "UploadRange", "Dispose", "StoredMatMulManyAvailable", "StoredEpilogueFused", "MergesAttention", "Reads", "RefuseType", "ReadRate",
         "StoredProductWays", "StoredProductWay", "StoredProductRounding", "XRoundingWriters", "XRoundingWriter", "StoredXLayout",
+        "PassBegins", "PassEnds",
     ];
 
     internal static void OperationsMatchBackend(Device device)
