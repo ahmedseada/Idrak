@@ -445,7 +445,11 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         lane = candidates[0];
-        if (count > 1)
+        if (PinnedRouteForTests is int pinned && pinned < count)
+        {
+            lane = candidates[pinned];                                     // (tests: a lane pinned, nothing measured)
+        }
+        else if (count > 1)
         {
             var key = PromptKey(description, m, n, k, count);
             if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
@@ -927,6 +931,25 @@ internal sealed unsafe partial class VulkanBackend
     {
         Span<int> candidates = stackalloc int[PromptLanesMost];
         return PromptOf(description) is { Any: true } kernels ? AddPrompt(kernels, k, candidates) : 0;
+    }
+
+    /// <summary>
+    /// Tests: what prompt way <paramref name="way"/> of the shape is (StoredProductWay's), from its lane: whether it runs on
+    /// the device's matrix units (the term lanes, staged or not, the int8 matrices' and the cooperative_matrix2 lanes),
+    /// whether it is a staged term lane, whether a cooperative_matrix2 lane; null where the shape has no such way.
+    /// </summary>
+    internal (bool Matrices, bool Staged, bool Coop2)? PromptWayFormForTests(int way, TypeDescription description, int k)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        if (PromptOf(description) is not { Any: true } kernels || way < 0 || way >= AddPrompt(kernels, k, candidates))
+        {
+            return null;
+        }
+
+        int lane = LaneOf(candidates[way]);
+        bool staged = StagedTileOf(lane) >= 0, coop2 = lane is Coop2TermLane or Coop2Lane or Coop2TallLane;
+        return (lane is PromptTermLane or S8Lane || staged || coop2, staged, coop2);
     }
 
     // Runs prompt lane `way` of the shape's candidates: its name, or null where none.

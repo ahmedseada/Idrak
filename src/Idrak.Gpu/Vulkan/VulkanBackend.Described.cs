@@ -279,6 +279,55 @@ internal sealed unsafe partial class VulkanBackend
     private bool DotLane(VulkanReader reader, int lane) =>
         lane is LaneDot1 or LaneDot2 && Has(VulkanFeatures.Dot) && reader.Narrow is { Lanes: true } narrow && narrow.Digits <= lane;
 
+    /// <summary>
+    /// Tests: a position among a stored product's candidates (a prompt's lanes, a few rows' choices) taken where there are
+    /// that many, measuring nothing; null: the measured choice.
+    /// </summary>
+    internal static int? PinnedRouteForTests { get; set; }
+
+    /// <summary>
+    /// Tests: one candidate of each lane of a stored product at the shape (a prompt's lanes by their lane apart from their
+    /// splits, a few rows' by their lane apart from their place), as positions among the candidates
+    /// (<see cref="PinnedRouteForTests"/>).
+    /// </summary>
+    internal int[] RouteCoverForTests(Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        ArgumentNullException.ThrowIfNull(weight);
+        var cover = new List<int>();
+        if (m > 8)
+        {
+            if (weight.Description is { } description && PromptOf(description) is { Any: true } kernels)
+            {
+                Span<int> candidates = stackalloc int[PromptLanesMost];
+                int count = AddPrompt(kernels, k, candidates, out _);
+                Span<bool> seen = stackalloc bool[1 << SplitShift];
+                for (int i = 0; i < count; i++)
+                {
+                    if (!seen[LaneOf(candidates[i])])
+                    {
+                        seen[LaneOf(candidates[i])] = true;
+                        cover.Add(i);
+                    }
+                }
+            }
+        }
+        else if (ProductShape(x, weight, y, m, n, k, out var reader, out _, out int blocks))
+        {
+            var candidates = ProductCandidates(reader, blocks);
+            Span<bool> seen = stackalloc bool[Lanes];
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (!seen[candidates[i] / 16])
+                {
+                    seen[candidates[i] / 16] = true;
+                    cover.Add(i);
+                }
+            }
+        }
+
+        return [.. cover];
+    }
+
     // The shape's candidates as choices: the rows lane, x exact, at the formula's place first (the default), its other
     // places the type takes, then the integer lanes (1 digit, 2 digits) at each group.
     private int[] ProductCandidates(VulkanReader reader, int blocks)
@@ -361,6 +410,12 @@ internal sealed unsafe partial class VulkanBackend
         var plan = VulkanTypePlan.Of(weight.Description!);
         var candidates = ProductCandidates(reader, blocks);
         formula = candidates[0];
+        if (PinnedRouteForTests is int pinned && pinned < candidates.Length)
+        {
+            choice = candidates[pinned];                                   // (tests: a lane pinned, nothing measured)
+            return true;
+        }
+
         var key = new VulkanTuneKey(VulkanTuneOp.ProductRoute, 6000, m <= 8 ? m : 8 + RowClassAt(m), n, k, 0, 0, plan.KeyNumber);
         if (!TryTuned(key, out choice) || !ValidChoice(reader, choice))
         {

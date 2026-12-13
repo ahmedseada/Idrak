@@ -1932,7 +1932,11 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int lane = candidates[0];
-        if (count > 1 && m > 0 && n > 0)
+        if (PinnedRouteForTests is int pinned && pinned < count)
+        {
+            lane = candidates[pinned];                                     // (tests: a lane pinned, nothing measured)
+        }
+        else if (count > 1 && m > 0 && n > 0)
         {
             // The description's number (its fields' fingerprint, the same in every run) in F: a key saved to disk names the
             // same type in the next run.
@@ -1981,6 +1985,52 @@ internal sealed unsafe partial class CudaBackend
 
     // The most candidates AddDescribed gives a shape (a prompt's float tile's 48 and term lanes' 20 among them).
     private const int RoutedLanes = 128;
+
+    /// <summary>
+    /// Tests: a position among a stored weight's product's candidates that RoutedLane (and SettledLane) take where there are
+    /// that many, measuring nothing; null: the measured choice.
+    /// </summary>
+    internal static int? PinnedRouteForTests { get; set; }
+
+    // A lane's family: its range of lanes, a route of its own (the rows, integer, direct, dp4a and decoding lanes by their
+    // tens; the tensor cores' by theirs; the narrow, float tile, float4 and term lanes by their hundreds).
+    private const int RouteFamilies = 32;
+
+    private static int RouteFamily(int lane) => (lane & ~IndependentLane) is var l && l < 200 ? l / 10 : Math.Min(RouteFamilies - 1, 20 + l / 100);
+
+    /// <summary>
+    /// Tests: one candidate of each route family of a stored weight's product at the shape (the first of its range), as
+    /// positions among the candidates (<see cref="PinnedRouteForTests"/>).
+    /// </summary>
+    internal int[] RouteCoverForTests(Storage weight, int m, int k)
+    {
+        ArgumentNullException.ThrowIfNull(weight);
+        if (weight.Description is not { } description || DescribedOf(description) is not { } plan)
+        {
+            return [];
+        }
+
+        Span<int> candidates = stackalloc int[RoutedLanes];
+        int count = AddDescribed(plan, description, m, k, candidates);
+        if (!Float4Reads(weight))
+        {
+            count = WithoutFloat4(candidates, count);
+        }
+
+        Span<bool> seen = stackalloc bool[RouteFamilies];
+        var cover = new List<int>();
+        for (int i = 0; i < count; i++)
+        {
+            int family = RouteFamily(candidates[i]);
+            if (!seen[family])
+            {
+                seen[family] = true;
+                cover.Add(i);
+            }
+        }
+
+        return [.. cover];
+    }
 
     // The described lane's candidates: for prompts a whole-byte integer code's integer product by its k
     // splits and the integer product over narrow codes by its k splits, the float tile and the term lane by their tile

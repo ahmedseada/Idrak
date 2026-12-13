@@ -74,14 +74,17 @@ internal abstract partial class Tests
                     worst = Math.Max(worst, float.IsFinite(got[i]) ? Math.Abs(got[i] - exact[i]) / magnitude[i] : double.PositiveInfinity);
                 }
 
-                bool units = name!.Contains("matrices", StringComparison.Ordinal);
+                // The way's form from its lane (on the matrix units, a staged term lane, a cooperative_matrix2 lane), not its name.
+                var wayForm = ((Idrak.Gpu.Vulkan.VulkanBackend)backend).PromptWayFormForTests(way, type.Description, K);
+                Check(wayForm is not null, $"{type.Name} on {device}: prompt lane {way} has no form");
+                bool units = wayForm?.Matrices == true;
                 lines.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} lane {way}: {worst:E2} of the terms' magnitudes ({name})"));
                 Check(worst <= (units ? 1e-6 : 1e-5), $"{type.Name} on {device}, {name}: {worst:E2} of the terms' magnitudes off the float64 product");
-                if (name.Contains("staged ahead", StringComparison.Ordinal))
+                if (wayForm?.Staged == true)
                 {
-                    stagedBits.Add((name, got));
+                    stagedBits.Add((name!, got));
                 }
-                else if (units && !name.Contains("cooperative_matrix2", StringComparison.Ordinal))
+                else if (units && wayForm?.Coop2 != true)
                 {
                     termBits = got;
                 }

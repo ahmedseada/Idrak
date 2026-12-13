@@ -106,6 +106,11 @@ internal sealed unsafe partial class CudaBackend
             return candidates[0];
         }
 
+        if (PinnedRouteForTests is int pinned && pinned < count)
+        {
+            return candidates[pinned];                                     // (tests: the lane RoutedLane takes pinned)
+        }
+
         var key = new TuneKey(TuneOp.ProductRoute, 6000, m <= PtxKernels.TypedGemvRows[^1] ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
         return SettledChoice(key, candidates[..count], candidates[0], out int lane) ? lane : null;
     }
