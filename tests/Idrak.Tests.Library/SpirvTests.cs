@@ -14,7 +14,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] SpirvGroup =
     [
         ("spirv: every Vulkan kernel builds at every workgroup width, with and without subgroup reductions, keeps the contract and passes spirv-val (when installed)", SpirvKernelsValidate),
-        ("spirv: the float32 product on cooperative_matrix2, the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it) and the float32 cache's cooperative_matrix2 prompt attention, at several invocation counts and depths, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
+        ("spirv: the float32 product on cooperative_matrix2, the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it), the float32 cache's cooperative_matrix2 prompt attention, the float32 product's few-rows lane and the KHR term lane staged ahead with its x-terms pass, at several invocation counts, depths and shapes, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
     ];
 
     // Instructions of `opcode` in a module (with `operand` as their first operand when given).
@@ -94,6 +94,57 @@ internal abstract partial class Tests
                     $"{kernel.Name}: local size {kernel.LocalSize}, {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes, writes {kernel.Writes:X}, {kernel.SharedBytes} bytes of workgroup memory");
                 terms.Add(kernel);
             }
+        }
+
+        // The float32 product's few-rows lane: every width, columns, loads, layout of b and load width.
+        foreach (int width in new[] { 64, 128, 256, 512, 1024 })
+        {
+            foreach (int columns in VulkanKernels.MatRowsColumns)
+            {
+                foreach (bool transB in new[] { false, true })
+                {
+                    foreach (bool vector in new[] { false, true })
+                    {
+                        foreach (int loads in VulkanKernels.MatRowsLoads)
+                        {
+                            var kernel = VulkanKernels.MatMulRows(width, columns, loads, transB, vector);
+                            Check(kernel.LocalSize == width && kernel.Bindings == 3 && kernel.PushBytes == 28 && kernel.Writes == 1UL << 2
+                                && kernel.SharedBytes == VulkanKernels.MatRowsShared(width, columns, loads, transB),
+                                $"{kernel.Name} at {width}: local size {kernel.LocalSize}, {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes, writes {kernel.Writes:X}, {kernel.SharedBytes} bytes of workgroup memory");
+                            terms.Add(kernel);
+                        }
+                    }
+                }
+            }
+        }
+
+        // The KHR term lane staged ahead of float16 and bfloat16 codes, in shapes the kernels tile, and its x-terms pass.
+        foreach (var type in new Idrak.Abstraction.IElementType[] { Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.BF16.Type })
+        {
+            Check(VulkanTypePlan.Of(type.Description).Plan is { } plan && VulkanKernels.TermFormOf(plan) is { WTerms: 1 }, $"{type.Name}: no KHR term form");
+            var half = VulkanKernels.TermFormOf(VulkanTypePlan.Of(type.Description).Plan!)!.Value;
+            foreach (var shape in new[] { new VulkanKernels.CoopShape(16, 16, 16), new VulkanKernels.CoopShape(16, 8, 16), new VulkanKernels.CoopShape(16, 16, 32) })
+            {
+                foreach (var (rows, columns, depth) in VulkanKernels.TermsStagedTiles)
+                {
+                    Check(VulkanKernels.TermsStagedShapeTiles(shape, rows, columns), $"{shape} does not tile {rows} x {columns}");
+                    var kernel = VulkanKernels.PromptTermsStaged(new TermSpec(half, shape, 128, depth), rows, columns);
+                    int bindings = half.Half ? 4 : 3;
+                    Check(kernel.LocalSize == 128 && kernel.Bindings == bindings && kernel.PushBytes == 16 && kernel.Writes == 1UL << (bindings - 1)
+                        && kernel.SharedBytes == VulkanKernels.TermsStagedSharedBytes(half, rows, columns, depth),
+                        $"{kernel.Name}: local size {kernel.LocalSize}, {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes, writes {kernel.Writes:X}, {kernel.SharedBytes} bytes of workgroup memory");
+                    terms.Add(kernel);
+                }
+            }
+
+            var pass = VulkanKernels.PromptXTerms(half, 256);
+            Check(pass.Bindings == (half.Half ? 3 : 2) && pass.PushBytes == 12 && pass.Writes == (half.Half ? 0b110UL : 0b10UL),
+                $"{pass.Name}: {pass.Bindings} bindings, {pass.PushBytes} push-constant bytes, writes {pass.Writes:X}");
+            Check(Throws<ArgumentOutOfRangeException>(() => VulkanKernels.PromptTermsStaged(new TermSpec(half, new VulkanKernels.CoopShape(16, 16, 16), 128, 16), 64, 64))
+                && Throws<ArgumentOutOfRangeException>(() => VulkanKernels.PromptTermsStaged(new TermSpec(half, new VulkanKernels.CoopShape(16, 16, 16), 128, 128), 64, 64))
+                && Throws<ArgumentOutOfRangeException>(() => VulkanKernels.PromptTermsStaged(new TermSpec(half, new VulkanKernels.CoopShape(32, 16, 16), 128, 32), 32, 64)),
+                "the staged term lane takes steps of 32 or 64 values alone, and tiles its shape divides");
+            terms.Add(pass);
         }
 
         Check(terms.Count > 0, "no float32 term form");

@@ -112,6 +112,17 @@ internal sealed partial class KernelBuilder
     public uint MatrixLoad(uint type, SharedWords source, Val offset, int stride, bool columnMajor = false) =>
         _m.Value(SpirvOp.CooperativeMatrixLoadKHR, type, source.Pointer(offset), _m.ConstantUInt(columnMajor ? 1u : 0u), _m.ConstantUInt((uint)stride));   // 0 RowMajorKHR, 1 ColumnMajorKHR
 
+    /// <summary>
+    /// Stores the accumulator <paramref name="local"/> into the words of <paramref name="target"/>, row-major, a 32-bit
+    /// component a word (row r at word <paramref name="offset"/> + r · <paramref name="stride"/>; read back as floats by
+    /// their bits): a workgroup array of words that served the matrices' operands before.
+    /// </summary>
+    public void MatrixStore(uint local, uint accumulatorType, SharedWords target, Val offset, int stride)
+    {
+        uint value = _m.Value(SpirvOp.Load, accumulatorType, local);
+        _m.Code(SpirvOp.CooperativeMatrixStoreKHR, target.Pointer(offset), value, _m.ConstantUInt(0), _m.ConstantUInt((uint)stride));
+    }
+
     /// <summary>total = total + part (both locals of the accumulator type <paramref name="type"/>; int32 components where <paramref name="integer"/>).</summary>
     public void MatrixAdd(uint total, uint type, uint part, bool integer = false)
     {

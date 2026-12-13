@@ -207,7 +207,11 @@ internal abstract partial class Tests
     {
         var random = new Random(47);
         var runs = new List<OrderRun>();
-        foreach (var (batch, m, n, k) in new[] { (2, 33, 70, 100), (1, 130, 65, 257), (3, 5, 9, 1000) })
+        // The few-rows lane at each of its columns and loads (3 + 16 · place + 64 · loads) where a shape's rows are few (m ≤ 8): b's rows (or columns)
+        // whole 16-byte words and not, k past several of its stages.
+        var fewRows = Enumerable.Range(0, VulkanKernels.MatRowsColumns.Length).SelectMany(place => Enumerable.Range(0, VulkanKernels.MatRowsLoads.Length)
+            .Select(loads => (3 + 16 * place + 64 * loads, $"few rows, {VulkanKernels.MatRowsColumns[place]} columns, {VulkanKernels.MatRowsLoads[loads]} loads"))).ToArray();
+        foreach (var (batch, m, n, k) in new[] { (2, 33, 70, 100), (1, 130, 65, 257), (3, 5, 9, 1000), (1, 1, 37, 1301), (2, 3, 64, 2000) })
         {
             foreach (var (ta, tb) in new[] { (false, false), (true, false), (false, true), (true, true) })
             {
@@ -216,7 +220,7 @@ internal abstract partial class Tests
                     var a = OrderValues(random, batch * m * k);
                     var bv = OrderValues(random, batch * k * n);
                     var c0 = OrderValues(random, batch * m * n);
-                    foreach (var (kernel, name) in new[] { (0, "small"), (1, "tiled"), (2, "register-blocked") })
+                    foreach (var (kernel, name) in new[] { (0, "small"), (1, "tiled"), (2, "register-blocked") }.Concat(m <= VulkanKernels.MatRowsMost ? fewRows : []))
                     {
                         runs.Add(new OrderRun($"{batch} × {m}×{k}·{k}×{n}{(ta ? ", a transposed" : "")}{(tb ? ", b transposed" : "")}, beta {beta}", name, b =>
                         {

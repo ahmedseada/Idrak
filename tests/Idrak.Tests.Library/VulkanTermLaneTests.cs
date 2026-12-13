@@ -61,6 +61,8 @@ internal abstract partial class Tests
             using var y = Tensor.Zeros([M, N], device);
             int ways = backend.StoredProductWays(type.Description, M, K);
             Check(ways > 0, $"{type.Name} on {device}: no prompt lane");
+            float[]? termBits = null;
+            var stagedBits = new List<(string Name, float[] Values)>();
             for (int way = 0; way < ways; way++)
             {
                 string? name = backend.StoredProductWay(way, x.Storage, weight.Storage, y.Storage, M, N, K);
@@ -75,6 +77,33 @@ internal abstract partial class Tests
                 bool units = name!.Contains("matrices", StringComparison.Ordinal);
                 lines.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} lane {way}: {worst:E2} of the terms' magnitudes ({name})"));
                 Check(worst <= (units ? 1e-6 : 1e-5), $"{type.Name} on {device}, {name}: {worst:E2} of the terms' magnitudes off the float64 product");
+                if (name.Contains("staged ahead", StringComparison.Ordinal))
+                {
+                    stagedBits.Add((name, got));
+                }
+                else if (units && !name.Contains("cooperative_matrix2", StringComparison.Ordinal))
+                {
+                    termBits = got;
+                }
+            }
+
+            // The KHR term lane staged ahead makes the term lane's products into the same block sums of 32 values: the same
+            // bits, where the term lane stages 32 values a step (its workgroup memory the device's).
+            if (termBits is not null && stagedBits.Count > 0 && Idrak.Gpu.Cuda.DescribedPlan.Of(type.Description, out _) is { } plan
+                && Idrak.Gpu.Vulkan.VulkanKernels.TermFormOf(plan) is { } form && device.Backend is Idrak.Gpu.Vulkan.VulkanBackend vulkan
+                && Idrak.Gpu.Vulkan.VulkanKernels.TermSharedBytes(form, Idrak.Gpu.Vulkan.VulkanKernels.TermsStagedBlock) <= vulkan.Limits.SharedBytes)
+            {
+                foreach (var (stagedName, stagedValues) in stagedBits)
+                {
+                    int differ = 0;
+                    for (int i = 0; i < termBits.Length; i++)
+                    {
+                        differ += BitConverter.SingleToInt32Bits(termBits[i]) != BitConverter.SingleToInt32Bits(stagedValues[i]) ? 1 : 0;
+                    }
+
+                    Check(differ == 0, $"{type.Name} on {device}: {stagedName} differs from the term lane in {differ} of {termBits.Length} outputs");
+                }
+                lines.Add($"{type.Name}: the staged term lane gives the term lane's bits in each of its {stagedBits.Count} tiles");
             }
         }
 

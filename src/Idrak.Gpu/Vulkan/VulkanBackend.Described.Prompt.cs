@@ -37,8 +37,20 @@ internal sealed unsafe partial class VulkanBackend
     /// </summary>
     internal sealed class PromptKernels(PlainFloat kind, VulkanKernel?[] tiles, VulkanKernel? terms, TermLaneForm? termForm, VulkanReader? reader = null,
         VulkanKernel?[]? decodeTiles = null, TermSpec? termSpec = null, VulkanKernel?[]? dotTiles = null, VulkanKernel? s8 = null, S8Spec? s8Spec = null,
-        VulkanKernel? coop2 = null, Coop2Spec? coop2Spec = null, VulkanKernel? coop2Terms = null, Coop2TermSpec? coop2TermSpec = null, VulkanKernel? coop2Tall = null)
+        VulkanKernel? coop2 = null, Coop2Spec? coop2Spec = null, VulkanKernel? coop2Terms = null, Coop2TermSpec? coop2TermSpec = null, VulkanKernel? coop2Tall = null,
+        VulkanKernel?[]? termsStaged = null, VulkanKernel? xTerms = null)
     {
+        /// <summary>
+        /// The KHR term lane staged ahead in each tile of <see cref="VulkanKernels.TermsStagedTiles"/> (VulkanKernels.TermsStaged.cs:
+        /// x's terms made once a product, each step's loads in flight while the matrices run over the step before); none
+        /// where <see cref="Terms"/> is null, null where the matrix shape does not tile it or its workgroup memory passes the
+        /// device's.
+        /// </summary>
+        public VulkanKernel?[] TermsStaged => termsStaged ?? [];
+
+        /// <summary>The pass that writes x's terms for <see cref="TermsStaged"/> (null where there is none).</summary>
+        public VulkanKernel? XTerms => xTerms;
+
         /// <summary>
         /// The cooperative_matrix2 int8 lane over two tiles of 64 rows of x a workgroup, both over the same B (W's int8s made
         /// once for 128 rows of x); null where <see cref="Coop2"/> is, or its workgroup memory passes the device's.
@@ -92,7 +104,7 @@ internal sealed unsafe partial class VulkanBackend
 
         /// <summary>Whether any lane reads the type here.</summary>
         public bool Any => tiles.Any(t => t is not null) || terms is not null || DecodeTiles.Any(t => t is not null) || DotTiles.Any(t => t is not null) || s8 is not null
-            || coop2 is not null || coop2Terms is not null;
+            || coop2 is not null || coop2Terms is not null || TermsStaged.Any(t => t is not null);
 
         /// <summary>The float tile in each shape of <see cref="VulkanKernels.PromptTiles"/> (null where its workgroup memory passes the device's).</summary>
         public VulkanKernel?[] Tiles => tiles;
@@ -109,7 +121,14 @@ internal sealed unsafe partial class VulkanBackend
     // cooperative_matrix2 term lane, the cooperative_matrix2 int8 lane over two tiles of x's rows, and the few-row rows lane
     // in passes of 8 at its formula's group.
     private const int PromptTileLane = 100, DecodeTileLane = 108, DotTileLane = 112, PromptTermLane = 116, S8Lane = 117, Coop2Lane = 118, Coop2TermLane = 119,
-        Coop2TallLane = 120, PromptRowsLane = 124, PromptLanesMost = 32;
+        Coop2TallLane = 120, PromptTermStagedLane = 121, PromptRowsLane = 124, PromptLanesMost = 32;
+
+    // The staged term lane's lanes: one a place of VulkanKernels.TermsStagedTiles, from PromptTermStagedLane on, past the
+    // few-rows rows lane's number; and the place of a lane (-1 for another lane).
+    private static int StagedLane(int tile) => PromptTermStagedLane + tile + (PromptTermStagedLane + tile >= PromptRowsLane ? 1 : 0);
+
+    private static int StagedTileOf(int lane) =>
+        lane != PromptRowsLane && lane - PromptTermStagedLane - (lane > PromptRowsLane ? 1 : 0) is var tile && (uint)tile < (uint)VulkanKernels.TermsStagedTiles.Length ? tile : -1;
 
     // A prompt choice: the lane's number in its low byte, and above it log2 of the splits of k the lane runs in (the int8
     // lanes over x's digits: KSplit, each split's sums a plane of their own, added in the planes' order after; 0 for one).
@@ -219,8 +238,10 @@ internal sealed unsafe partial class VulkanBackend
             tiles[shape] = spirv.SharedBytes <= Limits.SharedBytes ? Kernel(spirv, defaultSubgroupSize: false) : null;
         }
 
-        // The KHR term lane of 16-bit codes (W as stored), in the matrix shape the device reports for its kind.
-        VulkanKernel? terms = null;
+        // The KHR term lane of 16-bit codes (W as stored), in the matrix shape the device reports for its kind; and the same
+        // lane staged ahead, with the pass that makes x's terms for it, where its workgroup memory fits.
+        VulkanKernel? terms = null, xTerms = null;
+        VulkanKernel?[]? termsStaged = null;
         TermSpec? termSpec = null;
         var form = VulkanKernels.TermFormOf(plan);
         var reported = Probe.Value.Devices[_ordinal].Features;
@@ -233,6 +254,23 @@ internal sealed unsafe partial class VulkanBackend
                     termSpec = new TermSpec(f, shape2, CoopWidth, depth);
                     terms = Kernel(VulkanKernels.PromptTerms(termSpec.Value), defaultSubgroupSize: true);
                     break;
+                }
+            }
+
+            if (terms is not null)
+            {
+                var staged = new VulkanKernel?[VulkanKernels.TermsStagedTiles.Length];
+                for (int tile = 0; tile < staged.Length; tile++)
+                {
+                    var (rows, columns, depth) = VulkanKernels.TermsStagedTiles[tile];
+                    staged[tile] = VulkanKernels.TermsStagedShapeTiles(shape2, rows, columns) && VulkanKernels.TermsStagedSharedBytes(f, rows, columns, depth) <= Limits.SharedBytes
+                        ? Kernel(VulkanKernels.PromptTermsStaged(new TermSpec(f, shape2, CoopWidth, depth), rows, columns), defaultSubgroupSize: true)
+                        : null;
+                }
+
+                if (staged.Any(s => s is not null))
+                {
+                    (termsStaged, xTerms) = (staged, Kernel(VulkanKernels.PromptXTerms(f, Width), defaultSubgroupSize: true));
                 }
             }
         }
@@ -255,7 +293,8 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
-        return new PromptKernels(kind, tiles, terms, form, reader, null, termSpec, coop2Terms: coop2Terms, coop2TermSpec: coop2TermSpec);
+        return new PromptKernels(kind, tiles, terms, form, reader, null, termSpec, coop2Terms: coop2Terms, coop2TermSpec: coop2TermSpec, termsStaged: termsStaged,
+            xTerms: xTerms);
     }
 
     // A generated kernel as dispatched here (the cooperative ones keep the device's default subgroup size: their subgroups
@@ -298,6 +337,16 @@ internal sealed unsafe partial class VulkanBackend
             && Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic))
         {
             Offer(into, ref count, ref offered, PromptTermLane);
+
+            // Staged ahead in each of its tiles (IDRAK_VULKAN_HIDE stagedterms takes it away): W's rows whole 16-byte words;
+            // one product's rows.
+            for (int tile = 0; !experts && tile < kernels.TermsStaged.Length; tile++)
+            {
+                if (TermsStagedTakes(kernels, tile, k))
+                {
+                    Offer(into, ref count, ref offered, StagedLane(tile));
+                }
+            }
         }
 
         if (kernels.Coop2Terms is not null && Coop2TermsEnabled)
@@ -432,6 +481,11 @@ internal sealed unsafe partial class VulkanBackend
                 && RunProduct(ProductCandidates(shaped, blocks)[0], shaped, x, weight, y, m, n, k, rowBytes, blocks);
         }
 
+        if (StagedTileOf(lane) is >= 0 and var tile)
+        {
+            return RunTermsStaged(kernels, tile, x, weight, y, m, n, k);
+        }
+
         if ((uint)(lane - DotTileLane) < (uint)kernels.DotTiles.Length)
         {
             return DotTileTakes(kernels, k) && RunOnDigits(kernels.DotTiles[lane - DotTileLane], 4 * VulkanKernels.DotTileRows[lane - DotTileLane], VulkanKernels.DecodeTileColumns,
@@ -493,6 +547,112 @@ internal sealed unsafe partial class VulkanBackend
         return true;
     }
 
+    // Whether the staged term lane takes the shape here at tile `tile`: its kernel and x's terms' pass made, the KHR term
+    // lane's matrices enabled with subgroups, the lane itself (IDRAK_VULKAN_HIDE stagedterms), and k a multiple of 8 (W's
+    // rows whole 16-byte words).
+    private bool TermsStagedTakes(PromptKernels kernels, int tile, int k) =>
+        (uint)tile < (uint)kernels.TermsStaged.Length && kernels.TermsStaged[tile] is not null && kernels is { XTerms: not null, TermForm: { } form }
+        && Has(form.Half ? VulkanFeatures.CoopF16 : VulkanFeatures.CoopBF16) && Has(VulkanFeatures.StagedTerms) && Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic)
+        && k > 0 && k % 8 == 0;
+
+    // The staged term lane's product at tile `tile`: x's terms (and float16's row scales) written once (TermsOf: those of an
+    // earlier product of x kept while x is not written again), then the product over them; false where it does not take the
+    // shape or its grid or storages pass the device's.
+    private bool RunTermsStaged(PromptKernels kernels, int tile, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        if (!TermsStagedTakes(kernels, tile, k) || kernels.TermForm is not { } form)
+        {
+            return false;
+        }
+
+        var (rows, columns, _) = VulkanKernels.TermsStagedTiles[tile];
+        int rowWords = VulkanKernels.XTermRowWords(k);
+        long termWords = (long)form.XTerms * m * rowWords, groupsX = (n + columns - 1L) / columns, groupsY = (m + rows - 1L) / rows;
+        if (groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY || termWords > int.MaxValue || BlockBytes((int)termWords) > MaxStorageBytes
+            || (long)n * k > 2L * weight.Length || (long)n * k > 2L * int.MaxValue || x.Length < (long)m * k || y.Length < (long)m * n)
+        {
+            return false;
+        }
+
+        DigitsUnused(x);                                                       // x as its own terms: a writer's digits go unused
+        var (terms, scales, own) = TermsOf(kernels, form, x, m, k, rowWords, (int)termWords);
+        try
+        {
+            Span<byte> bytes = stackalloc byte[16];
+            var push = new Push(bytes).I(m).I(n).I(k).I(rowWords).Bytes;
+            var kernel = kernels.TermsStaged[tile]!;
+            if (scales is null)
+            {
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [terms, weight, y], push);
+            }
+            else
+            {
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [terms, scales, weight, y], push);
+            }
+
+            return true;
+        }
+        finally
+        {
+            if (own)
+            {
+                terms.Release();                                              // reused in queue order
+                scales?.Release();
+            }
+        }
+    }
+
+    // x's terms an earlier staged product of X [Rows, Cols] made in Form (their storages, held here and released when
+    // replaced or X is written by the host), and the span X's block was last written in when they were made: every staged
+    // product of X in that form takes them while X is not written again (the queries', keys' and values' products of one
+    // norm's x; the gate's and the up's).
+    private (Storage X, int Rows, int Cols, TermLaneForm Form, ulong Span, Storage Terms, Storage? Scales)? _heldTerms;
+
+    // x [m, k]'s terms in `form` for the staged term lane: those held of an earlier product of x while x is not written
+    // again, or made here by x's terms' pass and held (inside a measurement made for the candidate alone and released
+    // after it: `own`, the candidates timed alike).
+    private (Storage Terms, Storage? Scales, bool Own) TermsOf(PromptKernels kernels, TermLaneForm form, Storage x, int m, int k, int rowWords, int termWords)
+    {
+        bool measuring = t_timing || t_firstRunsOf is not null;
+        if (!measuring && _heldTerms is { } held && ReferenceEquals(held.X, x) && held.Rows == m && held.Cols == k && held.Form == form && Unwritten(x, held.Span))
+        {
+            return (held.Terms, held.Scales, false);
+        }
+
+        var terms = Allocate(termWords, zeroed: false);
+        var scales = form.Half ? Allocate(m, zeroed: false) : null;
+        Span<byte> bytes = stackalloc byte[12];
+        var push = new Push(bytes).I(m).I(k).I(rowWords).Bytes;
+        uint passRows = (uint)Math.Clamp(m, 1, Limits.MaxGroupsX);
+        if (scales is null)
+        {
+            DispatchKernel(kernels.XTerms!, passRows, 1, 1, [x, terms], push);
+        }
+        else
+        {
+            DispatchKernel(kernels.XTerms!, passRows, 1, 1, [x, terms, scales], push);
+        }
+
+        if (measuring)
+        {
+            return (terms, scales, true);
+        }
+
+        DropTerms();
+        _heldTerms = (x, m, k, form, BlockOf(x).WrittenIn, terms, scales);
+        return (terms, scales, false);
+    }
+
+    // The terms held, released (reused in queue order).
+    private void DropTerms()
+    {
+        if (_heldTerms is { } held)
+        {
+            _heldTerms = null;
+            held.Terms.Release();
+            held.Scales?.Release();
+        }
+    }
     // Whether the integer-dot tile takes the shape here: its kernels made (an int8 reading the integer lanes take), integer
     // dot products enabled (IDRAK_VULKAN_HIDE dot), k a whole number of pattern blocks (so of x's blocks of 32).
     private bool DotTileTakes(PromptKernels kernels, int k) =>
@@ -642,11 +802,14 @@ internal sealed unsafe partial class VulkanBackend
             return "described lane, rows lane in passes of 8 rows (x as it is, the stored values decoded in registers; the formula's group)";
         }
 
-        if (lane == PromptTermLane && kernels.TermForm is { } form)
+        if ((lane == PromptTermLane || StagedTileOf(lane) >= 0) && kernels.TermForm is { } form)
         {
             string kind = form.Half ? "float16" : "bfloat16";
+            string staged = StagedTileOf(lane) is >= 0 and var tile
+                ? string.Create(CultureInfo.InvariantCulture, $"; x's terms made once, each step staged ahead, {VulkanKernels.TermsStagedTiles[tile].Rows} x {VulkanKernels.TermsStagedTiles[tile].Columns} tiles, steps of {VulkanKernels.TermsStagedTiles[tile].Depth}")
+                : "";
             return string.Create(CultureInfo.InvariantCulture,
-                $"described lane, {kind} matrices (W as stored, x as {form.XTerms} {kind} terms{(form.Half ? " in its row's power-of-two scale" : "")}; block sums)");
+                $"described lane, {kind} matrices (W as stored, x as {form.XTerms} {kind} terms{(form.Half ? " in its row's power-of-two scale" : "")}; block sums{staged})");
         }
 
         if (lane == Coop2TermLane && kernels is { TermForm: { } floats, Coop2TermSpec: { } coop2Terms })
@@ -691,7 +854,7 @@ internal sealed unsafe partial class VulkanBackend
     private static XRounding PromptRounding(int choice, PromptKernels kernels) => PromptLaneRounding(LaneOf(choice), kernels);
 
     private static XRounding PromptLaneRounding(int lane, PromptKernels kernels) =>
-        lane is PromptTermLane or Coop2TermLane && kernels.TermForm is { } form ? form.Rounding
+        (lane is PromptTermLane or Coop2TermLane || StagedTileOf(lane) >= 0) && kernels.TermForm is { } form ? form.Rounding
         : (lane is S8Lane or Coop2Lane or Coop2TallLane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length) && kernels.Reader?.Narrow is { } narrow ? new XRounding(XForm.Int8Blocks, narrow.Digits)
         : XRounding.Exact;
 

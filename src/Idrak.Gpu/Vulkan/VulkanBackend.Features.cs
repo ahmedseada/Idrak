@@ -99,6 +99,19 @@ internal enum VulkanFeatures : uint
     /// <see cref="MemoryModel"/> (every device has it; a name to turn it off).
     /// </summary>
     AttentionBlocks = 1 << 24,
+
+    /// <summary>
+    /// The float32 product's few-rows lane (VulkanKernels.MatRows.cs: the workgroup staging b for a few rows' chains), a
+    /// measured candidate of the product's (every device has it; a name to turn it off).
+    /// </summary>
+    FloatRows = 1 << 25,
+
+    /// <summary>
+    /// The KHR term lane staged ahead (VulkanKernels.TermsStaged.cs: x's terms made once a product, each step's loads in
+    /// flight while the matrices run over the one before), a measured prompt lane beside the term lane, taken with its
+    /// matrices' kind (every device has it; a name to turn it off).
+    /// </summary>
+    StagedTerms = 1 << 26,
 }
 
 /// <summary>The extensions the features' probe reads the device's listing for (each bit one name of <see cref="VulkanFeatureSet.ExtensionNames"/>).</summary>
@@ -220,7 +233,7 @@ internal sealed record VulkanFeatureSet
         bool v12 = api >= MakeVersion(1, 2), v13 = api >= MakeVersion(1, 3);
         bool Listed(VulkanExtensions e) => (listed & e) != 0;
         var available = VulkanFeatures.Storage16 | VulkanFeatures.Int16 | VulkanFeatures.Int64 | VulkanFeatures.Float64 | VulkanFeatures.Subgroups
-                        | VulkanFeatures.Timestamps | VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks;
+                        | VulkanFeatures.Timestamps | VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms;
         available |= v12 || Listed(VulkanExtensions.Storage8) ? VulkanFeatures.Storage8 : 0;
         available |= v12 || Listed(VulkanExtensions.Float16Int8) ? VulkanFeatures.Int8 | VulkanFeatures.Float16 : 0;
         available |= v13 || Listed(VulkanExtensions.IntegerDot) ? VulkanFeatures.Dot : 0;
@@ -456,7 +469,7 @@ internal sealed record VulkanFeatureSet
         f |= floats.RoundingModeRteFloat16 != 0 ? VulkanFeatures.Rte16 : 0;
         f |= floats.SignedZeroInfNanPreserveFloat32 != 0 ? VulkanFeatures.InfNan : 0;
         f |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
-        f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks;
+        f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms;
         f |= layout.WorkgroupMemoryExplicitLayout != 0 ? VulkanFeatures.Layout : 0;
         f |= memoryModel.VulkanMemoryModel != 0 && memoryModel.VulkanMemoryModelDeviceScope != 0 ? VulkanFeatures.MemoryModel : 0;
 
