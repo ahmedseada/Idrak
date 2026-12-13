@@ -14,7 +14,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] SpirvGroup =
     [
         ("spirv: every Vulkan kernel builds at every workgroup width, with and without subgroup reductions, keeps the contract and passes spirv-val (when installed)", SpirvKernelsValidate),
-        ("spirv: the float32 product on cooperative_matrix2, the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it), the float32 cache's cooperative_matrix2 prompt attention, the float32 product's few-rows lane and the KHR term lane staged ahead with its x-terms pass, at several invocation counts, depths and shapes, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
+        ("spirv: the float32 product on cooperative_matrix2, the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it), the float32 cache's cooperative_matrix2 prompt attention, the float32 product's few-rows lane and its cooperative_matrix2 lane staged ahead, and the KHR term lane staged ahead, with their x-terms passes, at several invocation counts, depths and shapes, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
     ];
 
     // Instructions of `opcode` in a module (with `operand` as their first operand when given).
@@ -117,6 +117,29 @@ internal abstract partial class Tests
                 }
             }
         }
+
+        // The float32 product's cooperative_matrix2 lane staged ahead, at invocations a device may report, each tile and layout
+        // of b, and its x-terms pass.
+        foreach (int threads in new[] { 64, 128, 256 })
+        {
+            foreach (var (rows, depth) in VulkanKernels.Coop2StagedTiles)
+            {
+                foreach (bool transB in new[] { false, true })
+                {
+                    var kernel = VulkanKernels.Coop2Staged(threads, rows, depth, transB);
+                    Check(kernel.LocalSize == threads && kernel.Bindings == 3 && kernel.PushBytes == 20 && kernel.Writes == 1UL << 2
+                        && kernel.SharedBytes == VulkanKernels.Coop2StagedSharedBytes(rows, depth),
+                        $"{kernel.Name}: local size {kernel.LocalSize}, {kernel.Bindings} bindings, {kernel.PushBytes} push-constant bytes, writes {kernel.Writes:X}, {kernel.SharedBytes} bytes of workgroup memory");
+                    terms.Add(kernel);
+                }
+            }
+        }
+
+        var floatTerms = VulkanKernels.Coop2XTerms(256);
+        Check(floatTerms.Bindings == 2 && floatTerms.PushBytes == 12 && floatTerms.Writes == 0b10UL, $"{floatTerms.Name}: {floatTerms.Bindings} bindings, {floatTerms.PushBytes} push-constant bytes, writes {floatTerms.Writes:X}");
+        Check(Throws<ArgumentOutOfRangeException>(() => VulkanKernels.Coop2Staged(128, 48, 16, false)) && Throws<ArgumentOutOfRangeException>(() => VulkanKernels.Coop2Staged(128, 64, 24, false)),
+            "the staged cooperative_matrix2 lane takes its tiles' rows and steps of whole blocks alone");
+        terms.Add(floatTerms);
 
         // The KHR term lane staged ahead of float16 and bfloat16 codes, in shapes the kernels tile, and its x-terms pass.
         foreach (var type in new Idrak.Abstraction.IElementType[] { Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.BF16.Type })

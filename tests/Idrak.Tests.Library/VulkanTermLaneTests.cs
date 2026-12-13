@@ -130,4 +130,123 @@ internal abstract partial class Tests
         Console.WriteLine($"    ({device}, {M}x{K}->{N} against float64:\n      {string.Join("\n      ", lines)})");
     }
 
+    // The float32 product's staged cooperative_matrix2 lane (VulkanKernels.Coop2Staged.cs) against the lane it stages and
+    // against float64: x [67, 1024] (an outlier row and a tiny row) by b [1024, 132] or transposed, beta 0 and 0.5.
+    internal static void VulkanCoop2StagedLanes(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan || device.Backend is not Idrak.Gpu.Vulkan.VulkanBackend backend)
+        {
+            return;
+        }
+
+        if (!backend.MatrixProductOffered)
+        {
+            Skip($"no cooperative_matrix2 float32 product on {device}");
+        }
+
+        const int M = 67, N = 132, K = 1024;
+        var random = new Random(31);
+        var xs = new float[M * K];
+        for (int i = 0; i < xs.Length; i++)
+        {
+            int row = i / K;
+            xs[i] = (float)(random.NextDouble() * 2 - 1) * (row == 1 && i % K % 70 == 7 ? 1000f : row == 2 ? 1e-6f : 1f);
+        }
+
+        var bs = new float[K * N];
+        var c0 = new float[M * N];
+        for (int i = 0; i < bs.Length; i++)
+        {
+            bs[i] = (float)(random.NextDouble() * 2 - 1);
+        }
+
+        for (int i = 0; i < c0.Length; i++)
+        {
+            c0[i] = (float)(random.NextDouble() * 2 - 1);
+        }
+
+        var lines = new List<string>();
+        int staged = 0;
+        foreach (bool transB in new[] { false, true })
+        {
+            foreach (float beta in new[] { 0f, 0.5f })
+            {
+                // op(b)[kk, j] = bs[kk * N + j], stored transposed as [N, K] where transB.
+                var stored = transB ? Enumerable.Range(0, K * N).Select(i => bs[i % K * N + i / K]).ToArray() : bs;
+                var (exact, magnitude) = (new double[M * N], new double[M * N]);
+                for (int r = 0; r < M; r++)
+                {
+                    for (int j = 0; j < N; j++)
+                    {
+                        double sum = beta * (double)c0[r * N + j], size = Math.Abs(sum);
+                        for (int kk = 0; kk < K; kk++)
+                        {
+                            double term = (double)xs[r * K + kk] * bs[kk * N + j];
+                            (sum, size) = (sum + term, size + Math.Abs(term));
+                        }
+
+                        (exact[r * N + j], magnitude[r * N + j]) = (sum, size);
+                    }
+                }
+
+                float[] Run(int kernel)
+                {
+                    var (a, b, c) = (backend.Allocate(M * K, false), backend.Allocate(K * N, false), backend.Allocate(M * N, false));
+                    try
+                    {
+                        backend.Upload(xs, a);
+                        backend.Upload(stored, b);
+                        backend.Upload(c0, c);
+                        Idrak.Gpu.Vulkan.VulkanBackend.MatMulKernel = kernel;
+                        try
+                        {
+                            backend.BatchedMatMulKernel(a, b, c, 1, M, N, K, false, transB, beta);
+                        }
+                        finally
+                        {
+                            Idrak.Gpu.Vulkan.VulkanBackend.MatMulKernel = null;
+                        }
+
+                        var values = new float[M * N];
+                        backend.Download(c, values);
+                        return values;
+                    }
+                    finally
+                    {
+                        a.Release();
+                        b.Release();
+                        c.Release();
+                    }
+                }
+
+                var lane = Run(4);
+                for (int tile = 0; tile < Idrak.Gpu.Vulkan.VulkanKernels.Coop2StagedTiles.Length; tile++)
+                {
+                    if (!backend.MatMulKernelRuns(5 + 16 * tile, 1, M, N, K, false, transB))
+                    {
+                        continue;                                          // a tile past the device's workgroup memory
+                    }
+
+                    var got = Run(5 + 16 * tile);
+                    double worst = 0;
+                    int differ = 0;
+                    for (int i = 0; i < got.Length; i++)
+                    {
+                        worst = Math.Max(worst, float.IsFinite(got[i]) ? Math.Abs(got[i] - exact[i]) / magnitude[i] : double.PositiveInfinity);
+                        differ += BitConverter.SingleToInt32Bits(got[i]) != BitConverter.SingleToInt32Bits(lane[i]) ? 1 : 0;
+                    }
+
+                    var (rows, depth) = Idrak.Gpu.Vulkan.VulkanKernels.Coop2StagedTiles[tile];
+                    string name = $"{rows} x 64 tiles, steps of {depth}{(transB ? ", b transposed" : "")}, beta {beta}";
+                    Check(worst <= 1e-6, $"{device}: the staged cooperative_matrix2 lane ({name}): {worst:E2} of the terms' magnitudes off the float64 product");
+                    Check(differ == 0, $"{device}: the staged cooperative_matrix2 lane ({name}) differs from the lane it stages in {differ} of {got.Length} outputs");
+                    lines.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{name}: {worst:E2} of the terms' magnitudes, the lane's bits"));
+                    staged++;
+                }
+            }
+        }
+
+        Check(staged > 0, $"{device}: no tile of the staged cooperative_matrix2 lane runs");
+        Console.WriteLine($"    ({device}, {M}x{K}->{N}, {staged} staged runs:\n      {string.Join("\n      ", lines)})");
+    }
 }

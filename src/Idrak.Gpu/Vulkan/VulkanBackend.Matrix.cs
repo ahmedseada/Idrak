@@ -128,6 +128,81 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
+    // The staged cooperative_matrix2 lane's kernels (VulkanKernels.Coop2Staged.cs): a slot a tile (Coop2StagedTiles) and
+    // layout of b, built and its pipeline created on first use; null where this backend does not run the cooperative_matrix2
+    // term lanes or the staged lane (IDRAK_VULKAN_HIDE coop2staged), its workgroup memory (with what the matrices keep)
+    // passes the device's, or the driver rejects it. And x's terms' pass, made with the first of them. Guarded by _coopLock.
+    private readonly VulkanKernel?[] _coop2Staged = new VulkanKernel?[VulkanKernels.Coop2StagedTiles.Length * 2];
+    private readonly bool[] _coop2StagedChecked = new bool[VulkanKernels.Coop2StagedTiles.Length * 2];
+    private VulkanKernel? _coop2XTerms;
+
+    private VulkanKernel? Coop2StagedKernel(int tile, bool transB)
+    {
+        lock (_coopLock)
+        {
+            int at = tile * 2 + (transB ? 1 : 0);
+            if (_coop2StagedChecked[at])
+            {
+                return _coop2Staged[at];
+            }
+
+            _coop2StagedChecked[at] = true;
+            if (!Has(VulkanFeatures.Coop2Staged) || !Coop2TermsEnabled || Coop2TermThreads(_features) is not int threads)
+            {
+                return null;
+            }
+
+            var (rows, depth) = VulkanKernels.Coop2StagedTiles[tile];
+            var built = VulkanKernels.Coop2Staged(threads, rows, depth, transB);
+            if (built.SharedBytes + _features.Coop2Limits.ReservedShared > Limits.SharedBytes)
+            {
+                return null;
+            }
+
+            // A workgroup-scope matrix spans every subgroup: the pipeline keeps the device's default size.
+            var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+            try
+            {
+                using var quiet = DeviceException.Handled();
+                _ = PipelineOf(kernel);
+            }
+            catch (DeviceException)
+            {
+                return null;                                                   // the driver rejects it: never a candidate
+            }
+
+            if (_coop2XTerms is null)
+            {
+                var pass = VulkanKernels.Coop2XTerms(Width);
+                _coop2XTerms = new VulkanKernel(pass.Words, pass.Bindings, pass.PushBytes, pass.Name, pass.Writes) { DefaultSubgroupSize = true };
+            }
+
+            _coop2Staged[at] = kernel;
+            return kernel;
+        }
+    }
+
+    // The staged cooperative_matrix2 lane's product at tile `tile` (MatValid took the shape): x's three terms made for this
+    // product by their pass into a storage of the call, the product over them and b as stored, the terms released after it
+    // (the float32 products of one x run one by one: Linear.ForwardMany has no group of them for a prompt).
+    private void RunCoop2Staged(int tile, Storage a, Storage b, Storage c, int m, int n, int k, bool transB, float beta)
+    {
+        var (rows, _) = VulkanKernels.Coop2StagedTiles[tile];
+        int rowWords = VulkanKernels.XTermRowWords(k);
+        var terms = Allocate((int)(3L * m * rowWords), zeroed: false);
+        try
+        {
+            Span<byte> bytes = stackalloc byte[20];
+            DispatchKernel(_coop2XTerms!, (uint)Math.Clamp(m, 1, Limits.MaxGroupsX), 1, 1, [a, terms], new Push(bytes).I(m).I(k).I(rowWords).Bytes);
+            DispatchKernel(Coop2StagedKernel(tile, transB)!, (uint)((n + VulkanKernels.Coop2StagedColumns - 1) / VulkanKernels.Coop2StagedColumns),
+                (uint)((m + rows - 1) / rows), 1, [terms, b, c], new Push(bytes).I(m).I(n).I(k).I(rowWords).F(beta).Bytes);
+        }
+        finally
+        {
+            terms.Release();                                                  // reused in queue order
+        }
+    }
+
     /// <summary>The cooperative matrices in one line, for benchmark headers.</summary>
     internal string DescribeMatrixUnits()
     {

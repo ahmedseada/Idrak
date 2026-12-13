@@ -118,6 +118,13 @@ internal enum VulkanFeatures : uint
     /// the device while the rest is recorded): every device has it; a name to keep a pass in one batch.
     /// </summary>
     SubmitParts = 1 << 27,
+
+    /// <summary>
+    /// The float32 product's cooperative_matrix2 lane staged ahead (VulkanKernels.Coop2Staged.cs: x's terms made once a
+    /// product, each step's loads in flight while the matrices run over the one before), a measured candidate beside that
+    /// lane, taken with cooperative_matrix2 and bfloat16 matrices (every device has it; a name to turn it off).
+    /// </summary>
+    Coop2Staged = 1 << 28,
 }
 
 /// <summary>The extensions the features' probe reads the device's listing for (each bit one name of <see cref="VulkanFeatureSet.ExtensionNames"/>).</summary>
@@ -240,7 +247,7 @@ internal sealed record VulkanFeatureSet
         bool Listed(VulkanExtensions e) => (listed & e) != 0;
         var available = VulkanFeatures.Storage16 | VulkanFeatures.Int16 | VulkanFeatures.Int64 | VulkanFeatures.Float64 | VulkanFeatures.Subgroups
                         | VulkanFeatures.Timestamps | VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms
-                        | VulkanFeatures.SubmitParts;
+                        | VulkanFeatures.SubmitParts | VulkanFeatures.Coop2Staged;
         available |= v12 || Listed(VulkanExtensions.Storage8) ? VulkanFeatures.Storage8 : 0;
         available |= v12 || Listed(VulkanExtensions.Float16Int8) ? VulkanFeatures.Int8 | VulkanFeatures.Float16 : 0;
         available |= v13 || Listed(VulkanExtensions.IntegerDot) ? VulkanFeatures.Dot : 0;
@@ -476,7 +483,8 @@ internal sealed record VulkanFeatureSet
         f |= floats.RoundingModeRteFloat16 != 0 ? VulkanFeatures.Rte16 : 0;
         f |= floats.SignedZeroInfNanPreserveFloat32 != 0 ? VulkanFeatures.InfNan : 0;
         f |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
-        f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms | VulkanFeatures.SubmitParts;
+        f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms | VulkanFeatures.SubmitParts
+             | VulkanFeatures.Coop2Staged;
         f |= layout.WorkgroupMemoryExplicitLayout != 0 ? VulkanFeatures.Layout : 0;
         f |= memoryModel.VulkanMemoryModel != 0 && memoryModel.VulkanMemoryModelDeviceScope != 0 ? VulkanFeatures.MemoryModel : 0;
 

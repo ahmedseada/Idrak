@@ -893,14 +893,16 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     /// <summary>
     /// Tests and benchmarks only: the float32 product kernel (0 small, 1 tiled, 2 register-blocked, 4 cooperative_matrix2's
     /// terms, 3 + 16 · c + 64 · l the few-rows lane at <see cref="VulkanKernels.MatRowsColumns"/>' place c and
-    /// <see cref="VulkanKernels.MatRowsLoads"/>' place l) when it fits.
+    /// <see cref="VulkanKernels.MatRowsLoads"/>' place l, 5 + 16 · t the staged cooperative_matrix2 lane at
+    /// <see cref="VulkanKernels.Coop2StagedTiles"/>' place t) when it fits.
     /// </summary>
     internal static int? MatMulKernel { get; set; }
 
     // The float32 product's variants (a stored choice of any other number is not valid: measured again), in a choice's low
     // four bits; the few-rows lane's columns (VulkanKernels.MatRowsColumns' place) in the two above them, its loads an
-    // invocation (VulkanKernels.MatRowsLoads' place) above those.
-    private const int MatSmall = 0, MatTiled = 1, MatBlocked = 2, MatRows = 3, MatCoop2 = 4, MatPlaceShift = 4, MatLoadsShift = 6;
+    // invocation (VulkanKernels.MatRowsLoads' place) above those; the staged cooperative_matrix2 lane's tile
+    // (VulkanKernels.Coop2StagedTiles' place) in the columns' bits.
+    private const int MatSmall = 0, MatTiled = 1, MatBlocked = 2, MatRows = 3, MatCoop2 = 4, MatCoop2Staged = 5, MatPlaceShift = 4, MatLoadsShift = 6;
 
     // The few-rows lane's kernels (VulkanKernels.MatRows.cs): a slot a width (MinWidth to MaxWidth), columns place, loads
     // place, layout of b and load width, each made the first time it runs.
@@ -963,45 +965,49 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         int chosen;
         if (MatMulKernel is int forced)
         {
-            chosen = MatValid(WithWidth(Width, forced), m, n, transB) ? WithWidth(Width, forced) : fallback;
+            chosen = MatValid(WithWidth(Width, forced), batch, m, n, k, transA, transB) ? WithWidth(Width, forced) : fallback;
         }
         else
         {
             var key = new VulkanTuneKey(VulkanTuneOp.MatMul, (transA ? 2 : 0) + (transB ? 1 : 0), batch, m, n, k);
-            if (!TryTuned(key, out chosen) || !MatValid(chosen, m, n, transB))
+            if (!TryTuned(key, out chosen) || !MatValid(chosen, batch, m, n, k, transA, transB))
             {
                 chosen = fallback;
                 if (CanTune)
                 {
-                    chosen = MeasureMatMul(key, fallback, a, b, c, batch, m, n, k, transB, push);
+                    chosen = MeasureMatMul(key, fallback, a, b, c, batch, m, n, k, transA, transB, beta, push);
                 }
             }
         }
 
-        RunMatMul(chosen, a, b, c, batch, m, n, k, transB, push);
+        RunMatMul(chosen, a, b, c, batch, m, n, k, transA, transB, beta, push);
     }
 
     // Measures a float32 product's candidates (MatCandidates) on a scratch output. Kept apart from the operation so its
     // usual calls make no closure.
-    private int MeasureMatMul(VulkanTuneKey key, int fallback, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transB, ReadOnlySpan<byte> push)
+    private int MeasureMatMul(VulkanTuneKey key, int fallback, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta,
+        ReadOnlySpan<byte> push)
     {
         var pushed = push.ToArray();
-        return TuneWithScratch(key, MatCandidates(m, n, transB), fallback, [a, b, c], 1UL << 2,
-            (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, k, transB, pushed), rotated: m <= DecodeRows ? 1UL << 1 : 0);
+        return TuneWithScratch(key, MatCandidates(batch, m, n, k, transA, transB), fallback, [a, b, c], 1UL << 2,
+            (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, k, transA, transB, beta, pushed), rotated: m <= DecodeRows ? 1UL << 1 : 0);
     }
 
     // At each candidate width: the small kernel (an invocation per output, any shape), the tiled one and the
     // register-blocked one where their workgroup counts fit, and for a few rows the few-rows lane at each of its columns
     // and loads (VulkanKernels.MatRows.cs: IDRAK_VULKAN_HIDE floatrows takes it away); and the cooperative_matrix2 kernel (its own
-    // workgroup) where this backend runs it (VulkanBackend.Matrix.cs). Every one adds each output's terms in the same order.
-    private int[] MatCandidates(int m, int n, bool transB)
+    // workgroup) where this backend runs it (VulkanBackend.Matrix.cs), and that lane staged ahead at each of its tiles
+    // (VulkanKernels.Coop2Staged.cs: IDRAK_VULKAN_HIDE coop2staged takes it away), whose bits are that lane's. Every one
+    // but the cooperative_matrix2 lanes adds each output's terms in the same order (theirs is the matrix units').
+    private int[] MatCandidates(int batch, int m, int n, int k, bool transA, bool transB)
     {
-        var candidates = new List<int>((3 + VulkanKernels.MatRowsColumns.Length * VulkanKernels.MatRowsLoads.Length) * CandidateWidths.Length + 1);
+        var candidates = new List<int>((3 + VulkanKernels.MatRowsColumns.Length * VulkanKernels.MatRowsLoads.Length) * CandidateWidths.Length + 1
+            + VulkanKernels.Coop2StagedTiles.Length);
         foreach (int width in CandidateWidths)
         {
             foreach (int variant in new[] { MatSmall, MatTiled, MatBlocked })
             {
-                if (MatValid(WithWidth(width, variant), m, n, transB))
+                if (MatValid(WithWidth(width, variant), batch, m, n, k, transA, transB))
                 {
                     candidates.Add(WithWidth(width, variant));
                 }
@@ -1012,7 +1018,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 for (int loadsAt = 0; loadsAt < VulkanKernels.MatRowsLoads.Length; loadsAt++)
                 {
                     int rows = MatRows | place << MatPlaceShift | loadsAt << MatLoadsShift;
-                    if (MatValid(WithWidth(width, rows), m, n, transB))
+                    if (MatValid(WithWidth(width, rows), batch, m, n, k, transA, transB))
                     {
                         candidates.Add(WithWidth(width, rows));
                     }
@@ -1020,9 +1026,17 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             }
         }
 
-        if (MatValid(WithWidth(Width, MatCoop2), m, n, transB))
+        if (MatValid(WithWidth(Width, MatCoop2), batch, m, n, k, transA, transB))
         {
             candidates.Add(WithWidth(Width, MatCoop2));
+        }
+
+        for (int tile = 0; tile < VulkanKernels.Coop2StagedTiles.Length; tile++)
+        {
+            if (MatValid(WithWidth(Width, MatCoop2Staged | tile << MatPlaceShift), batch, m, n, k, transA, transB))
+            {
+                candidates.Add(WithWidth(Width, MatCoop2Staged | tile << MatPlaceShift));
+            }
         }
 
         return [.. candidates];
@@ -1030,11 +1044,13 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // Whether a choice (a stored one too) can run here: a candidate width, and its blocks within the workgroup counts; the
     // few-rows lane where this backend runs it, for at most the rows its workgroup takes, its kernel within the device's
-    // workgroup memory.
-    private bool MatValid(int choice, int m, int n, bool transB)
+    // workgroup memory; the staged cooperative_matrix2 lane for one product of more rows than a decoding step's, x not
+    // transposed, b's rows (transposed: its columns) whole 16-byte words, its kernel made and accepted.
+    private bool MatValid(int choice, int batch, int m, int n, int k, bool transA, bool transB)
     {
         int width = WidthOf(choice), variant = choice & 15, place = (choice & Rest) >> MatPlaceShift & 3, loadsAt = (choice & Rest) >> MatLoadsShift;
-        if (!CandidateWidth(width) || (place != 0 || loadsAt != 0) && variant != MatRows || loadsAt >= VulkanKernels.MatRowsLoads.Length)
+        if (!CandidateWidth(width) || place != 0 && variant is not (MatRows or MatCoop2Staged) || loadsAt != 0 && variant != MatRows
+            || loadsAt >= VulkanKernels.MatRowsLoads.Length)
         {
             return false;
         }
@@ -1048,15 +1064,23 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                        && MatFits(VulkanKernels.MatRowsColumns[place], 1, n)
                        && VulkanKernels.MatRowsShared(width, VulkanKernels.MatRowsColumns[place], VulkanKernels.MatRowsLoads[loadsAt], transB) <= Limits.SharedBytes,
             MatCoop2 => width == Width && MatFits(VulkanKernels.CoopBlock, m, n) && CoopKernel() is not null,
+            MatCoop2Staged => width == Width && batch == 1 && !transA && m > DecodeRows && (transB ? k : n) % 4 == 0 && place < VulkanKernels.Coop2StagedTiles.Length
+                              && (n + VulkanKernels.Coop2StagedColumns - 1) / VulkanKernels.Coop2StagedColumns <= Limits.MaxGroupsX
+                              && (m + VulkanKernels.Coop2StagedTiles[place].Rows - 1) / VulkanKernels.Coop2StagedTiles[place].Rows <= Limits.MaxGroupsY
+                              && 3L * m * VulkanKernels.XTermRowWords(k) <= int.MaxValue && BlockBytes((int)Math.Min(int.MaxValue, 3L * m * VulkanKernels.XTermRowWords(k))) <= MaxStorageBytes
+                              && Coop2StagedKernel(place, transB) is not null,
             _ => false,
         };
     }
+
+    /// <summary>Tests: whether the float32 product's kernel <paramref name="kernel"/> (<see cref="MatMulKernel"/>'s numbers) runs the shape here.</summary>
+    internal bool MatMulKernelRuns(int kernel, int batch, int m, int n, int k, bool transA, bool transB) => MatValid(WithWidth(Width, kernel), batch, m, n, k, transA, transB);
 
     // Whether the product's blocks of `edge` fit the device's workgroup counts.
     private bool MatFits(int edge, int m, int n) =>
         (n + edge - 1) / edge <= Limits.MaxGroupsX && (m + edge - 1) / edge <= Limits.MaxGroupsY;
 
-    private void RunMatMul(int choice, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transB, ReadOnlySpan<byte> push)
+    private void RunMatMul(int choice, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta, ReadOnlySpan<byte> push)
     {
         int width = WidthOf(choice), variant = choice & 15;
         if (variant == MatSmall)
@@ -1072,6 +1096,12 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             int place = (choice & Rest) >> MatPlaceShift & 3, loadsAt = (choice & Rest) >> MatLoadsShift, columns = VulkanKernels.MatRowsColumns[place];
             bool vector = (transB ? k : n) % 4 == 0;                       // b's rows (transposed: its columns) whole 16-byte words
             DispatchKernel(MatRowsKernel(width, place, loadsAt, transB, vector)!, (uint)((n + columns - 1) / columns), 1, gz, [a, b, c], push);
+            return;
+        }
+
+        if (variant == MatCoop2Staged)
+        {
+            RunCoop2Staged((choice & Rest) >> MatPlaceShift & 3, a, b, c, m, n, k, transB, beta);
             return;
         }
 
