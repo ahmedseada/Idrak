@@ -69,6 +69,11 @@ internal abstract partial class Tests
         Check(plain.Plain && plain.ApiVersion == v11 && plain.Features == VulkanFeatures.Graphs, $"plain: Vulkan 1.1, graphs only ({VulkanFeatureSet.NamesOf(plain.Features)})");
         Check(device13.Lower(VulkanHide.Parse("dot, push;graphs")).Lowered == "no dot, no push, no graphs", "names separated by commas, spaces or semicolons, said in order");
 
+        // The tuner's ways with a fallback hide no feature: tune.parts runs every candidate of a measurement whole.
+        var whole = VulkanHide.Parse("tune.parts");
+        Check(whole.WholeRunsOnly && !VulkanHide.None.WholeRunsOnly && whole.Hidden == VulkanFeatures.None && whole.Said == "no tune.parts"
+              && device13.Lower(whole).Features == full, "tune.parts: candidates run whole, no feature hidden");
+
         // An unknown name or version throws naming what is known.
         foreach (string bad in (string[])["dp4a", "api=1.0", "api=2"])
         {

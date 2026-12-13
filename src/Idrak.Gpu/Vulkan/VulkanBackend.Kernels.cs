@@ -226,9 +226,11 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // them rotated past the L2 (VulkanReplay), as a step reads them; `replayOf`, where the weights are not among
     // `storages` (a mixture's experts' weights), makes that replay from the bound storages (the scratch in place of the
     // written ones). `inPass`: a choice its caller asks once a use (a stored product's lane at its dispatch), a tie of its
-    // cold timing re-timed inside the real pass (Tune's inPass).
+    // cold timing re-timed inside the real pass (Tune's inPass). `partsOf`: how the candidates run on a part of the
+    // operation's rows, over the bound storages (VulkanParts: the clearly slower ones are left out on parts).
     private int TuneWithScratch(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Storage[] storages, ulong writes,
-        Action<int, Storage[]> run, ulong rotated = 0, bool inPass = false, Func<Storage[], VulkanReplay>? replayOf = null)
+        Action<int, Storage[]> run, ulong rotated = 0, bool inPass = false, Func<Storage[], VulkanReplay>? replayOf = null,
+        Func<Storage[], VulkanParts>? partsOf = null)
     {
         int[] candidateList = candidates.ToArray();
         int chosen = fallback;
@@ -263,7 +265,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 });
             }
 
-            chosen = Tune(key, candidateList, fallback, c => run(c, bound), replay, inPass);
+            chosen = Tune(key, candidateList, fallback, c => run(c, bound), replay, inPass, partsOf?.Invoke(bound));
         });
         return chosen;
     }
@@ -968,14 +970,20 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         RunMatMul(chosen, a, b, c, batch, m, n, k, transA, transB, beta, push);
     }
 
-    // Measures a float32 product's candidates (MatCandidates) on a scratch output. Kept apart from the operation so its
-    // usual calls make no closure.
+    // Measures a float32 product's candidates (MatCandidates) on a scratch output, the clearly slower ones left out on parts
+    // of its rows (the products of the first rows of op(a) and c, any transposition: their elements are the first ones of
+    // the same storages). Kept apart from the operation so its usual calls make no closure.
     private int MeasureMatMul(VulkanTuneKey key, int fallback, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta,
         ReadOnlySpan<byte> push)
     {
         var pushed = push.ToArray();
         return TuneWithScratch(key, MatCandidates(batch, m, n, k, transA, transB), fallback, [a, b, c], 1UL << 2,
-            (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, k, transA, transB, beta, pushed), rotated: m <= DecodeRows ? 1UL << 1 : 0);
+            (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, k, transA, transB, beta, pushed), rotated: m <= DecodeRows ? 1UL << 1 : 0,
+            partsOf: s => new VulkanParts(m, (choice, rows) => MatValid(choice, batch, rows, n, k, transA, transB), (choice, rows) =>
+            {
+                var part = new byte[28];
+                RunMatMul(choice, s[0], s[1], s[2], batch, rows, n, k, transA, transB, beta, new Push(part).I(batch).I(rows).I(n).I(k).B(transA).B(transB).F(beta).Bytes);
+            }));
     }
 
     // At each candidate width: the small kernel (an invocation per output, any shape), the tiled one and the

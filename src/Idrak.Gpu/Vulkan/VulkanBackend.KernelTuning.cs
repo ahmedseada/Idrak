@@ -259,6 +259,13 @@ internal sealed unsafe partial class VulkanBackend
     /// </summary>
     internal sealed record VulkanReplay(Storage[] Rotated, Action<int, Storage[]> Run);
 
+    /// <summary>
+    /// How a measurement's candidates run on a part of the operation's <see cref="Rows"/> (TuneTimed's Screened):
+    /// <c>Fits(candidate, rows)</c>, whether a candidate takes that few rows; <c>Run(candidate, rows)</c>, the candidate on
+    /// the first <c>rows</c> of them (the same storages' first elements read and written: the same work as any of its parts).
+    /// </summary>
+    internal sealed record VulkanParts(int Rows, Func<int, int, bool> Fits, Action<int, int> Run);
+
     // A product of at most this many rows is a decoding step's: its choices are timed replayed (CUDA's TypedGemvRows).
     private const int DecodeRows = 8;
 
@@ -288,7 +295,8 @@ internal sealed unsafe partial class VulkanBackend
     // L2), as a prompt's pass runs its products one after another, or warm where no L2 is measured. `inPass`: a tie of a
     // cold timing is re-timed inside the real pass (VulkanBackend.Retime.cs), where the caller asks the choice once a use
     // (a product's lane at its dispatch); elsewhere head to head where it is timed.
-    private int Tune(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay = null, bool inPass = false)
+    private int Tune(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay = null, bool inPass = false,
+        VulkanParts? parts = null)
     {
         if (candidates.Length <= 1)
         {
@@ -303,7 +311,7 @@ internal sealed unsafe partial class VulkanBackend
         long began = TuningBegan();
         try
         {
-            return TuneTimed(key, candidates, fallback, run, replay, inPass);
+            return TuneTimed(key, candidates, fallback, run, replay, inPass, parts);
         }
         finally
         {
@@ -318,13 +326,28 @@ internal sealed unsafe partial class VulkanBackend
     // replayed choice's in its replay), a cold one's again inside the real pass (PassRetimes). Where the rounds of all would
     // outlast ComputeResources.TuningBudget (a slow device, a large shape, many candidates), one warm run each leaves out
     // only the clearly slower ones (TuneTiming.Survivors, PruneMargin); the rest are measured in full all the same.
-    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay, bool inPass)
+    //
+    // A submission of a measurement holds one candidate's run at most: the work recorded before goes to the device first,
+    // and each candidate's first runs go alone in their submission (as every timed run does). Where the operation runs a
+    // part of its rows (`parts`: the float32 product, a stored product's prompt lanes), the candidates far slower than the
+    // formula's are left out on parts before any whole run of theirs (Screened; IDRAK_VULKAN_HIDE=tune.parts runs every
+    // one whole, as before), so no submission holds the device much longer than the formula's choice's own run (which the
+    // operation runs whole wherever nothing is measured): no candidate runs past the driver's time limit where the formula
+    // does not, on any device.
+    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, VulkanReplay? replay, bool inPass, VulkanParts? parts)
     {
         Interlocked.Increment(ref _measurements);
         var all = candidates.ToArray();
         var outer = t_firstRunsOf;
         try
         {
+            lock (_gate)
+            {
+                Submit();                                                  // the step's work before the measurement, on its own
+            }
+
+            var whole = parts is { Rows: > 1 } && !VulkanHide.Process.WholeRunsOnly ? Screened(key, all, fallback, run, parts) : all;
+
             // The first runs before the timing state (CanTune holds in them, as in the real step): a choice a candidate needs
             // is measured there in its own mode, as wherever its key is first asked (a few rows' product replayed over its
             // weights rotated past the L2, a prompt's cold, its ties re-timed head to head or in the pass), so the candidates
@@ -335,7 +358,7 @@ internal sealed unsafe partial class VulkanBackend
             var list = new List<int>(all.Length);
             var launches = new List<int>(all.Length);
             int formulaAt = -1;                                                // the formula's choice's place in `list` (−1: not a candidate, or refused)
-            foreach (int candidate in all)
+            foreach (int candidate in whole)
             {
                 long measured = Measurements, dispatched = Dispatches;
                 try
@@ -351,6 +374,11 @@ internal sealed unsafe partial class VulkanBackend
                 {
                     refused = e;                                           // left out (VulkanBackend.Refusals.cs)
                     continue;
+                }
+
+                lock (_gate)
+                {
+                    Submit();                                              // a candidate's first runs alone in their submission
                 }
 
                 if (candidate == fallback)
@@ -421,6 +449,100 @@ internal sealed unsafe partial class VulkanBackend
         {
             t_timing = false;
             t_firstRunsOf = outer;
+        }
+    }
+
+    // The candidates a measurement runs whole (TuneTimed): every one whose parts of the rows stay within PruneMargin times
+    // the formula's choice's whole run. The formula's whole run is timed first, alone (the lesser of two: a run's noise only
+    // adds time); then each other candidate runs on the first rows, alone in its submission, the part growing from one row
+    // to as many as its pace so far would run within that bound (at least twice the last part's), until the next part
+    // would be the whole. A part past the bound (the lesser of two runs) leaves the candidate out: its whole run takes
+    // longer still, so it can neither win nor tie, and it would hold the device longest. No part runs much past the bound
+    // (twice a part within it, at most), on any device. Where the formula is not a candidate, is refused, or does not take
+    // the whole, every candidate is kept. The timed runs are inside t_timing (choices the parts need use what is known).
+    private int[] Screened(VulkanTuneKey key, int[] all, int fallback, Action<int> run, VulkanParts parts)
+    {
+        bool formula = false;
+        foreach (int candidate in all)
+        {
+            formula |= candidate == fallback;
+        }
+
+        if (!formula || !parts.Fits(fallback, parts.Rows))
+        {
+            return all;
+        }
+
+        bool timing = t_timing;
+        t_timing = true;
+        try
+        {
+            double whole;
+            try
+            {
+                whole = Math.Min(TimeRuns(fallback, 1, run), TimeRuns(fallback, 1, run));
+            }
+            catch (KernelUnavailableException)
+            {
+                return all;                                                // the first runs say so
+            }
+
+            double bound = PruneMargin * whole;
+            var kept = new List<int>(all.Length);
+            var left = LogTuning ? new List<string>() : null;
+            foreach (int candidate in all)
+            {
+                bool slower = false;
+                try
+                {
+                    for (int rows = 1; candidate != fallback && rows < parts.Rows;)
+                    {
+                        if (!parts.Fits(candidate, rows))
+                        {
+                            rows = (int)Math.Min(parts.Rows, 2L * rows);
+                            continue;
+                        }
+
+                        int part = rows;
+                        double time = TimeRuns(candidate, 1, c => parts.Run(c, part));
+                        if (time > bound)
+                        {
+                            time = Math.Min(time, TimeRuns(candidate, 1, c => parts.Run(c, part)));
+                        }
+
+                        if (time > bound)
+                        {
+                            slower = true;
+                            left?.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{candidate} ({part} rows: {time / Math.Max(whole, 1e-9):F3})"));
+                            break;
+                        }
+
+                        rows = (int)Math.Min(parts.Rows, part * Math.Max(2.0, Math.Floor(bound / Math.Max(time, 1e-9))));
+                    }
+                }
+                catch (KernelUnavailableException)
+                {
+                    // refused on a part: its first runs say whether it runs whole
+                }
+
+                if (!slower)
+                {
+                    kept.Add(candidate);
+                }
+            }
+
+            if (left is { Count: > 0 })
+            {
+                Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (parts of its {parts.Rows} rows, each alone, time / formula {fallback}'s whole run): left out past {PruneMargin}: ")
+                    + string.Join(", ", left));
+            }
+
+            return [.. kept];
+        }
+        finally
+        {
+            t_timing = timing;
         }
     }
 

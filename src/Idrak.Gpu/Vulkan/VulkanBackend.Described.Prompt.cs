@@ -533,9 +533,11 @@ internal sealed unsafe partial class VulkanBackend
 
     // Measures the lanes on the real operands, y replaced by scratch. Kept apart so the product's usual calls make no closure.
     // A tie of the cold timing is re-timed inside the real pass (Tune's inPass): PromptProduct asks its lane once a
-    // product, at its dispatch (StoredProductRounding asks it only from the proof).
+    // product, at its dispatch (StoredProductRounding asks it only from the proof). The clearly slower lanes are left out on
+    // parts of x's rows (VulkanParts: the products of x's first rows, a prompt's more than a decoding step's).
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
-        TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true);
+        TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true,
+            partsOf: s => new VulkanParts(m, static (_, rows) => rows > DecodeRows, (lane, rows) => RunPrompt(lane, kernels, s[0], s[1], s[2], rows, n, k)));
 
     // One prompt lane's product (a choice: its lane over its splits of k; the staged term lane over `terms` and a lane over
     // x's int8 digits over `digits` where a group of products of x made them, else its own); false where its grid passes
