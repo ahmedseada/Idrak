@@ -188,8 +188,8 @@ internal sealed unsafe partial class VulkanBackend
     {
         bool canPush = _pushDescriptorSet != null;
         var cached = CachedChoices();
-        bool complete = cached.ContainsKey(PushKey) && cached.ContainsKey("batch-commands/sets") && cached.ContainsKey("in-flight/sets")
-                        && (!canPush || (cached.ContainsKey("batch-commands/pushed") && cached.ContainsKey("in-flight/pushed")));
+        bool complete = cached.ContainsKey(PushKey) && cached.ContainsKey("batch-commands/sets") && cached.ContainsKey("in-flight/sets") && cached.ContainsKey("batch-us/sets")
+                        && (!canPush || (cached.ContainsKey("batch-commands/pushed") && cached.ContainsKey("in-flight/pushed") && cached.ContainsKey("batch-us/pushed")));
         if (!complete)
         {
             var (measurement, choices) = MeasureRuntime(canPush);
@@ -212,6 +212,8 @@ internal sealed unsafe partial class VulkanBackend
         string mode = _usePush ? "pushed" : "sets";
         _maxBatchCommands = PositiveSetting("IDRAK_VULKAN_BATCH_COMMANDS") ?? Parse(cached[$"batch-commands/{mode}"]);
         _maxInFlight = PositiveSetting("IDRAK_VULKAN_IN_FLIGHT") ?? Parse(cached[$"in-flight/{mode}"]);
+        _batchTicks = Has(VulkanFeatures.SubmitParts) && double.TryParse(cached[$"batch-us/{mode}"], NumberStyles.Float, CultureInfo.InvariantCulture, out double partUs) && partUs > 0
+            ? (long)Math.Ceiling(partUs * Stopwatch.Frequency / 1e6) : 0;
         PrepareBatches();
 
         static int Parse(string text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value > 0 ? value : 1;
@@ -238,7 +240,9 @@ internal sealed unsafe partial class VulkanBackend
     //   within 3 % of each other (TuneTiming.Margin) the modes tie and are re-timed head to head (TuneTiming.HeadToHead:
     //   runs of the same dispatches in turns A B B A), the faster winning by any amount: neither is the default;
     // - batch commands: as many as take 1 / SubmitShare times a submission's cost to record (submission costs at most
-    //   SubmitShare of the host's time);
+    //   SubmitShare of the host's time); and that time itself (batch-us), the host time a batch is recorded for before it
+    //   goes to the device in part while the rest is recorded (a model's pass, whose host time per command is far more
+    //   than this empty kernel's);
     // - batches in flight: enough that the batches the host records while one batch makes its round trip through the
     //   device fit, plus the one being waited for (at least two: one running while the next is recorded).
     // Leaves no pipeline or storage behind, and resets the dispatch counters.
@@ -411,6 +415,7 @@ internal sealed unsafe partial class VulkanBackend
             string name = mode == 0 ? "pushed" : "sets";
             choices[$"batch-commands/{name}"] = batch.ToString(CultureInfo.InvariantCulture);
             choices[$"in-flight/{name}"] = inFlight.ToString(CultureInfo.InvariantCulture);
+            choices[$"batch-us/{name}"] = (submitUs / SubmitShare).ToString("F1", CultureInfo.InvariantCulture);
         }
 
         int chosen = push ? 0 : 1;

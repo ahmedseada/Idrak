@@ -52,7 +52,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         ("subgroups", VulkanFeatures.Subgroups), ("sizecontrol", VulkanFeatures.SizeControl), ("rte16", VulkanFeatures.Rte16), ("infnan", VulkanFeatures.InfNan),
         ("timestamps", VulkanFeatures.Timestamps), ("push", VulkanFeatures.Push), ("graphs", VulkanFeatures.Graphs), ("layout", VulkanFeatures.Layout),
         ("memorymodel", VulkanFeatures.MemoryModel), ("blocks", VulkanFeatures.AttentionBlocks), ("floatrows", VulkanFeatures.FloatRows),
-        ("stagedterms", VulkanFeatures.StagedTerms),
+        ("stagedterms", VulkanFeatures.StagedTerms), ("parts", VulkanFeatures.SubmitParts),
     ];
 
     /// <summary>The setting of this process (read once).</summary>

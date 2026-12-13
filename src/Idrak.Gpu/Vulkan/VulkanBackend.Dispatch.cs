@@ -34,6 +34,11 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     // when the backend starts (VulkanBackend.Tuning.cs; the measurement sets its own while it runs).
     private int _maxBatchCommands = 1;
 
+    // The host time (Stopwatch ticks) a batch is recorded for before it is submitted in part, the rest recorded into the next
+    // while the device runs it: 1 / SubmitShare times a submission's measured cost (VulkanBackend.Tuning.cs), so the parts'
+    // submissions take at most that share of the host's time; 0 where it is not measured or IDRAK_VULKAN_HIDE=parts.
+    private long _batchTicks;
+
     // IDRAK_VULKAN_BARRIERS=all: a barrier before every command, not only where a storage is shared (diagnostics: when
     // results change with it, a dependency was missed).
     private static readonly bool s_barrierEveryCommand = Environment.GetEnvironmentVariable("IDRAK_VULKAN_BARRIERS") == "all";
@@ -159,6 +164,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         public int Pool;                                                       // the pool sets come from now
         public ulong Number;
         public bool Recording;
+        public long Begun;                                                     // when its first command was recorded (Stopwatch ticks)
         public int Count;
         public string Last = "";                                               // the last command recorded by name (a lost device names it)
         public bool ProfileTimed;                                              // its first timestamp written (IDRAK_VULKAN_PROFILE)
@@ -455,6 +461,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             var begin = new VkCommandBufferBeginInfo { SType = StructureCommandBufferBeginInfo, Flags = CommandBufferOneTimeSubmit };
             Check(vkBeginCommandBuffer(batch.Commands, &begin), nameof(vkBeginCommandBuffer));
             batch.Recording = true;
+            batch.Begun = System.Diagnostics.Stopwatch.GetTimestamp();
             batch.Number = _recording;
             batch.Last = "";
             _boundPipeline = 0;
@@ -513,10 +520,13 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         return batch.Commands;
     }
 
-    // After a command: a long batch goes to the device now, so it starts working while more is recorded.
+    // After a command: a long batch goes to the device now, so it starts working while more is recorded; and so does a batch
+    // recorded for as long as a part is (_batchTicks: a prompt's pass, its products long on the device and many on the host,
+    // runs while the host records the rest instead of after it). Not a recorded graph's (it is replayed whole).
     private void Recorded()
     {
-        if (++_batch.Count >= _maxBatchCommands)
+        if (++_batch.Count >= _maxBatchCommands
+            || _batchTicks > 0 && _capture is null && System.Diagnostics.Stopwatch.GetTimestamp() - _batch.Begun >= _batchTicks)
         {
             Submit();
         }
