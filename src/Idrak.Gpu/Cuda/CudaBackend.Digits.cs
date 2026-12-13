@@ -6,7 +6,8 @@ using Idrak.Abstraction.Devices;
 namespace Idrak.Gpu.Cuda;
 
 // x's digits written by the kernel that writes x, asked for explicitly by the step (Backend.Digits.cs): the layout the
-// products of x take it in (StoredXLayout: their measured lanes, read without measuring or using a re-timing's turn), the
+// products of x take it in (StoredXLayout: their measured lanes, read without measuring or using a re-timing's turn: a
+// tie re-timed in the real step or over whole passes by the lane it runs now, one re-timed by segments as not settled), the
 // norm or the gated activation writing x and its digits in that layout into a scratch of their own (WrittenScratch), and
 // the products reading them (StoredMatMulOnDigits) where their lanes take that layout. One set of written digits is held
 // at a time; the step disposes of it after the products. Nothing here remembers a layout or matches an incoming x: a
@@ -93,9 +94,13 @@ internal sealed unsafe partial class CudaBackend
         return SettledChoice(key, candidates[..count], candidates[0], out int lane) ? lane : null;
     }
 
-    // TryTuned's answer without its side effects: a choice made or lent in this process (a tie re-timed in the pass read
-    // as the lane it stands for, no turn of its re-timing used), the only candidate, or the formula's with IDRAK_AUTOTUNE=0;
-    // false where the choice is not settled here yet (nothing measured, nothing read from the cache file).
+    // TryTuned's answer without its side effects: a choice made or lent in this process, the only candidate, or the
+    // formula's with IDRAK_AUTOTUNE=0; false where the choice is not settled here yet (nothing measured, nothing read from
+    // the cache file). A tie re-timed in the real decoding step or over whole prompt passes is read as the lane the step
+    // or pass runs now (its turn's while it is timed: StepRetimes.Value, no turn used), so the writer writes the digits the
+    // lane being timed reads, as it would once decided. A tie re-timed by its uses' segments (PassRetimes) is not settled
+    // until decided: its lane at a use is its turn's, known only by taking that turn, so no lane of it is timed with a
+    // writer's digits the others lack.
     private bool SettledChoice(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
     {
         choice = candidates.Length == 1 ? candidates[0] : fallback;
@@ -108,7 +113,14 @@ internal sealed unsafe partial class CudaBackend
         {
             if (_tuned.TryGetValue(key, out int known) || _lent.TryGetValue(key, out known))
             {
-                known = RecordValue(known);
+                if (PassRetimes.IsCode(known, out int index) && _retimes.At(index) is { Decided: < 0 })
+                {
+                    return false;
+                }
+
+                known = StepRetimes.IsCode(known, out int step) && _steps.Holds(step) ? _steps.Value(step)
+                    : StepRetimes.IsPassCode(known, out int pass) && _passSets.Holds(pass) ? _passSets.Value(pass)
+                    : RecordValue(known);
                 choice = candidates.Contains(known) ? known : fallback;
                 return true;
             }
