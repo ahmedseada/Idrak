@@ -26,6 +26,7 @@ internal sealed partial class VulkanBackend
 
         lock (_tuned)
         {
+            _retimes.Alone = !VulkanHide.Process.RetimeTogether;           // IDRAK_VULKAN_HIDE's retime.alone: every set at a point samples
             int index = _retimes.Open(lanes);
             if (index < 0)
             {

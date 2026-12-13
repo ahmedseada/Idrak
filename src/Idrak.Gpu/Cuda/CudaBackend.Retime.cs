@@ -48,6 +48,7 @@ internal sealed unsafe partial class CudaBackend
             return lanes[0];
         }
 
+        _retimes.Alone = !_limits.RetimeTogether;                         // IDRAK_CUDA_HIDE's retime.alone: every set at a point samples
         int index = _retimes.Open(lanes);
         if (index < 0)
         {

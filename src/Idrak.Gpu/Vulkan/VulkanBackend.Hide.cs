@@ -10,13 +10,20 @@ namespace Idrak.Gpu.Vulkan;
 /// IDRAK_VULKAN_HIDE: runs a Vulkan device as a lower device or an older driver would, to prove the paths they take on
 /// this one (comma, space or semicolon separated): feature names (<see cref="Names"/>: each one optional feature the
 /// kernels may use), api=1.1 or api=1.2 (a lower Vulkan version: the features core above it only where their extension is
-/// listed) and plain (Vulkan 1.1 with no optional feature at all: the floor every type must run on). An unknown name
-/// throws.
+/// listed) and plain (Vulkan 1.1 with no optional feature at all: the floor every type must run on); and the tuner's ways
+/// that have a fallback: retime.alone (<see cref="RetimeTogether"/>). An unknown name throws.
 /// </summary>
 internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, string? Said)
 {
     /// <summary>The environment variable.</summary>
     public const string Variable = "IDRAK_VULKAN_HIDE";
+
+    /// <summary>
+    /// "retime.alone": every undecided tie set used at a point of the pass takes its sample there, all of them timed by the
+    /// one segment (as before VK3L), where otherwise only the first takes it and the others run their standing lane
+    /// (PassRetimes.Alone). No kernel or feature changes.
+    /// </summary>
+    public bool RetimeTogether { get; init; }
 
     /// <summary>Nothing hidden.</summary>
     public static VulkanHide None { get; } = new(VulkanFeatures.None, null, false, null);
@@ -47,7 +54,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
         var hidden = VulkanFeatures.None;
         uint? api = null;
-        bool plain = false;
+        bool plain = false, retimeTogether = false;
         var said = new List<string>();
         foreach (var name in text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -71,6 +78,13 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
                 continue;
             }
 
+            if (string.Equals(name, "retime.alone", StringComparison.OrdinalIgnoreCase))
+            {
+                retimeTogether = true;
+                said.Add("no retime.alone");
+                continue;
+            }
+
             int at = -1;
             for (int i = 0; i < Names.Count; i++)
             {
@@ -82,14 +96,14 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
             if (at < 0)
             {
-                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))})");
+                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone)");
             }
 
             hidden |= Names[at].Features;
             said.Add("no " + Names[at].Name);
         }
 
-        return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said));
+        return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said)) { RetimeTogether = retimeTogether };
     }
 }
 

@@ -745,6 +745,8 @@ internal sealed unsafe partial class CudaBackend
     {
         sizes = PtxKernels.RowsSizes.First(plan);
         Span<int> candidates = stackalloc int[16], values = stackalloc int[16];
+        Span<bool> keyed = stackalloc bool[SizePlaces];
+        int[]?[]? tiedAt = null;                                           // a measured place's tie (its values, the winner first)
         int before = 0, split = LaneSplit(lane);
         for (int place = 0; place < SizePlaces; place++)
         {
@@ -795,7 +797,12 @@ internal sealed unsafe partial class CudaBackend
                         return false;
                     }
 
+                    t_lastTied = null;
                     chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run, rotated ?? []);
+                    if (t_lastTied is { Length: > 1 } tie && place < SizePlaces - 1 && !_limits.SizeTiesAlone)
+                    {
+                        (tiedAt ??= new int[]?[SizePlaces])[place] = tie;
+                    }
                 }
             }
 
@@ -806,11 +813,61 @@ internal sealed unsafe partial class CudaBackend
                 continue;
             }
 
+            keyed[place] = true;
             sizes = WithSize(sizes, direct, place, chosen);
             before = chosen;
         }
 
+        for (int place = 0; tiedAt is not null && place < SizePlaces - 1; place++)
+        {
+            if (tiedAt[place] is { } tie)
+            {
+                sizes = WholeSizes(key, lane, place, tie, keyed[place + 1], sizes, direct, spacer, state, run!, rotated ?? []);
+            }
+        }
+
         return true;
+    }
+
+    // The sizes a size place's tie leaves (RowsSizesFor): the place's tied values (the head to head's winner first, which
+    // the places after it were measured on) each in its place with those later sizes, re-timed whole as the lane's
+    // product runs (replayed for a few rows, cold for a prompt's), the faster kept by any amount; where another value wins,
+    // the place's key and the next place's for that value are kept so (a run that reads them takes these sizes). Settled
+    // at its place alone, a tie was decided with the later places at the module's sizes, and the later ones' best then
+    // depended on it: MXFP4's 1x6144->2048 dp4a lane at four warps took 4 pattern blocks ahead where 1 had tied, its
+    // lanes and warps then fell clearly behind 1's, and the lane, timed so, tied with the one-warp lane, which the step
+    // ran clearly slower (VK3L). IDRAK_CUDA_HIDE's sizes.whole: each place's tie settled at its place alone, as before.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private PtxKernels.RowsSizes WholeSizes<TState>(TuneKey key, int lane, int place, int[] tie, bool nextKeyed, PtxKernels.RowsSizes sizes, bool direct,
+        (Storage X, int M, int K) before, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool> run, Storage[] rotated)
+    {
+        var whole = new PtxKernels.RowsSizes[tie.Length];
+        var positions = new int[tie.Length];
+        for (int i = 0; i < tie.Length; i++)
+        {
+            (whole[i], positions[i]) = (WithSize(sizes, direct, place, tie[i]), i);
+        }
+
+        // The size keys a place's value is read by: the place's own (keyed by the size before it, 0 for the first place).
+        TuneKey SizeKey(int at, PtxKernels.RowsSizes of) =>
+            key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(at, at == 0 ? 0 : SizeOf(of, direct, at - 1)) };
+
+        var spacer = Spacer(before.X, before.M, before.K);
+        var wholeKey = key with { Variant = key.Variant * 100000 + lane * 100 + 90 + place };
+        int won = Tune(wholeKey, positions, 0, i => run(state, whole[i], null), cold: true, before: spacer,
+            replay: rotated.Length == 0 ? null : ProductReplay(rotated, (i, ops) => run(state, whole[i], ops), spacer, before.M));
+        if (won > 0 && won < tie.Length)
+        {
+            KeepChoice(SizeKey(place, whole[won]), tie[won]);
+            if (nextKeyed)
+            {
+                KeepChoice(SizeKey(place + 1, whole[won]), SizeOf(whole[won], direct, place + 1));
+            }
+
+            return whole[won];
+        }
+
+        return sizes;
     }
 
     // One size's measurement (RowsSizesFor), its closure here.

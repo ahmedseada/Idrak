@@ -17,8 +17,14 @@ internal sealed unsafe partial class CudaBackend
     // it), x rounded to int8 once where every product takes the integer lane over narrow codes (the products of one type
     // round x alike: the codes, scales and sums each product's own launch would make), or to its E2M1 digits once where
     // every one takes the float4 lane (CudaBackend.Float4.cs), then each lane's launch on that rounding: two of q/k/v's
-    // three roundings and one of gate/up's two not launched. False where a product takes another lane, or the products
-    // take both (the caller runs each on its own).
+    // three roundings and one of gate/up's two not launched. Where the lanes do not share a rounding, each product by the
+    // lane asked for it here, as its own launch runs it (StoredRouted): a lane is asked once a product, so a tie re-timed in
+    // the pass (PassRetimes) takes one use a product, the lane its turn gave running there. Asked again by the caller
+    // after the first product's launches (IDRAK_CUDA_HIDE's group.each: the group refused), each later product took a
+    // second turn at a point of its own: the first turn's segment held another product's launches alone, and a lane that
+    // broke the group was timed by a fraction of the work it set off (VK3L: MXFP4's keys and values kept a narrow lane
+    // whose prompt ran clearly slower than the float4 lanes it was compared with). False where the products are not all
+    // of one description (refused before any lane is asked: the caller runs each on its own).
     private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
         if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description || DescribedOf(description) is not { } plan
@@ -27,27 +33,66 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
+        // One rounding and one plan for the group: every product of the first's description (a group of mixed types, as a
+        // model's values stored wider than its queries, is refused: the caller runs each on its own).
+        for (int i = 1; i < products.Length; i++)
+        {
+            if (!Equals(products[i].Values.Description, description))
+            {
+                return false;
+            }
+        }
+
         Span<int> lanes = stackalloc int[3], carveouts = stackalloc int[3];
-        bool float4 = false;
+        bool float4 = false, shared = true;
         for (int i = 0; i < products.Length; i++)
         {
-            // One rounding and one plan for the group: every product of the first's description (a group of mixed types,
-            // as a model's values stored wider than its queries, is refused: the caller runs each on its own). Every lane
-            // the integer lane over narrow codes, or every one the float4 lane (x rounded once to its E2M1 digits).
-            if (!Equals(products[i].Values.Description, description)
-                || RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k, out carveouts[i]) is not { } lane
-                || !(i == 0 ? IsNarrowLane(lane) || IsFloat4Lane(lane) : float4 ? IsFloat4Lane(lane) : IsNarrowLane(lane)))
+            // Every lane the integer lane over narrow codes, or every one the float4 lane (x rounded once to its E2M1 digits).
+            if (RoutedLane(x, products[i].Values, products[i].Output, m, products[i].Columns, k, out carveouts[i]) is not { } lane)
+            {
+                return false;                                              // none takes it: the caller runs each on its own
+            }
+
+            shared &= i == 0 ? IsNarrowLane(lane) || IsFloat4Lane(lane) : float4 ? IsFloat4Lane(lane) : IsNarrowLane(lane);
+            float4 |= i == 0 && IsFloat4Lane(lane);
+            lanes[i] = lane;
+            if (!shared && _limits.GroupRefusesMixed)
+            {
+                return false;
+            }
+        }
+
+        var float4Functions = shared && float4 ? Float4Module(plan) : null;
+        if (!shared || float4 && float4Functions is null)
+        {
+            if (_limits.GroupRefusesMixed)
             {
                 return false;
             }
 
-            float4 |= i == 0 && IsFloat4Lane(lane);
-            lanes[i] = lane;
+            int before = t_laneCarveout;
+            try
+            {
+                for (int i = 0; i < products.Length; i++)
+                {
+                    t_laneCarveout = carveouts[i];                         // each lane's own split at its shape
+                    if (!RunRouted(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, sized: true))
+                    {
+                        throw new InvalidOperationException($"The lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
+                    }
+                }
+            }
+            finally
+            {
+                t_laneCarveout = before;
+            }
+
+            return true;
         }
 
         if (float4)
         {
-            if (Float4Module(plan) is not { } float4Functions)
+            if (float4Functions is null)
             {
                 return false;
             }

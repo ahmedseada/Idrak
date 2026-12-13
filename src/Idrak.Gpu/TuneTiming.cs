@@ -489,6 +489,12 @@ internal sealed class TieRetime
         return _taken++;
     }
 
+    /// <summary>
+    /// A use that takes no sample (<see cref="PassRetimes.Alone"/>: another set's sample at its point, or its own all
+    /// taken): the lane the set stands for now (<see cref="Value"/>), which a use again at the same point runs too.
+    /// </summary>
+    internal int Hold() => LastLane = Value;
+
     /// <summary>Sample <paramref name="sample"/> (the latest taken) did not run as the pass runs it: its turn is taken again.</summary>
     internal void Refuse(int sample)
     {
@@ -669,6 +675,19 @@ internal sealed class PassRetimes
     internal bool Any => _open > 0;
 
     /// <summary>
+    /// One set re-timed at a point (default): of the undecided sets used at one point (no launch between their uses: a
+    /// product's lane and the choices made for that lane, a group's products), only the first takes its sample there; the
+    /// others run the lane they stand for (<see cref="TieRetime.Hold"/>), as does a set whose samples are all taken while
+    /// they wait to be timed. A segment then differs between its samples by one set's lane alone: sets that took their
+    /// samples together were each timed over the others' turns (a lane's own choices alternating under it, a group's
+    /// other product changing lanes), and kept lanes the pass ran clearly slower (VK3L). The sets of one point are so
+    /// re-timed in the order they are asked (a lane's own choices after it). False (IDRAK_CUDA_HIDE's or IDRAK_VULKAN_HIDE's
+    /// retime.alone): every undecided set used at a point takes its sample there, and a set whose samples are all taken
+    /// takes its turns on, untimed.
+    /// </summary>
+    internal bool Alone { get; set; } = true;
+
+    /// <summary>
     /// Opens a tie set of <paramref name="lanes"/> (the head to head's winner where it was measured first; every lane of the
     /// tie re-timed, in as many groups as give about twelve samples, at least one): its place, or −1 where every place is
     /// taken (the winner of the head to head where it was measured then stands).
@@ -722,6 +741,11 @@ internal sealed class PassRetimes
 
         long point = _recorded - 1;
         set.LastPoint = point;
+        if (Alone && set.Decided < 0 && (set.Full || _pointCount[Slot(point)] > 0))
+        {
+            return set.Hold();                                             // another set's sample here, or its own all taken
+        }
+
         int sample = set.Take(out int lane);
         if (sample >= 0)
         {

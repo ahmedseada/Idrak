@@ -88,10 +88,39 @@ internal sealed record CudaDeviceLimits
     public bool PlainOnly { get; init; }
 
     /// <summary>
+    /// IDRAK_CUDA_HIDE's "loop.first": the token loop's lane runs the loop from its recording's first chunk, made before it
+    /// (and before the measurement's first timed chunk), as before VK3L, where otherwise that first chunk runs a launch a
+    /// step while the host makes the loop, and the loop runs the chunks after it (CudaBackend.Loop.cs: RunLoopLane).
+    /// </summary>
+    public bool LoopFromFirst { get; init; }
+
+    /// <summary>
+    /// IDRAK_CUDA_HIDE's "retime.alone": every undecided tie set used at a point of the pass takes its sample there, all of
+    /// them timed by the one segment (as before VK3L), where otherwise only the first takes it and the others run their
+    /// standing lane (PassRetimes.Alone).
+    /// </summary>
+    public bool RetimeTogether { get; init; }
+
+    /// <summary>
+    /// IDRAK_CUDA_HIDE's "group.each": a prompt's group whose lanes do not share x's rounding is refused, its caller running
+    /// each product on its own and asking each lane again (as before VK3L), where otherwise the group runs each product by
+    /// the lane it asked (CudaBackend.Many.cs: one use of a lane re-timed in the pass a product).
+    /// </summary>
+    public bool GroupRefusesMixed { get; init; }
+
+    /// <summary>
+    /// IDRAK_CUDA_HIDE's "sizes.whole": a rows product's size place whose measurement tied keeps the head to head's winner at
+    /// that place alone (as before VK3L), where otherwise its tied values are re-timed with the sizes found after it
+    /// (CudaBackend.Typed.cs: WholeSizes).
+    /// </summary>
+    public bool SizeTiesAlone { get; init; }
+
+    /// <summary>
     /// The environment variable that runs a device as a lower one would (comma-separated): feature names
     /// (<see cref="FeatureNames"/>), compute=7.5 (a lower compute capability: its features only) and ptx=7.8 (a lower PTX
     /// ISA, as an older driver JIT-compiles: the features it has, the targets it takes) and plain (only the plain texts
-    /// load, as written: every fallback runs).
+    /// load, as written: every fallback runs); and the tuner's ways that have a fallback: loop.first (<see cref="LoopFromFirst"/>),
+    /// retime.alone (<see cref="RetimeTogether"/>), group.each (<see cref="GroupRefusesMixed"/>) and sizes.whole (<see cref="SizeTiesAlone"/>).
     /// </summary>
     public const string HideVariable = "IDRAK_CUDA_HIDE";
 
@@ -230,7 +259,8 @@ internal sealed record CudaDeviceLimits
     /// capability, as <see cref="PtxProbe.Target"/>); the architecture-specific targets only at the device's own
     /// capability (a lower one's would not load here) and where the lower ISA loads them (<paramref name="specific"/>, as
     /// <see cref="PtxProbe.Specific"/>); without <see cref="CudaFeatures.SharedOptin"/> a block's shared memory the static
-    /// limit. So the paths a lower card or driver takes run, and are proven, on this one. An unknown name or number throws.
+    /// limit. So the paths a lower card or driver takes run, and are proven, on this one. The tuner's ways with a fallback
+    /// (loop.first, retime.alone, group.each, sizes.whole) change no feature. An unknown name or number throws.
     /// </summary>
     public CudaDeviceLimits Lower(string? hide, Func<int, int, int>? target = null, Func<int, int, char, bool>? specific = null)
     {
@@ -240,7 +270,7 @@ internal sealed record CudaDeviceLimits
         }
 
         int capability = ComputeCapability, ptx = PtxVersion;
-        bool plainOnly = false;
+        bool plainOnly = false, loopFirst = false, retimeTogether = false, groupRefuses = false, sizesAlone = false;
         var features = Features;
         var said = new List<string>();
         foreach (var name in hide.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
@@ -279,6 +309,18 @@ internal sealed record CudaDeviceLimits
                 continue;
             }
 
+            // The tuner's ways with a fallback: no kernel, feature or choice's key changes.
+            if (string.Equals(name, "loop.first", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "retime.alone", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "group.each", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "sizes.whole", StringComparison.OrdinalIgnoreCase))
+            {
+                loopFirst |= name[0] is 'l' or 'L';
+                retimeTogether |= name[0] is 'r' or 'R';
+                groupRefuses |= name[0] is 'g' or 'G';
+                sizesAlone |= name[0] is 's' or 'S';
+                said.Add("no " + name.ToLowerInvariant());
+                continue;
+            }
+
             int at = -1;
             for (int i = 0; i < FeatureNames.Count; i++)
             {
@@ -290,7 +332,7 @@ internal sealed record CudaDeviceLimits
 
             if (at < 0)
             {
-                throw new CudaException($"{HideVariable}: unknown '{name}' (known: compute=X.Y, ptx=X.Y, plain, {string.Join(", ", FeatureNames.Select(f => f.Name))})");
+                throw new CudaException($"{HideVariable}: unknown '{name}' (known: compute=X.Y, ptx=X.Y, plain, {string.Join(", ", FeatureNames.Select(f => f.Name))}, loop.first, retime.alone, group.each, sizes.whole)");
             }
 
             features &= ~FeatureNames[at].Feature;
@@ -300,6 +342,13 @@ internal sealed record CudaDeviceLimits
         if (said.Count == 0)
         {
             return this;
+        }
+
+        if (capability == ComputeCapability && ptx == PtxVersion && !plainOnly && features == Features)
+        {
+            // Only the tuner's ways: the device as it is.
+            return this with { Lowered = string.Join(", ", said), LoopFromFirst = loopFirst, RetimeTogether = retimeTogether, GroupRefusesMixed = groupRefuses,
+                SizeTiesAlone = sizesAlone };
         }
 
         features &= FeaturesOf(capability, ptx, true);
@@ -319,6 +368,10 @@ internal sealed record CudaDeviceLimits
             SharedPerBlockOptin = (features & CudaFeatures.SharedOptin) != 0 ? SharedPerBlockOptin : SharedPerBlock,
             Lowered = string.Join(", ", said),
             PlainOnly = plainOnly,
+            LoopFromFirst = loopFirst,
+            RetimeTogether = retimeTogether,
+            GroupRefusesMixed = groupRefuses,
+            SizeTiesAlone = sizesAlone,
         };
     }
 }

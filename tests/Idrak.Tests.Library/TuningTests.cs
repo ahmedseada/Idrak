@@ -546,11 +546,54 @@ internal abstract partial class Tests
         passes.Release(y);
         Check(!passes.Any, "released");
 
-        // Two choices made at one place (a product's lane and the lane's own choices): one point, a sample each.
+        // Two choices made at one place (a product's lane and the lane's own choices): one point. One set re-timed at a point
+        // (the default): the first used there takes its sample, the other runs the lane it stands for; with retime.alone
+        // hidden, a sample each.
         int a = passes.Open([3, 4]), b = passes.Open([5, 6]);
         int la = passes.Use(a, 100, clock), lb = passes.Use(b, 100, clock);
-        Check(la == 3 && lb == 5 && passes.Use(a, 100, clock) == 3, "no launch between: the same point, and a use again there runs the same lane");
+        Check(la == 3 && lb == 5 && passes.Use(a, 100, clock) == 3 && passes.Use(b, 100, clock) == 5 && passes[a].Attempts == 1 && passes[b].Attempts == 0,
+            "no launch between: the same point, the first set's sample alone there, and a use again there runs the same lane");
         passes.Clear();
+        passes.Alone = false;
+        a = passes.Open([3, 4]);
+        b = passes.Open([5, 6]);
+        la = passes.Use(a, 100, clock);
+        lb = passes.Use(b, 100, clock);
+        Check(la == 3 && lb == 5 && passes[a].Attempts == 1 && passes[b].Attempts == 1, "every set at a point takes a sample (retime.alone hidden)");
+        passes.Clear();
+
+        // A lane's own choice (c, its lane 2 far slower, the head to head's winner 1) made at its product's point, used only
+        // where the product's set (p) runs lane 10; p's lane 10 the faster in the pass by 2 % with c's lane 1. Alone: p is
+        // re-timed with c at the lane it stands for and keeps 10, then c is re-timed under it and keeps 1. Together, c's
+        // turns under p's lane 10 slowed its samples and p kept its slower lane 20 (VK3L: the cause of a fill's lane that
+        // ran clearly slower in the pass).
+        foreach (bool alone in (bool[])[true, false])
+        {
+            passes.Alone = alone;
+            int p = passes.Open([10, 20]), c = passes.Open([1, 2]);
+            for (int layer = 0; layer < 400 && !(passes[p].Decided >= 0 && passes[c].Decided >= 0); layer++)
+            {
+                int lane = passes.Use(p, ++launches, clock);
+                double cost = lane == 10 ? 1.0 : 1.02;
+                if (lane == 10 && passes.Use(c, launches, clock) == 2)
+                {
+                    cost += 0.3;
+                }
+
+                clock.Now += cost + 0.2;
+                passes.Drain(clock);
+                for (int ready; (ready = passes.Ready()) >= 0;)
+                {
+                    passes[ready].Decide(new float[passes[ready].Lanes.Length]);
+                }
+            }
+
+            Check(alone ? passes[p].Value == 10 && passes[c].Value == 1 && passes[c].Attempts > 0 : passes[p].Value == 20,
+                $"{(alone ? "one set at a point: the product's faster lane, then its own choice's" : "every set at a point: the product's slower lane (retime.alone hidden)")} ({passes[p].Value}, {passes[c].Value})");
+            passes.Clear();
+        }
+
+        passes.Alone = true;
 
         // The device idle (each point passed before the next is marked): no segment counts, the uses run out and the set
         // keeps the winner of the head to head where it was measured (its first lane).

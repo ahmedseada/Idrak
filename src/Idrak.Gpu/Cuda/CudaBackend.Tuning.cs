@@ -301,6 +301,25 @@ internal sealed unsafe partial class CudaBackend
     // TuneMeasuredTimed for the measurement it makes.
     private int[]? _candidateLaunches;
 
+    // The tie of the measurement this thread kept last (its values, the head to head's winner first), or null where it had
+    // none: a caller that measures a choice in parts reads its part's (RowsSizesFor: a size place's tie re-timed whole).
+    [ThreadStatic]
+    private static int[]? t_lastTied;
+
+    // Keeps `value` for `key` as this backend's measured choice, and saves it (a choice settled by a measurement of the
+    // whole it belongs to: RowsSizesFor's WholeSizes).
+    private void KeepChoice(TuneKey key, int value)
+    {
+        lock (_tuned)
+        {
+            _tuned[key] = value;
+            _lent.Remove(key);
+            _imported?.Remove(key);
+        }
+
+        SaveTuning();
+    }
+
     // Floats read to evict the L2 cache before a cold timing: twice the size the device reports (a read through a cache
     // that does not replace strictly the least recently used line leaves part of one cache size behind); none when the
     // device reports no L2 size.
@@ -1079,6 +1098,7 @@ internal sealed unsafe partial class CudaBackend
     private void KeepMeasured(TuneKey key, int[] list, int fallback, int chosen, float[]? medians, float[]? confirmation, string how, List<int>? tied = null,
         bool inPass = false)
     {
+        t_lastTied = tied is { Count: > 1 } ? [.. tied.Select(i => list[i])] : null;
         string? busy = CalibrateAfter();
         bool retimed = false;
         lock (_tuned)

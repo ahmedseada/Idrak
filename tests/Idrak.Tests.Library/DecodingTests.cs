@@ -397,13 +397,15 @@ internal abstract partial class Tests
     // positional encoding, whose position ids a device converts to int32 on the host (not recorded on CUDA).
     internal static void GraphReplaySteps(Device device)
     {
-        const int B = 2, V = 11, Steps = 9;
+        const int B = 2, V = 11;
         int[] chunks = [4, 2, 3];
         using var model = TinyGpt(device, positions: false);
-        int[][] Run(bool useGraph)
+        int[][] Run(bool useGraph, int[]? parts = null)
         {
-            using var context = new DecodingContext(device, B, 12);
-            using var sampler = new TokenSampler(device, B, V, Steps + 1) { Temperature = 0.9f, Seed = 7 };
+            parts ??= chunks;
+            int steps = parts.Sum();
+            using var context = new DecodingContext(device, B, steps + 3);
+            using var sampler = new TokenSampler(device, B, V, steps + 1) { Temperature = 0.9f, Seed = 7 };
             using (Autograd.NoGrad())
             {
                 using (var scope = new TensorScope())
@@ -412,14 +414,14 @@ internal abstract partial class Tests
                 }
 
                 void Step() => sampler.Sample(model.ForwardCached(sampler.Ids.Reshape(B, 1), context));
-                context.Reserve(context.Length + Steps);                   // the caches hold every step before the recording
+                context.Reserve(context.Length + steps);                   // the caches hold every step before the recording
                 using var graph = useGraph ? context.CaptureStep(Step) : null;
                 if (graph is not null && device.Type is DeviceType.Cuda or DeviceType.Vulkan && device.Backend.SupportsGraphs)
                 {
                     Check(graph.IsRecorded, $"{device.Kind} graph recording failed: {graph.FailureReason}");
                 }
 
-                foreach (int n in chunks)
+                foreach (int n in parts)
                 {
                     if (graph is not null)
                     {
@@ -436,18 +438,19 @@ internal abstract partial class Tests
                     }
                 }
 
-                Check(context.Length == 2 + Steps, $"length {context.Length} after the steps");
+                Check(context.Length == 2 + steps, $"length {context.Length} after the steps");
             }
 
-            return [.. sampler.Read(0, Steps + 1).Select(step => step.Select(t => t.Id).ToArray())];
+            return [.. sampler.Read(0, steps + 1).Select(step => step.Select(t => t.Id).ToArray())];
         }
 
         var direct = Run(useGraph: false);
-        void Compare(int[][] replayed, string how)
+        void Compare(int[][] replayed, string how, int[][]? against = null)
         {
-            for (int s = 0; s < direct.Length; s++)
+            against ??= direct;
+            for (int s = 0; s < against.Length; s++)
             {
-                Check(direct[s].SequenceEqual(replayed[s]), $"{how}, step {s}: direct [{string.Join(",", direct[s])}] vs [{string.Join(",", replayed[s])}]");
+                Check(against[s].SequenceEqual(replayed[s]), $"{how}, step {s}: direct [{string.Join(",", against[s])}] vs [{string.Join(",", replayed[s])}]");
             }
         }
 
@@ -467,11 +470,23 @@ internal abstract partial class Tests
                 Idrak.Gpu.Cuda.CudaBackend.ForcedTokenLoop = lane;
                 int before = cuda.TokenLoopLaunches;
                 Compare(Run(useGraph: true), lane == 1 ? "the token loop" : "a launch a step");
+                // The loop lane's first chunk of a recording runs a launch a step while the loop is made (IDRAK_CUDA_HIDE's
+                // loop.first: the loop from the first chunk).
                 int launched = cuda.TokenLoopLaunches - before;
-                Check(lane == 0 ? launched == 0 : !loops || launched == chunks.Count(n => n >= 2),
+                Check(lane == 0 ? launched == 0 : !loops || launched == chunks.Skip(cuda.Limits.LoopFromFirst ? 0 : 1).Count(n => n >= 2),
                     $"lane {lane}: {launched} token loop launches (the driver {(loops ? "has" : "has no")} conditional nodes)");
                 Console.WriteLine($"    lane {lane}: {launched} token loop launches; conditional nodes {(loops ? "here" : "not here")}");
             }
+
+            // The measured choice: four chunks of four steps, timed by halves as they run (the recording's first chunk a launch
+            // a step while the loop is made), the tokens those of direct execution, and the choice kept.
+            Idrak.Gpu.Cuda.CudaBackend.ForcedTokenLoop = null;
+            int[] timed = [4, 4, 4, 4];
+            cuda.ForgetMeasurements(Idrak.Gpu.Cuda.TuneOp.TokenLoop);
+            int measured = cuda.MeasuredCount;
+            Compare(Run(useGraph: true, timed), "the measured lane", Run(useGraph: false, timed));
+            Check(!loops || !Idrak.Gpu.Cuda.CudaBackend.Autotune || cuda.MeasuredCount > measured,
+                $"the token loop's choice measured on the chunks ({cuda.MeasuredCount - measured} measured)");
         }
         finally
         {
