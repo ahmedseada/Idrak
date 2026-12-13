@@ -417,13 +417,21 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The stored product by the measured prompt lane; false where no lane reads the weight here (the host's then).
-    private bool PromptProduct(Storage x, Storage weight, Storage y, int m, int n, int k)
+    private bool PromptProduct(Storage x, Storage weight, Storage y, int m, int n, int k) =>
+        PromptLane(x, weight, y, m, n, k, out var kernels, out int lane) && (lane < 0 || RunPrompt(lane, kernels, x, weight, y, m, n, k));
+
+    // A product's prompt lane: its measured choice at the shape (measured here the first time, on the real operands, y
+    // replaced by scratch), -1 where the product is empty, and the type's prompt kernels; false where no lane reads the
+    // weight here.
+    private bool PromptLane(Storage x, Storage weight, Storage y, int m, int n, int k, out PromptKernels kernels, out int lane)
     {
-        if (weight.Description is not { } description || PromptOf(description) is not { Any: true } kernels || !Fit(x, weight, y))
+        (kernels, lane) = (null!, -1);
+        if (weight.Description is not { } description || PromptOf(description) is not { Any: true } made || !Fit(x, weight, y))
         {
             return false;
         }
 
+        kernels = made;
         if (m <= 0 || n <= 0)
         {
             return true;
@@ -436,7 +444,7 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
-        int lane = candidates[0];
+        lane = candidates[0];
         if (count > 1)
         {
             var key = PromptKey(description, m, n, k, count);
@@ -452,7 +460,58 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
-        return RunPrompt(lane, kernels, x, weight, y, m, n, k);
+        return true;
+    }
+
+    // A prompt's group of 2 or 3 products of one x over weights of one description (the queries', keys' and values'; the
+    // gate's and the up's: Linear.StoredMany): each product's lane asked first (PromptLane: measured the first time), then
+    // x's terms made once where a lane is the staged term lane, each product run by its lane (the staged ones over those
+    // terms), the terms released after the last. False before anything runs where a weight is not one the prompt lanes
+    // read here (the caller runs each product on its own). Every output is what its own product gives.
+    private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description)
+        {
+            return false;
+        }
+
+        Span<int> lanes = stackalloc int[3];
+        PromptKernels? kernels = null;
+        for (int p = 0; p < products.Length; p++)
+        {
+            var (values, output, columns) = products[p];
+            if (!Equals(values.Description, description) || !PromptLane(x, values, output, m, columns, k, out kernels, out lanes[p]))
+            {
+                return false;
+            }
+        }
+
+        MadeTerms? terms = null;
+        try
+        {
+            for (int p = 0; p < products.Length; p++)
+            {
+                if (terms is null && StagedTileOf(LaneOf(lanes[p])) is >= 0 and var tile && TermsStagedTakes(kernels!, tile, k) && kernels!.TermForm is { } form)
+                {
+                    terms = MakeTerms(kernels, form, x, m, k);
+                }
+            }
+
+            for (int p = 0; p < products.Length; p++)
+            {
+                var (values, output, columns) = products[p];
+                if (lanes[p] >= 0 && !RunPrompt(lanes[p], kernels!, x, values, output, m, columns, k, terms))
+                {
+                    base.StoredMatMulKernel(x, values, output, m, columns, k);    // as a product alone whose lane did not run
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            terms?.Release();
+        }
     }
 
     // The measured choice's key: the shape (a prompt's rows by class), the lanes' count, the description's number.
@@ -465,9 +524,9 @@ internal sealed unsafe partial class VulkanBackend
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
         TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true);
 
-    // One prompt lane's product (a choice: its lane over its splits of k); false where its grid passes the device's
-    // workgroup counts.
-    private bool RunPrompt(int choice, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k)
+    // One prompt lane's product (a choice: its lane over its splits of k; the staged term lane over 	erms where a group of
+    // products of x made them, else its own); false where its grid passes the device's workgroup counts.
+    private bool RunPrompt(int choice, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k, MadeTerms? terms = null)
     {
         int lane = LaneOf(choice), splits = SplitsOf(choice);
         if (splits > 1 && !SplitLane(lane))
@@ -483,7 +542,7 @@ internal sealed unsafe partial class VulkanBackend
 
         if (StagedTileOf(lane) is >= 0 and var tile)
         {
-            return RunTermsStaged(kernels, tile, x, weight, y, m, n, k);
+            return RunTermsStaged(kernels, tile, x, weight, y, m, n, k, terms);
         }
 
         if ((uint)(lane - DotTileLane) < (uint)kernels.DotTiles.Length)
@@ -555,10 +614,48 @@ internal sealed unsafe partial class VulkanBackend
         && Has(form.Half ? VulkanFeatures.CoopF16 : VulkanFeatures.CoopBF16) && Has(VulkanFeatures.StagedTerms) && Facts.ComputeSubgroups(VulkanDeviceFacts.SubgroupBasic)
         && k > 0 && k % 8 == 0;
 
-    // The staged term lane's product at tile `tile`: x's terms (and float16's row scales) written once (TermsOf: those of an
-    // earlier product of x kept while x is not written again), then the product over them; false where it does not take the
-    // shape or its grid or storages pass the device's.
-    private bool RunTermsStaged(PromptKernels kernels, int tile, Storage x, Storage weight, Storage y, int m, int n, int k)
+    // x [m, k]'s terms for the staged term lane, made by their pass into storages of their own (float16's row scales
+    // beside them): by a product for itself, or once by a group of products of x for all of them (PromptMany), released by
+    // whoever made them after its last product. Null where they pass a binding.
+    internal readonly record struct MadeTerms(Storage Terms, Storage? Scales)
+    {
+        public void Release()
+        {
+            Terms.Release();                                                   // reused in queue order
+            Scales?.Release();
+        }
+    }
+
+    private MadeTerms? MakeTerms(PromptKernels kernels, TermLaneForm form, Storage x, int m, int k)
+    {
+        int rowWords = VulkanKernels.XTermRowWords(k);
+        long termWords = (long)form.XTerms * m * rowWords;
+        if (kernels.XTerms is null || termWords > int.MaxValue || BlockBytes((int)termWords) > MaxStorageBytes || x.Length < (long)m * k)
+        {
+            return null;
+        }
+
+        var terms = Allocate((int)termWords, zeroed: false);
+        var scales = form.Half ? Allocate(m, zeroed: false) : null;
+        Span<byte> bytes = stackalloc byte[12];
+        var push = new Push(bytes).I(m).I(k).I(rowWords).Bytes;
+        uint rows = (uint)Math.Clamp(m, 1, Limits.MaxGroupsX);
+        if (scales is null)
+        {
+            DispatchKernel(kernels.XTerms, rows, 1, 1, [x, terms], push);
+        }
+        else
+        {
+            DispatchKernel(kernels.XTerms, rows, 1, 1, [x, terms, scales], push);
+        }
+
+        return new MadeTerms(terms, scales);
+    }
+
+    // The staged term lane's product at tile `tile` over x's terms: `given` (made for a group of products of x), or made
+    // here for this product alone and released after it; false where it does not take the shape or its grid or storages
+    // pass the device's.
+    private bool RunTermsStaged(PromptKernels kernels, int tile, Storage x, Storage weight, Storage y, int m, int n, int k, MadeTerms? given)
     {
         if (!TermsStagedTakes(kernels, tile, k) || kernels.TermForm is not { } form)
         {
@@ -567,90 +664,36 @@ internal sealed unsafe partial class VulkanBackend
 
         var (rows, columns, _) = VulkanKernels.TermsStagedTiles[tile];
         int rowWords = VulkanKernels.XTermRowWords(k);
-        long termWords = (long)form.XTerms * m * rowWords, groupsX = (n + columns - 1L) / columns, groupsY = (m + rows - 1L) / rows;
-        if (groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY || termWords > int.MaxValue || BlockBytes((int)termWords) > MaxStorageBytes
-            || (long)n * k > 2L * weight.Length || (long)n * k > 2L * int.MaxValue || x.Length < (long)m * k || y.Length < (long)m * n)
+        long groupsX = (n + columns - 1L) / columns, groupsY = (m + rows - 1L) / rows;
+        if (groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY || (long)n * k > 2L * weight.Length || (long)n * k > 2L * int.MaxValue
+            || x.Length < (long)m * k || y.Length < (long)m * n || (given ?? MakeTerms(kernels, form, x, m, k)) is not { } made)
         {
             return false;
         }
 
         DigitsUnused(x);                                                       // x as its own terms: a writer's digits go unused
-        var (terms, scales, own) = TermsOf(kernels, form, x, m, k, rowWords, (int)termWords);
         try
         {
             Span<byte> bytes = stackalloc byte[16];
             var push = new Push(bytes).I(m).I(n).I(k).I(rowWords).Bytes;
             var kernel = kernels.TermsStaged[tile]!;
-            if (scales is null)
+            if (made.Scales is null)
             {
-                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [terms, weight, y], push);
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [made.Terms, weight, y], push);
             }
             else
             {
-                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [terms, scales, weight, y], push);
+                DispatchKernel(kernel, (uint)groupsX, (uint)groupsY, 1, [made.Terms, made.Scales, weight, y], push);
             }
 
             return true;
         }
         finally
         {
-            if (own)
+            if (given is null)
             {
-                terms.Release();                                              // reused in queue order
-                scales?.Release();
+                made.Release();                                               // made for this product alone
             }
-        }
-    }
-
-    // x's terms an earlier staged product of X [Rows, Cols] made in Form (their storages, held here and released when
-    // replaced or X is written by the host), and the span X's block was last written in when they were made: every staged
-    // product of X in that form takes them while X is not written again (the queries', keys' and values' products of one
-    // norm's x; the gate's and the up's).
-    private (Storage X, int Rows, int Cols, TermLaneForm Form, ulong Span, Storage Terms, Storage? Scales)? _heldTerms;
-
-    // x [m, k]'s terms in `form` for the staged term lane: those held of an earlier product of x while x is not written
-    // again, or made here by x's terms' pass and held (inside a measurement made for the candidate alone and released
-    // after it: `own`, the candidates timed alike).
-    private (Storage Terms, Storage? Scales, bool Own) TermsOf(PromptKernels kernels, TermLaneForm form, Storage x, int m, int k, int rowWords, int termWords)
-    {
-        bool measuring = t_timing || t_firstRunsOf is not null;
-        if (!measuring && _heldTerms is { } held && ReferenceEquals(held.X, x) && held.Rows == m && held.Cols == k && held.Form == form && Unwritten(x, held.Span))
-        {
-            return (held.Terms, held.Scales, false);
-        }
-
-        var terms = Allocate(termWords, zeroed: false);
-        var scales = form.Half ? Allocate(m, zeroed: false) : null;
-        Span<byte> bytes = stackalloc byte[12];
-        var push = new Push(bytes).I(m).I(k).I(rowWords).Bytes;
-        uint passRows = (uint)Math.Clamp(m, 1, Limits.MaxGroupsX);
-        if (scales is null)
-        {
-            DispatchKernel(kernels.XTerms!, passRows, 1, 1, [x, terms], push);
-        }
-        else
-        {
-            DispatchKernel(kernels.XTerms!, passRows, 1, 1, [x, terms, scales], push);
-        }
-
-        if (measuring)
-        {
-            return (terms, scales, true);
-        }
-
-        DropTerms();
-        _heldTerms = (x, m, k, form, BlockOf(x).WrittenIn, terms, scales);
-        return (terms, scales, false);
-    }
-
-    // The terms held, released (reused in queue order).
-    private void DropTerms()
-    {
-        if (_heldTerms is { } held)
-        {
-            _heldTerms = null;
-            held.Terms.Release();
-            held.Scales?.Release();
         }
     }
     // Whether the integer-dot tile takes the shape here: its kernels made (an int8 reading the integer lanes take), integer

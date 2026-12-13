@@ -103,10 +103,31 @@ internal abstract partial class Tests
 
                     Check(differ == 0, $"{type.Name} on {device}: {stagedName} differs from the term lane in {differ} of {termBits.Length} outputs");
                 }
+
                 lines.Add($"{type.Name}: the staged term lane gives the term lane's bits in each of its {stagedBits.Count} tiles");
+            }
+
+            // A prompt's group of products of one x (the queries', keys' and values': x's terms made once for all of them):
+            // each output the bits of its own product.
+            backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, M, N, K);
+            var alone = y.ToArray();
+            using var y1 = Tensor.Zeros([M, N], device);
+            using var y2 = Tensor.Zeros([M, N], device);
+            using var y3 = Tensor.Zeros([M, N], device);
+            if (backend.StoredMatMulManyAvailable(M) && backend.StoredMatMulMany(x.Storage, M, K, [(weight.Storage, y1.Storage, N), (weight.Storage, y2.Storage, N), (weight.Storage, y3.Storage, N)]))
+            {
+                foreach (var (output, at) in new[] { (y1, 1), (y2, 2), (y3, 3) })
+                {
+                    var grouped = output.ToArray();
+                    int differ = Enumerable.Range(0, alone.Length).Count(i => BitConverter.SingleToInt32Bits(alone[i]) != BitConverter.SingleToInt32Bits(grouped[i]));
+                    Check(differ == 0, $"{type.Name} on {device}: product {at} of a prompt's group differs from its own product in {differ} of {alone.Length} outputs");
+                }
+
+                lines.Add($"{type.Name}: a prompt's group of 3 products of one x gives each product's own bits");
             }
         }
 
         Console.WriteLine($"    ({device}, {M}x{K}->{N} against float64:\n      {string.Join("\n      ", lines)})");
     }
+
 }

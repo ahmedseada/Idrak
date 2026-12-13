@@ -74,11 +74,19 @@ internal sealed partial class VulkanBackend
             : new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
     }
 
-    /// <summary>Few rows (at most 8, the rows lane's classes): a group of stored weights' products may run in one dispatch.</summary>
-    public override bool StoredMatMulManyAvailable(int m) => m is > 0 and <= 8 && !KernelsOff;
+    /// <summary>
+    /// A group of stored weights' products sharing x: few rows (at most 8, the rows lane's classes) may run in one dispatch;
+    /// a prompt's run each by its own lane, x's terms made once for all of them (PromptMany).
+    /// </summary>
+    public override bool StoredMatMulManyAvailable(int m) => m > 0 && !KernelsOff;
 
     public override bool StoredMatMulManyKernel(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
+        if (m > 8)
+        {
+            return PromptMany(x, m, k, products);
+        }
+
         if (!ManyShape(x, m, k, products, out var reader, out long rowBytes, out int blocks))
         {
             return false;                                                  // the caller runs each product on its own

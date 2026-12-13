@@ -138,7 +138,7 @@ internal sealed partial class VulkanBackend
     // after a barrier, in a later span; a host write drops the digits: DigitsWrittenOver).
     private bool Unwritten(Storage x, ulong span) => BlockOf(x).WrittenIn == span;
 
-    // The host writes `storage`: digits kept of it are dropped, and the staged term lane's terms of it.
+    // The host writes `storage`: digits kept of it are dropped.
     private void DigitsWrittenOver(Storage storage)
     {
         if (_written is { } w && ReferenceEquals(w.X, storage))
@@ -146,10 +146,6 @@ internal sealed partial class VulkanBackend
             DropWritten();
         }
 
-        if (_heldTerms is { } held && ReferenceEquals(held.X, storage))
-        {
-            DropTerms();                                                   // the staged term lane's terms of it likewise
-        }
     }
 
     // A layout the products' own rounding leaves for the writers of the next x of its row length (the latest first, the
