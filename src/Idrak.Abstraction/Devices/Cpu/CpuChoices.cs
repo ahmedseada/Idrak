@@ -180,6 +180,8 @@ internal static class CpuChoices
             s_kept.Clear();
             s_loaded = false;
         }
+
+        CpuRetimes.Forget();                                               // the ties the pass re-times: measured anew
     }
 
     private static void EnsureLoaded()
@@ -260,6 +262,7 @@ internal static class CpuChoices
     /// </summary>
     public static double[] RoundTimes<TC>(ref TC candidates, int count) where TC : struct, ICandidates
     {
+        CpuRetimes.Measured();                                             // a pass's segment this runs inside is taken again
         double fastest = double.MaxValue, window = 0, previous = double.NaN;
         int passes = 0;
         long compiled = System.Runtime.JitInfo.GetCompiledMethodCount();
@@ -339,8 +342,9 @@ internal static class CpuChoices
     /// after an untimed one and repeated as in the rounds); the least total wins by any amount (the owner's tie rule:
     /// neither the earlier candidate nor a lucky median settles a tie).
     /// </summary>
-    public static int Pick<TC>(ref TC candidates, ReadOnlySpan<double> times) where TC : struct, ICandidates
+    public static int Pick<TC>(ref TC candidates, ReadOnlySpan<double> times, List<int>? tie = null) where TC : struct, ICandidates
     {
+        tie?.Clear();
         int best = 0;
         for (int c = 1; c < times.Length; c++)
         {
@@ -388,6 +392,19 @@ internal static class CpuChoices
             if (totals[t] < totals[won])
             {
                 won = t;
+            }
+        }
+
+        if (tie is not null)
+        {
+            // The tie handed back (the winner first): its caller re-times it again inside the real pass (CpuRetimes).
+            tie.Add(tied[won]);
+            for (int t = 0; t < tied.Count; t++)
+            {
+                if (t != won)
+                {
+                    tie.Add(tied[t]);
+                }
             }
         }
 

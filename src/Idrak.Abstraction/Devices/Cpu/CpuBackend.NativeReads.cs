@@ -18,7 +18,8 @@ internal sealed unsafe partial class CpuBackend
     // A choice of how a native kind's values are read: by the kind's size class and the vector paths setting.
     private readonly record struct ReadKey(NativeKind Kind, int Size, CpuVectorPaths Vectors);
 
-    private static readonly ConcurrentDictionary<ReadKey, bool> s_readChosen = new();
+    // (1: the kind's lane, 0: the type's read, or an open tie's code while the pass re-times it: CpuRetimes.)
+    private static readonly ConcurrentDictionary<ReadKey, int> s_readChosen = new();
 
     /// <summary>Whether typed reads take the native kind's lane (true), the type's read (false), or the measured choice (null). For tests.</summary>
     internal static bool? ForcedNativeRead;
@@ -32,7 +33,9 @@ internal sealed unsafe partial class CpuBackend
         }
 
         var key = new ReadKey(kind, SizeClass(count), ComputeResources.CpuVectors);
-        return s_readChosen.TryGetValue(key, out bool native) ? native : MeasureRead(key, type, stored, count);
+        return s_readChosen.TryGetValue(key, out int native) && (native >= 0 || (native = CpuRetimes.Use(native)) >= 0)
+            ? native == 1                                                  // a tie re-timed in the pass: its turn's
+            : MeasureRead(key, type, stored, count);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -43,6 +46,7 @@ internal sealed unsafe partial class CpuBackend
         // What the candidates are: the code of both reads (CpuCode: the kind's lane and the type's own read).
         string variant = "c" + CpuCode.Of(typeof(ReadCandidates), type.GetType()) + "/type.kind";
         bool native = false;
+        var tie = new List<int>();
         if (CpuChoices.TryGet(fileKey, variant, out var kept) && kept is "kind" or "type")
         {
             native = kept == "kind";
@@ -55,15 +59,26 @@ internal sealed unsafe partial class CpuBackend
             {
                 var each = new ReadCandidates(type, key.Kind, s, stored.Length, v, count);
                 var times = CpuChoices.RoundTimes(ref each, 2);
-                native = CpuChoices.Pick(ref each, times) == 1;
+                native = CpuChoices.Pick(ref each, times, tie) == 1;
                 ProductRoutes.Chose("cpu", shape, string.Create(CultureInfo.InvariantCulture,
                     $"{(native ? "the kind's lane" : "the type's read")} (the type's read {times[0]:0.####} ms, the kind's lane {times[1]:0.####} ms)"));
             }
 
             CpuChoices.Keep(fileKey, variant, native ? "kind" : "type");
+            if (tie.Count > 1)
+            {
+                // The tie re-timed again inside the real pass (CpuRetimes): kept as its code until the pass decides.
+                s_readChosen[key] = CpuRetimes.Open([tie[0], tie[1]], (lane, how) =>
+                {
+                    s_readChosen[key] = lane;
+                    CpuChoices.Keep(fileKey, variant, lane == 1 ? "kind" : "type");
+                    ProductRoutes.Chose("cpu", shape, $"{(lane == 1 ? "the kind's lane" : "the type's read")} (a tie re-timed in the pass: {how})");
+                });
+                return native;
+            }
         }
 
-        s_readChosen[key] = native;
+        s_readChosen[key] = native ? 1 : 0;
         return native;
     }
 

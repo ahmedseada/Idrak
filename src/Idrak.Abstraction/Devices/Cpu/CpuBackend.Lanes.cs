@@ -2082,8 +2082,23 @@ internal sealed partial class CpuBackend
 
     // The shape's lane of `product`: kept by its description's plan from its measuring in this generation, or measured now
     // (Measure).
-    private static int Chosen<TC>(in TC product, int m, int n, int k) where TC : struct, ILaneChoice =>
-        product.Chosen.TryGetValue(ShapeOf(m, n, k), out var known) && known.Generation == Volatile.Read(ref s_lanesForgotten) ? known.Lane : Measure(product, m, n, k);
+    private static int Chosen<TC>(in TC product, int m, int n, int k) where TC : struct, ILaneChoice
+    {
+        if (product.Chosen.TryGetValue(ShapeOf(m, n, k), out var known) && known.Generation == Volatile.Read(ref s_lanesForgotten))
+        {
+            if (!CpuRetimes.IsCode(known.Lane))
+            {
+                return known.Lane;
+            }
+
+            if (CpuRetimes.Use(known.Lane) is int lane and >= 0)
+            {
+                return lane;                                                // a tie re-timed in the pass: its turn's lane
+            }
+        }
+
+        return Measure(product, m, n, k);
+    }
 
     // How many times this process's choices were forgotten (ForgetChoices, tests): a lane a plan kept from an earlier
     // generation is measured again.
@@ -2140,11 +2155,32 @@ internal sealed partial class CpuBackend
             // machine, a tie within 3 % re-timed head to head (CpuChoices.Pick).
             var each = new ChoiceRuns<TC>(product);
             var times = CpuChoices.RoundTimes(ref each, count);
-            best = product.Candidate(CpuChoices.Pick(ref each, times));
+            var tie = new List<int>();
+            best = product.Candidate(CpuChoices.Pick(ref each, times, tie));
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k),
                 string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"{LaneName(best)} ({string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));
             CpuChoices.Keep(LaneFileKey(product, m, n, k), LaneVariant(product, count), best.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (tie.Count > 1)
+            {
+                // The tie re-timed again inside the real pass (CpuRetimes): the plan keeps its code until the pass decides,
+                // and the decision replaces it here and in the machine's file.
+                var lanes = new int[tie.Count];
+                for (int i = 0; i < lanes.Length; i++)
+                {
+                    lanes[i] = product.Candidate(tie[i]);
+                }
+
+                var (table, shape, generation) = (product.Chosen, ShapeOf(m, n, k), Volatile.Read(ref s_lanesForgotten));
+                string file = LaneFileKey(product, m, n, k), variant = LaneVariant(product, count), name = ShapeName(product.Description, m, n, k);
+                table[shape] = (CpuRetimes.Open(lanes, (lane, how) =>
+                {
+                    table[shape] = (lane, generation);
+                    CpuChoices.Keep(file, variant, lane.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    ProductRoutes.Chose("cpu", name, $"{LaneName(lane)} (a tie re-timed in the pass: {how})");
+                }), generation);
+                return best;
+            }
         }
 
         product.Chosen[ShapeOf(m, n, k)] = (best, Volatile.Read(ref s_lanesForgotten));

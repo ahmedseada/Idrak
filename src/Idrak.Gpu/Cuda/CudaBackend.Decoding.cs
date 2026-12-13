@@ -212,6 +212,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             }
 
             _recording = operation;
+            StepRecordingBegins();                                 // the decoding step's tie sets this recording asks (CudaBackend.Retime.cs)
         }
         catch
         {
@@ -267,6 +268,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
                 _graphHandles.Add((executable, graph));                    // destroyed by the dispose if its owner has not
             }
 
+            StepRecorded(executable);
             return (executable, graph, owned);
         }
         finally
@@ -296,6 +298,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
 
     private void EndRecording()
     {
+        _stepRecording = false;
         if (_streamGate.IsWriteLockHeld)
         {
             _streamGate.ExitWriteLock();

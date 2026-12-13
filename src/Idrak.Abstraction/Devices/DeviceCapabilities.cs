@@ -61,6 +61,13 @@ public interface IGraphCaptureBackend
 
     /// <summary>Frees a graph returned by <see cref="EndCapture"/>.</summary>
     void DestroyGraph(IntPtr executable, IntPtr graph);
+
+    /// <summary>
+    /// Changes whenever a step recorded now would record other work than one recorded before (a choice the device re-times
+    /// in the real step moved to another lane, or was decided): a graph recorded at another epoch is stale
+    /// (ComputeGraph.Stale), and a caller that replays steps in chunks records it again. Default: 0, never changing.
+    /// </summary>
+    long RecordingEpoch => 0;
 }
 
 /// <summary>Timing every kernel a device runs (<c>Idrak.Diagnostics.GpuProfiler</c>).</summary>

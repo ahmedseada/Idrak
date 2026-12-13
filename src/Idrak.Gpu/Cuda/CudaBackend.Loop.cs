@@ -72,19 +72,43 @@ internal sealed unsafe partial class CudaBackend
     private readonly int[] _halfCounts = new int[2];
     private IntPtr _loopMiddle;
 
+    // Whether the latest step replayed in chunks had the token loop's choice unsettled (a fill decodes on: ChoicesOpen).
+    private bool _loopUnsettled;
+
+    // StepChunk (CudaBackend.Retime.cs) as an operation, under the measuring lock (its events and timing alone on the stream).
+    private bool StepChunkMeasured(IntPtr executable, int times)
+    {
+        using var operation = EnterOperation();
+        lock (_measuring)
+        {
+            return StepChunk(executable, times);
+        }
+    }
+
     void IGraphCaptureBackend.ReplayGraph(IntPtr executable, IntPtr graph, int times, ref object? loop)
     {
         MakeCurrent();
-        if (times >= 2 && (_limits.Features & LoopFeatures) == LoopFeatures && (loop ??= NewLoop(graph)) is TokenLoop { Refused: null } kept)
+        if (ForcedTokenLoop is null && StepChunkMeasured(executable, times))
+        {
+            // A decoding step's tie re-timed: the chunk a launch a step, and the token loop's choice asked again for the step
+            // the sets leave (a fill decodes on until it is settled: ChoicesOpen).
+            _loopUnsettled = true;
+            return;
+        }
+
+        bool loops = (_limits.Features & LoopFeatures) == LoopFeatures;
+        if (times >= 2 && loops && (loop ??= NewLoop(graph)) is TokenLoop { Refused: null } kept)
         {
             var key = new TuneKey(TuneOp.TokenLoop, 0, kept.Nodes, 0, 0);
             ReadOnlySpan<int> lanes = [0, 1];
             int lane;
+            bool settled = TryTuned(key, lanes, 0, out int known);
+            _loopUnsettled = !settled;
             if (ForcedTokenLoop is int forced)
             {
                 lane = forced == 0 ? 0 : 1;
             }
-            else if (TryTuned(key, lanes, 0, out int known) || times < TimedSteps)
+            else if (settled || times < TimedSteps)
             {
                 lane = known;                                              // unsettled: the formula's (a launch a step), untimed
             }
@@ -98,6 +122,11 @@ internal sealed unsafe partial class CudaBackend
             // its instantiation (host time each recording).
             RunLoopLane(lane, executable, graph, kept, times);
             return;
+        }
+
+        if (!loops || loop is TokenLoop { Refused: not null })
+        {
+            _loopUnsettled = false;                                        // no loop to choose: a launch a step
         }
 
         RunTokenLane(0, executable, null, times);
@@ -232,6 +261,7 @@ internal sealed unsafe partial class CudaBackend
             int chosen = ratio < 1f ? 1 : 0;
             bool tie = ratio >= TuneTiming.Margin && ratio * TuneTiming.Margin <= 1f;
             _loopTaken = 0;
+            _loopUnsettled = false;
             KeepMeasured(key, [0, 1], 0, chosen, LogTuning ? [1f, ratio] : null, LogTuning ? [float.NaN] : null, LogTuning
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"decoding chunks as they ran, {TimedOrder.Length} in the order A B B A, a step's device time: a launch a step {1000 * _loopTimes[0]:F1} and {1000 * _loopTimes[3]:F1} us, the loop {1000 * _loopTimes[1]:F1} and {1000 * _loopTimes[2]:F1} us, the loop from its recording's first chunk (IDRAK_CUDA_HIDE=loop.first)")
@@ -292,6 +322,7 @@ internal sealed unsafe partial class CudaBackend
         bool tie = ratio >= TuneTiming.Margin && ratio * TuneTiming.Margin <= 1f;
         int counted0 = _halfCounts[0], counted1 = _halfCounts[1];
         (_loopTaken, _halfCounts[0], _halfCounts[1]) = (0, 0, 0);
+        _loopUnsettled = false;
         KeepMeasured(key, [0, 1], 0, chosen, LogTuning ? [1f, ratio] : null, LogTuning ? [float.NaN] : null, LogTuning
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"decoding chunks as they ran by halves, a recording's first chunk a launch a step, then B A, A B, B A; a step's device time, the median of {counted0} halves a launch a step {1000 * launches:F1} us, of {counted1} the loop {1000 * looped:F1} us")

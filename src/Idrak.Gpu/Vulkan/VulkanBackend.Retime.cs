@@ -5,8 +5,8 @@ namespace Idrak.Gpu.Vulkan;
 
 // The owner's tie rule (2026-12-07, extended 2026-12-11) for a prompt's choices, as CUDA's CudaBackend.Retime.cs: every
 // lane a cold measurement ties, whatever its dispatches, re-timed head to head where it is measured (TuneTiming.Choose)
-// and again inside the real pass (PassRetimes), each use of the choice marked by a timestamp on the queue
-// (VulkanBackend.Timing.cs). The measurement stores the winner of its head to head (run until the pass decides, and where
+// and again in the real pass: over whole prompt passes where a text generator marks them (StepRetimes' pass codes), else
+// by its uses' segments (PassRetimes), each use of the choice marked by a timestamp on the queue (VulkanBackend.Timing.cs). The measurement stores the winner of its head to head (run until the pass decides, and where
 // it cannot) and the record holds the set's code; the decision replaces it and is stored.
 internal sealed partial class VulkanBackend
 {
@@ -42,7 +42,375 @@ internal sealed partial class VulkanBackend
     // The value a record entry stands for: a tie set's code is its decided lane, else the winner of its head to head where it
     // was measured.
     private int RecordValue(int value) =>
-        PassRetimes.IsCode(value, out int index) && _retimes.At(index) is { } set ? set.Value : value;
+        PassRetimes.IsCode(value, out int index) && _retimes.At(index) is { } set ? set.Value
+        : StepRetimes.IsCode(value, out int step) && _steps.Holds(step) ? _steps.Standing(step)
+        : StepRetimes.IsPassCode(value, out int pass) && _passSets.Holds(pass) ? _passSets.Standing(pass) : value;
+
+    // The decoding step's tie sets (StepRetimes: a replayed measurement's tie, decided in the real decoding step), as CUDA's
+    // (CudaBackend.Retime.cs): their keys by place; the recordings of the step counted (each asks the sets its step holds),
+    // the epoch the one being made began at, and the latest: its executable, epoch and number. A measurement's own
+    // recordings (MeasureReplayed) are not the step's.
+    private StepRetimes _steps = new();
+    private VulkanTuneKey[] _stepKeys = new VulkanTuneKey[StepRetimes.Capacity];
+    private long _captures, _captureEpoch = -1, _stepCapture = -1, _stepCapturedEpoch = -1;
+    private IntPtr _stepExecutable;
+    private bool _stepRecording, _measureRecording;
+
+    long IGraphCaptureBackend.RecordingEpoch
+    {
+        get
+        {
+            lock (_tuned)
+            {
+                return _steps.Epoch;
+            }
+        }
+    }
+
+    /// <summary>Whether a tie is still re-timed in the real step or pass (a fill decodes on while it is: Backend.ChoicesOpen).</summary>
+    public override bool ChoicesOpen
+    {
+        get
+        {
+            lock (_tuned)
+            {
+                return _steps.Pending(_stepCapture) || _passSets.Pending(_passes) || _retimes.Pending;
+            }
+        }
+    }
+
+    // Opens the decoding step's re-time of `lanes` (the replay's winner first) for `key`: its code, or null where no place is
+    // free, the device has no timestamps or this backend follows another (the winner then stands). Under the _tuned lock.
+    private int? OpenStepLocked(VulkanTuneKey key, int[] lanes)
+    {
+        if (_leader is not null || !DeviceTimestamps || VulkanHide.Process.ReplayTiesAlone)
+        {
+            return null;
+        }
+
+        int index = _steps.Open(lanes);
+        if (index < 0 && _steps.Unasked() is int unasked and >= 0)
+        {
+            _steps.Settle(unasked);                                         // a set the step never asked keeps its winner
+            KeepStepLocked(unasked);
+            index = _steps.Open(lanes);
+        }
+
+        if (index < 0)
+        {
+            return null;
+        }
+
+        _stepKeys[index] = key;
+        return StepRetimes.Code(index);
+    }
+
+    private int? OpenStep(VulkanTuneKey key, int[] lanes)
+    {
+        lock (_tuned)
+        {
+            return OpenStepLocked(key, lanes);
+        }
+    }
+
+    // A use of step set `index`: the lane it stands for now; asked while the step is recorded, marked as held by it.
+    // Under the _tuned lock.
+    private int StepUseLocked(int index)
+    {
+        if (_stepRecording && _capture is { } capture && capture.Thread == Environment.CurrentManagedThreadId)
+        {
+            _steps.Asked(index, _captures);
+        }
+
+        return _steps.Value(index);
+    }
+
+    // A recording begins (BeginCapture: the step's, unless a measurement records its runs) and ends with `executable`.
+    private void StepRecordingBegins()
+    {
+        if (_measureRecording)
+        {
+            return;
+        }
+
+        lock (_tuned)
+        {
+            _captures++;
+            _captureEpoch = _steps.Epoch;
+        }
+
+        _stepRecording = true;
+    }
+
+    private void StepRecorded(IntPtr executable)
+    {
+        if (!_stepRecording)
+        {
+            return;
+        }
+
+        _stepRecording = false;
+        lock (_tuned)
+        {
+            (_stepExecutable, _stepCapturedEpoch, _stepCapture) = (executable, _captureEpoch, _captures);
+        }
+    }
+
+    void IGraphCaptureBackend.ReplayGraph(IntPtr executable, IntPtr graph, int times, ref object? loop)
+    {
+        var graphs = (IGraphCaptureBackend)this;
+        if (StepChunk(executable, times))
+        {
+            return;                                                        // a decoding step's tie re-timed in this chunk
+        }
+
+        for (int i = 0; i < times; i++)
+        {
+            graphs.ReplayGraph(executable);
+        }
+    }
+
+    // A chunk of `times` replays of `executable` while a step set's lanes take the chunks (StepRetimes): timed by halves on
+    // the device's timestamps where the chunk replays the latest recording made at the current epoch (one with the active
+    // set's turn), else untimed (a stale recording its caller records again). False where no set takes chunks.
+    private bool StepChunk(IntPtr executable, int times)
+    {
+        if (!DeviceTimestamps || !Autotune)
+        {
+            return false;
+        }
+
+        bool timed;
+        lock (_tuned)
+        {
+            if (_stepCapture < 0 || _steps.Active < 0 && !_steps.Pending(_stepCapture))
+            {
+                return false;
+            }
+
+            int active = _steps.Next(_stepCapture, out int settled);
+            if (settled >= 0)
+            {
+                KeepStepLocked(settled);
+            }
+
+            if (active < 0)
+            {
+                return false;
+            }
+
+            timed = executable == _stepExecutable && _stepCapturedEpoch == _steps.Epoch && times >= 4;
+        }
+
+        var graphs = (IGraphCaptureBackend)this;
+        if (!timed)
+        {
+            for (int i = 0; i < times; i++)
+            {
+                graphs.ReplayGraph(executable);
+            }
+
+            return true;
+        }
+
+        int half = times / 2;
+        float Half(int count)
+        {
+            WriteTimestamp(TimerStart, serial: true);
+            for (int i = 0; i < count; i++)
+            {
+                graphs.ReplayGraph(executable);
+            }
+
+            WriteTimestamp(TimerEnd, serial: false);
+            lock (_gate)
+            {
+                SubmitAndWait();
+            }
+
+            return (float)(Elapsed(TimerStart, TimerEnd) / count);
+        }
+
+        float first = Half(half), second = Half(times - half);
+        lock (_tuned)
+        {
+            int decided = _steps.Sample(first, second);
+            if (decided >= 0)
+            {
+                KeepStepLocked(decided);
+            }
+        }
+
+        return true;
+    }
+
+    // Keeps step set `index`'s decision (where its key still holds its code), logs it, stores it and releases the set.
+    // Under the _tuned lock.
+    private void KeepStepLocked(int index)
+    {
+        var key = _stepKeys[index];
+        int value = _steps.Value(index);
+        if (LogTuning)
+        {
+            var lanes = _steps.Lanes(index);
+            var medians = _steps.Medians(index);
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the decoding step: chunks a lane forwards then backwards, recorded with it, by halves; a step's median device time ") +
+                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * medians[i]:F1} us"))) + $") -> {value}");
+        }
+
+        if (_tuned.TryGetValue(key, out int held) && StepRetimes.IsCode(held, out int at) && at == index)
+        {
+            _tuned[key] = value;
+            new Thread(() => SaveTuning(key, value)) { IsBackground = false, Name = "idrak tuning save" }.Start();
+        }
+
+        _steps.Release(index);
+    }
+
+    // A prompt's ties re-timed over whole prompt passes, as CUDA's (CudaBackend.Retime.cs; IDRAK_VULKAN_HIDE's
+    // retime.passes: by segments, PassRetimes): their keys and each set's positions a pass, by place; the prompt passes
+    // begun, the set the open one times, its positions and thread, whether a measurement ran inside it and whether a text
+    // generator marks its passes at all. Timed by the queue's PassStart and PassEnd timestamps.
+    private StepRetimes _passSets = new(StepRetimes.PassChunks);
+    private VulkanTuneKey[] _passKeys = new VulkanTuneKey[StepRetimes.Capacity];
+    private int[] _passPositions = new int[StepRetimes.Capacity];
+    private long _passes;
+    private int _passActive = -1, _passAt, _passThread;
+    private bool _passOpen, _passMeasured, _passesMarked;
+
+    // Opens the re-time of a prompt's tie `lanes` (the head to head's winner first) for `key` over whole prompt passes: its
+    // code, or null where passes are not marked, the device has no timestamps, IDRAK_VULKAN_HIDE's retime.passes asks for
+    // segments, this backend follows another or no place is free.
+    private int? OpenPass(VulkanTuneKey key, int[] lanes)
+    {
+        if (!_passesMarked || VulkanHide.Process.PassTiesInSegments || _leader is not null || !DeviceTimestamps)
+        {
+            return null;
+        }
+
+        lock (_tuned)
+        {
+            int index = _passSets.Open(lanes);
+            if (index < 0 && _passSets.Unasked() is int unasked and >= 0)
+            {
+                _passSets.Settle(unasked);                                  // a set no pass asked keeps its winner
+                KeepPassLocked(unasked);
+                index = _passSets.Open(lanes);
+            }
+
+            if (index < 0)
+            {
+                return null;
+            }
+
+            (_passKeys[index], _passPositions[index]) = (key, 0);
+            return StepRetimes.PassCode(index);
+        }
+    }
+
+    // A use of whole-pass set `index`: the lane it stands for now; asked in a prompt's pass on its thread, marked as held by
+    // that pass. Under the _tuned lock.
+    private int PassUseLocked(int index)
+    {
+        if (_passOpen && _passThread == Environment.CurrentManagedThreadId)
+        {
+            _passSets.Asked(index, _passes);
+        }
+
+        return _passSets.Value(index);
+    }
+
+    /// <summary>A prompt's pass begins: the set the passes time runs its turn's lane through it, timed from here (as CUDA's).</summary>
+    public override void PassBegins(int positions)
+    {
+        if (VulkanHide.Process.PassTiesInSegments || !Autotune || _leader is not null || !DeviceTimestamps)
+        {
+            return;
+        }
+
+        lock (_tuned)
+        {
+            _passesMarked = true;
+            int active = _passSets.Next(_passes, out int settled);
+            if (settled >= 0)
+            {
+                KeepPassLocked(settled);
+            }
+
+            _passes++;
+            (_passActive, _passAt, _passThread, _passMeasured, _passOpen) = (active, positions, Environment.CurrentManagedThreadId, false, true);
+        }
+
+        if (_passActive >= 0)
+        {
+            WriteTimestamp(PassStart, serial: true);
+        }
+    }
+
+    /// <summary>
+    /// The prompt's pass is issued: its device time is the active set's sample where the pass ran that set's turn whole (as
+    /// CUDA's); the decision replaces the set's code and is stored.
+    /// </summary>
+    public override void PassEnds()
+    {
+        if (!_passOpen)
+        {
+            return;
+        }
+
+        _passOpen = false;
+        int index = _passActive;
+        if (index < 0)
+        {
+            return;
+        }
+
+        WriteTimestamp(PassEnd, serial: false);
+        lock (_gate)
+        {
+            SubmitAndWait();
+        }
+
+        float ms = (float)Elapsed(PassStart, PassEnd);
+        lock (_tuned)
+        {
+            if (!_passMeasured && _passSets.Holds(index) && !_passSets.Decided(index) && _passSets.AskedIn(index, _passes)
+                && (_passPositions[index] == 0 || _passPositions[index] == _passAt))
+            {
+                _passPositions[index] = _passAt;
+                int decided = _passSets.Sample(ms);
+                if (decided >= 0)
+                {
+                    KeepPassLocked(decided);
+                }
+            }
+        }
+    }
+
+    // Keeps whole-pass set `index`'s decision (where its key still holds its code), logs it, stores it and releases the set.
+    // Under the _tuned lock.
+    private void KeepPassLocked(int index)
+    {
+        var key = _passKeys[index];
+        int value = _passSets.Value(index);
+        if (LogTuning)
+        {
+            var lanes = _passSets.Lanes(index);
+            var medians = _passSets.Medians(index);
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed over whole prompt passes: a lane's passes forwards then backwards, twice; a pass's median device time ") +
+                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))) + $") -> {value}");
+        }
+
+        if (_tuned.TryGetValue(key, out int held) && StepRetimes.IsPassCode(held, out int at) && at == index)
+        {
+            _tuned[key] = value;
+            new Thread(() => SaveTuning(key, value)) { IsBackground = false, Name = "idrak tuning save" }.Start();
+        }
+
+        _passSets.Release(index);
+    }
 
     // A use of tie set `index` (TryTuned found its code): where the pass can be marked, the lane its turn runs, the mark
     // written, the segments timed so far read and the sets ready decided (and stored); else the value it stands for.
@@ -79,7 +447,7 @@ internal sealed partial class VulkanBackend
                     $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the pass: ") +
                     (groups == 0
                         ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {decided.Attempts} uses, the head to head's winner where it was measured")
-                        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a segment's device time ") +
+                        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(decided.Period, 1)} place{(decided.Period > 1 ? "s" : "")} in the pass, a sample's device time ") +
                             string.Join(", ", decided.Lanes.Select((l, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{l}={1000f * means[i]:F1} us")))) +
                     $") -> {decided.Value}");
             }

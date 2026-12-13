@@ -174,7 +174,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
                 }
             }, part: (c, i) => RunDecode(attention, counters, c, 1, At(i)), parts: lengths.Length,
                 replay: new Replayed([attention.Keys, attention.Values], (c, i, kv) => RunDecode(attention with { Keys = kv[0], Values = kv[1] }, counters, c, 1, At(i)),
-                    lengths.Length));
+                    lengths.Length) { Step = true });
             int[] chunks = splits > 1 ? DecodeMinChunks(capacity, splits) : [];
             int minChunk = DecodeMinChunk ?? Tune(new TuneKey(TuneOp.DecodeMinChunk, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim, splits), chunks, 1, c =>
             {
@@ -184,7 +184,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
                 }
             }, part: (c, i) => RunDecode(attention, counters, splits, c, At(i)), parts: lengths.Length,
                 replay: new Replayed([attention.Keys, attention.Values], (c, i, kv) => RunDecode(attention with { Keys = kv[0], Values = kv[1] }, counters, splits, c, At(i)),
-                    lengths.Length));
+                    lengths.Length) { Step = true });
             return (splits, minChunk);
         }
         finally
@@ -737,7 +737,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         var candidates = NormRopeCandidates();
         if (!TryTuned(key, candidates, formula, out int threads))
         {
-            threads = MeasureRowThreads(key, candidates, formula, rows, args.ToArray(), stored);
+            threads = MeasureRowThreads(key, candidates, formula, rows, args.ToArray(), stored, batch * steps <= PtxKernels.TypedGemvRows[^1]);
         }
 
         LaunchNormRope(threads, rows, args, stored);
@@ -777,7 +777,8 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     // Replayed (MeasureReplayed), nothing rotated: a row kernel's operands are a pass's activations, which the L2 holds.
-    private int MeasureRowThreads(TuneKey key, int[] candidates, int formula, int rows, ulong[] args, StoredGainFunctions? stored = null) =>
+    // `step`: a decoding step's (a few tokens' heads), its tie re-timed in the real decoding step; else a prompt's, in the pass.
+    private int MeasureRowThreads(TuneKey key, int[] candidates, int formula, int rows, ulong[] args, StoredGainFunctions? stored = null, bool step = false) =>
         Tune(key, candidates, formula, choice => LaunchNormRope(choice, rows, args, stored),
-            replay: new Replayed([], (choice, _, _) => LaunchNormRope(choice, rows, args, stored)));
+            replay: new Replayed([], (choice, _, _) => LaunchNormRope(choice, rows, args, stored)) { Step = step });
 }

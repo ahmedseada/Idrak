@@ -89,6 +89,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
             _batch = batch;
             GraphBarrier(batch.Commands, toHost: false);                   // after whatever ran before the replay
             _boundPipeline = 0;
+            StepRecordingBegins();                                         // the decoding step's tie sets it asks (VulkanBackend.Retime.cs)
         }
         catch
         {
@@ -115,7 +116,9 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
             var owned = StopCapture(capture);
             Interlocked.Increment(ref _liveGraphs);
             ProfileEvent("graph recorded", capture.Total);                 // IDRAK_VULKAN_PROFILE
-            return (GCHandle.ToIntPtr(GCHandle.Alloc(graph)), IntPtr.Zero, owned);
+            var executable = GCHandle.ToIntPtr(GCHandle.Alloc(graph));
+            StepRecorded(executable);
+            return (executable, IntPtr.Zero, owned);
         }
         catch
         {
@@ -144,6 +147,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
             return [];
         }
 
+        _stepRecording = false;
         try
         {
             vkEndCommandBuffer(capture.Batch.Commands);                    // the result does not matter: it is freed

@@ -147,6 +147,8 @@ internal sealed unsafe partial class CudaBackend
             _persisted = leader._persisted ??= [];
             _measuring = leader._measuring;
             (_retimes, _retimeKeys) = (leader._retimes, leader._retimeKeys);   // its ties' codes stand for rank 0's sets
+            (_steps, _stepKeys) = (leader._steps, leader._stepKeys);
+            (_passSets, _passKeys, _passPositions) = (leader._passSets, leader._passKeys, leader._passPositions);
             _imported = null;
             _leader = leader;
         }
@@ -169,6 +171,8 @@ internal sealed unsafe partial class CudaBackend
             _persisted = null;
             _measuring = new Lock();
             (_retimes, _retimeKeys) = (new PassRetimes(), new TuneKey[PassRetimes.Capacity]);
+            (_steps, _stepKeys) = (new StepRetimes(), new TuneKey[StepRetimes.Capacity]);
+            (_passSets, _passKeys, _passPositions) = (new StepRetimes(StepRetimes.PassChunks), new TuneKey[StepRetimes.Capacity], new int[StepRetimes.Capacity]);
             _imported = null;
             _leader = null;
         }
@@ -181,7 +185,7 @@ internal sealed unsafe partial class CudaBackend
         var own = new Dictionary<TuneKey, int>(_tuned);
         foreach (var (key, value) in _tuned)
         {
-            if (PassRetimes.IsCode(value, out _))
+            if (PassRetimes.IsCode(value, out _) || StepRetimes.IsCode(value, out _) || StepRetimes.IsPassCode(value, out _))
             {
                 own[key] = RecordValue(value);                             // a tie the pass re-times: its value now
             }

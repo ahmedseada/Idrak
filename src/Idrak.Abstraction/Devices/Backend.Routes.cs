@@ -23,6 +23,27 @@ public abstract partial class Backend
     public virtual bool StoredMatMulManyAvailable(int m) => false;
 
     /// <summary>
+    /// Whether this device still re-times a measured choice's tie in the real step or pass it belongs to (a decoding step's
+    /// in its chunks, a prompt's over its passes), or has a decoding step's choice of its own unsettled: a run that fills a
+    /// device's choices (a benchmark's warm-up) generates on while it does. Default: false.
+    /// </summary>
+    public virtual bool ChoicesOpen => false;
+
+    /// <summary>
+    /// A prompt's pass over <paramref name="positions"/> positions begins (a text generator's, on this thread), and
+    /// <see cref="PassEnds"/> ends it: a device that re-times a prompt's ties over whole passes runs one lane of one tie a
+    /// pass and times the pass. Default: nothing.
+    /// </summary>
+    public virtual void PassBegins(int positions)
+    {
+    }
+
+    /// <summary>The prompt's pass <see cref="PassBegins"/> began has been issued. Default: nothing.</summary>
+    public virtual void PassEnds()
+    {
+    }
+
+    /// <summary>
     /// Whether this device fuses a stored weight's epilogue at the shape (<paramref name="kind"/> 0: the gate/up pair with
     /// activation <paramref name="detail"/>; 1: the residual and norm, <paramref name="detail"/> 0): true
     /// where its fused pass measured faster, false where the composition did or it has none, null where it has not

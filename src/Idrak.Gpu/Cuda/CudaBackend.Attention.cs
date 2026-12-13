@@ -468,7 +468,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
                 }
             }, part: (c, i) => RunLane(c, a, lanes, At(i), existing), parts: lengths.Length,
                 replay: new Replayed([a.Keys, a.Values], (c, i, kv) => RunLane(c, a with { Keys = kv[0], Values = kv[1] }, lanes, At(i),
-                    existing is { } e ? (e.Attention with { Keys = kv[0], Values = kv[1] }, e.Counters, e.Config) : null), lengths.Length));
+                    existing is { } e ? (e.Attention with { Keys = kv[0], Values = kv[1] }, e.Counters, e.Config) : null), lengths.Length) { Step = true });
         }
         finally
         {

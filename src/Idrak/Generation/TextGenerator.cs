@@ -770,6 +770,9 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         using (var scope = new TensorScope())
         {
             Tensor logits;
+            var backend = Device.Backend;
+            backend.PassBegins(rows * promptLength);                         // a device re-timing a prompt's ties times the pass
+            try
             {
                 if (prefillPiece < promptLength)
                 {
@@ -780,6 +783,10 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     using var ids = TokenIds.Of(input, [rows, promptLength], Device);
                     logits = images.Count == 0 ? Model.ForwardCached(ids, decoding) : Model.ForwardCached(ids, images, imageInput!.Value.Attention, decoding);
                 }
+            }
+            finally
+            {
+                backend.PassEnds();
             }
 
             sampler.Sample(logits);
@@ -898,7 +905,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                 // A recorded step is replayed up to the next chunk's end at once (DecodingContext.ReplaySteps: the device's
                 // measured choice of a launch a step or one launch of a loop of them).
-                // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply).
+                // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply), as
+                // where the device re-times a choice of the step in its chunks and moved it on (ComputeGraph.Stale).
                 bool records = options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable;
                 int steps = 1;
                 if (graph is not null || records)
@@ -907,7 +915,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     steps = decoding.StepsAtOnce(Math.Min(chunk - produced % chunk, limit - produced));
                 }
 
-                if (graph is not null && (decoding.Reserve(decoding.Length + steps) | !decoding.IsCurrent(graph)))
+                if (graph is not null && (decoding.Reserve(decoding.Length + steps) | !decoding.IsCurrent(graph) | graph.Stale))
                 {
                     graph.Dispose();
                     graph = null;
@@ -1248,17 +1256,27 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                 shared = Math.Min(Math.Min(shared, history.Count - 1), images.Count > 0 ? images.Min(i => i.Position) : int.MaxValue);
                 try
                 {
-                    if (kept is not null && shared > 0 && shared <= decoding.Length)
+                    bool reused = kept is not null && shared > 0 && shared <= decoding.Length;
+                    var backend = Device.Backend;
+                    backend.PassBegins(reused ? history.Count - shared : history.Count);  // a device re-timing a prompt's ties times it
+                    try
                     {
-                        using var noGrad = Autograd.NoGrad();
-                        using var scope = new TensorScope();
-                        decoding.Truncate(shared);
-                        sampler.Sample(Feed(history.Count - shared, shared));
-                        cachedTokens = shared;
+                        if (reused)
+                        {
+                            using var noGrad = Autograd.NoGrad();
+                            using var scope = new TensorScope();
+                            decoding.Truncate(shared);
+                            sampler.Sample(Feed(history.Count - shared, shared));
+                            cachedTokens = shared;
+                        }
+                        else
+                        {
+                            Prefill(history.Count);
+                        }
                     }
-                    else
+                    finally
                     {
-                        Prefill(history.Count);
+                        backend.PassEnds();
                     }
 
                     sampler.Read(0, 1);
@@ -1350,7 +1368,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                         // shapes (which it cannot while recording), and the graph recorded from the second step keeps them.
                         // A recorded step is replayed up to the next chunk's end at once (DecodingContext.ReplaySteps: the
                         // device's measured choice of a launch a step or one launch of a loop of them).
-                        // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply).
+                        // Caches that grew since the step was recorded are new storage: it is recorded again (log2 times a reply), as
+                        // where the device re-times a choice of the step in its chunks and moved it on (ComputeGraph.Stale).
                         bool records = options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable;
                         if (graph is not null || records)
                         {
@@ -1358,7 +1377,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                             steps = decoding.StepsAtOnce(Math.Min(chunk - produced % chunk, limit - produced));
                         }
 
-                        if (graph is not null && (decoding.Reserve(decoding.Length + steps) | !decoding.IsCurrent(graph)))
+                        if (graph is not null && (decoding.Reserve(decoding.Length + steps) | !decoding.IsCurrent(graph) | graph.Stale))
                         {
                             graph.Dispose();
                             graph = null;

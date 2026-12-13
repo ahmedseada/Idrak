@@ -797,11 +797,11 @@ internal sealed unsafe partial class CudaBackend
                         return false;
                     }
 
-                    t_lastTied = null;
-                    chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run, rotated ?? []);
-                    if (t_lastTied is { Length: > 1 } tie && place < SizePlaces - 1 && !_limits.SizeTiesAlone)
+                    var tie = new List<int>();
+                    chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run, rotated ?? [], tie);
+                    if (tie.Count > 1 && place < SizePlaces - 1 && !_limits.SizeTiesAlone)
                     {
-                        (tiedAt ??= new int[]?[SizePlaces])[place] = tie;
+                        (tiedAt ??= new int[]?[SizePlaces])[place] = [.. tie];  // a tie no re-time in the real step or pass took
                     }
                 }
             }
@@ -873,11 +873,11 @@ internal sealed unsafe partial class CudaBackend
     // One size's measurement (RowsSizesFor), its closure here.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureSize<TState>(TuneKey key, int[] values, int first, PtxKernels.RowsSizes sizes, bool direct, int place, (Storage X, int M, int K) before,
-        TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool> run, Storage[] rotated)
+        TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool> run, Storage[] rotated, List<int> tied)
     {
         var spacer = Spacer(before.X, before.M, before.K);
         return Tune(key, values, first, v => run(state, WithSize(sizes, direct, place, v), null), cold: true, before: spacer,
-            replay: rotated.Length == 0 ? null : ProductReplay(rotated, (v, ops) => run(state, WithSize(sizes, direct, place, v), ops), spacer, before.M));
+            replay: rotated.Length == 0 ? null : ProductReplay(rotated, (v, ops) => run(state, WithSize(sizes, direct, place, v), ops), spacer, before.M), tied: tied);
     }
 
     // The rows product's sizes measured in turn: two of the staged or direct kernels' own, then the lanes a row takes and
@@ -1194,7 +1194,7 @@ internal sealed unsafe partial class CudaBackend
     private int MeasureGather(TuneKey key, int[] candidates, int formula, DescribedPlan plan, IntPtr gather, Storage table, Storage indices, Storage y, int count, int dim,
         int vocabulary, int rowBytes) =>
         Tune(key, candidates, formula, t => LaunchGather(plan, gather, t, table, indices, y, count, dim, vocabulary, rowBytes),
-            replay: new Replayed([], (t, _, _) => LaunchGather(plan, gather, t, table, indices, y, count, dim, vocabulary, rowBytes)));
+            replay: new Replayed([], (t, _, _) => LaunchGather(plan, gather, t, table, indices, y, count, dim, vocabulary, rowBytes)) { Step = count <= PtxKernels.TypedGemvRows[^1] });
 
     // The k splits the described tensor-core product is measured with.
     private static readonly int[] DescribedSplits = [1, 2, 4, 8];

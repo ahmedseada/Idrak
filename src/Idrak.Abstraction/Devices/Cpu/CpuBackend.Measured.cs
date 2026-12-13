@@ -47,7 +47,8 @@ internal sealed partial class CpuBackend
     // A choice of width: by the operation, its shape's classes, the vector paths setting and the threads it runs on.
     private readonly record struct LanesKey(string Operation, int A, int B, CpuVectorPaths Vectors, int Threads);
 
-    private static readonly ConcurrentDictionary<LanesKey, Lanes> s_lanesChosen = new();
+    // (A width, or an open tie's code while the pass re-times it: CpuRetimes.)
+    private static readonly ConcurrentDictionary<LanesKey, int> s_lanesChosen = new();
 
     /// <summary>Forgets every measured choice of this process (the widths and the described lane's), so the next call measures or reads the machine's file again (tests).</summary>
     internal static void ForgetChoices()
@@ -69,7 +70,9 @@ internal sealed partial class CpuBackend
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Lanes ChosenLanes<TR>(string operation, int a, int b, ref TR run) where TR : struct, ILanesRun =>
-        ForcedLanes is { } forced && LanesRun(forced) ? forced : s_lanesChosen.TryGetValue(new LanesKey(operation, a, b, ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads), out var lanes) ? lanes
+        ForcedLanes is { } forced && LanesRun(forced) ? forced
+            : s_lanesChosen.TryGetValue(new LanesKey(operation, a, b, ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads), out int lanes)
+                && (lanes >= 0 || (lanes = CpuRetimes.Use(lanes)) >= 0) ? (Lanes)lanes      // a tie re-timed in the pass: its turn's
             : MeasureLanes(new LanesKey(operation, a, b, ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads), ref run);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -113,7 +116,8 @@ internal sealed partial class CpuBackend
             measured.Redirect(ref scratch);
             var each = new LanesCandidates<TR>(measured, candidates[..count].ToArray());
             var times = CpuChoices.RoundTimes(ref each, count);
-            int at = CpuChoices.Pick(ref each, times);                     // a tie re-timed, its outputs in scratch too
+            var tie = new List<int>();
+            int at = CpuChoices.Pick(ref each, times, tie);                // a tie re-timed, its outputs in scratch too
             scratch.End();
             best = candidates[at];
             var listed = new System.Text.StringBuilder();
@@ -124,9 +128,28 @@ internal sealed partial class CpuBackend
 
             ProductRoutes.Chose("cpu", shape, $"{LanesName(best)} ({listed})");
             CpuChoices.Keep(fileKey, variant.ToString(), best.ToString());
+            if (tie.Count > 1)
+            {
+                // The tie re-timed again inside the real pass (CpuRetimes): kept as its code until the pass decides, the
+                // decision replacing it here and in the machine's file.
+                var lanes = new int[tie.Count];
+                for (int i = 0; i < lanes.Length; i++)
+                {
+                    lanes[i] = (int)candidates[tie[i]];
+                }
+
+                string listedVariant = variant.ToString();
+                s_lanesChosen[key] = CpuRetimes.Open(lanes, (lane, how) =>
+                {
+                    s_lanesChosen[key] = lane;
+                    CpuChoices.Keep(fileKey, listedVariant, ((Lanes)lane).ToString());
+                    ProductRoutes.Chose("cpu", shape, $"{LanesName((Lanes)lane)} (a tie re-timed in the pass: {how})");
+                });
+                return best;
+            }
         }
 
-        s_lanesChosen[key] = best;
+        s_lanesChosen[key] = (int)best;
         return best;
     }
 

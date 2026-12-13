@@ -153,6 +153,8 @@ internal sealed partial class VulkanBackend
             _tuned = leader._tuned;
             _lent = leader._lent;
             (_retimes, _retimeKeys) = (leader._retimes, leader._retimeKeys);   // its ties' codes stand for rank 0's sets
+            (_steps, _stepKeys) = (leader._steps, leader._stepKeys);
+            (_passSets, _passKeys, _passPositions) = (leader._passSets, leader._passKeys, leader._passPositions);
             _tuningLoaded = true;
         }
 
@@ -173,6 +175,8 @@ internal sealed partial class VulkanBackend
             _tuned = [];
             _lent = [];
             (_retimes, _retimeKeys) = (new PassRetimes(), new VulkanTuneKey[PassRetimes.Capacity]);
+            (_steps, _stepKeys) = (new StepRetimes(), new VulkanTuneKey[StepRetimes.Capacity]);
+            (_passSets, _passKeys, _passPositions) = (new StepRetimes(StepRetimes.PassChunks), new VulkanTuneKey[StepRetimes.Capacity], new int[StepRetimes.Capacity]);
             _leader = null;
             _imported = false;
         }

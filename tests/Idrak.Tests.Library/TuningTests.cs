@@ -15,6 +15,8 @@ internal abstract partial class Tests
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one ties (re-timed head to head); a single winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
         ("tuning: every candidate within 3% of the fastest is a tie, whatever its launches, re-timed head to head (A B B A) and the faster wins, neither the formula's choice, the earliest nor the fewest launches; a single pick that comes within 3% of the formula's choice when timed again ties with it, re-timed so too; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
+        ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner", CpuTiesInPass),
+        ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
@@ -496,6 +498,172 @@ internal abstract partial class Tests
         public void Await(int slot) => _marks += Lag + 1;
     }
 
+    // The CPU's in-pass re-time (CpuRetimes) on a played pass: each use's segment spins for its lane's cost.
+    internal static void CpuTiesInPass(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        var hidden = CpuRetimes.Hidden;
+        try
+        {
+            CpuRetimes.Hidden = false;
+            CpuRetimes.Forget();
+            static void Spin(double us)
+            {
+                long end = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(us * System.Diagnostics.Stopwatch.Frequency / 1e6);
+                while (System.Diagnostics.Stopwatch.GetTimestamp() < end)
+                {
+                }
+            }
+
+            // Lanes 7 (the head to head's winner) and 9: 9 a third slower in the pass; another set (lanes 2, 1: 1 an eighth
+            // slower) used after it, each use of x followed by y's. Played twice: the first warms the code the uses run.
+            int decidedX = -1, decidedY = -1, uses = 0, upset = 0;
+            string howX = "", howY = "";
+            bool ran7 = false, ran9 = false;
+            for (int round = 0; round < 2; round++)
+            {
+                CpuRetimes.Forget();
+                (decidedX, decidedY, uses, upset, ran7, ran9) = (-1, -1, 0, 0, false, false);
+                int x = CpuRetimes.Open([7, 9], (lane, way) => (decidedX, howX) = (lane, way));
+                int y = CpuRetimes.Open([2, 1], (lane, way) => (decidedY, howY) = (lane, way));
+                Check(CpuRetimes.IsCode(x) && CpuRetimes.IsCode(y) && !CpuRetimes.Pending,
+                    "an open tie is kept as its code; none pending before the pass uses it");
+                for (; uses < 4000 && (decidedX < 0 || decidedY < 0); uses++)
+                {
+                    int lx = decidedX >= 0 ? decidedX : CpuRetimes.Use(x);
+                    (ran7, ran9) = (ran7 | lx == 7, ran9 | lx == 9);
+                    Spin(lx == 9 ? 120 : 90);
+                    if (uses == 6)
+                    {
+                        CpuRetimes.Measured();                             // a measurement inside the segment: taken again
+                        Spin(400);
+                        upset++;
+                    }
+
+                    int ly = decidedY >= 0 ? decidedY : CpuRetimes.Use(y);
+                    Spin(ly == 1 ? 90 : 80);
+                }
+            }
+
+            Check(decidedX == 7 && decidedY == 2 && ran7 && ran9 && !CpuRetimes.Pending,
+                $"the lane faster in the pass wins ({decidedX}, {decidedY} after {uses} uses, {upset} segment upset: x {howX}; y {howY})");
+
+            // On another thread (a parallel loop's worker) while the sets are timed: the standing lane, untimed.
+            CpuRetimes.Forget();
+            int z = CpuRetimes.Open([4, 5], (_, _) => { });
+            _ = CpuRetimes.Use(z);
+            int other = -2;
+            var worker = new Thread(() => other = CpuRetimes.Use(z));
+            worker.Start();
+            worker.Join();
+            Check(other == 4, $"another thread's use runs the standing lane ({other})");
+
+            CpuRetimes.Forget();
+            CpuRetimes.Hidden = true;
+            Check(CpuRetimes.Open([7, 9], (_, _) => { }) == 7, "IDRAK_CPU_HIDE=retime.pass: the head to head's winner, no re-time");
+        }
+        finally
+        {
+            CpuRetimes.Hidden = hidden;
+            CpuRetimes.Forget();
+        }
+    }
+
+    // Pure (no GPU): StepRetimes with a played decode, as CudaBackend.Retime.cs and VulkanBackend.Retime.cs drive it: each
+    // chunk replays the latest recording, recorded again where the epoch moved.
+    internal static void TuneTiesInStep(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        // Two sets the step holds: s (lanes 7, the replay's winner, and 8: a step 2 % faster by 8) and t (lanes 1 and 2, 2's
+        // step 10 % slower), t opened last (a lane's own choice is measured before its lane's tie opens: the newest first).
+        var steps = new StepRetimes();
+        int s = steps.Open([7, 8]), t = steps.Open([1, 2]);
+        Check(StepRetimes.IsCode(StepRetimes.Code(s), out int place) && place == s && !PassRetimes.IsCode(StepRetimes.Code(s), out _)
+            && !StepRetimes.IsCode(PassRetimes.Code(0), out _), "a step set's code stands for its place, apart from the pass sets' codes");
+        long capture = 0, recorded = -1, epochAt = -1;
+        int sValue = 0, tValue = 0, chunks = 0, stale = 0;
+        var turns = new List<int>();
+        void Record()
+        {
+            capture++;
+            steps.Asked(s, capture);
+            steps.Asked(t, capture);
+            (sValue, tValue, recorded, epochAt) = (steps.Value(s), steps.Value(t), capture, steps.Epoch);
+        }
+
+        Record();
+        while (steps.Pending(recorded) && chunks < 64)
+        {
+            if (steps.Epoch != epochAt)
+            {
+                Record();                                                  // the generator records the step again
+            }
+
+            int active = steps.Next(recorded, out _);
+            if (steps.Epoch != epochAt)
+            {
+                stale++;
+                continue;                                                  // a stale recording is not timed
+            }
+
+            float step = (sValue == 8 ? 0.98f : 1f) * (tValue == 2 ? 1.1f : 1f);
+            turns.Add(active == t ? tValue : sValue);
+            steps.Sample(step, step);
+            chunks++;
+        }
+
+        Check(steps.Decided(s) && steps.Value(s) == 8 && steps.Decided(t) && steps.Value(t) == 1,
+            $"the lane faster in the step wins, by any amount ({steps.Value(s)}, {steps.Value(t)})");
+        Check(turns.Take(4).SequenceEqual([1, 2, 2, 1]) && turns.Skip(4).Take(4).SequenceEqual([7, 8, 8, 7]) && chunks == 8,
+            $"one set at a time, the newest first, its lanes in whole chunks A B B A ({string.Join(" ", turns)}; {stale} stale chunks)");
+
+        // A set the latest recording did not ask (its choice left the step): decided with what it has when the chunks move on.
+        var gone = new StepRetimes();
+        int u = gone.Open([3, 4]), w = gone.Open([5, 6]);
+        gone.Asked(u, 1);
+        gone.Asked(w, 1);
+        int first = gone.Next(1, out int none);
+        gone.Sample(1f, 1f);                                               // one chunk of its first lane
+        gone.Asked(u, 2);                                                  // the next recording asks u alone
+        int next = gone.Next(2, out int settled);
+        Check(first == w && none < 0 && settled == w && gone.Decided(w) && gone.Value(w) == 5 && next == u && !gone.Pending(3),
+            "a set the step no longer asks keeps the replay's winner; the next asked set takes the chunks; a recording that asks none has none pending");
+
+        // A prompt's tie over whole passes (the backends' PassBegins and PassEnds): lanes 3 (the head to head's winner) and
+        // 4, a pass 3 % faster by 4; each pass asks the set, the next pass runs the turn's lane, one sample a pass.
+        var passes = new StepRetimes(StepRetimes.PassChunks);
+        int p = passes.Open([3, 4]);
+        Check(StepRetimes.IsPassCode(StepRetimes.PassCode(p), out int passPlace) && passPlace == p && !StepRetimes.IsCode(StepRetimes.PassCode(p), out _)
+            && !PassRetimes.IsCode(StepRetimes.PassCode(p), out _) && !StepRetimes.IsPassCode(StepRetimes.Code(p), out _),
+            "a whole-pass set's code stands for its place, apart from the step sets' and the pass sets' codes");
+        var passLanes = new List<int>();
+        long pass = 0;
+        int passValue = passes.Value(p);
+        passes.Asked(p, ++pass);                                           // the first pass (it measured: not timed)
+        for (int guard = 0; guard < 32 && !passes.Decided(p); guard++)
+        {
+            int active = passes.Next(pass, out _);
+            passValue = passes.Value(p);
+            passes.Asked(p, ++pass);
+            passLanes.Add(passValue);
+            if (active == p)
+            {
+                passes.Sample(passValue == 4 ? 9.7f : 10f);
+            }
+        }
+
+        Check(passes.Decided(p) && passes.Value(p) == 4 && passLanes.SequenceEqual([3, 4, 4, 3, 3, 4, 4, 3]),
+            $"one lane a pass, forwards then backwards, twice; the faster pass wins ({string.Join(" ", passLanes)} -> {passes.Value(p)})");
+    }
+
     // Pure (no GPU): PassRetimes with a played device, as CudaBackend.Retime.cs drives it.
     internal static void TuneTiesInPass(Device device)
     {
@@ -537,7 +705,10 @@ internal abstract partial class Tests
             Use(y);
         }
 
-        Check(xLanes.Take(4).SequenceEqual([10, 20, 20, 10]), $"the uses take the lanes in turns A B B A ({string.Join(" ", xLanes.Take(4))})");
+        // (Its first two uses learn its places, TieRetime.Period: one a layer; y's two.)
+        Check(passes[x].Period == 1 && passes[y].Period == 2, $"the places learned: x one a layer, y two ({passes[x].Period}, {passes[y].Period})");
+        Check(xLanes.Take(2).All(l => l == 10) && xLanes.Skip(2).Take(4).SequenceEqual([10, 20, 20, 10]),
+            $"while learning its places the set runs its standing lane, then the uses take the lanes in turns A B B A ({string.Join(" ", xLanes.Take(6))})");
         Check(passes[x].Decided >= 0 && passes[x].Value == 20, $"the lane faster in the pass wins ({passes[x].Value})");
         Check(passes[y].Decided >= 0 && passes[y].Value == 1, $"by any amount ({passes[y].Value})");
         int after = passes.Use(x, ++launches, clock);
@@ -550,16 +721,51 @@ internal abstract partial class Tests
         // (the default): the first used there takes its sample, the other runs the lane it stands for; with retime.alone
         // hidden, a sample each.
         int a = passes.Open([3, 4]), b = passes.Open([5, 6]);
-        int la = passes.Use(a, 100, clock), lb = passes.Use(b, 100, clock);
-        Check(la == 3 && lb == 5 && passes.Use(a, 100, clock) == 3 && passes.Use(b, 100, clock) == 5 && passes[a].Attempts == 1 && passes[b].Attempts == 0,
-            "no launch between: the same point, the first set's sample alone there, and a use again there runs the same lane");
+        bool same = true;
+        for (int layer = 0; layer < 6; layer++)
+        {
+            ++launches;
+            int la = passes.Use(a, launches, clock), lb = passes.Use(b, launches, clock);
+            same &= passes.Use(a, launches, clock) == la && passes.Use(b, launches, clock) == lb;
+            clock.Now += 1;
+        }
+
+        Check(same && passes[a].Attempts > 0 && passes[b].Attempts == 0,
+            $"no launch between: the same point, the first set's sample alone there, and a use again there runs the same lane ({passes[a].Attempts}, {passes[b].Attempts})");
         passes.Clear();
         passes.Alone = false;
         a = passes.Open([3, 4]);
         b = passes.Open([5, 6]);
-        la = passes.Use(a, 100, clock);
-        lb = passes.Use(b, 100, clock);
-        Check(la == 3 && lb == 5 && passes[a].Attempts == 1 && passes[b].Attempts == 1, "every set at a point takes a sample (retime.alone hidden)");
+        int ta = passes.Use(a, ++launches, clock), tb = passes.Use(b, launches, clock);
+        Check(ta == 3 && tb == 5 && passes[a].Attempts == 1 && passes[b].Attempts == 1, "every set at a point takes a sample (retime.alone hidden)");
+        passes.Clear();
+        passes.Alone = true;
+
+        // A set used at two places a layer (x: queries' and output's), at the first after another set (y) used there first
+        // and at the second alone: its lane 20 faster at the second place and slower at the first, 10 the faster over both.
+        // Its samples run one lane at both places and wait for y's decision at the first; timed at the second alone it
+        // kept 20.
+        int xs = passes.Open([10, 20]), ys = passes.Open([5, 6]);
+        for (int layer = 0; layer < 600 && !(passes[xs].Decided >= 0 && passes[ys].Decided >= 0); layer++)
+        {
+            ++launches;
+            int yl = passes.Use(ys, launches, clock), xl = passes.Use(xs, launches, clock);
+            clock.Now += 0.5 + (xl == 10 ? 1.0 : 1.3);                    // the first place: y's product, then x's
+            passes.Drain(clock);
+            int xl2 = passes.Use(xs, ++launches, clock);
+            clock.Now += xl2 == 10 ? 1.0 : 0.9;                            // the second place: x's alone
+            launches += 2;                                                 // the layer's other launches
+            passes.Drain(clock);
+            for (int ready; (ready = passes.Ready()) >= 0;)
+            {
+                passes[ready].Decide(new float[passes[ready].Lanes.Length]);
+            }
+
+            _ = yl;
+        }
+
+        Check(passes[xs].Period == 2 && passes[xs].Decided >= 0 && passes[xs].Value == 10,
+            $"a set used at two places is timed at both, one lane a sample: the lane faster over both kept ({passes[xs].Period} places, {passes[xs].Value})");
         passes.Clear();
 
         // A lane's own choice (c, its lane 2 far slower, the head to head's winner 1) made at its product's point, used only

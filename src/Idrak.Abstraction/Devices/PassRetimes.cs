@@ -1,0 +1,638 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+namespace Idrak.Abstraction.Devices;
+
+// The real pass's re-time of measured choices' ties (the owner's tie rule), shared by every device's tuner: CUDA's and
+// Vulkan's (Idrak.Gpu: CudaBackend.Retime.cs, VulkanBackend.Retime.cs, on the device's events or timestamps) and the
+// CPU's (CpuBackend.Retime.cs, on the host's clock: IPassClock.Synchronous). Pure: the device's clock is handed in.
+/// <summary>
+/// One tie set re-timed head to head inside the real pass (<see cref="PassRetimes"/>): its lanes take the uses of the
+/// choice in turns, forwards then backwards (A B B A, three such groups), each use timed as the segment of the pass it
+/// starts, and the lane whose segments add up to the least time over the complete groups wins by any amount. A use whose
+/// segment did not run as the pass runs it (the device idle within it, a measurement inside it) is refused and taken again
+/// by the same lane, so each group stays whole. Pure: the samples are handed in.
+/// </summary>
+internal sealed class TieRetime
+{
+    /// <summary>Groups of the lanes' turns (forwards, backwards) the decision waits for.</summary>
+    internal const int Groups = 3;
+
+    /// <summary>Uses a sample may take in all (refusals included) before the set is decided with what it has.</summary>
+    internal const int AttemptsPerSample = 4;
+
+    private readonly float[] _times, _partial;
+    private readonly int[] _segments, _need, _tickets;
+    private int _taken, _timed, _uses, _ticket;
+
+    // The launches between the set's uses at points of their own, newest last (a ring), and how many were seen: its period.
+    private readonly long[] _deltas = new long[8];
+    private int _seen;
+    private long _lastLaunches = -1;
+
+    /// <summary>
+    /// A tie set of <paramref name="lanes"/> (the candidates' values, the winner of the head to head where it was measured
+    /// first).
+    /// </summary>
+    internal TieRetime(int[] lanes, int groups = Groups)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(lanes.Length, 2);
+        Lanes = lanes;
+        int samples = 2 * lanes.Length * Math.Max(1, groups);
+        _times = new float[samples];
+        _times.AsSpan().Fill(float.NaN);
+        (_partial, _segments, _need, _tickets) = (new float[samples], new int[samples], new int[samples], new int[samples]);
+    }
+
+    /// <summary>
+    /// The set's uses a sample takes (<see cref="PassRetimes.Alone"/>): one at each place the pass uses the choice at (a
+    /// shape two products of a layer share: its queries' and its output's), learned from the launches between its uses
+    /// (<see cref="Observe"/>: the smallest k whose last 2k of them repeat every k); 0 while learning. A sample runs one
+    /// lane at all of them and is timed by their segments added, so a lane is timed wherever its choice applies.
+    /// </summary>
+    internal int Period { get; private set; }
+
+    /// <summary>The uses still to come in the sample being taken, and that sample (−1: none).</summary>
+    internal int CycleLeft { get; set; }
+
+    internal int CycleSample { get; set; } = -1;
+
+    /// <summary>The number of the pass's point of the set's latest use (−1: none yet).</summary>
+    internal long UsedAt { get; set; } = -1;
+
+    /// <summary>
+    /// A use at a point of its own, the device having had <paramref name="launches"/> launches: learns the set's period
+    /// (<see cref="Period"/>; after 16 uses without one, a use a sample).
+    /// </summary>
+    internal void Observe(long launches)
+    {
+        if (Period > 0)
+        {
+            return;
+        }
+
+        if (_lastLaunches >= 0)
+        {
+            _deltas[_seen++ % _deltas.Length] = launches - _lastLaunches;
+        }
+
+        _lastLaunches = launches;
+        int known = Math.Min(_seen, _deltas.Length);
+        for (int k = 1; 2 * k <= known; k++)
+        {
+            bool repeats = true;
+            for (int i = 0; i < k; i++)
+            {
+                repeats &= Delta(i) == Delta(i + k);
+            }
+
+            if (repeats)
+            {
+                Period = k;
+                return;
+            }
+        }
+
+        if (_seen >= 2 * _deltas.Length)
+        {
+            Period = 1;
+        }
+
+        // The i-th newest delta.
+        long Delta(int i) => _deltas[(_seen - 1 - i) % _deltas.Length];
+    }
+
+    /// <summary>The ticket of sample <paramref name="sample"/>'s latest take (its segments carry it: a refused take's do not count).</summary>
+    internal int Ticket(int sample) => (uint)sample < (uint)_tickets.Length ? _tickets[sample] : 0;
+
+    /// <summary>
+    /// The tied lanes: the candidates' values, the head to head's winner where it was measured first (the value saved until
+    /// decided).
+    /// </summary>
+    internal int[] Lanes { get; }
+
+    /// <summary>The decided lane's position in <see cref="Lanes"/>, or −1.</summary>
+    internal int Decided { get; private set; } = -1;
+
+    /// <summary>
+    /// The value the choice stands for now: the decided lane, else the winner of the head to head where it was measured.
+    /// </summary>
+    internal int Value => Lanes[Math.Max(Decided, 0)];
+
+    /// <summary>Uses taken in all (refused ones included).</summary>
+    internal int Attempts { get; private set; }
+
+    /// <summary>The number of the pass's point of the latest use, or of the last point before the set opened (<see cref="PassRetimes"/>).</summary>
+    internal long LastPoint { get; set; } = -1;
+
+    /// <summary>The lane the latest use ran.</summary>
+    internal int LastLane { get; private set; }
+
+    /// <summary>Every sample is taken (the rest of the uses only mark the pass's segments for the other sets).</summary>
+    internal bool Full => _taken >= _times.Length;
+
+    /// <summary>Every sample is timed.</summary>
+    internal bool Complete => _timed >= _times.Length;
+
+    /// <summary>The uses allowed are spent without completing (a pass that does not run on the device as it is launched).</summary>
+    internal bool Exhausted => Attempts >= AttemptsPerSample * _times.Length;
+
+    /// <summary>The samples a decision waits for.</summary>
+    internal int Samples => _times.Length;
+
+    /// <summary>The position in <see cref="Lanes"/> turn <paramref name="turn"/> runs (forwards, then backwards).</summary>
+    internal int OrderOf(int turn)
+    {
+        int n = Lanes.Length;
+        turn %= 2 * n;
+        return turn < n ? turn : 2 * n - 1 - turn;
+    }
+
+    /// <summary>
+    /// A use: the sample it times (−1 where every sample is taken or the set is decided) and, in <paramref name="lane"/>,
+    /// the lane it runs.
+    /// </summary>
+    internal int Take(out int lane, int segments = 1)
+    {
+        Attempts++;
+        if (Decided >= 0)
+        {
+            LastLane = lane = Lanes[Decided];
+            return -1;
+        }
+
+        if (Full)
+        {
+            LastLane = lane = Lanes[OrderOf(_uses++)];                    // a marker: the turns go on, untimed
+            return -1;
+        }
+
+        LastLane = lane = Lanes[OrderOf(_taken)];
+        (_times[_taken], _partial[_taken], _segments[_taken], _need[_taken], _tickets[_taken]) = (float.NaN, 0f, 0, Math.Max(1, segments), ++_ticket);
+        return _taken++;
+    }
+
+    /// <summary>
+    /// A use that takes no sample (<see cref="PassRetimes.Alone"/>: another set's sample at its point, or its own all
+    /// taken): the lane the set stands for now (<see cref="Value"/>), which a use again at the same point runs too.
+    /// </summary>
+    internal int Hold() => LastLane = Value;
+
+    /// <summary>Sample <paramref name="sample"/> (the latest taken) did not run as the pass runs it: its turn is taken again.</summary>
+    internal void Refuse(int sample)
+    {
+        if (sample >= 0 && sample == _taken - 1)
+        {
+            _taken = sample;
+            _tickets[sample] = 0;                                          // its segments still to be read do not count
+            if (sample == CycleSample)
+            {
+                (CycleLeft, CycleSample) = (0, -1);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A segment of sample <paramref name="sample"/> (taken with <paramref name="ticket"/>) took <paramref name="ms"/> on the
+    /// device: the sample is timed once each of its uses' segments is.
+    /// </summary>
+    internal void Timed(int sample, int ticket, float ms)
+    {
+        if (sample >= 0 && sample < _taken && float.IsNaN(_times[sample]) && ticket != 0 && _tickets[sample] == ticket)
+        {
+            _partial[sample] += ms;
+            if (++_segments[sample] >= _need[sample])
+            {
+                _times[sample] = _partial[sample];
+                _timed++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Decides the set: of the complete groups (each lane's turns forwards and backwards, every sample timed), the lane
+    /// whose samples add up to the least; where no group is complete (a pass that does not repeat the choice, or does not
+    /// run it queued), the winner of the head to head where it was measured (position 0).
+    /// <paramref name="means"/> receives each lane's mean sample (ms; NaN without a complete group), and the complete
+    /// groups are returned.
+    /// </summary>
+    internal int Decide(float[] means)
+    {
+        int n = Lanes.Length, per = 2 * n, groups = 0;
+        while ((groups + 1) * per <= _times.Length && (groups + 1) * per <= _taken)
+        {
+            bool whole = true;
+            for (int s = groups * per; s < (groups + 1) * per; s++)
+            {
+                whole &= !float.IsNaN(_times[s]);
+            }
+
+            if (!whole)
+            {
+                break;
+            }
+
+            groups++;
+        }
+
+        // Each group: each lane's two samples added, over the group's mean of them (a drift within the group cancels); a
+        // lane's score is the median of its groups' (a segment the pass upset in one group does not decide).
+        var scores = new float[n];
+        var sums = new float[n * Math.Max(groups, 1)];
+        for (int g = 0; g < groups; g++)
+        {
+            float mean = 0;
+            for (int s = g * per; s < (g + 1) * per; s++)
+            {
+                sums[OrderOf(s) * groups + g] += _times[s];
+                mean += _times[s] / n;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                sums[i * groups + g] /= Math.Max(mean, 1e-9f);
+            }
+        }
+
+        int best = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var own = sums.AsSpan(i * groups, groups);
+            scores[i] = groups == 0 ? float.NaN : MedianOf(own);
+            if (scores[i] < scores[best])
+            {
+                best = i;
+            }
+        }
+
+        // The log's means: each lane's median group (its two samples' mean), in ms.
+        for (int i = 0; i < n; i++)
+        {
+            var own = new float[groups];
+            for (int g = 0; g < groups; g++)
+            {
+                for (int s = g * per; s < (g + 1) * per; s++)
+                {
+                    own[g] += OrderOf(s) == i ? _times[s] / 2 : 0;
+                }
+            }
+
+            means[i] = groups == 0 ? float.NaN : MedianOf(own);
+        }
+
+        Decided = groups == 0 ? 0 : best;
+        return groups;
+    }
+
+    // The median of `values` (sorted in place; the mean of the middle two for an even count).
+    private static float MedianOf(Span<float> values)
+    {
+        values.Sort();
+        int n = values.Length;
+        return n == 0 ? float.NaN : n % 2 == 1 ? values[n / 2] : (values[n / 2 - 1] + values[n / 2]) / 2;
+    }
+}
+
+/// <summary>
+/// How a device marks the pass's points for <see cref="PassRetimes"/>: point slot <c>slot</c>'s time recorded on its work
+/// queue (an event, a timestamp), whether the device has passed it, the device time between two it has passed, and a wait
+/// for one.
+/// </summary>
+internal interface IPassClock
+{
+    /// <summary>Records point slot <paramref name="slot"/>'s time on the work queue, after the work issued so far.</summary>
+    void Mark(int slot);
+
+    /// <summary>
+    /// Whether the device has passed point slot <paramref name="slot"/> (without waiting); a <see cref="Synchronous"/>
+    /// clock's: whether the segment from it was upset (a measurement ran inside it).
+    /// </summary>
+    bool Reached(int slot);
+
+    /// <summary>
+    /// Whether the work runs as it is issued (the CPU: the host's clock): every point is passed when the next is marked, a
+    /// segment counts unless <see cref="Reached"/> says it was upset, and it is read at once. Default: false.
+    /// </summary>
+    bool Synchronous => false;
+
+    /// <summary>The device time (ms) from point slot <paramref name="from"/> to <paramref name="to"/> (both passed).</summary>
+    float Between(int from, int to);
+
+    /// <summary>Waits until the device has passed point slot <paramref name="slot"/>.</summary>
+    void Await(int slot);
+}
+
+/// <summary>
+/// Tie sets re-timed head to head inside the real pass (the owner's tie rule, 2026-12-07): a prompt's choices are timed
+/// cold, one product alone after a read of twice the L2, and lanes those timings tie ran clearly apart in the real pass
+/// (Q4_K's gate/up lanes 232 and 244, the rest of the prompt's kernels the same). Each tied choice opened here
+/// (<see cref="Open"/>: the choice's record holds <see cref="Code"/> of its place until it is decided) runs its lanes in
+/// turns at its uses in the pass (<see cref="TieRetime"/>), and every use marks a point on the device's work queue: the
+/// segment from one point to the next is the time the pass spends from that use to the next tied use, the product and the
+/// work after it as the pass runs them (its neighbours, the L2 as the pass leaves it, a kernel launched while the one
+/// before it ends). Uses with no launch between them share a point (a product's lane and the choices made for that lane).
+/// A segment counts only where the device had not reached its first point when its last was marked (it ran queued, as a
+/// pass runs; a host wait or a measurement inside it fails that), else its sample is taken again. A set is decided when
+/// its groups are timed, when its uses are spent (<see cref="TieRetime.Exhausted"/>) or when it is not used for
+/// <see cref="Stale"/> points while others are (a choice the pass does not repeat: the winner of the head to head where it
+/// was measured, TuneTiming.Choose); decided sets
+/// keep marking their uses until every set is decided, so no segment changes what it holds while others are timed. Fixed
+/// arrays held by the backend, indexed by place: no lookup.
+/// </summary>
+internal sealed class PassRetimes
+{
+    /// <summary>Tie sets re-timed at once (a tie past them is re-timed head to head where it is measured).</summary>
+    internal const int Capacity = 128;
+
+    /// <summary>Points in flight: the device's own slots (events, timestamps) the clock holds.</summary>
+    internal const int Points = 256;
+
+    /// <summary>
+    /// Marks the host may be ahead of the device before it waits for the oldest segment's end: the segments are then read,
+    /// and the sets decided, a few layers after they run (the device keeps the rest queued, so it does not idle).
+    /// </summary>
+    internal const int InFlight = 64;
+
+    /// <summary>Samples one point carries (a product's choices made at one place).</summary>
+    internal const int PerPoint = 8;
+
+    /// <summary>Points a set may go unused while others are used before it is decided with what it has.</summary>
+    internal const int Stale = 64;
+
+    private readonly TieRetime?[] _sets = new TieRetime?[Capacity];
+    private readonly int[] _pointSet = new int[Points * PerPoint];
+    private readonly int[] _pointSample = new int[Points * PerPoint];
+    private readonly int[] _pointTicket = new int[Points * PerPoint];
+    private readonly int[] _pointCount = new int[Points];
+    private readonly bool[] _pointValid = new bool[Points];
+    private long _recorded, _drained, _markedAt = long.MinValue;
+    private int _open;
+
+    /// <summary>The record value that stands for tie set <paramref name="index"/> until it is decided.</summary>
+    internal static int Code(int index) => int.MinValue + index;
+
+    /// <summary>Whether <paramref name="value"/> is a tie set's <see cref="Code"/>, and its place.</summary>
+    internal static bool IsCode(int value, out int index)
+    {
+        index = value - int.MinValue;
+        return (uint)index < Capacity;
+    }
+
+    /// <summary>Tie set <paramref name="index"/>.</summary>
+    internal TieRetime this[int index] => _sets[index]!;
+
+    /// <summary>Tie set <paramref name="index"/>, or null where that place is free.</summary>
+    internal TieRetime? At(int index) => (uint)index < Capacity ? _sets[index] : null;
+
+    /// <summary>Whether any set is open.</summary>
+    internal bool Any => _open > 0;
+
+    /// <summary>
+    /// One set re-timed at a point (default): of the undecided sets used at one point (no launch between their uses: a
+    /// product's lane and the choices made for that lane, a group's products), only the first takes its sample there; the
+    /// others run the lane they stand for (<see cref="TieRetime.Hold"/>), as does a set whose samples are all taken while
+    /// they wait to be timed. A segment then differs between its samples by one set's lane alone: sets that took their
+    /// samples together were each timed over the others' turns (a lane's own choices alternating under it, a group's
+    /// other product changing lanes), and kept lanes the pass ran clearly slower (VK3L). The sets of one point are so
+    /// re-timed in the order they are asked (a lane's own choices after it). A sample runs one lane at every place the
+    /// set is used in the pass (TieRetime.Period: a shape a layer's queries and output share) and is timed by those places'
+    /// segments added; where another set's sample holds one of its places, the sample is taken again: a set sampled at one
+    /// of its places while holding at another was timed where its choice only partly applied. False (IDRAK_CUDA_HIDE's or
+    /// IDRAK_VULKAN_HIDE's retime.alone): every undecided set used at a point takes its sample there, a use a sample, and a
+    /// set whose samples are all taken takes its turns on, untimed.
+    /// </summary>
+    internal bool Alone { get; set; } = true;
+
+    /// <summary>
+    /// Opens a tie set of <paramref name="lanes"/> (the head to head's winner where it was measured first; every lane of the
+    /// tie re-timed, in as many groups as give about twelve samples, at least one): its place, or −1 where every place is
+    /// taken (the winner of the head to head where it was measured then stands).
+    /// </summary>
+    internal int Open(int[] lanes)
+    {
+        for (int i = 0; i < Capacity; i++)
+        {
+            if (_sets[i] is null)
+            {
+                _sets[i] = new TieRetime(lanes, Math.Max(1, 2 * TieRetime.Groups / lanes.Length)) { LastPoint = _recorded - 1 };
+                _open++;
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// A use of set <paramref name="index"/> in the pass, the device having had <paramref name="launches"/> launches: marks
+    /// a point where a launch came since the last one (closing the segment before it), takes the set's sample there, and
+    /// returns the lane to run. A use again at the set's own latest point (no launch since) runs the same lane, untaken.
+    /// </summary>
+    internal int Use(int index, long launches, IPassClock clock)
+    {
+        var set = this[index];
+        if (launches != _markedAt || _recorded == 0)
+        {
+            if (_recorded - _drained >= InFlight)
+            {
+                clock.Await(Slot(_drained + 1));                           // the oldest segment's end: the host that far ahead
+                Drain(clock);
+            }
+
+            if (_recorded > 0)
+            {
+                Close(_recorded - 1, clock);
+            }
+
+            int slot = Slot(_recorded);
+            _pointCount[slot] = 0;
+            clock.Mark(slot);
+            _recorded++;
+            _markedAt = launches;
+        }
+        else if (set.UsedAt == _recorded - 1)
+        {
+            return set.LastLane;                                           // used again at its own point: the same lane
+        }
+
+        long point = _recorded - 1;
+        (set.LastPoint, set.UsedAt) = (point, point);
+        int at = Slot(point);
+        if (Alone && set.Decided < 0)
+        {
+            // One set's sample a point, and a sample one lane at every place the set is used (its period: TieRetime.Period),
+            // timed by those places' segments added: a sample interrupted by another set's at one of its places is taken
+            // again, the set running the lane it stands for there.
+            set.Observe(launches);
+            bool another = _pointCount[at] > 0;
+            if (set.CycleLeft > 0)
+            {
+                if (another || !Record(at, index, set.CycleSample, set.Ticket(set.CycleSample)))
+                {
+                    set.Refuse(set.CycleSample);
+                    return set.Hold();
+                }
+
+                set.CycleLeft--;
+                return set.LastLane;
+            }
+
+            if (set.Period == 0 || set.Full || another)
+            {
+                return set.Hold();                                         // learning its places, all taken, or another set's sample here
+            }
+
+            int taken = set.Take(out int cycleLane, set.Period);
+            (set.CycleSample, set.CycleLeft) = (taken, set.Period - 1);
+            if (!Record(at, index, taken, set.Ticket(taken)))
+            {
+                set.Refuse(taken);
+            }
+
+            return cycleLane;
+        }
+
+        int sample = set.Take(out int lane);
+        if (sample >= 0 && !Record(at, index, sample, set.Ticket(sample)))
+        {
+            set.Refuse(sample);
+        }
+
+        return lane;
+    }
+
+    // Records set `index`'s sample (and its take's ticket) at point slot `at`; false where the point carries PerPoint already.
+    private bool Record(int at, int index, int sample, int ticket)
+    {
+        if (_pointCount[at] >= PerPoint)
+        {
+            return false;
+        }
+
+        _pointSet[at * PerPoint + _pointCount[at]] = index;
+        _pointTicket[at * PerPoint + _pointCount[at]] = ticket;
+        _pointSample[at * PerPoint + _pointCount[at]++] = sample;
+        return true;
+    }
+
+    // Point `point`'s segment ends where the next is marked: it counts where the device had not reached the point yet
+    // (the segment ran queued, as the pass runs), else its samples are taken again.
+    private void Close(long point, IPassClock clock)
+    {
+        int at = Slot(point);
+        bool valid = !clock.Reached(at);
+        _pointValid[at] = valid;
+        if (!valid)
+        {
+            for (int j = 0; j < _pointCount[at]; j++)
+            {
+                _sets[_pointSet[at * PerPoint + j]]?.Refuse(_pointSample[at * PerPoint + j]);
+            }
+
+            _pointCount[at] = 0;
+        }
+    }
+
+    /// <summary>Times the closed segments the device has run (in order; stops at the first it has not).</summary>
+    internal void Drain(IPassClock clock)
+    {
+        while (_drained < _recorded - 1)
+        {
+            int at = Slot(_drained), next = Slot(_drained + 1);
+            if (_pointValid[at] && _pointCount[at] > 0)
+            {
+                if (!clock.Synchronous && !clock.Reached(next))
+                {
+                    return;
+                }
+
+                float ms = clock.Between(at, next);
+                for (int j = 0; j < _pointCount[at]; j++)
+                {
+                    _sets[_pointSet[at * PerPoint + j]]?.Timed(_pointSample[at * PerPoint + j], _pointTicket[at * PerPoint + j], ms);
+                }
+            }
+
+            _drained++;
+        }
+    }
+
+    /// <summary>
+    /// The place of an open set ready to be decided (complete, spent, or unused for <see cref="Stale"/> points), or −1.
+    /// </summary>
+    internal int Ready()
+    {
+        for (int i = 0; i < Capacity; i++)
+        {
+            if (_sets[i] is { Decided: < 0 } set && (set.Complete || set.Exhausted || _recorded - 1 - set.LastPoint >= Stale))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Whether every open set is decided (they may all be closed then).</summary>
+    internal bool AllDecided
+    {
+        get
+        {
+            for (int i = 0; i < Capacity; i++)
+            {
+                if (_sets[i] is { Decided: < 0 })
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>Releases set <paramref name="index"/> (every set once <see cref="AllDecided"/>); the points start over when none is left.</summary>
+    internal void Release(int index)
+    {
+        if (_sets[index] is not null)
+        {
+            _sets[index] = null;
+            _open--;
+        }
+
+        if (_open == 0)
+        {
+            (_recorded, _drained, _markedAt) = (0, 0, long.MinValue);
+        }
+    }
+
+    /// <summary>Forgets every set (tests: measured anew).</summary>
+    internal void Clear()
+    {
+        Array.Clear(_sets);
+        _open = 0;
+        (_recorded, _drained, _markedAt) = (0, 0, long.MinValue);
+    }
+
+    private static int Slot(long point) => (int)(point % Points);
+
+    /// <summary>
+    /// Whether a set the pass still uses is undecided (used, within the last <see cref="Stale"/> points; one not used yet
+    /// is not): a fill runs passes on while one is (a set the pass no longer uses is decided at its next look, Ready, with
+    /// what it has).
+    /// </summary>
+    internal bool Pending
+    {
+        get
+        {
+            for (int i = 0; i < Capacity; i++)
+            {
+                if (_sets[i] is { Decided: < 0, UsedAt: >= 0 } set && _recorded - 1 - set.LastPoint < Stale)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+}

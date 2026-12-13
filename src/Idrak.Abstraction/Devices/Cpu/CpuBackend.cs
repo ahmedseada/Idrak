@@ -80,6 +80,9 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
 
     public override string Kind => "cpu";
 
+    /// <summary>Whether a measured choice's tie is still re-timed in the real pass (CpuRetimes).</summary>
+    public override bool ChoicesOpen => CpuRetimes.Pending;
+
     public override string Name => _name ?? $"CPU ({Environment.ProcessorCount} threads, {System.Numerics.Vector<float>.Count}-wide SIMD)";
 
     public override BackendHardware Hardware

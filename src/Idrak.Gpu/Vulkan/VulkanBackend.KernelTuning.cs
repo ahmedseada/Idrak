@@ -168,6 +168,8 @@ internal sealed unsafe partial class VulkanBackend
             _tuned.Clear();
             _lent.Clear();
             _retimes.Clear();
+            _steps.Clear();
+            _passSets.Clear();
             _tuningLoaded = true;
         }
     }
@@ -236,6 +238,14 @@ internal sealed unsafe partial class VulkanBackend
             if (PassRetimes.IsCode(value, out int index))
             {
                 value = RetimedUseLocked(index);                           // a tie re-timed in the pass: its turn's lane
+            }
+            else if (StepRetimes.IsCode(value, out int step) && _steps.Holds(step))
+            {
+                value = StepUseLocked(step);                               // a tie re-timed in the decoding step: its turn's lane
+            }
+            else if (StepRetimes.IsPassCode(value, out int pass) && _passSets.Holds(pass))
+            {
+                value = PassUseLocked(pass);                               // a tie re-timed over whole prompt passes: its turn's lane
             }
 
             return true;
@@ -483,7 +493,16 @@ internal sealed unsafe partial class VulkanBackend
                 double once = TimeRuns(candidate, 1, k => replay.Run(k, copies[0]));
                 int runs = (int)Math.Clamp(Math.Ceiling(ReplayMs / Math.Max(once, 1e-4)), 1, ReplayMaxRuns);
                 runs = Math.Min(ReplayMaxRuns, (runs + copies.Length - 1) / copies.Length * copies.Length);
-                graphs.BeginCapture();
+                _measureRecording = true;                                  // the measurement's recording, not the step's
+                try
+                {
+                    graphs.BeginCapture();
+                }
+                finally
+                {
+                    _measureRecording = false;
+                }
+
                 try
                 {
                     for (int r = 0; r < runs; r++)
@@ -528,8 +547,8 @@ internal sealed unsafe partial class VulkanBackend
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
             int chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, tied: tied)];
-            return KeepMeasured(key, list, launches, fallback, formulaTimed, chosen, medians, tied, inPass: false,
-                $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}");
+            return KeepMeasured(key, list, launches, fallback, formulaTimed, chosen, medians, tied, false,
+                $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}", step: true);
         }
         finally
         {
@@ -641,12 +660,13 @@ internal sealed unsafe partial class VulkanBackend
     // again. `formulaTimed`: the formula's choice `fallback` is in `list`, the pairs' reference (else the first is), carried
     // from where `list` was made (TuneTimed), for the log.
     private int KeepMeasured(VulkanTuneKey key, int[] list, int[] launches, int fallback, bool formulaTimed, int chosen, float[]? medians, List<int> tied,
-        bool inPass, string how)
+        bool inPass, string how, bool step = false)
     {
         string? busy = CalibrateAfter();
         _refusedNow = busy is not null;
+        _passMeasured |= _passOpen;                                        // a measurement inside a prompt's pass: not timed
         int kept = chosen;
-        bool retimed = false;
+        bool retimed = false, wholePasses = false;
         if (busy is not null)
         {
             lock (_tuned)
@@ -654,8 +674,19 @@ internal sealed unsafe partial class VulkanBackend
                 _lent[key] = chosen;
             }
         }
-        else if (inPass && tied.Count > 1 && OpenRetime(key, [.. tied.Select(i => list[i])]) is int code)
+        else if (step && tied.Count > 1 && OpenStep(key, [.. tied.Select(i => list[i])]) is int stepCode)
         {
+            lock (_tuned)
+            {
+                _tuned[key] = stepCode;                                    // the real decoding step decides (StepRetimes)
+            }
+
+            SaveTuning(key, chosen);
+            retimed = true;
+        }
+        else if (inPass && tied.Count > 1 && (OpenPass(key, [.. tied.Select(i => list[i])]) ?? OpenRetime(key, [.. tied.Select(i => list[i])])) is int code)
+        {
+            wholePasses = StepRetimes.IsPassCode(code, out _);              // over whole prompt passes where they are marked
             lock (_tuned)
             {
                 _tuned[key] = code;
@@ -675,7 +706,7 @@ internal sealed unsafe partial class VulkanBackend
                 (medians is null ? "" : string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}")))
                     + (formulaTimed ? $" (time / formula {fallback}'s)" : $" (time / {list[0]}'s; the formula's {fallback} left out)")) +
                 ", launches " + string.Join(" ", launches) +
-                (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{(retimed ? ", then in the pass" : inPass ? " (no place to re-time it in the pass)" : "")}" : "") +
+                (tied.Count > 1 ? $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{(retimed ? step ? ", then in the decoding step" : wholePasses ? ", then over whole prompt passes" : ", then in the pass" : inPass ? " (no place to re-time it in the pass)" : "")}" : "") +
                 (busy is null ? "" : $"; busy: {busy}, attempt again") + $" -> {kept}" +
                 (t_firstRunsOf is { } outer ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $" (inside the first runs of {outer.Op} {outer.Variant} {outer.A} {outer.B} {outer.C} {outer.D} {outer.E} {outer.F})") : ""));

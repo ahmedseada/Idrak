@@ -11,7 +11,8 @@ namespace Idrak.Gpu.Vulkan;
 /// this one (comma, space or semicolon separated): feature names (<see cref="Names"/>: each one optional feature the
 /// kernels may use), api=1.1 or api=1.2 (a lower Vulkan version: the features core above it only where their extension is
 /// listed) and plain (Vulkan 1.1 with no optional feature at all: the floor every type must run on); and the tuner's ways
-/// that have a fallback: retime.alone (<see cref="RetimeTogether"/>). An unknown name throws.
+/// that have a fallback: retime.alone (<see cref="RetimeTogether"/>), retime.replay (<see cref="ReplayTiesAlone"/>) and
+/// retime.passes (<see cref="PassTiesInSegments"/>). An unknown name throws.
 /// </summary>
 internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, string? Said)
 {
@@ -24,6 +25,18 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
     /// (PassRetimes.Alone). No kernel or feature changes.
     /// </summary>
     public bool RetimeTogether { get; init; }
+
+    /// <summary>
+    /// "retime.replay": a replayed measurement's tie keeps the replay's head to head's winner (as before VK3L), where
+    /// otherwise a decoding step's is re-timed in the real decoding step (StepRetimes).
+    /// </summary>
+    public bool ReplayTiesAlone { get; init; }
+
+    /// <summary>
+    /// "retime.passes": a prompt's tie is re-timed by its uses' segments in the pass (PassRetimes, as before), where
+    /// otherwise, in a text generator's prompt passes (Backend.PassBegins), it is re-timed over whole passes (StepRetimes).
+    /// </summary>
+    public bool PassTiesInSegments { get; init; }
 
     /// <summary>Nothing hidden.</summary>
     public static VulkanHide None { get; } = new(VulkanFeatures.None, null, false, null);
@@ -54,7 +67,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
         var hidden = VulkanFeatures.None;
         uint? api = null;
-        bool plain = false, retimeTogether = false;
+        bool plain = false, retimeTogether = false, replayAlone = false, passSegments = false;
         var said = new List<string>();
         foreach (var name in text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -85,6 +98,20 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
                 continue;
             }
 
+            if (string.Equals(name, "retime.replay", StringComparison.OrdinalIgnoreCase))
+            {
+                replayAlone = true;
+                said.Add("no retime.replay");
+                continue;
+            }
+
+            if (string.Equals(name, "retime.passes", StringComparison.OrdinalIgnoreCase))
+            {
+                passSegments = true;
+                said.Add("no retime.passes");
+                continue;
+            }
+
             int at = -1;
             for (int i = 0; i < Names.Count; i++)
             {
@@ -96,14 +123,14 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
             if (at < 0)
             {
-                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone)");
+                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes)");
             }
 
             hidden |= Names[at].Features;
             said.Add("no " + Names[at].Name);
         }
 
-        return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said)) { RetimeTogether = retimeTogether };
+        return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said)) { RetimeTogether = retimeTogether, ReplayTiesAlone = replayAlone, PassTiesInSegments = passSegments };
     }
 }
 

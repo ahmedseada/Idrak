@@ -242,6 +242,9 @@ internal sealed class BenchCommand : Command
         }
     }
 
+    // The most generations a warm-up adds while the device re-times choices (Backend.ChoicesOpen).
+    private const int FillRounds = 1000;
+
     // Loads the model on the run's device, then times the prompt and the generation (median of the runs) and reads the device's memory.
     private static List<BenchResult> BenchModel(CommandContext context, string name, BenchRun run, JsonObject document)
     {
@@ -275,6 +278,22 @@ internal sealed class BenchCommand : Command
         context.Write(string.Create(CultureInfo.InvariantCulture, $"{choice.Model} on {device} ({device.Name}): {model.Spec.ParameterCount / 1e6:F1}M parameters, KV cache {kv}"));
         context.Write($"  prompt {promptTokens} tokens, {tokens} generated, {repeats} run(s) after a warm-up");
         generator.Generate(prompt, options with { NumPredict = Math.Min(4, tokens) });     // warm-up: kernels built, choices measured
+
+        // A device that still re-times a measured choice's tie in the real step or pass (a decoding step's in its chunks, a
+        // prompt's in its uses: Backend.ChoicesOpen) runs the measured runs' generations on until it has decided them, so the
+        // timed runs time the choices it keeps (at most FillRounds of them, a bound on a device that never settles).
+        int filled = 0;
+        while (device.Backend.ChoicesOpen && filled < FillRounds)
+        {
+            generator.Generate(prompt, options);
+            filled++;
+        }
+
+        if (filled > 0)
+        {
+            context.Detail(string.Create(CultureInfo.InvariantCulture, $"  {filled} more warm-up run(s) while {device} re-timed choices in the real step{(device.Backend.ChoicesOpen ? " (some still open)" : "")}"));
+        }
+
         var prompts = new List<double>();
         var generated = new List<double>();
         int measuredPrompt = 0, measuredGenerated = 0;

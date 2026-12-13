@@ -29,6 +29,9 @@ public sealed class ComputeGraph : IDisposable
     private readonly List<Storage> _owned;
     private bool _disposed;
 
+    // The device's recording epoch the step was recorded at (IGraphCaptureBackend.RecordingEpoch).
+    private long _epoch;
+
     private ComputeGraph(Device device, Action? fallback, IntPtr executable, IntPtr graph, List<Tensor> tensors, List<Storage> owned, string? failure)
     {
         _device = device;
@@ -77,6 +80,13 @@ public sealed class ComputeGraph : IDisposable
     /// <summary>True when replays use a real device graph; false when they re-run the step (CPU, or recording failed).</summary>
     public bool IsRecorded => _executable != IntPtr.Zero;
 
+    /// <summary>
+    /// Whether the device would record other work for this step now than it recorded (a choice it re-times in the real step
+    /// moved on: IGraphCaptureBackend.RecordingEpoch): a caller that replays the step in chunks records it again before the
+    /// next. False for a step that was not recorded.
+    /// </summary>
+    public bool Stale => _graphs is { } graphs && !_disposed && graphs.RecordingEpoch != _epoch;
+
     /// <summary>Why recording was not possible, when <see cref="IsRecorded"/> is false on a device that supports graphs.</summary>
     public string? FailureReason { get; }
 
@@ -101,6 +111,7 @@ public sealed class ComputeGraph : IDisposable
         }
 
         var graphs = (IGraphCaptureBackend)backend;                       // SupportsGraphs: the device records
+        long epoch = graphs.RecordingEpoch;
         long started = Telemetry.StartStage();
         var scope = new TensorScope();
         graphs.BeginCapture();
@@ -129,7 +140,7 @@ public sealed class ComputeGraph : IDisposable
                 Telemetry.InferenceStage(InferenceStageKind.GraphCapture, device, started, 1, bytes);
             }
 
-            return new ComputeGraph(device, null, executable, graph, kept, owned, null);
+            return new ComputeGraph(device, null, executable, graph, kept, owned, null) { _epoch = epoch };
         }
         catch (Exception ex)
         {

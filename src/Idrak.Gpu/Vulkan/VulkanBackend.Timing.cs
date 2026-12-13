@@ -21,9 +21,10 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
     private ulong _tickMask;
     private bool _timestampsTried;
 
-    // The tuner's pair of timestamps, after the pass's marks; then the clock's pair (IDeviceTiming).
+    // The tuner's pair of timestamps, after the pass's marks; then the clock's pair (IDeviceTiming); then a prompt's whole
+    // pass's (VulkanBackend.Retime.cs: PassBegins, PassEnds).
     private const uint TimerStart = PassRetimes.Points, TimerEnd = PassRetimes.Points + 1, ClockStart = PassRetimes.Points + 2, ClockEnd = PassRetimes.Points + 3,
-        TimestampSlots = PassRetimes.Points + 4;
+        PassStart = PassRetimes.Points + 4, PassEnd = PassRetimes.Points + 5, TimestampSlots = PassRetimes.Points + 6;
 
     // Each pass mark's batch (its number and fence: whether the device has passed it).
     private readonly ulong[] _markNumber = new ulong[PassRetimes.Points];

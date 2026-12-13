@@ -108,6 +108,8 @@ internal sealed unsafe partial class CudaBackend
             _persisted = null;
             _tuningFile = null;
             _retimes.Clear();
+            _steps.Clear();
+            _passSets.Clear();
         }
     }
 
@@ -136,6 +138,19 @@ internal sealed unsafe partial class CudaBackend
                 if (_retimes.At(i) is not null && (op is null || _retimeKeys[i].Op == op))
                 {
                     _retimes.Release(i);                                   // its record entry is gone with the others
+                }
+            }
+
+            for (int i = 0; i < StepRetimes.Capacity; i++)
+            {
+                if (_steps.Holds(i) && (op is null || _stepKeys[i].Op == op))
+                {
+                    _steps.Release(i);
+                }
+
+                if (_passSets.Holds(i) && (op is null || _passKeys[i].Op == op))
+                {
+                    _passSets.Release(i);
                 }
             }
         }
@@ -301,11 +316,6 @@ internal sealed unsafe partial class CudaBackend
     // TuneMeasuredTimed for the measurement it makes.
     private int[]? _candidateLaunches;
 
-    // The tie of the measurement this thread kept last (its values, the head to head's winner first), or null where it had
-    // none: a caller that measures a choice in parts reads its part's (RowsSizesFor: a size place's tie re-timed whole).
-    [ThreadStatic]
-    private static int[]? t_lastTied;
-
     // Keeps `value` for `key` as this backend's measured choice, and saves it (a choice settled by a measurement of the
     // whole it belongs to: RowsSizesFor's WholeSizes).
     private void KeepChoice(TuneKey key, int value)
@@ -343,9 +353,15 @@ internal sealed unsafe partial class CudaBackend
     // a run starts as it does in a step, its blocks launched as the dependents of a short kernel (Spacer).
     // `inPass`: a tie of a cold timing is re-timed inside the real pass (CudaBackend.Retime.cs), where the caller asks the
     // choice once a use (a product's lane at its launch: its lane, launch and split choices); elsewhere where it is timed.
+    // A replayed measurement's tie is re-timed in the real decoding step (Replayed.Step: StepRetimes) or pass.
+    // `tied`, where given, receives the measurement's tie (its values, the head to head's winner first) where no later
+    // re-time takes it (empty otherwise, or where nothing was measured): a caller measuring a choice in parts settles it.
     private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0,
-        Replayed? replay = null, Action? before = null, bool inPass = false) =>
-        TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts, replay, before, inPass);
+        Replayed? replay = null, Action? before = null, bool inPass = false, List<int>? tied = null)
+    {
+        tied?.Clear();
+        return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts, replay, before, inPass, tied);
+    }
 
     /// <summary>
     /// How a measurement's candidates run in the graphs that time them (<see cref="MeasureReplayed"/>): <c>Run(candidate,
@@ -357,7 +373,14 @@ internal sealed unsafe partial class CudaBackend
     /// <c>Prepare</c>: run on the host before each replay of a candidate's graph (a lane's split given to its kernels: a
     /// function's attribute, read as the graph runs; LaneCarveout).
     /// </summary>
-    private sealed record Replayed(Storage[] Rotated, Action<int, int, Storage[]> Run, int Parts = 1, Action? Before = null, Action<int>? Prepare = null);
+    private sealed record Replayed(Storage[] Rotated, Action<int, int, Storage[]> Run, int Parts = 1, Action? Before = null, Action<int>? Prepare = null)
+    {
+        /// <summary>
+        /// A decoding step's choice (its tie re-timed in the real decoding step: StepRetimes); else a prompt's, its tie
+        /// re-timed in the real pass (PassRetimes).
+        /// </summary>
+        public bool Step { get; init; }
+    }
 
     // How a stored product's candidates (a lane, a group's or a fused pass's lane, a rows size) are timed: x's `m` rows a
     // few, as a decoding step runs them, recorded into graphs and replayed, the weights `rotated` past the L2 (each run reads
@@ -372,7 +395,7 @@ internal sealed unsafe partial class CudaBackend
     // graphs or launched so, consecutive runs overlapped as the pass's never do and favoured k splits (more split sums
     // in Q4_K's prompt, which then ran slower).
     private static Replayed? ProductReplay(Storage[] rotated, Action<int, Storage[]> run, Action? before, int m = 1) =>
-        m > PtxKernels.TypedGemvRows[^1] ? null : new(rotated, (c, _, ops) => run(c, ops), Before: before);
+        m > PtxKernels.TypedGemvRows[^1] ? null : new(rotated, (c, _, ops) => run(c, ops), Before: before) { Step = true };
 
     // Measurements one at a time on a device: they share the timing events and the work stream, and two threads measuring
     // at once read each other's events (CUDA_ERROR_NOT_READY) and time each other's kernels. Reentrant: a candidate's first
@@ -381,7 +404,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Tune's measuring part (its closure is created here, not on every call).
     private int TuneMeasured(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
-        Replayed? replay, Action? before, bool inPass)
+        Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         // Inside an operation before the lock (the move guard): a thread holding it is never one a move keeps waiting while
         // another thread's operation waits for the lock.
@@ -389,17 +412,17 @@ internal sealed unsafe partial class CudaBackend
         lock (_measuring)
         {
             // Another thread may have measured it while this one waited.
-            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts, replay, before, inPass);
+            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts, replay, before, inPass, tied);
         }
     }
 
     private int TuneMeasuredLocked(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
-        Replayed? replay, Action? before, bool inPass)
+        Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         long began = TuningBegan();
         try
         {
-            return TuneMeasuredTimed(key, candidates, fallback, run, cold, part, parts, replay, before, inPass);
+            return TuneMeasuredTimed(key, candidates, fallback, run, cold, part, parts, replay, before, inPass, tied);
         }
         finally
         {
@@ -408,7 +431,7 @@ internal sealed unsafe partial class CudaBackend
     }
 
     private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
-        Replayed? replay, Action? before, bool inPass)
+        Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         MakeCurrent();
 
@@ -466,7 +489,7 @@ internal sealed unsafe partial class CudaBackend
             BusyRetried(key, () =>
             {
                 CalibrateBefore();
-                chosen = MeasureOnce(key, list, fallback, run, record, cold, part, parts, replay, before, inPass);
+                chosen = MeasureOnce(key, list, fallback, run, record, cold, part, parts, replay, before, inPass, tied);
             });
             return chosen;
         }
@@ -486,9 +509,9 @@ internal sealed unsafe partial class CudaBackend
     // One measurement of `list` (TuneMeasuredTimed's, after the candidates' first runs): replayed where it records, else
     // cold or warm timings.
     private int MeasureOnce(TuneKey key, int[] list, int fallback, Action<int> run, bool record, bool cold, Action<int, int>? part, int parts, Replayed? replay,
-        Action? before, bool inPass)
+        Action? before, bool inPass, List<int>? tied)
     {
-        if (record && MeasureReplayed(key, list, fallback, replay!) is int replayed)
+        if (record && MeasureReplayed(key, list, fallback, replay!, tied) is int replayed)
         {
             return replayed;
         }
@@ -499,13 +522,13 @@ internal sealed unsafe partial class CudaBackend
         if (flushFloats > 0 && flushFloats < int.MaxValue)
         {
             int chosenCold = fallback;
-            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, list, fallback, run, block, (int)flushFloats, before: before, pass: inPass)))
+            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, list, fallback, run, block, (int)flushFloats, before: before, pass: inPass, tiedOut: tied)))
             {
                 return chosenCold;
             }
         }
 
-        return Measure(key, list, fallback, run, 0, 0, part, parts);
+        return Measure(key, list, fallback, run, 0, 0, part, parts, tiedOut: tied);
     }
 
     // Runs `measure` (a measurement of `key` that ends in KeepMeasured) again while its choice is refused as made on a busy
@@ -568,7 +591,7 @@ internal sealed unsafe partial class CudaBackend
     // from memory. The candidates are compared as Measure compares them (TuneTiming.Choose over the time a run, the parts'
     // geometric mean), after the warm-up. Null where a recording fails or there is no room for the copies (Tune's timings
     // then). The caller holds the stream gate for writing.
-    private int? MeasureReplayed(TuneKey key, int[] list, int fallback, Replayed replay)
+    private int? MeasureReplayed(TuneKey key, int[] list, int fallback, Replayed replay, List<int>? tiedOut)
     {
         var copies = RotationCopies(replay.Rotated, out ulong block, out int blockCapacity);
         if (copies is null)
@@ -694,7 +717,7 @@ internal sealed unsafe partial class CudaBackend
 
         KeepMeasured(key, list, fallback, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}"),
-            tied, inPass: false);
+            tied, inPass: !replay.Step && !_limits.ReplayTiesAlone, step: replay.Step, tiedOut: tiedOut);
         return chosen;
     }
 
@@ -969,6 +992,14 @@ internal sealed unsafe partial class CudaBackend
                 {
                     known = RetimedUseLocked(index, ref saved);            // a tie re-timed in the pass: its turn's lane
                 }
+                else if (StepRetimes.IsCode(known, out int stepSet) && _steps.Holds(stepSet))
+                {
+                    known = StepUseLocked(stepSet);                        // a tie re-timed in the decoding step: its turn's lane
+                }
+                else if (StepRetimes.IsPassCode(known, out int passSet) && _passSets.Holds(passSet))
+                {
+                    known = PassUseLocked(passSet);                        // a tie re-timed over whole prompt passes: its turn's lane
+                }
 
                 choice = candidates.Contains(known) ? known : fallback;    // another shape of the class may offer other candidates
                 if (saved)
@@ -1006,7 +1037,7 @@ internal sealed unsafe partial class CudaBackend
     // Times `list` (after the warm-up) and keeps the choice. `flush`: the address of `flushFloats` floats (and one more for
     // the sum) read before each timed run, or 0 for warm timings.
     private int Measure(TuneKey key, int[] list, int fallback, Action<int> run, ulong flush, int flushFloats, Action<int, int>? part = null, int parts = 0,
-        Action? before = null, bool pass = false)
+        Action? before = null, bool pass = false, List<int>? tiedOut = null)
     {
         // Each candidate is timed as it runs in practice, several launches back to back (as many as take about 0.2 ms,
         // at most 16): a launch timed alone misses how splits overlap with the work around them. First the candidates
@@ -1085,7 +1116,7 @@ internal sealed unsafe partial class CudaBackend
 
         KeepMeasured(key, list, fallback, chosen, medians, confirmation,
             $"{(flush != 0 ? "cold L2" : "warm")}{(flush != 0 && before is not null ? ", each run after a norm" : "")}{(parts > 0 ? $", geometric mean of {parts} parts" : "")}",
-            tied, inPass);
+            tied, inPass, tiedOut: tiedOut);
         return chosen;
     }
 
@@ -1096,20 +1127,26 @@ internal sealed unsafe partial class CudaBackend
     // With IDRAK_TUNE_BUSY, a measurement made while the device was busy is refused: its choice used in this process only
     // (lent: never saved), and BusyRetried measures it again.
     private void KeepMeasured(TuneKey key, int[] list, int fallback, int chosen, float[]? medians, float[]? confirmation, string how, List<int>? tied = null,
-        bool inPass = false)
+        bool inPass = false, bool step = false, List<int>? tiedOut = null)
     {
-        t_lastTied = tied is { Count: > 1 } ? [.. tied.Select(i => list[i])] : null;
         string? busy = CalibrateAfter();
-        bool retimed = false;
+        bool retimed = false, wholePasses = false;
         lock (_tuned)
         {
             if (busy is null)
             {
                 int value = chosen;
-                if (inPass && tied is { Count: > 1 })
+                if (step && tied is { Count: > 1 } && !_limits.ReplayTiesAlone)
                 {
-                    value = OpenRetimeLocked(key, [.. tied.Select(i => list[i])]);
+                    value = OpenStepLocked(key, [.. tied.Select(i => list[i])]);   // the real decoding step decides
                     retimed = value != chosen;
+                }
+                else if (inPass && tied is { Count: > 1 })
+                {
+                    // Over whole prompt passes where a text generator marks them, else by its uses' segments in the pass.
+                    value = OpenPassLocked(key, [.. tied.Select(i => list[i])]) ?? OpenRetimeLocked(key, [.. tied.Select(i => list[i])]);
+                    retimed = value != chosen;
+                    wholePasses = StepRetimes.IsPassCode(value, out _);
                 }
 
                 _tuned[key] = value;
@@ -1121,15 +1158,25 @@ internal sealed unsafe partial class CudaBackend
             }
 
             MeasuredCount++;
+            _passMeasured |= _passOpen;                                    // a measurement inside a prompt's pass: not timed
+        }
+
+        // The tie handed back to a caller that settles it itself, where no re-time in the real pass or step takes it.
+        if (tiedOut is not null && tied is { Count: > 1 } && !retimed)
+        {
+            tiedOut.Clear();
+            tiedOut.AddRange(tied.Select(i => list[i]));
         }
 
         if (medians is not null)
         {
             var launches = _candidateLaunches is { } l && l.Length == list.Length ? l : null;
+            string where = !retimed ? inPass || step ? " (no place to re-time it in the pass or step)" : ""
+                : step && !_limits.ReplayTiesAlone ? ", then in the decoding step" : wholePasses ? ", then over whole prompt passes" : ", then in the pass";
             Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): " +
                 string.Join(", ", list.Select((c, i) => $"{c}={medians[i]:F3}")) + $" (time / formula {fallback}'s)" +
                 (float.IsNaN(confirmation![0]) ? "" : $", timed again {confirmation[0]:F3}") + (launches is null ? "" : ", launches " + string.Join(" ", launches)) +
-                (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{(retimed ? ", then in the pass" : inPass ? " (no place to re-time it in the pass)" : "")}") +
+                (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{where}") +
                 $" -> {chosen}");
         }
 
