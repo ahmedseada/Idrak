@@ -1347,31 +1347,32 @@ internal sealed unsafe partial class CudaBackend
     // Kernels launched on this backend (each launch counts one): what a repeatable launch and a pass's retiming count.
     private long _launches;
 
-    // x's digits a kernel writes as it writes x (the norm, the gated activation, the decoding attention's writers), asked for
-    // explicitly with their layout (Backend.AddRmsNormAffineDigits, GatedActivationDigits; the writers' proof): their own
-    // scratch, apart from the products' own roundings' (DescribedQuantize, Float4Quantize), so a product that rounds
-    // another x between the writer and the products it wrote for leaves them as they are.
-    private readonly KeptScratch _writtenX = new();
+    // x's digits a kernel writes as it writes x (the norm, the gated activation), asked for explicitly with their layout
+    // (Backend.AddRmsNormAffineDigits, GatedActivationDigits; the writers' proof): scratches of their own, apart from the
+    // products' own roundings' (DescribedQuantize, Float4Quantize), so a product that rounds another x between the writer
+    // and the products it wrote for leaves them as they are. One a set of digits held at once (CudaBackend.Digits.cs): a
+    // decoder step holds at most the queries', keys' and values', the gate's and up's, and the down projection's.
+    private readonly KeptScratch[] _writtenX = [new(), new(), new()];
 
-    // x's digits a writer wrote: their layout, rows and scratch (WrittenScratch), handed to the products of x.
-    private readonly record struct Written(Rounding Layout, int Rows, ulong Codes, ulong Scales, ulong Sums);
+    // x's digits a writer wrote: their layout, rows and scratch (WrittenScratch, its slot), handed to the products of x.
+    private readonly record struct Written(Rounding Layout, int Rows, ulong Codes, ulong Scales, ulong Sums, int Slot = 0);
 
-    // The scratch x's digits of `rows` rows are written into in `layout`, as DescribedQuantize or Float4Quantize lays them
-    // out (the digits' codes, the scales, and the chunks' sums or the rows' powers of two).
-    private Written WrittenScratch(Rounding layout, int rows)
+    // The scratch of slot `slot` x's digits of `rows` rows are written into in `layout`, as DescribedQuantize or
+    // Float4Quantize lays them out (the digits' codes, the scales, and the chunks' sums or the rows' powers of two).
+    private Written WrittenScratch(Rounding layout, int rows, int slot)
     {
         if (layout.Float4 is not null)
         {
             long codes4 = (long)layout.Digits * rows * layout.K / 2, scales4 = (long)layout.Digits * rows * layout.K / 16;
-            var scratch = _writtenX.Get(this, (int)((codes4 + scales4 + 4L * rows + sizeof(float) - 1) / sizeof(float)));
+            var scratch = _writtenX[slot].Get(this, (int)((codes4 + scales4 + 4L * rows + sizeof(float) - 1) / sizeof(float)));
             ulong q4 = P(scratch), s4 = q4 + (ulong)codes4;
-            return new Written(layout, rows, q4, s4, s4 + (ulong)scales4);
+            return new Written(layout, rows, q4, s4, s4 + (ulong)scales4, slot);
         }
 
         int ms = (rows + 3) & ~3, cols = layout.K, codes = layout.Digits * rows * cols / 4;
-        var quant = _writtenX.Get(this, codes + cols / 32 * ms + (layout.Sums ? cols / layout.Chunk * ms : 0));
+        var quant = _writtenX[slot].Get(this, codes + cols / 32 * ms + (layout.Sums ? cols / layout.Chunk * ms : 0));
         ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = layout.Sums ? s + (ulong)(cols / 32 * ms) * sizeof(float) : 0UL;
-        return new Written(layout, rows, q, s, sumsAt);
+        return new Written(layout, rows, q, s, sumsAt, slot);
     }
 
     // act(gate) · up, its outputs also rounded to int8 (gated_act_quant_f32: the codes DescribedQuant makes of them) into
@@ -1380,7 +1381,7 @@ internal sealed unsafe partial class CudaBackend
     // where the layout does not take the outputs or the launch's blocks are not whole warps (nothing launched).
     private bool GatedRounded(Storage gate, Storage up, Storage y, int n, int kind, Written into)
     {
-        var (rounding, rows, q, s, sumsAt) = into;
+        var (rounding, rows, q, s, sumsAt, _) = into;
         int cols = rounding.K;
         if (_shapes.BlockSize % 32 != 0 || cols % 32 != 0 || rounding.Kp != cols || (long)rows * cols != n)
         {
@@ -1419,7 +1420,7 @@ internal sealed unsafe partial class CudaBackend
     private bool AddRmsNormRounded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, Written into,
         StoredGainFunctions? stored = null)
     {
-        var (layout, written, q, s, sumsAt) = into;
+        var (layout, written, q, s, sumsAt, _) = into;
         if (written != rows || layout.K != cols)
         {
             return false;
@@ -1446,16 +1447,12 @@ internal sealed unsafe partial class CudaBackend
     // ------------------------------------------------------------------ the proof of the kernels that round x as they write it
 
     // The kernels that round x for a plan's integer lane over narrow codes as they write it (one or two int8 digits, as
-    // DescribedQuant does), each asked with its target explicitly, at a prompt's rows and at a decoding step's few: the norm
-    // (AddRmsNormRounded) at 19 rows and 3, the gated activation (GatedRounded) at 19 and 3, the decoding attention
-    // (attention_decode_quant: 2 rows of 4 heads of 128) in one split (the split's rounding) and in four (the merge's); the
-    // attention's writers no step asks for (their ops carry no layout), proven so they stay as the products' own rounding
-    // where one asks them; the attention lanes' writers (2 rows of 4 cache
-    // heads of 2 query heads of 128): SIMT over a float32 cache in one split and in four (the combine's), SIMT over a
-    // float16 cache, and the tensor cores over a float16 cache in one block, in a cluster and in three splits (the combine's).
-    // Then (Float4Writers) the kernels that round x for the plan's float4 lane as they write it (its E2M1 digits, as
-    // Float4Quantize makes them), at a prompt's rows (the lane's only): the norm and the gated activation at 19 rows.
-    private const int XRoundingWriterCount = 12, XRoundingCols = 512, Float4Writers = 2;
+    // DescribedQuant does), the step's (Backend.AddRmsNormAffineDigits, GatedActivationDigits), each asked with its target
+    // explicitly, at a prompt's rows and at a decoding step's few: the norm (AddRmsNormRounded) at 19 rows and 3, the gated
+    // activation (GatedRounded) at 19 and 3. Then (Float4Writers) the kernels that round x for the plan's float4 lane as they
+    // write it (its E2M1 digits, as Float4Quantize makes them), at a prompt's rows (the lane's only): the norm and the gated
+    // activation at 19 rows.
+    private const int XRoundingWriterCount = 4, XRoundingCols = 512, Float4Writers = 2;
 
     public override int XRoundingWriters(TypeDescription description) =>
         Float4WritersOf(description) is not null ? XRoundingWriterCount + Float4Writers : XRoundingFunctions(description) is not null ? XRoundingWriterCount : 0;
@@ -1479,7 +1476,7 @@ internal sealed unsafe partial class CudaBackend
         DescribedPlan plan;
         DescribedFunctions? functions = null;
         Rounding layout;
-        const int cols = XRoundingCols, dim = 128, capacity = 256;
+        const int cols = XRoundingCols;
         bool sums = false;
         if (float4)
         {
@@ -1503,8 +1500,13 @@ internal sealed unsafe partial class CudaBackend
             layout = new Rounding(cols, cols, plan.NarrowChunk, sums, plan.XDigits);
         }
 
+        if (!float4 && writer >= XRoundingWriterCount)
+        {
+            return null;
+        }
+
         bool prompt = writer is 0 or 2 || float4;
-        int rows = writer >= 4 && !float4 ? 2 : prompt ? 19 : 3;
+        int rows = prompt ? 19 : 3;
         var made = new List<Storage>();
         Storage Values(int length, float spread)
         {
@@ -1525,7 +1527,7 @@ internal sealed unsafe partial class CudaBackend
             // Each writer asked for its rounding in the layout explicitly (into its scratch: WrittenScratch).
             Storage y;
             string name;
-            var written = WrittenScratch(layout, rows);
+            var written = WrittenScratch(layout, rows, 0);
             switch (writer)
             {
                 case 0 or 1 or XRoundingWriterCount:
@@ -1557,62 +1559,8 @@ internal sealed unsafe partial class CudaBackend
                     break;
                 }
 
-                case >= 6:
-                {
-                    // The attention lanes (RunLane): lane · 128 + splits, the cache's form.
-                    (int choice, int form, string what) = writer switch
-                    {
-                        6 => (384 + 1, 0, "SIMT over a float32 cache, 1 split"),
-                        7 => (384 + 4, 0, "SIMT over a float32 cache, 4 splits and their combine"),
-                        8 => (384 + 1, 1, "SIMT over a float16 cache, 1 split"),
-                        9 => (128 + 1, 1, "the tensor cores over a float16 cache, one block"),
-                        10 => (128 + 4, 1, "the tensor cores over a float16 cache, a cluster of 4"),
-                        _ => (256 + 3, 1, "the tensor cores over a float16 cache, 3 splits and their combine"),
-                    };
-                    const int cacheHeads = 4;
-                    int queries = rows * cols / dim, rowsPerHead = queries / cacheHeads;
-                    if (Lanes(dim) is not { } lanes || (choice / 128 == 3 ? lanes.Plain[PtxKernels.SimtPartSlot + form]
-                            : choice / 128 == 2 ? lanes.Tensor[PtxKernels.MmaPartSlot] : lanes.Tensor[PtxKernels.MmaCluster(BitOperations.Log2((uint)(choice % 128)), 0)]) == 0)
-                    {
-                        return null;                                       // no such lane here
-                    }
-
-                    var q = Values(queries * dim, 1f);
-                    var (keys, values) = (Values(cacheHeads * capacity * dim, 1f), Values(cacheHeads * capacity * dim, 2f));
-                    var position = Allocate(1, zeroed: false);
-                    made.Add(position);
-                    if (form == 1)
-                    {
-                        var (halfKeys, halfValues) = (Allocate(cacheHeads * capacity * dim / 2, zeroed: false), Allocate(cacheHeads * capacity * dim / 2, zeroed: false));
-                        made.Add(halfKeys);
-                        made.Add(halfValues);
-                        Upload([0f], position);
-                        int pairs = cacheHeads * capacity * dim;
-                        Launch1D(lanes.Plain[PtxKernels.HalfWriteSlot], pairs, P(keys), P(values), P(halfKeys), P(halfValues), P(position), U(cacheHeads), U(capacity),
-                            U(capacity), U(pairs));
-                        (keys, values) = (halfKeys, halfValues);
-                    }
-
-                    Upload([capacity - 57f], position);
-                    y = Values(queries * dim, 0f);
-                    name = $"the attention lane rounding x ({what}), {cacheHeads} cache heads of {rowsPerHead} query rows of {dim}";
-                    RunLane(choice, new LaneAttention(form, q, keys, values, y, cacheHeads, rowsPerHead, 1, capacity, dim, 1f / MathF.Sqrt(dim), default), lanes,
-                        P(position), null, written);
-                    break;
-                }
-
                 default:
-                {
-                    int heads = rows * cols / dim, splits = writer == 4 ? 1 : 4;
-                    var (q, keys, values) = (Values(heads * dim, 1f), Values(heads * capacity * dim, 1f), Values(heads * capacity * dim, 2f));
-                    var position = Allocate(1, zeroed: false);
-                    made.Add(position);
-                    Upload([capacity - 57f], position);
-                    y = Values(heads * dim, 0f);
-                    name = $"the decoding attention rounding x (attention_decode_quant{(layout.Digits == 2 ? "2" : "")}_f32), {heads} heads of {dim}, {splits} split{(splits == 1 ? "" : "s")}";
-                    RunDecode(new DecodeAttention(0, q, keys, values, y, 1, 1, capacity, dim, 1f / MathF.Sqrt(dim), default, heads), SplitCounters(heads), splits, 1, P(position), written);
-                    break;
-                }
+                    return null;
             }
 
             var rounded = written;

@@ -5,8 +5,9 @@ namespace Idrak.Layers;
 
 // x's digits written by the kernel that writes x, asked for by the step that runs the products of x after it: the step asks
 // those products for the layout they take x in (DigitLayout: Backend.StoredXLayout), asks the writer for x and its digits
-// in that layout (AddRmsNormFor, GatedFor), then hands the digits to the products (ForwardOnDigits), which dispose of them
-// after the last. The device keeps nothing between the calls; where it writes no digits, every call here is the plain one.
+// in that layout (AddRmsNormFor, GatedFor), then hands the digits to the products as an argument (ForwardOnDigits) and
+// disposes of them after the last. The device keeps nothing between the calls; where it writes no digits, every call here
+// is the plain one.
 public sealed partial class Linear
 {
     /// <summary>
@@ -60,7 +61,7 @@ public sealed partial class Linear
     /// written for <paramref name="readers"/> (the stored products that read them next) in the layout those take them in,
     /// where the device writes them so (Backend.AddRmsNormAffineDigits); else the plain pass
     /// (<see cref="Tensor.AddRmsNormAffine"/>) and no digits. The caller hands the digits to the readers
-    /// (<see cref="ForwardOnDigits"/>), which dispose of them.
+    /// (<see cref="ForwardOnDigits"/>) and disposes of them after the last.
     /// </summary>
     internal static (Tensor Sum, Tensor Normalized, XDigits? Digits) AddRmsNormFor(Tensor a, Tensor b, RMSNorm norm, ReadOnlySpan<Linear> readers)
     {
@@ -110,19 +111,16 @@ public sealed partial class Linear
     /// <summary>
     /// The products of <paramref name="layers"/> over <paramref name="input"/> (as <see cref="ForwardMany"/>, or the layer's
     /// own forward for one), each lane that takes x in the layout of <paramref name="digits"/> reading them
-    /// (Backend.StoredMatMulOnDigits) instead of rounding x itself; the digits disposed of here once the products are queued.
+    /// (Backend.StoredMatMulOnDigits) instead of rounding x itself. The digits are the caller's: it disposes of them after.
     /// </summary>
     internal static Tensor[] ForwardOnDigits(Tensor input, XDigits? digits, params Linear[] layers)
     {
-        using (digits)
+        if (digits is not null && OnDigits(input, digits, layers) is { } done)
         {
-            if (digits is not null && OnDigits(input, digits, layers) is { } done)
-            {
-                return done;
-            }
-
-            return layers.Length == 1 ? new[] { layers[0].Forward(input) } : ForwardMany(input, layers);
+            return done;
         }
+
+        return layers.Length == 1 ? new[] { layers[0].Forward(input) } : ForwardMany(input, layers);
     }
 
     // The products over x's digits in one device call (StoredMany's checks), or null where the layers do not fit or the

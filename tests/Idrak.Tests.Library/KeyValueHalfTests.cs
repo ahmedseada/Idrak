@@ -227,34 +227,6 @@ internal abstract partial class Tests
             }
         }
 
-        // The lanes' writers that round x for the product after them (the proof's XRounding writers 6 to 11), each type's
-        // digits: the codes, block scales and chunk sums of the product's own rounding of the writer's outputs, bit for bit.
-        int ran = 0;
-        foreach (var type in BuiltInTypes.All.Types)
-        {
-            if (device.Backend.XRoundingWriters(type.Description) < 12)
-            {
-                continue;
-            }
-
-            for (int writer = 6; writer < 12; writer++)
-            {
-                var run = device.Backend.XRoundingWriter(writer, type.Description, new Random(writer));
-                if (run is null)
-                {
-                    lines.Add($"x rounding {type.Name} writer {writer}: no such lane here");
-                    continue;
-                }
-
-                bool same = run.Codes.AsSpan().SequenceEqual(run.OwnCodes) && run.Scales.AsSpan().SequenceEqual(run.OwnScales) && run.Sums.AsSpan().SequenceEqual(run.OwnSums);
-                lines.Add($"x rounding {type.Name} writer {writer} ({run.Name}, {run.Digits} digit(s)): {(same ? "bit for bit" : "DIFFERS")}");
-                Check(same, $"{run.Name} ({type.Name}, {run.Digits} digit(s)) rounds x as the product does");
-                ran++;
-            }
-        }
-
-        lines.Add($"x rounding: {ran} writer runs");
-
         if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
         {
             File.WriteAllLines(path, lines);

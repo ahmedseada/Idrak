@@ -199,19 +199,18 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     private readonly record struct DecodeAttention(int Format, Storage Q, Storage Keys, Storage Values, Storage Y, int RowsPerHead, int Steps, int Capacity,
         int Dim, float Scale, AttentionVariant Variant, int Rows, Storage? Starts = null, int HeadsPerRow = 1);
 
-    // `rounded`: y's digits written into it too (asked for explicitly: the writers' proof), else none.
-    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at, Written? rounded = null)
+    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at)
     {
         if (splits == 1)
         {
-            LaunchDecode(a, 1, 1, a.Y, counters, at, rounded);
+            LaunchDecode(a, 1, 1, a.Y, counters, at);
             return;
         }
 
         var part = Allocate(a.Rows * splits * (a.Dim + 2), zeroed: false);
         try
         {
-            LaunchDecode(a, splits, minChunk, part, counters, at, rounded);
+            LaunchDecode(a, splits, minChunk, part, counters, at);
         }
         finally
         {
@@ -219,24 +218,13 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
     }
 
-    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at, Written? written = null)
+    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at)
     {
         if (a.Format == 3)
         {
             Launch(K("attention_rows_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
                 P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), P(a.Starts!), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale),
                 U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(a.HeadsPerRow), U(a.Rows));
-            return;
-        }
-
-        if (written is { } rounded && a.Dim % 32 == 0 && rounded.Layout.Float4 is null)
-        {
-            // The outputs also rounded to int8 into `written` (attention_decode_quant_f32: the codes DescribedQuant makes of
-            // them), asked for explicitly.
-            var (layout, rows, q, s, sums) = rounded;
-            Launch(K(layout.Digits == 1 ? "attention_decode_quant_f32" : "attention_decode_quant2_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
-                P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), q, s, sums, U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale),
-                U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(layout.K), U(layout.Sums ? layout.Chunk : 0), U(rows), U(a.Rows));
             return;
         }
 

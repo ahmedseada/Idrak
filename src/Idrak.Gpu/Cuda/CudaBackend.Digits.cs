@@ -9,14 +9,30 @@ namespace Idrak.Gpu.Cuda;
 // products of x take it in (StoredXLayout: their measured lanes, read without measuring or using a re-timing's turn: a
 // tie re-timed in the real step or over whole passes by the lane it runs now, one re-timed by segments as not settled), the
 // norm or the gated activation writing x and its digits in that layout into a scratch of their own (WrittenScratch), and
-// the products reading them (StoredMatMulOnDigits) where their lanes take that layout. One set of written digits is held
-// at a time; the step disposes of it after the products. Nothing here remembers a layout or matches an incoming x: a
-// product without digits handed to it rounds x itself (a group of products of one x once for all of them).
+// the products reading them (StoredMatMulOnDigits) where their lanes take that layout. Each set of written digits holds a
+// scratch slot of its own (_writtenX) until the step disposes of it after the products. Nothing here remembers a layout or
+// matches an incoming x: a product without digits handed to it rounds x itself (a group of products of one x once for all
+// of them).
 // IDRAK_CUDA_HIDE=writers answers no layout (every product rounds x itself: the same digits).
 internal sealed unsafe partial class CudaBackend
 {
-    // The digits held now (the step's, until it disposes of them), or null: a writer asked while they are held declines.
-    private CudaXDigits? _writtenHeld;
+    // The digits each scratch slot holds now (the step's, until it disposes of them), or null: a writer asked while every
+    // slot is held declines.
+    private readonly CudaXDigits?[] _writtenHeld = new CudaXDigits?[3];
+
+    // A slot no digits hold, or -1.
+    private int FreeWrittenSlot()
+    {
+        for (int slot = 0; slot < _writtenHeld.Length; slot++)
+        {
+            if (_writtenHeld[slot] is null)
+            {
+                return slot;
+            }
+        }
+
+        return -1;
+    }
 
     // Whether the writers are on (IDRAK_CUDA_HIDE=writers hides them).
     private bool Writes => (_limits.Features & CudaFeatures.XWriters) != 0;
@@ -40,9 +56,9 @@ internal sealed unsafe partial class CudaBackend
 
         internal override void Release()
         {
-            if (ReferenceEquals(Owner._writtenHeld, this))
+            if (ReferenceEquals(Owner._writtenHeld[Written.Slot], this))
             {
-                Owner._writtenHeld = null;                                  // the scratch's next writer may write (queue order)
+                Owner._writtenHeld[Written.Slot] = null;                    // the slot's next writer may write (queue order)
             }
         }
     }
@@ -96,11 +112,13 @@ internal sealed unsafe partial class CudaBackend
 
     // TryTuned's answer without its side effects: a choice made or lent in this process, the only candidate, or the
     // formula's with IDRAK_AUTOTUNE=0; false where the choice is not settled here yet (nothing measured, nothing read from
-    // the cache file). A tie re-timed in the real decoding step or over whole prompt passes is read as the lane the step
-    // or pass runs now (its turn's while it is timed: StepRetimes.Value, no turn used), so the writer writes the digits the
-    // lane being timed reads, as it would once decided. A tie re-timed by its uses' segments (PassRetimes) is not settled
-    // until decided: its lane at a use is its turn's, known only by taking that turn, so no lane of it is timed with a
-    // writer's digits the others lack.
+    // the cache file). A recorded choice is one of the key's candidates as it stands: the key holds what makes them (the
+    // shape, their count, the type's number), and the records of other kernels or devices are not read (TuningIdentity).
+    // A tie re-timed in the real decoding step or over whole prompt passes is read as the lane the step or pass runs now
+    // (its turn's while it is timed: StepRetimes.Value, no turn used), so the writer writes the digits the lane being timed
+    // reads, as it would once decided. A tie re-timed by its uses' segments (PassRetimes) is not settled until decided: its
+    // lane at a use is its turn's, known only by taking that turn, so no lane of it is timed with a writer's digits the
+    // others lack.
     private bool SettledChoice(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
     {
         choice = candidates.Length == 1 ? candidates[0] : fallback;
@@ -118,10 +136,9 @@ internal sealed unsafe partial class CudaBackend
                     return false;
                 }
 
-                known = StepRetimes.IsCode(known, out int step) && _steps.Holds(step) ? _steps.Value(step)
+                choice = StepRetimes.IsCode(known, out int step) && _steps.Holds(step) ? _steps.Value(step)
                     : StepRetimes.IsPassCode(known, out int pass) && _passSets.Holds(pass) ? _passSets.Value(pass)
                     : RecordValue(known);
-                choice = candidates.Contains(known) ? known : fallback;
                 return true;
             }
         }
@@ -169,13 +186,14 @@ internal sealed unsafe partial class CudaBackend
         return layout is { } chosen && WriterTakes(chosen) ? new CudaXLayout(chosen, m) : null;
     }
 
-    // Holds `written` as the step's digits (disposed of by it).
-    private CudaXDigits Hold(Written written) => _writtenHeld = new CudaXDigits(this, written);
+    // Holds `written` as the step's digits in its slot (disposed of by it).
+    private CudaXDigits Hold(Written written) => _writtenHeld[written.Slot] = new CudaXDigits(this, written);
 
     public override XDigits? AddRmsNormAffineDigitsKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset,
         XDigitLayout layout)
     {
-        if (!Writes || layout is not CudaXLayout own || own.Rows != rows || _writtenHeld is not null || !Whole(cols, a, b, sum, gain, y))
+        int slot = FreeWrittenSlot();
+        if (!Writes || layout is not CudaXLayout own || own.Rows != rows || slot < 0 || !Whole(cols, a, b, sum, gain, y))
         {
             return null;
         }
@@ -186,18 +204,19 @@ internal sealed unsafe partial class CudaBackend
             return null;                                                   // (a gain kept as stored whose norms did not load: the caller's norm)
         }
 
-        var into = WrittenScratch(own.Rounding, rows);
+        var into = WrittenScratch(own.Rounding, rows, slot);
         return AddRmsNormRounded(a, b, sum, gain, y, rows, cols, eps, offset, into, stored) ? Hold(into) : null;
     }
 
     public override XDigits? GatedActivationDigitsKernel(Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout)
     {
-        if (!Writes || layout is not CudaXLayout own || (long)own.Rows * own.Rounding.K != n || _writtenHeld is not null)
+        int slot = FreeWrittenSlot();
+        if (!Writes || layout is not CudaXLayout own || (long)own.Rows * own.Rounding.K != n || slot < 0)
         {
             return null;
         }
 
-        var into = WrittenScratch(own.Rounding, own.Rows);
+        var into = WrittenScratch(own.Rounding, own.Rows, slot);
         return GatedRounded(gate, up, y, n, kind, into) ? Hold(into) : null;
     }
 
@@ -210,8 +229,8 @@ internal sealed unsafe partial class CudaBackend
         }
 
         // The digits read where they are this device's, still held and of these rows; else each product rounds x itself.
-        Written? written = digits is CudaXDigits own && ReferenceEquals(own.Owner, this) && ReferenceEquals(_writtenHeld, own) && own.Written.Rows == m
-            ? own.Written : null;
+        Written? written = digits is CudaXDigits own && ReferenceEquals(own.Owner, this) && ReferenceEquals(_writtenHeld[own.Written.Slot], own)
+            && own.Written.Rows == m ? own.Written : null;
         if (products.Length > 1 && (m <= PtxKernels.TypedGemvRows[^1] ? FewMany(x, m, k, products, written) : PromptMany(x, m, k, products, written)))
         {
             return true;

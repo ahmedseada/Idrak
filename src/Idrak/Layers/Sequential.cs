@@ -70,8 +70,33 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
 
     private Tensor Run(Tensor input, int layers) => Run(input, layers, null);
 
-    // before(i, x): what layer i reads instead of x (images put into a prompt's embeddings), inside the layer's scope.
-    internal Tensor Run(Tensor input, int layers, Func<int, Tensor, Tensor>? before)
+    // A layer whose input is put in place of what the layer before gave (images put into a prompt's embeddings, inside the
+    // layer's scope): At the layer, Substitute the replacement. No normalization is handed into it (it would be the old
+    // input's).
+    internal readonly record struct Substituted(int At, Func<Tensor, Tensor> Substitute);
+
+    // Layer i over x with the normalization the layer before computed ahead for it (or null: the runner's, disposed of by
+    // it after the layer).
+    private delegate HandedRun LayerStep(int i, Tensor x, HandedNorm? handed);
+
+    // Whether layer i may compute layer i + 1's normalization ahead for it (both take hand-offs, no input put in place of
+    // layer i + 1's, i + 1 among the layers run, not `last` (a layer whose output the runner narrows)).
+    private bool HandsOn(int i, int layers, Substituted? before, int last = -1) =>
+        i + 1 < layers && i != last && _modules[i] is IHandingLayer && _modules[i + 1] is IHandingLayer && before?.At != i + 1;
+
+    // Layer i as the runner calls it: a hand-off taking layer with the normalization handed to it, any other layer as it is.
+    private HandedRun LayerRun(int i, Tensor x, HandedNorm? handed, bool handOn, DecodingContext? context)
+    {
+        var module = _modules[i];
+        if (module is IHandingLayer handing)
+        {
+            return handing.Run(x, handed, handOn, context);
+        }
+
+        return new HandedRun(context is not null && module is ICachedModule cached ? cached.ForwardCached(x, context) : module.Forward(x), null);
+    }
+
+    internal Tensor Run(Tensor input, int layers, Substituted? before)
     {
         // Inference (nothing recorded, no per-layer telemetry, no graph being recorded: the folded weights are freed as soon
         // as the convolution is queued): a convolution and the batch norm (evaluation mode) and activation after it run as
@@ -92,25 +117,40 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
                 return ((Conv2d)_modules[first]).ForwardFused(x, norm, activation);
             }
 
-            return RunFreeing(input, steps.Length, Step);
+            return RunFreeing(input, steps.Length, (s, x, _) => new HandedRun(Step(s, x), null));
         }
 
-        Tensor Layer(int i, Tensor x) => _modules[i].Forward(before is null ? x : before(i, x));
+        HandedRun Layer(int i, Tensor x, HandedNorm? handed)
+        {
+            if (before is { } put && put.At == i)
+            {
+                x = put.Substitute(x);
+            }
+
+            return LayerRun(i, x, handed, HandsOn(i, layers, before), null);
+        }
+
         return Autograd.IsEnabled || ComputeGraph.IsCapturing ? RunLayers(input, layers, Layer) : RunFreeing(input, layers, Layer);
     }
 
-    private static Tensor RunLayers(Tensor input, int layers, Func<int, Tensor, Tensor> layer)
+    // The layers one after another, each layer's hand-off to the next passed as an argument; the digits handed given back
+    // after the layer that takes them (the normalization stays: a recorded backward or graph may read it).
+    private static Tensor RunLayers(Tensor input, int layers, LayerStep layer)
     {
         var x = input;
+        HandedNorm? handed = null;
         for (int i = 0; i < layers; i++)
         {
-            x = layer(i, x);
+            var run = layer(i, x, handed);
+            handed?.Digits?.Dispose();
+            (x, handed) = (run.Output, run.Next);
         }
 
+        handed?.Digits?.Dispose();
         return x;
     }
 
-    private static Tensor RunFreeing(Tensor input, int layers, Func<int, Tensor, Tensor> layer)
+    private static Tensor RunFreeing(Tensor input, int layers, LayerStep layer)
     {
         var x = input;
 
@@ -118,39 +158,44 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
         // runs in a scope of its own that frees them, and the previous layer's output goes as soon as it is used. A pass
         // then holds one layer's worth of memory, not the whole network's until the caller's scope ends. (Not while a
         // graph is being recorded: its work keeps using those buffers.)
-        // A normalization of a layer's output computed ahead with it (see RMSNorm.HandOff) is kept for the next layer
-        // too, and freed once that layer has run (or passed on when the layer is the norm itself and returns it); freed
-        // with the layer's scope, the norm would compute it again.
+        // A normalization of a layer's output computed ahead with it (HandedNorm) is kept for the next layer too, passed to
+        // it as an argument, and freed once that layer has run (with its digits), or owned as that layer's output when the
+        // layer is the norm and takes it as its output (HandedRun.Took); freed with the layer's scope, the norm would
+        // compute it again.
         bool ownsX = false;
-        Tensor? handed = null;
+        HandedNorm? handed = null;
+        bool ownsHanded = false;
         for (int i = 0; i < layers; i++)
         {
-            Tensor next;
-            Tensor? nextHanded;
-            bool created;
+            HandedRun run;
+            bool created, ownsNext = false;
             using (var scope = new TensorScope())
             {
-                next = layer(i, x);
-                created = scope.Owns(next);
-                scope.Keep(next);
-                nextHanded = RMSNorm.HandedOff(next);
-                nextHanded = nextHanded is not null && !ReferenceEquals(nextHanded, next) && scope.Owns(nextHanded) ? scope.Keep(nextHanded) : null;
+                run = layer(i, x, handed);
+                created = scope.Owns(run.Output);
+                scope.Keep(run.Output);
+                if (run.Next is { } computed && scope.Owns(computed.Normalized))
+                {
+                    scope.Keep(computed.Normalized);
+                    ownsNext = true;
+                }
             }
 
-            if (handed is not null)
+            if (handed is { } taken)
             {
-                if (ReferenceEquals(handed, next))
+                taken.Digits?.Dispose();
+                if (run.Took)
                 {
-                    created = true;                                     // the norm returned it: owned as the output now
+                    created = ownsHanded;                               // the norm took it as its output: owned as the output now
                 }
-                else
+                else if (ownsHanded)
                 {
-                    handed.Dispose();
+                    taken.Normalized.Dispose();
                 }
             }
 
-            handed = nextHanded;
-            if (!ReferenceEquals(next, x))
+            (handed, ownsHanded) = (run.Next, ownsNext);
+            if (!ReferenceEquals(run.Output, x))
             {
                 if (ownsX)
                 {
@@ -158,11 +203,19 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
                 }
 
                 ownsX = created;
-                x = next;
+                x = run.Output;
             }
         }
 
-        handed?.Dispose();
+        if (handed is { } left)
+        {
+            left.Digits?.Dispose();
+            if (ownsHanded)
+            {
+                left.Normalized.Dispose();
+            }
+        }
+
         return x;
     }
 
@@ -182,7 +235,8 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
     /// </summary>
     public Tensor ForwardCached(Tensor input, DecodingContext context, int layers) => ForwardCached(input, context, layers, null);
 
-    internal Tensor ForwardCached(Tensor input, DecodingContext context, int layers, Func<int, Tensor, Tensor>? before)
+    // `atLayer`: called with each layer's index before it runs (a profile's layer boundaries; it changes nothing).
+    internal Tensor ForwardCached(Tensor input, DecodingContext context, int layers, Substituted? before, Action<int>? atLayer = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(layers);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(layers, _modules.Count);
@@ -192,20 +246,21 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
 
         // With LastPositionOnly, the layers after the last cached one see only the last position.
         int lastCached = outermost && context.LastPositionOnly && steps > 1 ? _modules.FindLastIndex(m => m is ICachedModule) : -1;
-        Tensor Layer(int i, Tensor x)
+        HandedRun Layer(int i, Tensor x, HandedNorm? handed)
         {
+            atLayer?.Invoke(i);
             if (!ComputeGraph.IsCapturing)
             {
                 context.Cancellation.ThrowIfCancellationRequested();          // a long prefill stops at the next layer
             }
-            var module = _modules[i];
-            if (before is not null)
+            if (before is { } put && put.At == i)
             {
-                x = before(i, x);
+                x = put.Substitute(x);
             }
 
-            x = module is ICachedModule cached ? cached.ForwardCached(x, context) : module.Forward(x);
-            return i == lastCached && x.Rank == 3 ? x.Narrow(1, x.Shape[1] - 1, 1) : x;
+            // (the last cached layer's output narrowed to its last position: it hands nothing on, the next norm runs on that row)
+            var run = LayerRun(i, x, handed, HandsOn(i, layers, before, lastCached), context);
+            return i == lastCached && run.Output.Rank == 3 ? run with { Output = run.Output.Narrow(1, run.Output.Shape[1] - 1, 1) } : run;
         }
 
         // A pass stopped part-way (cancelled) leaves the step uncompleted: disposing its scope withdraws it.

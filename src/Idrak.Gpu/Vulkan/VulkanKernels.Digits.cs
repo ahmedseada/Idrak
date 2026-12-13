@@ -19,8 +19,7 @@ namespace Idrak.Gpu.Vulkan;
 /// int32) and joined d₁ + (d₂ + (d₃ + …) / 254) / 254 from the last digit's sum down, each division exact, each addition
 /// rounded once: what a lane multiplies a chunk's minimum by.</item>
 /// </list>
-/// The standalone kernel (<see cref="VulkanKernels.XDigitsKernel"/>) writes it; P2's tiles and the dot lanes read it; P4's
-/// writers write it as they write x.
+/// The standalone kernel (<see cref="VulkanKernels.XDigitsKernel"/>) writes it; P2's tiles and the dot lanes read it.
 /// </summary>
 /// <param name="Digits">The int8 digits a value (1 to <see cref="ProductPrecision.MostTerms"/>).</param>
 /// <param name="Chunk">The values a chunk sum covers (16 or 32), or 0 where none is kept.</param>
@@ -121,36 +120,8 @@ internal static partial class VulkanKernels
         return k.Build();
     }
 
-    /// <summary>
-    /// The storages a writer of x writes its digits into, after its own (<see cref="XDigitFormat"/>): digits, scales, and
-    /// sums where the format keeps them.
-    /// </summary>
-    internal sealed record XDigitBindings(Buf Digits, Buf Scales, Buf? Sums)
-    {
-        /// <summary>Declares the three (or two) bindings, in that order.</summary>
-        public static XDigitBindings Declare(KernelBuilder k, XDigitFormat format) =>
-            new(k.Buffer("digits"), k.Buffer("scales"), format.Chunk > 0 ? k.Buffer("sums") : null);
-    }
-
-    /// <summary>
-    /// A block of 32 values a writer of x computed and wrote (in <paramref name="local"/> from <paramref name="offset"/>),
-    /// rounded in <paramref name="format"/> and written as the standalone kernel does (<see cref="XBlock"/>, the same
-    /// code): row <paramref name="row"/> of <paramref name="rows"/>, columns <paramref name="j0"/> to j0 + 31 of
-    /// <paramref name="cols"/>.
-    /// </summary>
-    internal static void XBlockOf(KernelBuilder k, XDigitFormat format, SharedArray local, int offset, XDigitBindings to, Val row, Val rows, Val cols, Val j0)
-    {
-        var values = new Val[XDigitFormat.Block];
-        for (int q = 0; q < values.Length; q++)
-        {
-            values[q] = local[k.Int(offset + q)];
-        }
-
-        XBlock(k, format, values, to.Digits, to.Scales, to.Sums, row, rows, cols, j0, (row * cols + j0) / XDigitFormat.Block);
-    }
-
     // One block of 32 values of x [rows, cols] rounded in `format` and written: row `row`, first column `j0`, its scale at
-    // `block` (row · cols / 32 + j0 / 32). The standalone kernel's body and every writer's: one rounding.
+    // `block` (row · cols / 32 + j0 / 32). The standalone kernel's body.
     private static void XBlock(KernelBuilder k, XDigitFormat format, Val[] values, Buf digits, Buf scales, Buf? sums, Val row, Val rows, Val cols, Val j0, Val block)
     {
         var most = k.Abs(values[0]);

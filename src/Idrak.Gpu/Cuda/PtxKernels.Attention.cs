@@ -38,16 +38,16 @@ internal static partial class PtxKernels
     internal readonly record struct AttentionKernel(string Name, int Parameters, int Slot);
 
     // Slots of the plain module (SIMT, any device): the split kernels by cache form (0 float32, 1 float16); the direct
-    // kernels by form and x digits (0, 1, 2); the combine by digits; the float16 cache's write.
-    internal const int SimtPartSlot = 0, SimtDirectSlot = 2, CombineSlot = 8, HalfWriteSlot = 11, PlainSlots = 12;
+    // kernels by form; the combine; the float16 cache's write.
+    internal const int SimtPartSlot = 0, SimtDirectSlot = 2, CombineSlot = 4, HalfWriteSlot = 5, PlainSlots = 6;
 
-    internal static int SimtDirect(int form, int digits) => SimtDirectSlot + 3 * form + digits;
+    internal static int SimtDirect(int form) => SimtDirectSlot + form;
 
     // Slots of the tensor-core module: the float16 cache's split kernel; its direct (cluster 1) and cluster kernels by
-    // cluster index and digits; the prompt kernels over a float16 and a float32 cache.
-    internal const int MmaPartSlot = 0, MmaClusterSlot = 1, PromptHalfSlot = 13, PromptFloatSlot = 14, TensorSlots = 15;
+    // cluster index; the prompt kernels over a float16 and a float32 cache.
+    internal const int MmaPartSlot = 0, MmaClusterSlot = 1, PromptHalfSlot = 5, PromptFloatSlot = 6, TensorSlots = 7;
 
-    internal static int MmaCluster(int cluster, int digits) => MmaClusterSlot + 3 * cluster + digits;
+    internal static int MmaCluster(int cluster) => MmaClusterSlot + cluster;
 
     /// <summary>Whether the attention lanes take head size <paramref name="dim"/> (the SIMT kernels: whole warps of a row).</summary>
     public static bool AttentionTakes(int dim) => dim > 0 && dim % 32 == 0 && dim <= AttentionMaxDim;
@@ -64,17 +64,11 @@ internal static partial class PtxKernels
         sb.AppendLine(".address_size 64");
         for (int form = 0; form < 2; form++)
         {
-            kernels.Add(SimtDecode(sb, dim, form, -1, SimtPartSlot + form));
-            for (int digits = 0; digits < 3; digits++)
-            {
-                kernels.Add(SimtDecode(sb, dim, form, digits, SimtDirect(form, digits)));
-            }
+            kernels.Add(SimtDecode(sb, dim, form, part: true, SimtPartSlot + form));
+            kernels.Add(SimtDecode(sb, dim, form, part: false, SimtDirect(form)));
         }
 
-        for (int digits = 0; digits < 3; digits++)
-        {
-            kernels.Add(Combine(sb, dim, digits, CombineSlot + digits));
-        }
+        kernels.Add(Combine(sb, dim, CombineSlot));
 
         kernels.Add(HalfWrite(sb, dim));
         return sb.ToString();
@@ -102,11 +96,8 @@ internal static partial class PtxKernels
         sb.AppendLine(".address_size 64");
         if (half)
         {
-            kernels.Add(MmaDecode(sb, dim, 0, -1, MmaPartSlot));
-            for (int digits = 0; digits < 3; digits++)
-            {
-                kernels.Add(MmaDecode(sb, dim, AttentionClusters[0], digits, MmaCluster(0, digits)));
-            }
+            kernels.Add(MmaDecode(sb, dim, 0, part: true, MmaPartSlot));
+            kernels.Add(MmaDecode(sb, dim, AttentionClusters[0], part: false, MmaCluster(0)));
 
             kernels.Add(Prompt(sb, dim, half: true));
         }
@@ -139,10 +130,7 @@ internal static partial class PtxKernels
         sb.AppendLine(".address_size 64");
         for (int c = 1; c < AttentionClusters.Length; c++)
         {
-            for (int digits = 0; digits < 3; digits++)
-            {
-                kernels.Add(MmaDecode(sb, dim, AttentionClusters[c], digits, MmaCluster(c, digits)));
-            }
+            kernels.Add(MmaDecode(sb, dim, AttentionClusters[c], part: false, MmaCluster(c)));
         }
 
         return sb.ToString();
@@ -254,26 +242,14 @@ internal static partial class PtxKernels
         t.L($"ex2.approx.ftz.f32 {target}, {target};");
     }
 
-    // The final rows' writer's parameters: the outputs, and with x digits the codes, scales and sums the product after
-    // the attention takes (WarpRounding), with their scalars.
-    private static string[] Rounded(string[] pointers, int digits) => digits > 0 ? [.. pointers, .. WarpRoundingPointers] : pointers;
-
-    private static (string, string)[] Rounded((string, string)[] scalars, int digits) => digits > 0 ? [.. scalars, .. WarpRoundingScalars] : scalars;
-
-    // A row's output y = o / l at flat place `flat` (32 consecutive places a warp, from a multiple of 32), and with x
-    // digits its rounding for the product after it.
-    private static void WriteOutput(AttentionText t, string o, string l, string flat, int digits, string label)
+    // A row's output y = o / l at flat place `flat` (32 consecutive places a warp, from a multiple of 32).
+    private static void WriteOutput(AttentionText t, string o, string l, string flat)
     {
         t.L($"rcp.rn.f32 %f60, {l};");
         t.L($"mul.f32 %f61, {o}, %f60;");
         t.L($"mul.wide.u32 %rd30, {flat}, 4;");
         t.L($"add.u64 %rd30, %rd30, %b_out;");
         t.L($"st.global.f32 [%rd30], %f61;");
-        if (digits > 0)
-        {
-            t.L($"mov.u32 %wqr11, {flat};");
-            t.Raw(WarpRounding("%f61", "%wqr11", digits, label));
-        }
     }
 
     // ------------------------------------------------------------------ SIMT decoding
@@ -284,17 +260,16 @@ internal static partial class PtxKernels
     // range in equal chunks. Warp w takes positions w, w + 4, ...; lane l holds dimensions [l · E, l · E + E), E = dim / 32;
     // every key and value is read once for the block's rows, each row's score summed over the lanes by butterflies, then
     // the running maximum, sum and weighted values (online softmax), masked positions skipped. The four warps' partials
-    // are combined through shared memory, then each warp writes 32 consecutive outputs of a row a turn: with digits < 0 a
-    // split's part (max, sum, o[dim]) at out[(row · splits + y) · (dim + 2)], else y = o / sum (one split), its x digits
-    // rounded for the product after it (WarpRounding).
-    private static AttentionKernel SimtDecode(StringBuilder sb, int dim, int form, int digits, int slot)
+    // are combined through shared memory, then each warp writes 32 consecutive outputs of a row a turn: `part`, a split's
+    // part (max, sum, o[dim]) at out[(row · splits + y) · (dim + 2)], else y = o / sum (one split).
+    private static AttentionKernel SimtDecode(StringBuilder sb, int dim, int form, bool part, int slot)
     {
         const int Rows = AttentionDecodeRows;
         int e = dim / 32, turn = e <= 4 ? 4 : 2;
         bool half = form == 1;
-        string name = string.Create(CultureInfo.InvariantCulture, $"attn_simt_{(half ? "h" : "f")}{(digits < 0 ? "_part" : $"_y{digits}")}_d{dim}");
-        string[] pointers = Rounded(["q", "keys", "values", "pos", "out"], Math.Max(0, digits));
-        var scalars = Rounded([("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("f32", "scale"), ("u32", "window"), ("f32", "softcap")], Math.Max(0, digits));
+        string name = string.Create(CultureInfo.InvariantCulture, $"attn_simt_{(half ? "h" : "f")}{(part ? "_part" : "_y0")}_d{dim}");
+        string[] pointers = ["q", "keys", "values", "pos", "out"];
+        (string, string)[] scalars = [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("f32", "scale"), ("u32", "window"), ("f32", "softcap")];
         string registers = string.Create(CultureInfo.InvariantCulture, $"""
                 .reg .f32 %q<{Rows * e}>;
                 .reg .f32 %o<{Rows * e}>;
@@ -308,7 +283,7 @@ internal static partial class PtxKernels
                 .reg .b32 %w<8>;
                 .shared .align 16 .f32 {name}_ml[{4 * Rows * 2}];
                 .shared .align 16 .f32 {name}_o[{4 * Rows * dim}];
-            """) + (digits > 0 ? "\n" + WarpRoundingRegisters : "");
+            """);
         int parameters = AttentionHead(sb, name, pointers, scalars, AttentionThreads, 0, registers);
         var t = new AttentionText(sb);
         AttentionPointers(t, pointers);
@@ -475,7 +450,7 @@ internal static partial class PtxKernels
         t.L($"SL_END:");
         WarpPartials(t, name, dim, e, Rows, "%r2", "%r1", (g, i) => string.Create(CultureInfo.InvariantCulture, $"%o{g * e + i}"),
             g => string.Create(CultureInfo.InvariantCulture, $"%m{g}"), g => string.Create(CultureInfo.InvariantCulture, $"%l{g}"), packed: true);
-        BlockRows(t, name, dim, Rows, "%r8", "%r23", digits);
+        BlockRows(t, name, dim, Rows, "%r8", "%r23", part);
         sb.AppendLine("DONE:");
         sb.AppendLine("    ret;");
         sb.AppendLine("}");
@@ -514,9 +489,9 @@ internal static partial class PtxKernels
 
     // The block's rows from its four warps' partials (WarpPartials' layout): items (row g < nrows, 32 dimensions c) a warp
     // at a time, each lane one dimension: M = the warps' largest max (none: -inf, nothing), the sum and value rescaled by
-    // e^(max − M). With digits < 0 the split's part at out[(row · splits + y) · (dim + 2)] = (M, sum, o[dim]); else
-    // y = o / sum at out[row · dim + d], rounded with digits > 0. Rows from `firstRow` (the block's first query row).
-    private static void BlockRows(AttentionText t, string name, int dim, int rows, string nrows, string firstRow, int digits)
+    // e^(max − M). `part`: the split's part at out[(row · splits + y) · (dim + 2)] = (M, sum, o[dim]); else y = o / sum at
+    // out[row · dim + d]. Rows from `firstRow` (the block's first query row).
+    private static void BlockRows(AttentionText t, string name, int dim, int rows, string nrows, string firstRow, bool part)
     {
         int chunks = dim / 32;
         t.L($"mul.lo.u32 %r44, {nrows}, {chunks};");
@@ -559,7 +534,7 @@ internal static partial class PtxKernels
         }
 
         t.L($"add.u32 %r50, {firstRow}, %r47;");
-        if (digits < 0)
+        if (part)
         {
             t.L($"mov.u32 %r51, %nctaid.y;");
             t.L($"mov.u32 %r52, %ctaid.y;");
@@ -576,7 +551,7 @@ internal static partial class PtxKernels
         else
         {
             t.L($"mad.lo.u32 %r51, %r50, {dim}, %r48;");
-            WriteOutput(t, "%f12", "%f11", "%r51", digits, "QBR");
+            WriteOutput(t, "%f12", "%f11", "%r51");
         }
 
         t.L($"add.u32 %r45, %r45, 4;");
@@ -589,13 +564,13 @@ internal static partial class PtxKernels
 
     // Decoding attention's splits combined (the part kernels' outputs): block x the query row, thread d its dimension
     // (whole warps of a row): in split order the running maximum M, sum and value rescaled as each part comes (a part of
-    // no position, max -inf, adds nothing), y = o / sum, rounded with digits > 0.
-    private static AttentionKernel Combine(StringBuilder sb, int dim, int digits, int slot)
+    // no position, max -inf, adds nothing), y = o / sum.
+    private static AttentionKernel Combine(StringBuilder sb, int dim, int slot)
     {
-        string name = string.Create(CultureInfo.InvariantCulture, $"attn_combine_y{digits}_d{dim}");
-        string[] pointers = Rounded(["part", "out"], digits);
-        var scalars = Rounded([("u32", "splits")], digits);
-        int parameters = AttentionHead(sb, name, pointers, scalars, dim, 0, digits > 0 ? WarpRoundingRegisters : "");
+        string name = string.Create(CultureInfo.InvariantCulture, $"attn_combine_y0_d{dim}");
+        string[] pointers = ["part", "out"];
+        (string, string)[] scalars = [("u32", "splits")];
+        int parameters = AttentionHead(sb, name, pointers, scalars, dim, 0, "");
         var t = new AttentionText(sb);
         AttentionPointers(t, pointers);
         t.L($"ld.param.u32 %r0, [p_splits];");
@@ -635,7 +610,7 @@ internal static partial class PtxKernels
         t.L($"bra CL;");
         t.L($"CL_END:");
         t.L($"mad.lo.u32 %r5, %r1, {dim}, %r2;");
-        WriteOutput(t, "%f2", "%f1", "%r5", digits, "QCL");
+        WriteOutput(t, "%f2", "%f1", "%r5");
         sb.AppendLine("    ret;");
         sb.AppendLine("}");
         return new AttentionKernel(name, parameters, slot);
@@ -744,17 +719,16 @@ internal static partial class PtxKernels
     // straight as B (a position's two dimensions a 32-bit word); online softmax in float32, a row's four lanes by
     // butterflies; P = e^(S − m) in 2 float16 terms is the A operand of O = P V as the C fragment stands; V the B operand,
     // its 8x8 blocks transposed in registers by movmatrix. The warps' partials through shared memory (BlockRows' layout),
-    // then: cluster 0 (digits < 0) the split's part; cluster 1 y written by the block; cluster c > 1 the splits of a cache
-    // head are one cluster (grid y = c), each block's combined rows left in its shared memory and combined by the
-    // cluster's blocks through distributed shared memory (mapa, ld.shared::cluster) between cluster barriers, y written
-    // and rounded with digits > 0.
-    private static AttentionKernel MmaDecode(StringBuilder sb, int dim, int cluster, int digits, int slot)
+    // then: cluster 0 (`part`) the split's part; cluster 1 y written by the block; cluster c > 1 the splits of a cache head
+    // are one cluster (grid y = c), each block's combined rows left in its shared memory and combined by the cluster's
+    // blocks through distributed shared memory (mapa, ld.shared::cluster) between cluster barriers, y written.
+    private static AttentionKernel MmaDecode(StringBuilder sb, int dim, int cluster, bool part, int slot)
     {
         const int Rows = AttentionDecodeRows;
         int tiles = dim / 16, blocks = dim / 8;
-        string name = string.Create(CultureInfo.InvariantCulture, $"attn_mma_h{(digits < 0 ? "_part" : $"_c{cluster}_y{digits}")}_d{dim}");
-        string[] pointers = Rounded(["q", "keys", "values", "pos", "out"], Math.Max(0, digits));
-        var scalars = Rounded([("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("f32", "scale")], Math.Max(0, digits));
+        string name = string.Create(CultureInfo.InvariantCulture, $"attn_mma_h{(part ? "_part" : $"_c{cluster}_y0")}_d{dim}");
+        string[] pointers = ["q", "keys", "values", "pos", "out"];
+        (string, string)[] scalars = [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("f32", "scale")];
         string registers = string.Create(CultureInfo.InvariantCulture, $"""
                 .reg .b32 %qh<{2 * tiles}>;
                 .reg .b32 %ql<{2 * tiles}>;
@@ -769,8 +743,7 @@ internal static partial class PtxKernels
                 .reg .f32 %pr<4>;
                 .shared .align 16 .f32 {name}_ml[{4 * Rows * 2}];
                 .shared .align 16 .f32 {name}_o[{4 * Rows * dim}];
-            """) + (cluster > 1 ? string.Create(CultureInfo.InvariantCulture, $"\n    .shared .align 16 .f32 {name}_bp[{Rows * (dim + 2)}];") : "")
-            + (digits > 0 ? "\n" + WarpRoundingRegisters : "");
+            """) + (cluster > 1 ? string.Create(CultureInfo.InvariantCulture, $"\n    .shared .align 16 .f32 {name}_bp[{Rows * (dim + 2)}];") : "");
         int parameters = AttentionHead(sb, name, pointers, scalars, AttentionThreads, cluster, registers);
         var t = new AttentionText(sb);
         AttentionPointers(t, pointers);
@@ -986,11 +959,11 @@ internal static partial class PtxKernels
         t.L($"bar.sync 0;");
         if (cluster <= 1)
         {
-            BlockRows(t, name, dim, Rows, "%r8", "%r23", digits);
+            BlockRows(t, name, dim, Rows, "%r8", "%r23", part);
         }
         else
         {
-            ClusterRows(t, name, dim, Rows, cluster, digits);
+            ClusterRows(t, name, dim, Rows, cluster);
         }
 
         sb.AppendLine("DONE:");
@@ -1002,9 +975,9 @@ internal static partial class PtxKernels
     // The block's rows (BlockRows' sums) left in its shared memory at {name}_bp[g · (dim + 2)] = (M, sum, o[dim]), then
     // the cluster's blocks (the splits of the cache head) combine them through distributed shared memory: block rank r
     // takes items (row, 32 dimensions) r, r + c, ..., a warp each, every block's (M, sum, o) read where it lies, in split
-    // order; y = o / sum, rounded with digits > 0. Cluster barriers before the reads and after them (no block's shared
-    // memory is left while another reads it).
-    private static void ClusterRows(AttentionText t, string name, int dim, int rows, int cluster, int digits)
+    // order; y = o / sum. Cluster barriers before the reads and after them (no block's shared memory is left while another
+    // reads it).
+    private static void ClusterRows(AttentionText t, string name, int dim, int rows, int cluster)
     {
         int chunks = dim / 32;
         // Every row of the tile (rows past the block's have no position: M -1e30, sum 0).
@@ -1096,7 +1069,7 @@ internal static partial class PtxKernels
 
         t.L($"add.u32 %r55, %r23, %r47;");
         t.L($"mad.lo.u32 %r56, %r55, {dim}, %r48;");
-        WriteOutput(t, "%f12", "%f11", "%r56", digits, "QCR");
+        WriteOutput(t, "%f12", "%f11", "%r56");
         t.L($"add.u32 %r45, %r45, {4 * cluster};");
         t.L($"bra CR;");
         t.L($"CR_END:");

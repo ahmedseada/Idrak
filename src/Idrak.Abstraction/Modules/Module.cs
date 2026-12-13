@@ -64,6 +64,46 @@ public abstract class Module : ITensorOwner
         return output;
     }
 
+    /// <summary>
+    /// Runs <paramref name="body"/> as <see cref="Forward"/> runs <see cref="ForwardCore"/> (a sharded run's weights gathered,
+    /// offloaded weights staged, its <see cref="LayerForward"/> event): for a layer's forward that takes or gives more than
+    /// one tensor (arguments in <paramref name="state"/>; <paramref name="output"/> the result's output tensor).
+    /// </summary>
+    /// <typeparam name="TState">The arguments' type (a value tuple: no allocation per call).</typeparam>
+    /// <typeparam name="TResult">The forward's result.</typeparam>
+    /// <param name="input">The input tensor.</param>
+    /// <param name="state">The arguments the body reads.</param>
+    /// <param name="body">The forward.</param>
+    /// <param name="output">The result's output tensor (the telemetry's).</param>
+    protected TResult Forwarded<TState, TResult>(Tensor input, TState state, Func<TState, TResult> body, Func<TResult, Tensor> output)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(body);
+        ArgumentNullException.ThrowIfNull(output);
+        using var gathered = ForwardHooks.Enter(this);
+        using var offload = input.Device.Backend.Offload is not null ? TensorOffloading.Hooks?.EnterForward(this, input) : null;
+        if (!Telemetry.IsEnabled(TelemetryLevel.Layers))
+        {
+            return body(state);
+        }
+
+        int depth = Telemetry.EnterLayer();
+        long start = Stopwatch.GetTimestamp();
+        TResult result;
+        try
+        {
+            result = body(state);
+        }
+        catch
+        {
+            Telemetry.LeaveLayer(depth);
+            throw;
+        }
+
+        Telemetry.LayerForward(this, input, output(result), start, depth);
+        return result;
+    }
+
     /// <summary>Implements the forward computation. Override this in custom layers.</summary>
     protected abstract Tensor ForwardCore(Tensor input);
 

@@ -169,12 +169,11 @@ internal sealed class ProfileCommand : Command
                 var stepWatch = Stopwatch.StartNew();
                 using (var scope = new TensorScope())
                 {
-                    network.ForwardCached(PassInput(), PassContext(), network.Count, (i, x) =>
+                    network.ForwardCached(PassInput(), PassContext(), network.Count, null, i =>
                     {
                         LayerEnds();
                         (current, allocated, collections) = (i, GC.GetTotalAllocatedBytes(), Collections());
                         watch.Restart();
-                        return x;
                     });
                     LayerEnds();
                 }

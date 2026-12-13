@@ -106,7 +106,7 @@ public static class ImagePrefill
             Tensor logits;
             using (blocks.Use())
             {
-                logits = decoder.ForwardCached(ids, context, count, (i, x) => i == first ? blocks.Substitute(x) : x);
+                logits = decoder.ForwardCached(ids, context, count, new Sequential.Substituted(first, blocks.Substitute));
             }
 
             if (blocks.HasAxes && context.Length == before + blocks.Steps)
@@ -151,7 +151,7 @@ public static class ImagePrefill
         var (blocks, first) = Prepare(decoder, ids, images, attention, Packing(ids));
         using (blocks.Use())
         {
-            return decoder.Run(ids, decoder.Count, (i, x) => i == first ? blocks.Substitute(x) : x);
+            return decoder.Run(ids, decoder.Count, new Sequential.Substituted(first, blocks.Substitute));
         }
     }
 

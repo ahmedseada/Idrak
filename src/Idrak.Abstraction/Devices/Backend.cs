@@ -629,8 +629,8 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>
     /// How many kernels of this device round x for the stored products of a weight read by <paramref name="description"/>
-    /// as they write it (a norm, a decoding attention or a gated activation rounding its outputs for the product after it,
-    /// in place of the product's own rounding of x), so a proof can run each (<see cref="XRoundingWriter"/>): none by
+    /// as they write it (a norm or a gated activation rounding its outputs for the product after it, in place of the
+    /// product's own rounding of x), so a proof can run each (<see cref="XRoundingWriter"/>): none by
     /// default.
     /// </summary>
     public virtual int XRoundingWriters(TypeDescription description) => 0;

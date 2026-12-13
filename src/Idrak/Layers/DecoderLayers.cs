@@ -245,7 +245,7 @@ internal sealed class DecoderLayers
 /// A decoder layer not built yet (a lazy load, plan 37 W2): its weights are read and its block built on its first forward
 /// (<see cref="DecoderLayers.Block"/>), which then takes its place in the model; until then it holds no memory.
 /// </summary>
-internal sealed class LazyLayer(int index) : Module, ICachedModule
+internal sealed class LazyLayer(int index) : Module, ICachedModule, IHandingLayer
 {
     /// <summary>The layer's index in the decoder.</summary>
     public int Index { get; } = index;
@@ -261,6 +261,10 @@ internal sealed class LazyLayer(int index) : Module, ICachedModule
 
     /// <inheritdoc />
     public Tensor ForwardCached(Tensor input, DecodingContext context) => Layers.Block(Index).ForwardCached(input, context);
+
+    // The runner's hand-off (Sequential): to the block built for this layer, as given.
+    HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context) =>
+        ((IHandingLayer)Layers.Block(Index)).Run(input, handed, handOn, context);
 
     /// <inheritdoc />
     public override string ToString() => $"LazyLayer({Name}: read on first use)";

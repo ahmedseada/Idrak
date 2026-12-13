@@ -1991,7 +1991,7 @@ internal static class ProofCases
     });
 
     // The kernels that round x for a stored product as they write it (Backend.XRoundingWriters: a norm's, a gated
-    // activation's, a decoding attention's, at the type's digits): each writer's digits, block scales and chunk sums bit for
+    // activation's, at the type's digits): each writer's digits, block scales and chunk sums bit for
     // bit against the product's own rounding of the same outputs, and both against the host's rounding of them
     // (RoundedOnHost). A difference refuses the type on the device, as a stored product's does. The device's side is every
     // writer's run (its inputs drawn and uploaded, the writer, the product's own rounding of what it wrote, both read back),

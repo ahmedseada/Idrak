@@ -187,7 +187,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         }
 
         var a = new LaneAttention(1, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
-        bool tensor = variant.IsPlain && lanes.Tensor[PtxKernels.MmaCluster(0, 0)] != 0;
+        bool tensor = variant.IsPlain && lanes.Tensor[PtxKernels.MmaCluster(0)] != 0;
         Span<int> candidates = stackalloc int[4 + 2 * SplitCountsLength];
         int count = 0, limit = Math.Clamp(capacity / 64, 1, 64);
         Span<int> splits = stackalloc int[SplitCountsLength];
@@ -200,7 +200,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             for (int c = 0; c < PtxKernels.AttentionClusters.Length; c++)
             {
                 int size = PtxKernels.AttentionClusters[c];
-                if (lanes.Tensor[PtxKernels.MmaCluster(c, 0)] != 0 && size <= limit)
+                if (lanes.Tensor[PtxKernels.MmaCluster(c)] != 0 && size <= limit)
                 {
                     candidates[count++] = 128 + size;
                     formula = 128 + size;
@@ -478,23 +478,20 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
     // Runs decoding lane `choice` (lane · 128 + splits): 0 attention_decode_f32 with `existing`'s splits; 1 the tensor
     // cores combined in one kernel (splits = the cluster); 2 the tensor cores' parts and the combine; 3 SIMT (one split:
-    // written directly; else the parts and the combine). `written`: y's digits written by the final writer too, into it
-    // (asked for explicitly: the writers' proof), else none.
+    // written directly; else the parts and the combine).
     private void RunLane(int choice, in LaneAttention a, AttentionLanes lanes, ulong at,
-        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing, Written? written = null)
+        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing)
     {
         int lane = choice / 128, splits = Math.Max(1, choice % 128);
         if (lane == 0)
         {
             var (attention, counters, (s, chunk)) = existing ?? throw new InvalidOperationException("The decoding lane 0 runs attention_decode_f32 over a float32 cache only.");
-            RunDecode(attention, counters, s, chunk, at, written);
+            RunDecode(attention, counters, s, chunk, at);
             return;
         }
 
         int rows = a.Heads * a.RowsPerHead, zb = (a.RowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows;
         uint gridX = (uint)(a.Heads * zb);
-        var rounded = written is { Layout.Float4: null } w0 && a.Dim % 32 == 0 ? w0 : (Written?)null;
-        int digits = rounded?.Layout.Digits ?? 0;
         bool direct = lane == 1 || (lane == 3 && splits == 1);
         Storage? part = direct ? null : Allocate(rows * splits * (a.Dim + 2), zeroed: false);
         try
@@ -507,13 +504,6 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             args[n++] = P(a.Values);
             args[n++] = at;
             args[n++] = output;
-            if (direct && rounded is { } r)
-            {
-                args[n++] = r.Codes;
-                args[n++] = r.Scales;
-                args[n++] = r.Sums;
-            }
-
             args[n++] = U(a.RowsPerHead);
             args[n++] = U(a.Steps);
             args[n++] = U(a.Capacity);
@@ -524,19 +514,12 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
                 args[n++] = F(a.Variant.Softcap);
             }
 
-            if (direct && rounded is { } w)
-            {
-                args[n++] = U(w.Layout.K);
-                args[n++] = U(w.Layout.Sums ? w.Layout.Chunk : 0);
-                args[n++] = U(w.Rows);
-            }
-
             args[n++] = U((int)gridX);
             IntPtr kernel = lane switch
             {
-                1 => lanes.Tensor[PtxKernels.MmaCluster(BitOperations.Log2((uint)splits), digits)],
+                1 => lanes.Tensor[PtxKernels.MmaCluster(BitOperations.Log2((uint)splits))],
                 2 => lanes.Tensor[PtxKernels.MmaPartSlot],
-                _ => splits == 1 ? lanes.Plain[PtxKernels.SimtDirect(a.Form, digits)] : lanes.Plain[PtxKernels.SimtPartSlot + a.Form],
+                _ => splits == 1 ? lanes.Plain[PtxKernels.SimtDirect(a.Form)] : lanes.Plain[PtxKernels.SimtPartSlot + a.Form],
             };
             Launch(kernel, gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
             if (part is not null)
@@ -544,23 +527,9 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
                 n = 0;
                 args[n++] = P(part);
                 args[n++] = P(a.Y);
-                if (rounded is { } c)
-                {
-                    args[n++] = c.Codes;
-                    args[n++] = c.Scales;
-                    args[n++] = c.Sums;
-                }
-
                 args[n++] = U(splits);
-                if (rounded is { } d)
-                {
-                    args[n++] = U(d.Layout.K);
-                    args[n++] = U(d.Layout.Sums ? d.Layout.Chunk : 0);
-                    args[n++] = U(d.Rows);
-                }
-
                 args[n++] = U(rows);
-                Launch(lanes.Plain[PtxKernels.CombineSlot + digits], (uint)rows, 1, 1, (uint)a.Dim, 1, args[..n]);
+                Launch(lanes.Plain[PtxKernels.CombineSlot], (uint)rows, 1, 1, (uint)a.Dim, 1, args[..n]);
             }
         }
         finally
