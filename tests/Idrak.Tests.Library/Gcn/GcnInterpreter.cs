@@ -7,7 +7,7 @@ using System.Numerics;
 namespace Idrak.Tests.Gcn;
 
 // The GCN interpreter (plan 35, G1b): runs gfx9 machine code on the CPU, so the GCN kernels Idrak writes are checked
-// here against the CPU backend, where no AMD GPU is. Waves of 64 lanes with EXEC, VCC, SCC, M0, SGPRs and VGPRs up to
+// here against the CPU backend, where no AMD card is. Waves of 64 lanes with EXEC, VCC, SCC, M0, SGPRs and VGPRs up to
 // the descriptor's counts; LDS per workgroup; s_barrier across a workgroup's waves (run in lockstep, in a seeded order);
 // global memory as a flat byte space with storages mapped at addresses. Loads and LDS reads complete only when an
 // s_waitcnt retires them: an instruction that reads (or overwrites) a register a load has not been waited for is

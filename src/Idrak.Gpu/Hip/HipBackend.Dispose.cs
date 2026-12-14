@@ -5,7 +5,7 @@ using static Idrak.Gpu.Hip.HipRuntime;
 
 namespace Idrak.Gpu.Hip;
 
-// Disposing a separate backend (CreateSeparate: a simulated rank carved from one GPU), as CUDA's: its kernels' modules,
+// Disposing a separate backend (CreateSeparate: a simulated rank carved from one HIP device), as CUDA's: its kernels' modules,
 // every block it took from the runtime and its stream go back, so creating and disposing backends does not grow the
 // device's memory (rule 77). The device's own backend lives for the process (LivesForProcess): its Dispose does nothing.
 internal sealed unsafe partial class HipBackend

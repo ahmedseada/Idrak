@@ -6,7 +6,7 @@ using static Idrak.Gpu.Hip.HipRuntime;
 
 namespace Idrak.Gpu.Hip;
 
-// Kernel timing for the library's GPU profiler (Idrak.Diagnostics.GpuProfiler, the profile's "kernels" probe, idrak
+// Kernel timing for the library's kernel profiler (Idrak.Diagnostics.GpuProfiler, the profile's "kernels" probe, idrak
 // profile), as CUDA's: while a profile runs, each GCN launch is timed on the device between two HIP events, created once
 // and reused, and added up by the kernel's name, or by the label a launch was given with its floating-point operations
 // (products and attention, so their rate shows). Outside a profile a launch is one call, as before.

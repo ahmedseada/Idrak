@@ -155,7 +155,7 @@ public sealed class ComputeGraph : IDisposable
         }
     }
 
-    /// <summary>Runs the recorded work again (asynchronously on the GPU).</summary>
+    /// <summary>Runs the recorded work again (asynchronously on the device).</summary>
     public void Replay()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -173,7 +173,7 @@ public sealed class ComputeGraph : IDisposable
     }
 
     /// <summary>
-    /// Runs the recorded work <paramref name="times"/> times in turn (asynchronously on the GPU): on a device that runs a
+    /// Runs the recorded work <paramref name="times"/> times in turn (asynchronously on the device): on a device that runs a
     /// loop of a recorded graph by itself, its measured choice of a launch each time or one launch of the loop
     /// (<see cref="IGraphCaptureBackend.ReplayGraph(IntPtr, IntPtr, int, ref object?)"/>), the same work either way; else
     /// <see cref="Replay()"/> as many times.

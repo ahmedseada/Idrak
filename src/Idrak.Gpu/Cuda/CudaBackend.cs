@@ -17,8 +17,8 @@ internal sealed class CudaStorage(CudaBackend backend, ulong pointer, int length
     public CudaBlock? Block;
 
     /// <summary>
-    /// While a copy of an offloaded storage is staged on the GPU (see CudaBackend.Offload.cs): the system-memory block it
-    /// lives in, with <see cref="Pointer"/> on the GPU copy; null otherwise.
+    /// While a copy of an offloaded storage is staged on the CUDA device (see CudaBackend.Offload.cs): the system-memory block it
+    /// lives in, with <see cref="Pointer"/> on the copy in device memory; null otherwise.
     /// </summary>
     public CudaBlock? HomeBlock;
 
@@ -86,7 +86,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     /// the driver refuses synchronous copies and synchronization while it records, so other threads wait until the
     /// recording ends rather than landing in the graph or failing. The recording thread's own work still goes through.
     /// One gate for every backend of the device (<see cref="CreateSeparate"/>: a simulated cluster's ranks carved from one
-    /// GPU): they share the device's primary context, whose synchronous copies and synchronization wait on every blocking
+    /// CUDA device): they share the device's primary context, whose synchronous copies and synchronization wait on every blocking
     /// stream in it, so another rank's download while one rank records fails both (CUDA_ERROR_STREAM_CAPTURE_IMPLICIT,
     /// _UNSUPPORTED) unless it waits for the recording too.
     /// </summary>
@@ -126,7 +126,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     private readonly int _multiprocessors;
     private readonly long _totalMemory;
 
-    /// <summary>Memory kept free on this GPU (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB).</summary>
+    /// <summary>Memory kept free on this CUDA device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB).</summary>
     internal long MemoryReserve => ComputeResources.GpuMemoryReserve ?? Math.Max(256L << 20, _totalMemory / 16);
 
     /// <summary>Memory kept free when offloaded tensors come back (ComputeResources.OffloadReturnHeadroom, else an eighth, at least 256 MiB).</summary>
@@ -142,10 +142,10 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // The library build and its kernels' hash (TuningCache.LibraryBuild over the main module as this device loads it first).
     private readonly string _kernelsBuild;
 
-    /// <summary>What this GPU reports about itself (tests and diagnostics).</summary>
+    /// <summary>What this CUDA device reports about itself (tests and diagnostics).</summary>
     internal CudaDeviceLimits Limits => _limits;
 
-    /// <summary>The kernel shapes generated for this GPU (tests and diagnostics).</summary>
+    /// <summary>The kernel shapes generated for this CUDA device (tests and diagnostics).</summary>
     internal KernelShapes Shapes => _shapes;
 
     // Dynamic shared memory of the next launch on this thread (consumed by Launch).
@@ -367,7 +367,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // The driver's handle of this device (cuDeviceGet).
     private readonly int _deviceHandle;
 
-    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one GPU): its own stream, pool
+    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one CUDA device): its own stream, pool
     // and cap on the device's primary context.
     internal static CudaBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => new(ordinal, options);
 
@@ -548,7 +548,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     /// <summary>
     /// Device <paramref name="ordinal"/>'s UUID (null when the driver does not report it), read without creating a context:
-    /// other APIs report the same UUID for the same GPU (Vulkan's deviceUUID), so a device two providers reach is found.
+    /// other APIs report the same UUID for the same card (Vulkan's deviceUUID), so a device two providers reach is found.
     /// </summary>
     public static Guid? DeviceUuid(int ordinal)
     {
@@ -826,8 +826,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // caching one of every size); null where none. Called under the pool lock.
     private CudaBlock? TakeCached(int cls) => _pool[cls] is { Count: > 0 } cached ? cached.Pop() : null;
 
-    // New GPU memory, or null when the GPU is full and offloading is on (the caller then uses system memory). A block
-    // "fits" when the GPU keeps MemoryReserve free afterwards, so the driver never pages GPU
+    // New device memory, or null when the CUDA device is full and offloading is on (the caller then uses system memory). A block
+    // "fits" when the CUDA device keeps MemoryReserve free afterwards, so the driver never pages device
     // memory out on its own.
     private CudaBlock? AllocateDevice(int length, bool tablesPlaced, out bool placeTables)
     {
@@ -895,8 +895,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         return block;
     }
 
-    // Pinned system memory the GPU reads and writes over PCIe, addressed by the kernels like GPU memory (unified
-    // addressing): used when the GPU is full and ComputeResources.OffloadToHostMemory is on.
+    // Pinned system memory the CUDA device reads and writes over PCIe, addressed by the kernels like device memory (unified
+    // addressing): used when the CUDA device is full and ComputeResources.OffloadToHostMemory is on.
     private CudaStorage AllocateHost(int length, bool zeroed)
     {
         var block = TakeHostBlock(length);
@@ -1398,7 +1398,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
 
         const int T = PtxKernels.Tile;
-        int maxGridZ = _limits.MaxGridZ > 0 ? _limits.MaxGridZ : 65535;           // as reported (65535 on every CUDA GPU so far)
+        int maxGridZ = _limits.MaxGridZ > 0 ? _limits.MaxGridZ : 65535;           // as reported (65535 on every CUDA device so far)
 
         // Rows beyond the grid's y limit (a Conv2d's im2col product has N·OH·OW rows: 7.8 million for 10,000 MNIST images)
         // run in row blocks below, each at most MaxGridY tiles of the smallest kernel tile high. A transposed A has no
@@ -1942,7 +1942,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         using var use = UseStream();
         if (_profile is { } profile && _captureFree is null)
         {
-            // Profiling (GpuProfiler): the kernel's GPU time between two events (host launch overhead excluded).
+            // Profiling (GpuProfiler): the kernel's device time between two events (host launch overhead excluded).
             if (_profileEvents.Start == IntPtr.Zero)
             {
                 Check(cuEventCreate(out var start, 0), nameof(cuEventCreate));

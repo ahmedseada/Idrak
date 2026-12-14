@@ -145,7 +145,7 @@ internal abstract partial class Tests
     // `world` ranks of one node, every one carved from `device`.
     internal static ClusterTopology DpTopology(Device device, int world) => DpTopology([.. Enumerable.Repeat(device.ToString(), world)]);
 
-    // Different devices in the node (cpu beside a GPU) are joined by pcie, measured here; ranks on one device by same-device.
+    // Different devices in the node (cpu beside a CUDA, Vulkan or HIP device) are joined by pcie, measured here; ranks on one device by same-device.
     internal static ClusterTopology DpTopology(IReadOnlyList<string> devices) =>
         ClusterTopology.Create([new ClusterNodeSpec("box", null, [.. devices.Select(d => new ClusterDeviceSpec(d, null))])],
             devices.Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1 ? "pcie" : null, null);

@@ -11,7 +11,7 @@ public sealed class CudaException(string message) : DeviceException("cuda", mess
 
 /// <summary>
 /// Bindings to the CUDA driver API. The driver ships with the NVIDIA display driver
-/// (nvcuda.dll on Windows, libcuda.so.1 on Linux), so nothing beyond a GPU driver is required:
+/// (nvcuda.dll on Windows, libcuda.so.1 on Linux), so nothing beyond the NVIDIA driver is required:
 /// no CUDA toolkit, cuBLAS, cuDNN or TensorFlow binaries.
 /// </summary>
 internal static unsafe partial class CudaDriver
@@ -105,7 +105,7 @@ internal static unsafe partial class CudaDriver
     [LibraryImport(Library)]
     public static partial int cuDeviceGet(out int device, int ordinal);
 
-    /// <summary>The device's 16-byte UUID (the same one Vulkan reports as deviceUUID for that GPU); needs only cuInit.</summary>
+    /// <summary>The device's 16-byte UUID (the same one Vulkan reports as deviceUUID for that card); needs only cuInit.</summary>
     [LibraryImport(Library)]
     public static partial int cuDeviceGetUuid(byte* uuid, int device);
 
@@ -167,7 +167,7 @@ internal static unsafe partial class CudaDriver
     [LibraryImport(Library, EntryPoint = "cuMemGetInfo_v2")]
     public static partial int cuMemGetInfo(out nuint free, out nuint total);
 
-    /// <summary>CU_LIMIT_STACK_SIZE: the stack of each GPU thread, in bytes (cuCtxSetLimit).</summary>
+    /// <summary>CU_LIMIT_STACK_SIZE: the stack of each CUDA thread, in bytes (cuCtxSetLimit).</summary>
     public const int LimitStackSize = 0;
 
     [LibraryImport(Library)]

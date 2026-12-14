@@ -11,10 +11,10 @@ using Idrak.Gpu.Vulkan;
 namespace Idrak.Cli.Commands.Developer;
 
 /// <summary>
-/// <c>idrak kernels dump [ptx|spirv|gcn]</c>: writes the kernels the GPU backends generate, for debugging: the CUDA
+/// <c>idrak kernels dump [ptx|spirv|gcn]</c>: writes the kernels the CUDA, Vulkan and HIP backends generate, for debugging: the CUDA
 /// PTX (what the test runner's <c>--dump-ptx</c> writes), the Vulkan SPIR-V modules with their contracts (its
 /// <c>--dump-spirv</c>) and HIP's GCN kernels (plan 35), each as written (virtual registers) and as Idrak's assembler
-/// prints it for a target (physical registers, waits and wait states: text LLVM's llvm-mc reads). No GPU is needed: the
+/// prints it for a target (physical registers, waits and wait states: text LLVM's llvm-mc reads). No device is needed: the
 /// kernels are generated, not read from a device.
 /// </summary>
 internal sealed class KernelsDumpCommand : Command

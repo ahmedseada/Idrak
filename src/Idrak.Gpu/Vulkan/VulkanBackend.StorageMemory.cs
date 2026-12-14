@@ -96,7 +96,7 @@ internal sealed unsafe partial class VulkanBackend
         _ => null,
     };
 
-    // Whether a device shares the system's memory, by its reported type: an integrated GPU or a CPU driver. Only those
+    // Whether a device shares the system's memory, by its reported type: an integrated device or a CPU driver. Only those
     // reach host memory without crossing a bus, so only they get host-memory candidates.
     private static bool SharesSystemMemory(uint deviceType) => deviceType is DeviceTypeIntegratedGpu or DeviceTypeCpu;
 
@@ -106,11 +106,11 @@ internal sealed unsafe partial class VulkanBackend
     /// ones (staging stays: it reaches its memory another way):
     /// - staging: device-local memory the host does not see, first (else any device-local type, else any type);
     /// - mapped-device: a device-local, host-visible type on a heap at least half the size of the largest device-local
-    ///   heap (the host maps about all of the device's memory, as on a discrete GPU with resizable BAR or an integrated
-    ///   GPU with one heap; not a small window of it), host-cached first, then coherent;
-    /// - on devices sharing the system's memory (integrated GPUs, CPU drivers, by reported type) also host-visible memory
+    ///   heap (the host maps about all of the device's memory, as on a discrete card with resizable BAR or an integrated
+    ///   device with one heap; not a small window of it), host-cached first, then coherent;
+    /// - on devices sharing the system's memory (integrated devices, CPU drivers, by reported type) also host-visible memory
     ///   on a heap at least half the size of the largest host-visible heap: mapped-cached (host-cached; device-local first)
-    ///   and mapped-uncached (not host-cached: write-combined; coherent first). A discrete GPU would read those across
+    ///   and mapped-uncached (not host-cached: write-combined; coherent first). A discrete card would read those across
     ///   the bus.
     /// </summary>
     internal static List<StorageCandidate> StorageCandidates(VkPhysicalDeviceMemoryProperties memory, uint typeBits, uint deviceType)
@@ -166,8 +166,8 @@ internal sealed unsafe partial class VulkanBackend
 
     /// <summary>
     /// The candidates of <paramref name="candidates"/> that put storages in system memory larger than the device's own:
-    /// mapped-cached and mapped-uncached on a heap larger than the largest device-local heap (an integrated GPU whose
-    /// carve-out is smaller than the system memory it reaches). Empty on discrete GPUs (no such candidates) and on devices
+    /// mapped-cached and mapped-uncached on a heap larger than the largest device-local heap (an integrated device whose
+    /// carve-out is smaller than the system memory it reaches). Empty on discrete cards (no such candidates) and on devices
     /// whose one heap is all their memory. A device with any is listed a second time, its storages in them
     /// (<see cref="PhysicalDevice.SystemMemory"/>): the carve-out's device keeps the faster reads, the second one the room.
     /// </summary>

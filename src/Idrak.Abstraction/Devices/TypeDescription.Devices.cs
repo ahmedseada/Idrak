@@ -3,8 +3,8 @@
 
 namespace Idrak.Abstraction;
 
-// The GPU devices' own plans of a description, held by the description itself beside the CPU's (TypeDescription.Cpu.cs):
-// one slot a GPU kind, each made the first time that kind's backend needs it, by the backend (Idrak.Gpu, which sees these
+// The CUDA, Vulkan and HIP devices' own plans of a description, held by the description itself beside the CPU's (TypeDescription.Cpu.cs):
+// one slot a device kind, each made the first time that kind's backend needs it, by the backend (Idrak.Gpu, which sees these
 // internals), and kept by this object, never by the description's value (a description made apart, equal or not, makes
 // its own). A copy (`with`) makes its own again: the copy constructor copies none of them. What a plan holds is the
 // backend's own type; the slot holds it as an object. No table keyed by the description: the description is the key.

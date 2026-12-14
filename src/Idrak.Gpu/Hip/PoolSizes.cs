@@ -4,7 +4,7 @@
 namespace Idrak.Gpu.Hip;
 
 /// <summary>
-/// The sizes a GPU memory pool holds cached blocks of, in order, for its best-fit reuse (the smallest cached size in a
+/// The sizes a HIP device memory pool holds cached blocks of, in order, for its best-fit reuse (the smallest cached size in a
 /// range). A sorted list searched by halves: a size that empties and fills again (an output freed and taken back on every
 /// decoding step) allocates nothing once the list has grown, where a <c>SortedSet</c> allocates a node on every add, and
 /// the range query reads no view. Not thread-safe: the pool calls it under its lock.

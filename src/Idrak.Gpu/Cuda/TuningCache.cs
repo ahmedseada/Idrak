@@ -8,16 +8,16 @@ using System.Text;
 namespace Idrak.Gpu.Cuda;
 
 /// <summary>
-/// What a cache file of measured choices belongs to: the GPU (name, compute capability, SM count, memory), the driver
+/// What a cache file of measured choices belongs to: the CUDA device (name, compute capability, SM count, memory), the driver
 /// (the CUDA version it supports and its own release) and the library build with its kernels. A file whose identity
 /// differs in any part is ignored and rewritten, so a driver update or new kernels are measured again.
 /// </summary>
 internal sealed record TuningIdentity(string Device, string Driver, string Library);
 
 /// <summary>
-/// Measured choices kept per GPU in the library's cache folder (<see cref="ComputeResources.CacheFolder"/>:
+/// Measured choices kept per CUDA device in the library's cache folder (<see cref="ComputeResources.CacheFolder"/>:
 /// <c>IDRAK_CACHE</c> or <c>~/.cache/idrak</c>, under <c>tuning/cuda/</c>), so they are not measured again at every start. <c>IDRAK_TUNING_CACHE=0</c> turns it off;
-/// <c>IDRAK_TUNING_CACHE=&lt;folder&gt;</c> uses that folder. One text file per GPU:
+/// <c>IDRAK_TUNING_CACHE=&lt;folder&gt;</c> uses that folder. One text file per CUDA device:
 /// <code>
 /// idrak-tuning 2
 /// device: NVIDIA ... ; compute X.Y; N SMs; M MiB
@@ -25,7 +25,7 @@ internal sealed record TuningIdentity(string Device, string Driver, string Libra
 /// library: 0.1.7+...; kernels 1a2b...
 /// GemvSplits 0 1 2048 1024 0 0 0 = 16
 /// </code>
-/// Pure functions (text in, text out) apart from <see cref="Load"/> and <see cref="Save"/>, so tests check them without a GPU.
+/// Pure functions (text in, text out) apart from <see cref="Load"/> and <see cref="Save"/>, so tests check them without a CUDA device.
 /// </summary>
 internal static class TuningCache
 {
@@ -101,7 +101,7 @@ internal static class TuningCache
 
     /// <summary>
     /// The choices in <paramref name="text"/>, or null when it is not a cache file of this format for
-    /// <paramref name="expected"/> (another GPU, driver, library build or format version). Lines that do not parse (an
+    /// <paramref name="expected"/> (another CUDA device, driver, library build or format version). Lines that do not parse (an
     /// operation this build does not know) are skipped.
     /// </summary>
     internal static Dictionary<TuneKey, int>? Parse(string text, TuningIdentity expected)

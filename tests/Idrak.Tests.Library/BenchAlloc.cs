@@ -3,7 +3,7 @@
 
 using System.Globalization;
 
-// What a device's memory costs beyond what the library holds: on each device IDRAK_DEVICES names (default every GPU in
+// What a device's memory costs beyond what the library holds: on each device IDRAK_DEVICES names (default every CUDA, Vulkan and HIP device in
 // use) that reports its driver's free count (Backend.FreeMemory), the memory held outside the library right after the
 // device is opened and after its first kernels ran, then for blocks of several sizes what the driver takes per block
 // against the bytes asked for (IDRAK_BENCH_ALLOC_MB: the most each size allocates in all, default 256).

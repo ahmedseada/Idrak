@@ -24,7 +24,7 @@ namespace Idrak.Maui.Tests;
 // contrast, no literals), the icons, the source commit and the devices' summary cards.
 internal static partial class MauiTests
 {
-    // A device listing without starting a backend: a CPU, a GPU that started, one that did not, and a virtual one.
+    // A device listing without starting a backend: a CPU, a CUDA, Vulkan or HIP device that started, one that did not, and a virtual one.
     private sealed class ListedDevices : IDeviceInformation
     {
         public int Reads { get; private set; }
@@ -552,7 +552,7 @@ internal static partial class MauiTests
         Check(summary.MemoryFree == ProgressText.Bytes(free) && summary.MemoryTotal == ProgressText.Bytes(total) && Math.Abs(summary.MemoryUsed - (double)(total - free) / total) < 1e-9
               && summary.CpuDetail == "3 core groups" && summary.GpuReady, summary.ToString());
 
-        // The Devices cards: the CPU's summary, the runtime's figure labelled in the details; the GPU's badge, its list folded.
+        // The Devices cards: the CPU's summary, the runtime's figure labelled in the details; the device's badge, its list folded.
         var cards = DevicesViewModel.Summarize(report);
         var cpu = cards.Single(c => c.Title == "CPU");
         Check(cpu.Facts.Select(f => f.Name).SequenceEqual(["memory", "core groups", "vector paths", "instruction sets"]) && cpu.Facts[0].Value == $"{ProgressText.Bytes(free)} free of {ProgressText.Bytes(total)}"

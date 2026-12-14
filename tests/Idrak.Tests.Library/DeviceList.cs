@@ -46,7 +46,7 @@ internal abstract partial class Tests
             Console.WriteLine(Line(r.Device, r.Kind, r.Name, r.Tested, r.Note));
         }
 
-        // The example: a Vulkan GPU in plain runs (the newest backend), else any GPU, else the CPU.
+        // The example: a Vulkan device in plain runs (the newest backend), else any CUDA, Vulkan or HIP device, else the CPU.
         var runnable = rows.Where(r => !r.Device.EndsWith(":-", StringComparison.Ordinal) && !r.Name.StartsWith("cannot", StringComparison.Ordinal)).ToList();
         string example = runnable.FirstOrDefault(r => r.Device.StartsWith("vulkan", StringComparison.Ordinal) && r.Tested == "yes").Device
                          ?? runnable.FirstOrDefault(r => r.Device.StartsWith("vulkan", StringComparison.Ordinal) || r.Device.StartsWith("cuda", StringComparison.Ordinal)).Device
@@ -54,7 +54,7 @@ internal abstract partial class Tests
         bool windows = OperatingSystem.IsWindows();
         if (VulkanBackend.DeviceCount > 1)
         {
-            // The loader's order changes between processes (laptops with two GPUs); the numbering does not.
+            // The loader's order changes between processes (laptops with two cards); the numbering does not.
             Console.WriteLine();
             Console.WriteLine("Vulkan devices are numbered by what they report: discrete GPUs, then integrated, virtual, CPU and other,");
             Console.WriteLine("each kind by deviceUUID, so vulkan:N names the same GPU in every run (not the loader's order).");

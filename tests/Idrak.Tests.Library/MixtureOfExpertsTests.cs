@@ -103,7 +103,7 @@ internal abstract partial class Tests
 
                     // Each token's experts by their own layers (each product by the lane measured at its shape), weighted: the
                     // operations' rows are each expert's products over just its rows, by the lanes measured for them (on the
-                    // CPU the same lanes: bit for bit; on a GPU the experts' rows product and a dense product's lane may sum in
+                    // CPU the same lanes: bit for bit; on CUDA, Vulkan and HIP the experts' rows product and a dense product's lane may sum in
                     // other orders, each within its type's precision gate).
                     var reference = new float[onDevice.Length];
                     using (Autograd.NoGrad())
@@ -465,7 +465,7 @@ internal abstract partial class Tests
                 var onDevice = Run(true, out long deviceCalls, out long deviceFallbacks);
                 var onHost = Run(false, out long hostCalls, out long hostFallbacks);
                 // Where the device has the kernels, the host routing runs its experts through the same ExpertGatedPair and
-                // ExpertMatMul (plan 37, R0, option B): on a GPU the outputs move in the last bits against the old per-expert
+                // ExpertMatMul (plan 37, R0, option B): on CUDA, Vulkan and HIP the outputs move in the last bits against the old per-expert
                 // Linear products, within the tolerance of "mixture of experts: Mixtral-, Qwen2-MoE- and Qwen3-MoE-shaped
                 // decoders match the loop reference" and "pretrained: Mixtral, Qwen2-MoE and Qwen3-MoE configs and checkpoints".
                 Check(Bits(onDevice).SequenceEqual(Bits(onHost)), $"{c.Name}: the device routing gives the host routing's values bit for bit (largest difference {onDevice.Zip(onHost, (a, b) => MathF.Abs(a - b)).Max()}; "

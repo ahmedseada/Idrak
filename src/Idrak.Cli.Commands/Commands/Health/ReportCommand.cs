@@ -322,7 +322,7 @@ internal sealed class ReportCommand : Command
     }
 
     /// <summary>
-    /// The README's tested-on rows for this machine: a row of the "Tested on" table per GPU (or one for the CPU only),
+    /// The README's tested-on rows for this machine: a row of the "Tested on" table per CUDA, Vulkan or HIP device (or one for the CPU only),
     /// and a row of the per-device HTML table for each device.
     /// </summary>
     internal static string Readme(JsonObject report)

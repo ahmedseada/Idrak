@@ -15,7 +15,7 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
 }
 
 /// <summary>
-/// A GPU driven through the HIP runtime (the graphics driver's on Windows, ROCm's runtime library on Linux; no part of
+/// A device driven through the HIP runtime (the graphics driver's on Windows, ROCm's runtime library on Linux; no part of
 /// the HIP SDK): the third backend family after CUDA and Vulkan, started from the minimum backend. Memory, uploads,
 /// downloads, copies and fills run on the device, and so do the row and element-wise operations, on Idrak's own GCN
 /// kernels (plan 35: HipBackend.Kernels.cs, .Rows.cs, .Pointwise.cs); an operation without a kernel of its own has none
@@ -37,7 +37,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     private readonly IntPtr _stream;
     private readonly MemoryAccountant _memory;
 
-    // Freed blocks by length, reused before new memory is asked for (as on the other GPUs: a training loop stops
+    // Freed blocks by length, reused before new memory is asked for (as on CUDA and Vulkan: a training loop stops
     // calling hipMalloc after its first step).
     private readonly Dictionary<int, Stack<ulong>> _pool = [];
 
@@ -51,7 +51,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     /// <summary>A device the probe found: its runtime ordinal and what it reports.</summary>
     internal sealed record HipDevice(int RuntimeOrdinal, HipDeviceLimits Limits, int RuntimeVersion, int DriverVersion);
 
-    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one GPU): its own stream, pool
+    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one HIP device): its own stream, pool
     // and cap. HIP has no host offloading, so the cap is hard.
     internal static HipBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => new(Probe.Value.Devices[ordinal], options);
 
@@ -207,7 +207,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     private static long BlockBytes(int length) => (long)Math.Max(length, 1) * sizeof(float);
 
-    /// <summary>Memory kept free on this GPU (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB, as on CUDA).</summary>
+    /// <summary>Memory kept free on this HIP device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB, as on CUDA).</summary>
     private long MemoryReserve => ComputeResources.GpuMemoryReserve ?? Math.Max(256L << 20, _device.Limits.TotalMemory / 16);
 
     public override Storage Allocate(int length, bool zeroed)
@@ -276,7 +276,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         return pointer;
     }
 
-    // New device memory; a block fits when the GPU keeps MemoryReserve free afterwards. Full: give back the cache and
+    // New device memory; a block fits when the HIP device keeps MemoryReserve free afterwards. Full: give back the cache and
     // what unreachable tensors hold, and try once more.
     private ulong AllocateDevice(long bytes)
     {

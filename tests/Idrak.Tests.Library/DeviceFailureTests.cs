@@ -7,7 +7,7 @@ using System.Text.Json;
 using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Operations;
 
-// Plan 10, decision 13: a GPU kernel that fails throws (a DeviceException, reported to telemetry with a hint).
+// Plan 10, decision 13: a kernel that fails on a CUDA, Vulkan or HIP device throws (a DeviceException, reported to telemetry with a hint).
 internal abstract partial class Tests
 {
     // Plain arrays standing for device memory; Softmax throws a DeviceException while Faulty is set. Each test uses a kind

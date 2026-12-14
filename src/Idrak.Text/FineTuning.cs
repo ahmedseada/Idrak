@@ -888,7 +888,7 @@ public sealed record FineTuningOptions
     /// <summary>
     /// Run AdamW's update on the CPU, with its state (two moments per trained value) in system memory: only gradients and
     /// weights cross PCIe each step (see <see cref="Optimizers.HostOptimizer"/>). For training many parameters (large
-    /// adapters, or unfrozen layers) on a GPU too small for the optimizer state; slower per step. Recorded graphs are not
+    /// adapters, or unfrozen layers) on a device too small for the optimizer state; slower per step. Recorded graphs are not
     /// used with it.
     /// </summary>
     public bool HostOptimizer { get; init; }
@@ -991,7 +991,7 @@ public sealed record FineTuningOptions
 }
 
 /// <summary>What <see cref="FineTuner.Profile"/> measured.</summary>
-/// <param name="Kernels">GPU time per kernel over the profiled steps, most first (empty on the CPU).</param>
+/// <param name="Kernels">Device time per kernel over the profiled steps, most first (empty on the CPU).</param>
 /// <param name="ProfiledSteps">Steps profiled.</param>
 /// <param name="ProfiledTokens">Tokens in the profiled steps.</param>
 /// <param name="SecondsPerStep">Wall time per step, measured without the profiler.</param>
@@ -1001,7 +1001,7 @@ public sealed record FineTuningProfile(IReadOnlyList<GpuProfileEntry> Kernels, i
     /// <summary>Tokens per second without the profiler.</summary>
     public double TokensPerSecond => SecondsPerStep > 0 ? TokensPerStep / SecondsPerStep : 0;
 
-    /// <summary>GPU time per profiled step, in milliseconds.</summary>
+    /// <summary>Device time per profiled step, in milliseconds.</summary>
     public double GpuMillisecondsPerStep => Kernels.Sum(k => k.Milliseconds) / ProfiledSteps;
 
     /// <summary>
@@ -2122,7 +2122,7 @@ public static class FineTuner
     /// <summary>
     /// Measures training steps without a full run: <paramref name="warmup"/> steps first (the first pays one-time
     /// setup), then <paramref name="timed"/> steps timed by the clock, then <paramref name="profiled"/> steps with every
-    /// GPU kernel timed (<see cref="GpuProfiler"/>; each kernel is waited for, so these steps run slower). The adapters
+    /// device kernel timed (<see cref="GpuProfiler"/>; each kernel is waited for, so these steps run slower). The adapters
     /// train during the measurement; discard the model's adapters afterwards (or reload the model).
     /// </summary>
     public static FineTuningProfile Profile(PretrainedModel model, IReadOnlyList<TrainingSequence> train, FineTuningOptions options, int warmup = 3,

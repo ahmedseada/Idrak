@@ -3,10 +3,10 @@
 
 namespace Idrak.Gpu.Cuda;
 
-/// <summary>NVIDIA GPUs through the CUDA driver as a device kind ("cuda:N"), found by the driver's probe alone.</summary>
+/// <summary>NVIDIA CUDA devices through the CUDA driver as a device kind ("cuda:N"), found by the driver's probe alone.</summary>
 public static class CudaDevices
 {
-    /// <summary>The CUDA kind ("cuda"): every GPU the driver reports, each listed.</summary>
+    /// <summary>The CUDA kind ("cuda"): every CUDA device the driver reports, each listed.</summary>
     public static IDeviceKind Kind { get; } = new CudaKind();
 
     private sealed class CudaKind : IDeviceKind

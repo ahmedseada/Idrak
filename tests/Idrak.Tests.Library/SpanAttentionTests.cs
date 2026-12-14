@@ -305,7 +305,7 @@ internal abstract partial class Tests
             "IDRAK_ATTENTION_PATH: spans, composed, else measured");
     }
 
-    // Runs without a GPU (the PTX is generated on the host): each padded head size's modules, their kernels' parameters
+    // Runs without a CUDA device (the PTX is generated on the host): each padded head size's modules, their kernels' parameters
     // (CudaBackend.Launch checks every launch against them), and the shared memory they need against what a device
     // reports: the float32 kernel's tiles grow with the head size, past 48 KiB from 104 on (devices that cannot opt in
     // to more keep the first kernel there).

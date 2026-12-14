@@ -473,7 +473,7 @@ internal abstract partial class Tests
             model.Parameters().ToList().ForEach(p => p.RequiresGrad = false);
             Check(offload.MoveToHost(model.Parameters().Last().Storage, keep: false), "a weight in system memory: the model did not fit");
 
-            // A full GPU (16 KiB of room under the limit) and 32 KiB of headroom asked for: the largest frozen weight
+            // A full device (16 KiB of room under the limit) and 32 KiB of headroom asked for: the largest frozen weight
             // (96 x 96) leaves, never having run.
             ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (16L << 10);
             ComputeResources.OffloadReturnHeadroom = 32L << 10;

@@ -25,7 +25,7 @@ internal sealed record HipDeviceLimits
 
     public required int ComputeUnits { get; init; }
 
-    /// <summary>Lanes per wavefront: the hardware's SIMD width as reported (it differs between GPU generations).</summary>
+    /// <summary>Lanes per wavefront: the hardware's SIMD width as reported (it differs between AMD generations).</summary>
     public required int WarpSize { get; init; }
 
     public required int MaxThreadsPerBlock { get; init; }

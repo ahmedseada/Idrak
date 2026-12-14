@@ -115,7 +115,7 @@ internal abstract partial class Tests
         [
             new(Discrete, Id(0x10), driverA, null, "gpu b"),             // discrete first, by UUID bytes
             new(Discrete, Id(0x90), driverA, null, "gpu a"),
-            new(Integrated, Id(0x05), driverA, null, "igpu"),            // then integrated; one GPU through two drivers: by driver UUID
+            new(Integrated, Id(0x05), driverA, null, "igpu"),            // then integrated; one Vulkan device through two drivers: by driver UUID
             new(Integrated, Id(0x05), driverB, null, "igpu"),
             new(Integrated, Guid.Empty, driverA, (0, 3, 0, 0), "z"),     // no UUID: after those with one, by PCI address
             new(Integrated, Guid.Empty, driverA, (0, 4, 0, 0), "a"),
@@ -125,7 +125,7 @@ internal abstract partial class Tests
             new(Other, Id(0x00), driverA, null, "other"),
         ];
 
-        // Whatever order the loader lists them in (it changes between processes on a laptop with two GPUs), the same
+        // Whatever order the loader lists them in (it changes between processes on a laptop with two Vulkan devices), the same
         // numbering.
         var rng = new Random(7);
         for (int trial = 0; trial < 200; trial++)
@@ -177,7 +177,7 @@ internal abstract partial class Tests
             VulkanBackend.PageSize(heaps[types[type].Heap].Size, 4 * GiB, 4096, null);
 
         // (a) An APU: a 2 GiB device-local carve-out, a 256 MiB device-local window the host sees, and system memory the
-        // GPU reaches (host-visible, cached or not). Staging into the carve-out, or the system heap mapped, cached or
+        // device reaches (host-visible, cached or not). Staging into the carve-out, or the system heap mapped, cached or
         // write-combined; the window is too small to hold storages. Pages from the chosen type's heap.
         (uint, int)[] apu = [(Local, 0), (Visible | Coherent, 1), (Local | Visible | Coherent, 2), (Visible | Coherent | Cached, 1)];
         (ulong, ulong)[] apuHeaps = [(2 * GiB, LocalHeap), (14 * GiB, 0), (256 * MiB, LocalHeap)];
@@ -188,7 +188,7 @@ internal abstract partial class Tests
         Check(Candidates(apu, apuHeaps, Discrete) == "staging:0", "the same report from a discrete GPU: staging only (host memory is across the bus)");
 
         // The APU's system memory is larger than its carve-out: it is listed a second time, its storages there (cached or
-        // write-combined, measured). A discrete GPU, and a device whose one heap is all its memory, are not.
+        // write-combined, measured). A discrete card, and a device whose one heap is all its memory, are not.
         static string SystemMemory((uint, int)[] types, (ulong, ulong)[] heaps, uint deviceType) =>
             string.Join(", ", VulkanBackend.SystemMemoryCandidates(types, heaps, deviceType).Select(c => $"{VulkanBackend.StorageName(c.Kind)}:{c.Type}"));
         found = SystemMemory(apu, apuHeaps, Integrated);
@@ -204,7 +204,7 @@ internal abstract partial class Tests
         found = Candidates(apuWindowCached, apuHeaps, Integrated);
         Check(found == "staging:0, mapped-uncached:1", $"APU, cached window: {found}");
 
-        // (b) An integrated GPU with one large device-local, host-visible heap: staging, mapped (cached type; the same
+        // (b) An integrated device with one large device-local, host-visible heap: staging, mapped (cached type; the same
         // type as mapped-cached, so once), and write-combined.
         (uint, int)[] igpu = [(Local, 0), (Local | Visible | Coherent, 0), (Local | Visible | Coherent | Cached, 0)];
         (ulong, ulong)[] igpuHeaps = [(16 * GiB, LocalHeap)];
@@ -213,13 +213,13 @@ internal abstract partial class Tests
         found = Candidates([(Local | Visible | Coherent | Cached, 0)], igpuHeaps, Cpu);
         Check(found == "staging:0, mapped-device:0", $"a CPU driver with one memory type: {found}");
 
-        // (c) A discrete GPU with a 256 MiB BAR window: staging only, pages from device memory.
+        // (c) A discrete card with a 256 MiB BAR window: staging only, pages from device memory.
         (uint, int)[] window = [(Local, 0), (Visible | Coherent, 1), (Visible | Coherent | Cached, 1), (Local | Visible | Coherent, 2)];
         (ulong, ulong)[] windowHeaps = [(8 * GiB, LocalHeap), (32 * GiB, 0), (256 * MiB, LocalHeap)];
         found = Candidates(window, windowHeaps, Discrete);
         Check(found == "staging:0" && Pages(0, window, windowHeaps) == 64L << 20, $"discrete, 256 MiB window: {found}, pages of 64 MiB of the 8 GiB");
 
-        // (d) The same GPU with resizable BAR (its whole memory host-visible): staging or mapped device memory.
+        // (d) The same card with resizable BAR (its whole memory host-visible): staging or mapped device memory.
         (uint, int)[] bar = [(Local, 0), (Visible | Coherent, 1), (Visible | Coherent | Cached, 1), (Local | Visible | Coherent, 0)];
         (ulong, ulong)[] barHeaps = [(8 * GiB, LocalHeap), (32 * GiB, 0)];
         found = Candidates(bar, barHeaps, Discrete);

@@ -9,7 +9,7 @@ using Idrak.Gpu.Vulkan;
 // over the cached positions, the tiled float32 products, and the choices measured on the
 // device (kept in a file per device). They match the CPU for every width, split count and edge shape, and give
 // bit-identical results when run again. A software driver runs a workgroup's invocations one after another and hides
-// races on workgroup memory; on a GPU a missing barrier shows up as results that change from run to run, which the
+// races on workgroup memory; on a Vulkan device a missing barrier shows up as results that change from run to run, which the
 // repeated runs catch.
 internal abstract partial class Tests
 {

@@ -36,7 +36,7 @@ public sealed record DeviceInfo
     /// <summary>Whether it is <see cref="Idrak.Abstraction.Device.Default"/>.</summary>
     public bool IsDefault { get; init; }
 
-    /// <summary>Whether it is a GPU (<see cref="Idrak.Abstraction.Device.IsGpu"/>): a device with its own memory and kernels.</summary>
+    /// <summary>Whether it is a CUDA, Vulkan or HIP device (<see cref="Idrak.Abstraction.Device.IsGpu"/>): a device with its own memory and kernels.</summary>
     public bool IsGpu { get; init; }
 
     /// <summary>Why it is not listed or not chosen by default, when the backend says.</summary>

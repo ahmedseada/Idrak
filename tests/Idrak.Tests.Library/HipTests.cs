@@ -404,7 +404,7 @@ internal abstract partial class Tests
         var found = new List<string>();
         foreach (string path in Directory.EnumerateFiles(folder, "*.cs", SearchOption.AllDirectories))
         {
-            // GPU targets (gfx9, gfx90c) are instruction-set families and the ELF machine values a code object's format
+            // AMD targets (gfx9, gfx90c) are instruction-set families and the ELF machine values a code object's format
             // requires: the instruction-set tables (GcnTargets*.cs, in this folder itself) may hold them in code, and the
             // target triple (amdgcn-amd-amdhsa) the format names. Vendor ids and other vendor or card names stay out of
             // every file, those tables included.

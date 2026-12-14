@@ -10,10 +10,10 @@ namespace Idrak.Maui.ViewModels;
 /// <summary>What Home's tiles and cards say about the device, from one reading (<see cref="DeviceStatus.Summarize"/>).</summary>
 /// <param name="CpuTitle">"8 cores".</param>
 /// <param name="CpuDetail">"3 core groups", or the CPU's first instruction sets, or its threads.</param>
-/// <param name="GpuTitle">The GPU's backend ("Vulkan"), or "CPU only".</param>
+/// <param name="GpuTitle">The CUDA, Vulkan or HIP device's backend ("Vulkan"), or "CPU only".</param>
 /// <param name="GpuDetail">"kernels 64 wide", "ready", "failed to start", or why none was found.</param>
-/// <param name="GpuReady">Whether a GPU started.</param>
-/// <param name="GpuFailed">Whether a GPU was found and could not start.</param>
+/// <param name="GpuReady">Whether a CUDA, Vulkan or HIP device started.</param>
+/// <param name="GpuFailed">Whether a CUDA, Vulkan or HIP device was found and could not start.</param>
 /// <param name="MemoryFree">The memory free, as text ("4.2 GB"): the system's figure where the CPU lists it.</param>
 /// <param name="MemoryTotal">The memory the process may use, as text ("11 GB"): the system's figure (held to a memory limit) where listed.</param>
 /// <param name="MemoryUsed">The share in use, 0 to 1.</param>
@@ -138,7 +138,7 @@ public sealed class DeviceStatus : ViewModel
         }
     }
 
-    /// <summary>What a reading says, for the tiles: the CPU, the first GPU that started (or why none), the memory.</summary>
+    /// <summary>What a reading says, for the tiles: the CPU, the first CUDA, Vulkan or HIP device that started (or why none), the memory.</summary>
     public static DeviceSummary Summarize(DeviceReport report)
     {
         ArgumentNullException.ThrowIfNull(report);

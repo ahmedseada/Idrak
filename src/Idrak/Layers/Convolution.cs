@@ -9,7 +9,7 @@ namespace Idrak.Layers;
 /// may differ between height and width (a text line's tall or wide filters); <c>groups</c> splits the channels into
 /// groups convolved separately (depthwise when it equals the input channels). Runs as one device operation
 /// (<see cref="Tensor.Convolution"/>): on the CPU as patch unfolding (im2col) and the tiled products, depthwise as direct
-/// loops; on GPUs as the device's own kernels (implicit products, depthwise) or the unfolded patches on its matrix kernels,
+/// loops; on CUDA, Vulkan and HIP as the device's own kernels (implicit products, depthwise) or the unfolded patches on its matrix kernels,
 /// whichever is measured faster for the shape. In inference, a following <see cref="BatchNorm"/> (evaluation mode) and
 /// activation fold into the same pass (see <see cref="Sequential"/>). Weights start He-uniform (suited to ReLU).
 /// </summary>

@@ -7,7 +7,7 @@ namespace Idrak.Gpu.Vulkan;
 
 // The memory budget (VK_EXT_memory_budget). Without it, the memory a device can take is its storage heap less what is in
 // use and less the reserve: on a device that shares the system's memory with the operating system and other programs
-// (an integrated GPU, a phone), nearly all of it then looks free. Where the device reports the extension (and
+// (an integrated device, a phone), nearly all of it then looks free. Where the device reports the extension (and
 // IDRAK_VULKAN_MEMORY_BUDGET is not 0), it is enabled at device creation and read each time the available or free memory
 // is asked, so the device reports what the driver says this process can really take. Without it nothing changes.
 internal sealed unsafe partial class VulkanBackend

@@ -615,7 +615,7 @@ internal abstract partial class Tests
         }
     }
 
-    // Runs without a GPU: the PTX is generated on the host. CudaBackend.Launch compares every launch's argument count
+    // Runs without a CUDA device: the PTX is generated on the host. CudaBackend.Launch compares every launch's argument count
     // with these numbers, so a missing argument fails with a clear message instead of CUDA_ERROR_INVALID_VALUE.
     internal static void KernelSignatures(Device device)
     {
@@ -626,7 +626,7 @@ internal abstract partial class Tests
             .. Idrak.Gpu.Cuda.PtxKernels.ConvolutionNames, .. Idrak.Gpu.Cuda.PtxKernels.ResamplingNames, .. Idrak.Gpu.Cuda.PtxKernels.CtcNames, .. Idrak.Gpu.Cuda.PtxKernels.RecurrentNames,
             .. Idrak.Gpu.Cuda.PtxKernels.PointwiseNames, .. Idrak.Gpu.Cuda.PtxKernels.RoutingNames];
         Check(counts.Count == all.Length && all.All(k => counts.TryGetValue(k, out int n) && n > 0), $"{counts.Count} kernels parsed, {all.Length} expected");
-        // Parameter names must be unique within a kernel (a duplicate makes the whole module fail to load on the GPU).
+        // Parameter names must be unique within a kernel (a duplicate makes the whole module fail to load on the CUDA device).
         foreach (var entry in System.Text.RegularExpressions.Regex.Matches(Idrak.Gpu.Cuda.PtxKernels.Source, @"\.entry (\w+)\(([^)]*)\)"))
         {
             var match = (System.Text.RegularExpressions.Match)entry;

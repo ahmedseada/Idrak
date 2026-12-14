@@ -8,7 +8,7 @@ using static Idrak.Gpu.Cuda.CudaDriver;
 namespace Idrak.Gpu.Cuda;
 
 // Attention over one range of keys per query row (PtxKernels.SpansTiled.cs): the float32 tiled kernel (head sizes up to
-// 256: 32 query rows a block over 128), else (a head size it does not take, or a GPU whose
+// 256: 32 query rows a block over 128), else (a head size it does not take, or a CUDA device whose
 // shared memory per block cannot hold its tiles) the first kernel, attention_spans_f32, up to 128; the host fallback
 // beyond. Each head size's module is built and loaded the first time it is needed, and judged by what the device reports
 // (shared memory per block) before it is loaded. The gradient runs on attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32

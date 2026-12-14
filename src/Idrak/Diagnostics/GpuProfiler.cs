@@ -7,13 +7,13 @@ namespace Idrak.Diagnostics;
 /// <summary>One kernel (or matrix-product shape) in a <see cref="GpuProfiler"/> report.</summary>
 /// <param name="Name">The kernel; matrix products as "kernel_{a}{b} m x n x k".</param>
 /// <param name="Calls">Launches.</param>
-/// <param name="Milliseconds">Total GPU time.</param>
+/// <param name="Milliseconds">Total device time.</param>
 /// <param name="Tflops">Achieved TFLOPS for matrix products (null for other kernels).</param>
 public sealed record GpuProfileEntry(string Name, long Calls, double Milliseconds, double? Tflops);
 
 /// <summary>
 /// Times every kernel a device that times its kernels (CUDA, HIP) runs between <see cref="Start"/> and <see cref="Stop"/>,
-/// by waiting for each one: shows where a training step's GPU time goes. Much slower than normal running, so profile a
+/// by waiting for each one: shows where a training step's device time goes. Much slower than normal running, so profile a
 /// step or two, not a run.
 /// </summary>
 public static class GpuProfiler

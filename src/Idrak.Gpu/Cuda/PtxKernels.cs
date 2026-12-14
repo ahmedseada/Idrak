@@ -7,9 +7,9 @@ using System.Text;
 namespace Idrak.Gpu.Cuda;
 
 /// <summary>
-/// Generates the PTX (NVIDIA's virtual GPU assembly) for every kernel the CUDA backend uses.
-/// The driver JIT-compiles this text for the installed GPU when the module is loaded, so the
-/// library needs neither nvcc nor NVRTC nor any precompiled GPU binaries.
+/// Generates the PTX (NVIDIA's virtual instruction set) for every kernel the CUDA backend uses.
+/// The driver JIT-compiles this text for the installed CUDA device when the module is loaded, so the
+/// library needs neither nvcc nor NVRTC nor any precompiled CUDA binaries.
 /// </summary>
 internal static partial class PtxKernels
 {
@@ -56,7 +56,7 @@ internal static partial class PtxKernels
         }
     }
 
-    /// <summary>The main module for the shapes every CUDA GPU so far derives (KernelShapes.Default), as written.</summary>
+    /// <summary>The main module for the shapes every CUDA device so far derives (KernelShapes.Default), as written.</summary>
     public static string Source => MainModule(KernelShapes.Default);
 
     /// <summary>Parameters each kernel of <paramref name="source"/> declares (its <c>.param</c>s), in the order declared (tests).</summary>

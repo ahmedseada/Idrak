@@ -515,7 +515,7 @@ internal unsafe struct VkPhysicalDevicePciBusInfoProperties
     public uint PciFunction;
 }
 
-/// <summary>VkPhysicalDeviceIDProperties (Vulkan 1.1): the UUID that names the same GPU across APIs (CUDA's cuDeviceGetUuid too).</summary>
+/// <summary>VkPhysicalDeviceIDProperties (Vulkan 1.1): the UUID that names the same card across APIs (CUDA's cuDeviceGetUuid too).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct VkPhysicalDeviceIdProperties
 {

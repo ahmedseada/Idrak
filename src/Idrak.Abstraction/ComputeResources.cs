@@ -9,7 +9,7 @@ namespace Idrak.Abstraction;
 /// <param name="InUse">Bytes held by live tensors.</param>
 /// <param name="Cached">Bytes of freed blocks kept for reuse (returned to the system by <see cref="ComputeResources.ReleaseCachedMemory"/>).</param>
 /// <param name="Limit">The configured cap, or null when unlimited.</param>
-/// <param name="Offloaded">Bytes of this GPU's tensors kept in system memory (see <see cref="ComputeResources.OffloadToHostMemory"/>).</param>
+/// <param name="Offloaded">Bytes of this device's tensors kept in system memory (see <see cref="ComputeResources.OffloadToHostMemory"/>).</param>
 /// <param name="Peak">The most bytes held by live tensors at once since the device started or <see cref="ComputeResources.ResetPeakMemoryUsage"/>.</param>
 /// <param name="Largest">The largest single block taken since then (what made a peak, when one block did).</param>
 public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, long Offloaded = 0, long Peak = 0, long Largest = 0)
@@ -41,7 +41,7 @@ public sealed class ResourceLimitExceededException(string message) : Exception(m
 /// <example>
 /// <code>
 /// ComputeResources.MaxCpuThreads = 4;                       // leave the other cores for the app
-/// ComputeResources.GpuMemoryLimit = 2L * 1024 * 1024 * 1024; // at most 2 GiB per GPU
+/// ComputeResources.GpuMemoryLimit = 2L * 1024 * 1024 * 1024; // at most 2 GiB per CUDA, Vulkan or HIP device
 /// </code>
 /// </example>
 public static class ComputeResources
@@ -66,7 +66,7 @@ public static class ComputeResources
     /// <summary>Maximum bytes of tensor memory on the CPU (null = unlimited). IDRAK_CPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? CpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_CPU_MEMORY_LIMIT_MB");
 
-    /// <summary>Maximum bytes of tensor memory on each GPU (null = unlimited, up to what the card has). IDRAK_GPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
+    /// <summary>Maximum bytes of tensor memory on each CUDA, Vulkan and HIP device (null = unlimited, up to what the card has). IDRAK_GPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? GpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_LIMIT_MB");
 
     /// <summary>
@@ -196,23 +196,23 @@ public static class ComputeResources
     private static double s_workspaceShare = EnvironmentDouble("IDRAK_WORKSPACE_SHARE") is { } share && share > 0 && share <= 1 ? share : 0.5;
 
     /// <summary>
-    /// GPU memory left free for the display and other programs: a new GPU allocation that would leave less free is treated
-    /// as not fitting, so the driver never has to page GPU memory out to system memory on its own (on Windows that makes
-    /// long kernels, which the watchdog resets as a hung GPU). Null (the default): a sixteenth of each GPU's memory, at
+    /// Device memory left free for the display and other programs: a new allocation on a CUDA, Vulkan or HIP device that would leave less free is treated
+    /// as not fitting, so the driver never has to page device memory out to system memory on its own (on Windows that makes
+    /// long kernels, which the watchdog resets as a hung device). Null (the default): a sixteenth of each device's memory, at
     /// least 256 MiB (512 MiB on an 8 GB card, 1 GiB on a 16 GB one). IDRAK_GPU_MEMORY_RESERVE_MB sets it in MiB (0: none).
     /// </summary>
     public static long? GpuMemoryReserve { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_RESERVE_MB");
 
     /// <summary>
-    /// When a GPU is full (or at <see cref="GpuMemoryLimit"/>), place new tensors in pinned system memory that the GPU
+    /// When a device is full (or at <see cref="GpuMemoryLimit"/>), place new tensors in pinned system memory that the device
     /// reads and writes directly over PCIe, instead of failing: larger models and training runs work, slower for the data
-    /// kept there. Off by default (then a full GPU raises <see cref="ResourceLimitExceededException"/>); the environment
+    /// kept there. Off by default (then a full device raises <see cref="ResourceLimitExceededException"/>); the environment
     /// variable IDRAK_OFFLOAD=1 turns it on.
     /// </summary>
     public static bool OffloadToHostMemory { get; set; } = Environment.GetEnvironmentVariable("IDRAK_OFFLOAD") is "1" or "true";
 
     /// <summary>
-    /// The size of the chunks a GPU places long-lived blocks in (<see cref="Backend.LongLivedAllocations"/>: weights and
+    /// The size of the chunks a device places long-lived blocks in (<see cref="Backend.LongLivedAllocations"/>: weights and
     /// attention caches), so the driver's page rounding of each block (a block of a page and a little more takes two
     /// pages) is paid once a chunk. Null (the default): 32 of the device's allocation pages, as its driver reports them; 0:
     /// every block its own allocation. IDRAK_GPU_CHUNK_MB sets it in MiB.
@@ -221,7 +221,7 @@ public static class ComputeResources
         ? long.Parse(chunk, System.Globalization.CultureInfo.InvariantCulture) << 20 : null;
 
     /// <summary>
-    /// The stack each GPU thread is given when a device opens: the driver reserves it for every thread the device can run
+    /// The stack each kernel thread is given when a device opens: the driver reserves it for every thread the device can run
     /// at once. Null (the default): none beyond what a kernel needs (the driver raises it for any kernel that needs more,
     /// and the library's kernels need none); a value sets it. IDRAK_GPU_STACK_BYTES sets it.
     /// </summary>
@@ -229,8 +229,8 @@ public static class ComputeResources
         ? long.Parse(stack, System.Globalization.CultureInfo.InvariantCulture) : null;
 
     /// <summary>
-    /// Where frozen lookup tables live on a GPU that can keep storages in system memory (see <see cref="LookupTablePlacement"/>):
-    /// <see cref="LookupTablePlacement.Automatic"/> by default (on the GPU until it is full, then in system memory for
+    /// Where frozen lookup tables live on a device that can keep storages in system memory (see <see cref="LookupTablePlacement"/>):
+    /// <see cref="LookupTablePlacement.Automatic"/> by default (on the device until it is full, then in system memory for
     /// good). IDRAK_LOOKUP_TABLES sets it: auto, host or device. A build's own setting (DecoderBuildOptions.LookupTables,
     /// PretrainedOptions.LookupTables) wins.
     /// </summary>
@@ -268,36 +268,36 @@ public static class ComputeResources
     };
 
     /// <summary>
-    /// With <see cref="OffloadToHostMemory"/>: when the GPU fills up, first move the storages that are used least to
+    /// With <see cref="OffloadToHostMemory"/>: when the device fills up, first move the storages that are used least to
     /// system memory (optimizer state, then frozen weights such as a LoRA base model, largest first) to make room, and
     /// only then place new tensors there. On by default; off restores the older behaviour (whatever is allocated after
-    /// the GPU is full goes to system memory).
+    /// the device is full goes to system memory).
     /// </summary>
     public static bool OffloadColdFirst { get; set; } = true;
 
     /// <summary>
-    /// Before a layer computes (forward or backward), copy its offloaded weights to the GPU, the next layer's in the
+    /// Before a layer computes (forward or backward), copy its offloaded weights to the device, the next layer's in the
     /// background while this one runs, instead of reading them over PCIe as the kernels go. On by default.
     /// </summary>
     public static bool PrefetchOffloadedWeights { get; set; } = true;
 
     /// <summary>
-    /// Bring offloaded tensors back to the GPU when memory frees up (checked at each optimizer step and by
-    /// <see cref="ReturnOffloaded"/>), hottest first, while the GPU keeps <see cref="OffloadReturnHeadroom"/> free.
+    /// Bring offloaded tensors back to the device when memory frees up (checked at each optimizer step and by
+    /// <see cref="ReturnOffloaded"/>), hottest first, while the device keeps <see cref="OffloadReturnHeadroom"/> free.
     /// On by default.
     /// </summary>
     public static bool ReturnOffloadedTensors { get; set; } = true;
 
     /// <summary>
     /// Device memory kept free when offloaded tensors come back, so a step that needs a little more does not push them
-    /// straight out again. Null (the default): an eighth of each GPU's memory, at least 256 MiB. IDRAK_OFFLOAD_RETURN_HEADROOM_MB
+    /// straight out again. Null (the default): an eighth of each device's memory, at least 256 MiB. IDRAK_OFFLOAD_RETURN_HEADROOM_MB
     /// sets it in MiB.
     /// </summary>
     public static long? OffloadReturnHeadroom { get; set; } = EnvironmentMebibytes("IDRAK_OFFLOAD_RETURN_HEADROOM_MB");
 
     /// <summary>
-    /// Brings offloaded tensors back to the GPU (or every GPU when <paramref name="device"/> is null) where they fit now,
-    /// e.g. after training, when the activations are gone: the GPU's cached blocks are released first, then tensors come
+    /// Brings offloaded tensors back to the device (or every device when <paramref name="device"/> is null) where they fit now,
+    /// e.g. after training, when the activations are gone: the device's cached blocks are released first, then tensors come
     /// back hottest first while the headroom (<see cref="OffloadReturnHeadroom"/>) stays free. Returns how many moved.
     /// </summary>
     public static int ReturnOffloaded(Device? device = null)

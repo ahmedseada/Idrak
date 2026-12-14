@@ -4,9 +4,9 @@
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// Thrown when a device (a GPU driver or runtime call, a kernel) fails: the base of the CUDA, Vulkan and HIP errors. A
+/// Thrown when a device (a driver or runtime call, a kernel) fails: the base of the CUDA, Vulkan and HIP errors. A
 /// new one reports a <see cref="DeviceFailed"/> event to telemetry (<see cref="TelemetryLevel.Devices"/>), so every
-/// device error is seen wherever it surfaces, including an asynchronous GPU error found at a later synchronize.
+/// device error is seen wherever it surfaces, including an asynchronous error found at a later synchronize.
 /// </summary>
 /// <remarks>
 /// A failing kernel's error reaches the caller. Code that expects a device error and handles it (a probe, a capability

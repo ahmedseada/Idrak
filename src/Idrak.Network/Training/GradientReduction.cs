@@ -66,7 +66,7 @@ internal partial class GradientReduction : SyncCore
 {
     /// <summary>
     /// Makes a device's pinned staging slots (the backend's own; a test puts in a staging of its own to check the
-    /// background path without a GPU).
+    /// background path without a CUDA, Vulkan or HIP device).
     /// </summary>
     internal static Func<Backend, int, int, IHostStaging?> CreateStaging = static (backend, slots, floats) => backend.CreateHostStaging(slots, floats);
 
@@ -884,7 +884,7 @@ internal partial class GradientReduction : SyncCore
         else
         {
             // A piece of a parameter cut across buckets: straight to its offset. (It went through a device scratch of a
-            // bucket's size kept for the run, which the GPU backends held at every epoch's end: plan 23, C8b.)
+            // bucket's size kept for the run, which the CUDA, Vulkan and HIP backends held at every epoch's end: plan 23, C8b.)
             backend.UploadRange(source, storage, offset);
         }
     }

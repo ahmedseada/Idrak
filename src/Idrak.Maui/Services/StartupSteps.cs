@@ -39,7 +39,7 @@ public sealed class CpuStartupStep : IStartupStep
 }
 
 /// <summary>
-/// Every GPU backend started and its devices listed, with Home's summary of the device and the store's models
+/// Every CUDA, Vulkan and HIP backend started and its devices listed, with Home's summary of the device and the store's models
 /// (<see cref="DeviceStatus.EnsureReadAsync"/>, the reading Home shares), so Home shows them as it appears.
 /// </summary>
 public sealed class GpuStartupStep : IStartupStep

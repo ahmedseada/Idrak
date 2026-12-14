@@ -9,7 +9,7 @@ using Idrak.Maui.Abstractions;
 namespace Idrak.Maui.ViewModels;
 
 /// <summary>
-/// The devices page: the process and the machine, then every device (the CPU with its features, each GPU of every backend
+/// The devices page: the process and the machine, then every device (the CPU with its features, each CUDA, Vulkan and HIP device of every backend
 /// with its driver, kernel width, subgroup sizes, memory budget and memory in use), and each backend that found none with
 /// why. Read on a worker thread, as the first reading starts the backends.
 /// </summary>

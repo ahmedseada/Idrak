@@ -13,7 +13,7 @@ namespace Idrak.Cluster;
 /// always. In one process (<see cref="InProcessCluster"/>) each rank's backend follows rank 0's live, from before the ranks'
 /// threads start to the end of the run; between processes (<see cref="LocalhostCluster.Join(ClusterOptions)"/>) rank 0 sends
 /// what it knows as the ranks join and each rank takes it. A rank on another device or driver than rank 0's keeps its own
-/// (choices are per device and driver: another device's do not apply, and a cluster of different GPUs is a valid run), and
+/// (choices are per device and driver: another device's do not apply, and a cluster of different cards is a valid run), and
 /// says so (<see cref="MeasuredChoicesShared"/>, and <see cref="ClusterRank.SharedChoices"/>).
 /// </summary>
 internal static class ChoiceSharing

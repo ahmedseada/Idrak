@@ -29,7 +29,7 @@ internal abstract partial class Tests
     // values written as the type and read back). The typed file loads with every expert and the router kept as stored; on a
     // device that runs the experts kept as stored, a decoding step routes there (nothing read back); its logits and greedy
     // text against the float32 copy's (the old widened reading: the same values, the float32 products' rounding) and, on a
-    // GPU, against the CPU's.
+    // CUDA, Vulkan or HIP device, against the CPU's.
     internal static void GgufExpertsRouted(Device device)
     {
         string cache = TempFolder();

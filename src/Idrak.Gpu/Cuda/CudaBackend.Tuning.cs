@@ -14,7 +14,7 @@ namespace Idrak.Gpu.Cuda;
 // kernel then writes again) or scratch memory (outputs that are added to). The formula from the device's own counts
 // (SMs, tiles) is the default: it is used while measuring is impossible (a graph is being recorded, the profiler runs,
 // no device memory for scratch) and with IDRAK_AUTOTUNE=0, and a candidate replaces it only when its median time is
-// clearly faster (TuneTiming: after a warm-up until the GPU's clocks settle, timed in pairs with the formula's choice),
+// clearly faster (TuneTiming: after a warm-up until the CUDA device's clocks settle, timed in pairs with the formula's choice),
 // so timing noise and a drifting clock do not move the choice; candidates within that margin of the fastest tie, whatever
 // their launches, and are re-timed head to head as they run, the faster winning (the owner's tie rule): a decoding step's
 // in its replay, the others where they are timed, and a prompt's stored products' again in the real pass
@@ -23,7 +23,7 @@ namespace Idrak.Gpu.Cuda;
 // layer, so timings of warm repeats favour other choices; without graphs or room for the copies, cold (each timed run
 // after a read of twice the L2 size the device reports). Each
 // choice is measured with the kernel that then runs (a fused kernel's choice is its own, keyed by its variant, never the
-// plain kernel's of the same shape). Measured choices are kept per GPU, driver and library build in the user's cache
+// plain kernel's of the same shape). Measured choices are kept per CUDA device, driver and library build in the user's cache
 // folder (TuningCache; IDRAK_TUNING_CACHE=0 turns that off), so the next start reads them instead of measuring again.
 /// <summary>Which choice a measurement is for.</summary>
 internal enum TuneOp : byte
@@ -156,7 +156,7 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    /// <summary>What the cache file of this GPU belongs to (tests and diagnostics).</summary>
+    /// <summary>What the cache file of this CUDA device belongs to (tests and diagnostics).</summary>
     // The device (its compute capability as the backend runs it), the driver (its CUDA version, the highest PTX ISA it
     // takes), and the kernels: the build, the main module's hash, and the PTX ISA, target and features the modules are
     // generated and loaded at (IDRAK_CUDA_HIDE's lowering among them): choices and proofs made with other kernels are not read.
@@ -171,7 +171,7 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>The library build and its kernels' hash, as the tuning file's identity names them: a proof made with other kernels is not read.</summary>
     public override string KernelsIdentity => TuningIdentity.Library;
 
-    /// <summary>The cache file of this GPU, or null when the cache is off (tests and diagnostics).</summary>
+    /// <summary>The cache file of this CUDA device, or null when the cache is off (tests and diagnostics).</summary>
     internal string? TuningFile
     {
         get
@@ -575,7 +575,7 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Whether the device records graphs (<see cref="CudaFeatures.Graphs"/>: a CUDA 11.4 driver; IDRAK_CUDA_HIDE's "graphs" takes it away).</summary>
     internal bool GraphsRecorded => (_limits.Features & CudaFeatures.Graphs) != 0;
 
-    // GPU time a replayed measurement's graph is sized to take (ms): enough runs that the replay's own start is a small
+    // Device time a replayed measurement's graph is sized to take (ms): enough runs that the replay's own start is a small
     // part of it.
     private const float ReplayMs = 0.15f;
 
@@ -585,7 +585,7 @@ internal sealed unsafe partial class CudaBackend
     private const int ReplayRounds = TuneTiming.Rounds / 2;
 
     // When the last replayed measurement ended (a Stopwatch timestamp): one within BusyMs of it warms up for BusyWarmMs of
-    // GPU time only (TuneTiming.Warm settles the clocks over at least WarmMinMs after a pause).
+    // Device time only (TuneTiming.Warm settles the clocks over at least WarmMinMs after a pause).
     private long _measuredAt;
     private const double BusyMs = 200;
     private const float BusyWarmMs = 5f;
@@ -596,7 +596,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Times `list` as a model's pass runs them: each candidate's runs (for each part) recorded into a graph, enough to take
     // about ReplayMs and at least one on each copy of the rotated operands, and the graph replayed whole between two
-    // events, so a time is the GPU's for runs back to back as a recorded decoding step or a prompt's queue runs them (no
+    // events, so a time is the CUDA device's for runs back to back as a recorded decoding step or a prompt's queue runs them (no
     // launch of the host's between them; a dependent launch overlapping the run before), each reading the rotated operands
     // from memory. The candidates are compared as Measure compares them (TuneTiming.Choose over the time a run, the parts'
     // geometric mean), after the warm-up. Null where a recording fails or there is no room for the copies (Tune's timings
@@ -1050,7 +1050,7 @@ internal sealed unsafe partial class CudaBackend
     {
         // Each candidate is timed as it runs in practice, several launches back to back (as many as take about 0.2 ms,
         // at most 16): a launch timed alone misses how splits overlap with the work around them. First the candidates
-        // run in turns until the GPU's speed has settled (TuneTiming.Warm: an idle GPU, laptops above all, runs the first
+        // run in turns until the CUDA device's speed has settled (TuneTiming.Warm: an idle CUDA device, laptops above all, runs the first
         // milliseconds at a fraction of its clocks); then each is timed in pairs with the formula's choice over
         // TuneTiming.Rounds rounds and the medians of the pair ratios are compared (TuneTiming.Choose), so neither a clock
         // that still changes nor one lucky or unlucky timing decides. Cold (flush != 0): each run is timed alone, after

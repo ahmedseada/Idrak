@@ -8,7 +8,7 @@ namespace Idrak.Abstraction.Generation;
 /// <summary>
 /// Samples the next token for a batch of sequences on the device that holds the logits, so the chosen ids can feed
 /// the next decoding step without a round trip to the host. Randomness is counter-based (seed, step, row), so
-/// results are reproducible and identical on CPU and GPU up to floating-point rounding. Per-token statistics are
+/// results are reproducible and identical on the CPU and the devices up to floating-point rounding. Per-token statistics are
 /// written to a device buffer and read back in chunks with <see cref="Read"/>. Logits that are not finite follow one rule on
 /// every device: NaN is never sampled, +∞ wins (shared evenly among the +∞ tokens), and a row with neither a finite logit
 /// nor a +∞ one is reported by <see cref="Read"/>.

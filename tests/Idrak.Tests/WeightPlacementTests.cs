@@ -373,7 +373,7 @@ internal abstract partial class DesktopTests : Tests
     }
 
     // A device whose every storage counts as offloaded: Stage hands back one token, Prefetch counts (the staging hooks
-    // measured without a GPU's offloading).
+    // measured without a CUDA device's offloading).
     private sealed class StagingBackend : Backend, IOffloadingBackend, IMemoryOffload
     {
         public static readonly StagingBackend Instance = new();

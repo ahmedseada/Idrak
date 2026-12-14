@@ -6,7 +6,7 @@ using Idrak.Networking.Abstractions;
 namespace Idrak.Networking.Transports;
 
 /// <summary>
-/// "nvlink" (alias "p2p", plan 23): ranks of one process on GPUs that reach each other's memory; device memory is copied
+/// "nvlink" (alias "p2p", plan 23): ranks of one process on devices that reach each other's memory; device memory is copied
 /// device to device by the backend (<see cref="Backend.CopyTo"/>: a peer copy where the driver grants peer access). Where
 /// it refuses, the copy goes through host memory as "pcie-host" would, and the telemetry says so once per pair (a
 /// <see cref="TransportChosen"/> naming pcie-host and the reason).

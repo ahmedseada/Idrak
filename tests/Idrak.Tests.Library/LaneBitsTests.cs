@@ -81,7 +81,7 @@ internal abstract partial class Tests
     }
 
     // A group of products of one x against each product alone (the grouped pass, and the products over the digits a norm
-    // wrote for them where the device writes them), and the down projection over the gated activation's digits, on a GPU.
+    // wrote for them where the device writes them), and the down projection over the gated activation's digits, on CUDA, Vulkan or HIP.
     internal static void GroupDigitsBits(Device device)
     {
         if (device.Backend is CpuBackend)

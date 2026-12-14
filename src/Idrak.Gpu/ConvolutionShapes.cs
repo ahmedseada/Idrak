@@ -4,7 +4,7 @@
 namespace Idrak.Gpu;
 
 /// <summary>
-/// What the GPU backends share about their convolution choices: the shape of a convolution as the numbers of a tuning key,
+/// What the CUDA, Vulkan and HIP backends share about their convolution choices: the shape of a convolution as the numbers of a tuning key,
 /// and the formula for the weight gradient's splits of the sum. Which path runs (the composed patches and products, an
 /// implicit product at a tile and width, the depthwise kernels) is measured per shape on the device in use.
 /// </summary>

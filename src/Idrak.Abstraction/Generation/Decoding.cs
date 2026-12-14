@@ -290,7 +290,7 @@ public sealed partial class DecodingContext : IDisposable
     private List<(Device Device, DecodingContext Context)>? _mirrors;
 
     /// <summary>
-    /// This context's counterpart on <paramref name="device"/>, for layers placed there (a decoder split between a GPU and
+    /// This context's counterpart on <paramref name="device"/>, for layers placed there (a decoder split between a CUDA, Vulkan or HIP device and
     /// the CPU, a weight placement's split): its key/value caches live on that device, and it is kept in step with this
     /// one (steps begun, ended and withdrawn, <see cref="Reset"/>, <see cref="Truncate"/>, <see cref="SetRowStarts"/>,
     /// <see cref="SetRotaryOffsets"/>, <see cref="ReorderRows"/>), made on first use and disposed with this context. This

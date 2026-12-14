@@ -7,7 +7,7 @@ using System.Text;
 namespace Idrak.Gpu.Cuda;
 
 // Attention over one range of keys per query row (Backend.AttentionSpans), the fast kernels: one module per padded head
-// size, built and loaded the first time a head size needs it (CudaBackend.Spans.cs), so a GPU loads only the sizes it
+// size, built and loaded the first time a head size needs it (CudaBackend.Spans.cs), so a CUDA device loads only the sizes it
 // runs.
 //
 // - attention_spans_f32_d{D} (float32, PTX 6.0 for sm_50 and newer): a block of 128 threads takes 64 query rows of one

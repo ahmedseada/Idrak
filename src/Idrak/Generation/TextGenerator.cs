@@ -554,7 +554,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         Attention is ({ Count: > 0 } attention, false) && attention.All(a => a.SupportsRows(Device.Backend));
 
     /// <summary>
-    /// Generates the continuations of several prompts together (one batch through the model per token, so the GPU
+    /// Generates the continuations of several prompts together (one batch through the model per token, so a CUDA, Vulkan or HIP device
     /// reads each weight once for all of them): the prompts are padded on the left to end at the same position, and each
     /// row numbers its positions and attends from its own start, so every row gets what it would get alone. The same
     /// options apply to every prompt; repetition penalties are not supported (use <see cref="Generate"/>). Runs the

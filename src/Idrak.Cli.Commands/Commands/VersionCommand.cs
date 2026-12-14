@@ -63,7 +63,7 @@ internal sealed class VersionCommand : Command
         return ExitCodes.Ok;
     }
 
-    /// <summary>Each GPU's driver (its name, which carries the driver, when the backend gives none apart), and each backend with none.</summary>
+    /// <summary>Each CUDA, Vulkan and HIP device's driver (its name, which carries the driver, when the backend gives none apart), and each backend with none.</summary>
     internal static List<(string Device, string Driver)> Drivers()
     {
         var drivers = new List<(string, string)>();

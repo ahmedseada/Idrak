@@ -99,7 +99,7 @@ public readonly record struct TrainingCompleted(
 /// <param name="Depth">Nesting depth: 0 for the outermost module.</param>
 /// <param name="InputShape">Shape of the input.</param>
 /// <param name="OutputShape">Shape of the output.</param>
-/// <param name="Duration">Time spent (launch time on GPU unless <c>Telemetry.SynchronizeForTiming</c> is set).</param>
+/// <param name="Duration">Time spent (launch time on a CUDA, Vulkan or HIP device unless <c>Telemetry.SynchronizeForTiming</c> is set).</param>
 /// <param name="Device">The device the output lives on.</param>
 /// <param name="Training">Whether the module was in training mode.</param>
 public readonly record struct LayerForward(
@@ -118,7 +118,7 @@ public readonly record struct LayerForward(
 /// <param name="Shape">Shape of the operation's output.</param>
 /// <param name="Elements">Number of output elements.</param>
 /// <param name="Device">Where it ran.</param>
-/// <param name="Duration">Time spent (launch time on GPU unless <c>Telemetry.SynchronizeForTiming</c> is set).</param>
+/// <param name="Duration">Time spent (launch time on a CUDA, Vulkan or HIP device unless <c>Telemetry.SynchronizeForTiming</c> is set).</param>
 public readonly record struct OperationCompleted(
     string Operation,
     bool Backward,

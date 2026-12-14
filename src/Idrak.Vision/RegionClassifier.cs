@@ -311,7 +311,7 @@ public sealed class RegionClassifierBuilder
         return this;
     }
 
-    /// <summary>Regions per batch (default 512): larger is faster on a GPU and holds more memory.</summary>
+    /// <summary>Regions per batch (default 512): larger is faster on a CUDA, Vulkan or HIP device and holds more memory.</summary>
     public RegionClassifierBuilder BatchSize(int regions)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(regions, 1);

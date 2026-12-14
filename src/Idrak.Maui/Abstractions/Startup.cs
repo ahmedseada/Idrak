@@ -6,7 +6,7 @@ namespace Idrak.Maui.Abstractions;
 /// <summary>Where a start-up step runs.</summary>
 public enum StartupThread
 {
-    /// <summary>On a worker thread, after the worker steps before it (the CPU read, then the GPU's start).</summary>
+    /// <summary>On a worker thread, after the worker steps before it (the CPU read, then the CUDA, Vulkan and HIP backends' start).</summary>
     Worker = 0,
 
     /// <summary>On the UI thread, after the UI steps before it, alongside the worker steps (the tabs made ahead).</summary>
@@ -36,7 +36,7 @@ public sealed record StartupContext(IServiceProvider Services, Page? Host);
 
 /// <summary>
 /// One piece of the app's real start-up work, run once when the window first shows (<see cref="StartupRun.RunAsync"/>) and
-/// shown by the splash while it runs: its <see cref="Title"/> is the splash's line. The library's read the CPU, start the GPU and
+/// shown by the splash while it runs: its <see cref="Title"/> is the splash's line. The library's read the CPU, start the CUDA, Vulkan and HIP backends and
 /// make the tabs ahead (<see cref="StartupSteps"/>: listing them is not on the new design yet).
 /// </summary>
 public interface IStartupStep
@@ -65,7 +65,7 @@ public interface IStartupStep
 
 /// <summary>
 /// The start-up steps' names, ignoring case: "cpu" (the CPU described), "gpu"
-/// (every GPU backend started, and Home's device summary and model list read) and "sections" (the tabs' views made ahead,
+/// (every CUDA, Vulkan and HIP backend started, and Home's device summary and model list read) and "sections" (the tabs' views made ahead,
 /// when <see cref="IdrakMauiOptions.PrebuildSections"/> is on) are the library's. <see cref="All"/> lists them in order.
 /// </summary>
 public static class StartupSteps
@@ -73,7 +73,7 @@ public static class StartupSteps
     /// <summary>The CPU described (its facts, its memory).</summary>
     public const string Cpu = "cpu";
 
-    /// <summary>Every GPU backend started and listed, with Home's summary of the device and the store's models.</summary>
+    /// <summary>Every CUDA, Vulkan and HIP backend started and listed, with Home's summary of the device and the store's models.</summary>
     public const string Gpu = "gpu";
 
     /// <summary>The tabs' views made ahead, one a turn of the UI thread.</summary>

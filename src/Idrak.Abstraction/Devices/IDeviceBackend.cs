@@ -18,7 +18,7 @@ public interface IDeviceBackend
     /// <summary>The kind of device this drives ("cpu", "cuda", "vulkan", …).</summary>
     string Kind { get; }
 
-    /// <summary>A human-readable name of the device, such as the GPU model.</summary>
+    /// <summary>A human-readable name of the device, such as the card's model.</summary>
     string Name { get; }
 
     /// <summary>What this device's kernels can do (see <see cref="BackendCapabilities"/>).</summary>

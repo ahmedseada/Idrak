@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Hip;
 // - PrefersComposedAttention: CUDA's rule, measured on this device. Attention over key ranges runs AttentionSpans (HIP's
 //   GCN attention kernels, G4b and G6b) or the composed full scores (HIP's products and softmax); which is faster for a
 //   shape, inference or training (with the gradients), is timed once on the device into scratch memory and
-//   kept in HIP's tuning table (per GPU, driver and build, G7a), the key CUDA's (TuneOp.AttentionPath). While nothing can
+//   kept in HIP's tuning table (per HIP device, driver and build, G7a), the key CUDA's (TuneOp.AttentionPath). While nothing can
 //   be measured (IDRAK_AUTOTUNE=0, a profile, a timing under way) the answer is CUDA's default: AttentionSpans, which
 //   never holds the scores.
 internal sealed unsafe partial class HipBackend

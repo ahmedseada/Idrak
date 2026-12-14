@@ -599,15 +599,15 @@ internal sealed record KernelShapes
     /// <summary>
     /// Threads per block of the one-dimensional kernels and the block reductions (sum, group statistics): a quarter of the
     /// largest block, so at least four blocks stay resident per SM on every generation (an SM holds at least as many
-    /// threads as one block). 1024 / 4 = 256 on every CUDA GPU measured so far. A power of two (the
+    /// threads as one block). 1024 / 4 = 256 on every CUDA device measured so far. A power of two (the
     /// reductions halve it).
     /// </summary>
     public required int BlockSize { get; init; }
 
-    /// <summary>Threads of the sampler's block per row: the largest block (1024 on every CUDA GPU so far).</summary>
+    /// <summary>Threads of the sampler's block per row: the largest block (1024 on every CUDA device so far).</summary>
     public required int SamplerThreads { get; init; }
 
-    /// <summary>Warps in the largest block: the per-warp scratch arrays of the row kernels (32 on every CUDA GPU so far).</summary>
+    /// <summary>Warps in the largest block: the per-warp scratch arrays of the row kernels (32 on every CUDA device so far).</summary>
     public required int MaxWarpsPerBlock { get; init; }
 
     /// <summary>
@@ -642,7 +642,7 @@ internal sealed record KernelShapes
     }
 
     /// <summary>
-    /// The shapes on every CUDA GPU so far (1024 threads per block, 32-lane warps): what every card measured so far (and
+    /// The shapes on every CUDA device so far (1024 threads per block, 32-lane warps): what every card measured so far (and
     /// compute 5.0 to 12.x as documented) derives. <see cref="PtxKernels.Source"/> is generated for these.
     /// </summary>
     public static KernelShapes Default { get; } = new() { BlockSize = 256, SamplerThreads = 1024, MaxWarpsPerBlock = 32 };

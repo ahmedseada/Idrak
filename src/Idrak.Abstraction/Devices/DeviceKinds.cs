@@ -17,7 +17,7 @@ public interface IDeviceKind
     /// <summary>The name in messages ("CUDA").</summary>
     string Display { get; }
 
-    /// <summary>One line about the kind, for listings and help ("GPUs through the CUDA driver").</summary>
+    /// <summary>One line about the kind, for listings and help ("cards through the CUDA driver").</summary>
     string Summary { get; }
 
     /// <summary>The <see cref="DeviceType"/> of its devices.</summary>
@@ -56,7 +56,7 @@ public interface IFoundDevice
     DeviceType Type { get; }
 
     /// <summary>
-    /// The UUID the driver reports (the same for one GPU across APIs: CUDA's cuDeviceGetUuid, Vulkan's deviceUUID), so a GPU
+    /// The UUID the driver reports (the same for one card across APIs: CUDA's cuDeviceGetUuid, Vulkan's deviceUUID), so a card
     /// two kinds reach is recognized; null when unknown.
     /// </summary>
     Guid? Uuid { get; }
@@ -69,7 +69,7 @@ public interface IFoundDevice
 
     /// <summary>
     /// Whether a plain run (the test runner, <c>idrak devices</c>' "In a plain run") includes the device; false for
-    /// devices only worth using when named (a software rasterizer, a GPU another kind already drives, a test's).
+    /// devices only worth using when named (a software rasterizer, a card another kind already drives, a test's).
     /// </summary>
     bool Listed { get; }
 

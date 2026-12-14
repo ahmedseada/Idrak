@@ -8,7 +8,7 @@ using Idrak.Gpu.Hip;
 namespace Idrak.PluginTests;
 
 /// <summary>
-/// The kernels a plug-in writes for a GPU, read as the library reads them: a CUDA kernel's parameters from its PTX
+/// The kernels a plug-in writes for a CUDA or HIP device, read as the library reads them: a CUDA kernel's parameters from its PTX
 /// (<see cref="CudaKernel"/>) and a HIP kernel's arguments from its GCN text's .arg lines (<see cref="GcnKernel"/>). The
 /// test runner in tests/Idrak.Tests runs <see cref="All"/> on every device; a failed check throws.
 /// </summary>

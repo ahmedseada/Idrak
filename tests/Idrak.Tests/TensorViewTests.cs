@@ -136,7 +136,7 @@ internal abstract partial class DesktopTests : Tests
     {
         if (device.Type != DeviceType.Cpu)
         {
-            return;                                                      // views on the GPUs are V2
+            return;                                                      // views on CUDA, Vulkan and HIP are V2
         }
 
         var random = new Random(3);

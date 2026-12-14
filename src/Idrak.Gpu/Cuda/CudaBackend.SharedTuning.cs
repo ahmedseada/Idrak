@@ -8,12 +8,12 @@ namespace Idrak.Gpu.Cuda;
 
 // The ranks of a cluster run rank 0's measured choices (ClusterOptions.ShareTuning): every choice
 // of CudaBackend.Tuning.cs (splits, tiles, kernel variants, the attention path and the span kernels), since several pick
-// different algorithms whose results differ in the last bits. Only choices of the same GPU (its UUID), driver and library
+// different algorithms whose results differ in the last bits. Only choices of the same CUDA device (its UUID), driver and library
 // build are taken (ChoicesIdentity: the tuning cache's identity with the UUID); another rank keeps its own.
 //
 // In one process a follower shares rank 0's tables and its measuring lock (Follow): a choice neither knows yet is measured
 // once, by whichever rank needs it first (the lock's re-check, as for two threads of one backend), and every rank runs it.
-// A follower that measures saves the shared table, which is rank 0's for this very GPU, driver and build, to the cache file
+// A follower that measures saves the shared table, which is rank 0's for this very CUDA device, driver and build, to the cache file
 // of that identity: the file rank 0 keeps. Across processes a rank takes rank 0's choices as the run starts (Import), and
 // never writes them to its own cache file (SaveTuning leaves out what was imported and not measured again here).
 internal sealed unsafe partial class CudaBackend
@@ -23,7 +23,7 @@ internal sealed unsafe partial class CudaBackend
     // Choices taken from another process's rank 0 (Import) and their values: not written to this backend's cache file.
     private Dictionary<TuneKey, int>? _imported;
 
-    /// <summary>What this backend's measured choices apply to: the GPU's UUID and the tuning cache's identity (device, driver, library build).</summary>
+    /// <summary>What this backend's measured choices apply to: the CUDA device's UUID and the tuning cache's identity (device, driver, library build).</summary>
     internal string ChoicesIdentity
     {
         get
@@ -81,7 +81,7 @@ internal sealed unsafe partial class CudaBackend
         return new MeasuredChoices(Kind, ChoicesIdentity, Name, entries);
     }
 
-    // Takes `choices` in place of this backend's own when measured on this GPU, driver and build (never written to its file).
+    // Takes `choices` in place of this backend's own when measured on this CUDA device, driver and build (never written to its file).
     internal MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
     {
         if (Refusal(choices.Kind, choices.Identity, choices.Device) is { } refused)
@@ -125,7 +125,7 @@ internal sealed unsafe partial class CudaBackend
         return new MeasuredChoicesResult(true, tables['t'].Count + tables['p'].Count, $"took rank 0's {tables['t'].Count + tables['p'].Count} choices ({choices.Device})");
     }
 
-    // Shares `leader`'s tables and measuring lock from now on, when it runs on this GPU, driver and build.
+    // Shares `leader`'s tables and measuring lock from now on, when it runs on this CUDA device, driver and build.
     internal MeasuredChoicesResult FollowChoices(CudaBackend leader)
     {
         if (ReferenceEquals(leader, this))

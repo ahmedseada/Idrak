@@ -8,7 +8,7 @@ using Idrak.Layers;
 using Idrak.Models.Abstractions;
 
 // dotnet run -c Release --project tests/Idrak.Tests -- --bench-window
-// Sliding windows and soft-caps on every device IDRAK_DEVICES names (default: every GPU found, else the CPU): decoding
+// Sliding windows and soft-caps on every device IDRAK_DEVICES names (default: every CUDA, Vulkan and HIP device found, else the CPU): decoding
 // attention from each row's window start against no window, and a windowed, soft-capped decoder generating through the
 // attention kernels against the composed path such layers took before (IDRAK_WINDOW_KERNELS=0: scores over every cached
 // slot, masked). Also --bench-vulkan window, which adds the dispatch counts.

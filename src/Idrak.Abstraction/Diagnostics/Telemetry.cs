@@ -16,7 +16,7 @@ public enum TelemetryLevel
     /// <summary>Training start and end, and one summary per epoch (loss, validation loss, metrics, throughput, memory).</summary>
     Training = 1 << 0,
 
-    /// <summary>One event per optimizer step with the batch loss. Reading the loss synchronizes the GPU once per batch.</summary>
+    /// <summary>One event per optimizer step with the batch loss. Reading the loss synchronizes the device once per batch.</summary>
     Batches = 1 << 1,
 
     /// <summary>Gradient L2 norm on every batch event (costs extra kernels and a synchronization per batch).</summary>
@@ -43,7 +43,7 @@ public enum TelemetryLevel
     Engine = 1 << 7,
 
     /// <summary>
-    /// Device failures (<see cref="DeviceFailed"/>): a GPU error, and an operation retried on the CPU; and the first host
+    /// Device failures (<see cref="DeviceFailed"/>): a CUDA, Vulkan or HIP error, and an operation retried on the CPU; and the first host
     /// fallback of each operation on a device (<see cref="HostFallback"/>); and each tuning a device measured
     /// (<see cref="TuningCompleted"/>: once per shape class, where a run's early steps spend their time); and each kernel
     /// set a device loads (<see cref="KernelsLoaded"/>: cold apart from warm). Rare; the built-in
@@ -269,7 +269,7 @@ public static class Telemetry
     public static TelemetryLevel ActiveLevels => s_levels;
 
     /// <summary>
-    /// GPU work runs asynchronously, so by default layer and operation timings measure launch time.
+    /// Work on CUDA, Vulkan and HIP runs asynchronously, so by default layer and operation timings measure launch time.
     /// Set this to synchronize the device before each measurement for true execution times
     /// (slower; for profiling only).
     /// </summary>

@@ -7,7 +7,7 @@ using Idrak.Gpu.Vulkan;
 
 // The Vulkan runtime: devices, memory, copies and SPIR-V dispatches. Run on the CPU, the checks test every Vulkan device
 // found (lavapipe, Mesa's software driver, here) on backends of their own. Each runs twice per device: as the device
-// copies (mapped memory on integrated GPUs and CPU drivers) and through a staging buffer. Without Vulkan they pass with
+// copies (mapped memory on integrated devices and CPU drivers) and through a staging buffer. Without Vulkan they pass with
 // a note.
 internal abstract partial class Tests
 {
@@ -596,7 +596,7 @@ internal abstract partial class Tests
             {
                 b.PenalizeRows(s[0], s[1], s[2], s[3], 2, vocabulary, 3 * vocabulary, 2 * vocabulary, ring, 10, 1.3f, 0.2f, 0.05f);
                 b.HistoryPush(s[4], s[2], s[3], 2, ring);
-            }, 1e-6f);                                                   // x / repeat: GPUs divide to 2.5 ULP (Vulkan), the CPU exactly
+            }, 1e-6f);                                                   // x / repeat: Vulkan divides to 2.5 ULP, the CPU exactly
         }
     });
 }

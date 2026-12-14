@@ -14,7 +14,7 @@ namespace Idrak.Abstraction.Devices.Cpu;
 /// <summary>
 /// The code a measured choice chooses between, as a fingerprint of 16 hex digits: the IL every one of its candidates can
 /// run, so that a kept choice (CpuChoices) is read only by a build whose candidates are the code they were when it was
-/// measured, and a build that changed them measures again, as a GPU backend's kept choices name a hash of its generated
+/// measured, and a build that changed them measures again, as the CUDA, Vulkan and HIP backends' kept choices name a hash of their generated
 /// kernels. From the root types (a choice's candidates' runs, closed over the kernels they run): every method of each,
 /// then every method a walked method calls or takes the address of, and every method of each type it names as a generic
 /// argument, a local or a type operand (how a kernel reaches its instruction set and its plan's steps: type parameters),

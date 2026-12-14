@@ -296,7 +296,7 @@ internal sealed unsafe partial class VulkanBackend
     // Rounds of paired timings a replayed measurement takes: half the cold rounds (CUDA's measured rule, TuneTiming.Rounds).
     private const int ReplayRounds = TuneTiming.Rounds / 2;
 
-    // GPU time a replay's recorded runs are sized to take (ms), and the most runs and copies of its rotated operands.
+    // Device time a replay's recorded runs are sized to take (ms), and the most runs and copies of its rotated operands.
     private const float ReplayMs = 0.15f;
     private const int ReplayMaxRuns = 512, ReplayMaxCopies = 128;
 

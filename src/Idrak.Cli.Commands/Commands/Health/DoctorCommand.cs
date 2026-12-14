@@ -11,7 +11,7 @@ namespace Idrak.Cli.Commands.Health;
 
 /// <summary>
 /// <c>idrak doctor</c> (<c>doc</c>): checks the runtime, every backend, each device, the caches, disk space, the config
-/// and the environment, and says what is missing with how to fix it. Exits with 1 when a check fails (a missing GPU
+/// and the environment, and says what is missing with how to fix it. Exits with 1 when a check fails (a missing CUDA, Vulkan or HIP
 /// backend is a warning: the CPU still works).
 /// </summary>
 internal sealed class DoctorCommand : Command

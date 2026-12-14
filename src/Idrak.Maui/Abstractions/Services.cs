@@ -168,7 +168,7 @@ public sealed record ProcessFacts(string OperatingSystem, string Architecture, s
 public sealed record DeviceReport(IReadOnlyList<DeviceDetails> Devices, IReadOnlyList<BackendInfo> Backends, ProcessFacts Process, string DefaultDevice, TimeSpan Elapsed);
 
 /// <summary>
-/// The devices as the library sees them inside the app's process: the CPU with its features, each GPU of every backend
+/// The devices as the library sees them inside the app's process: the CPU with its features, each CUDA, Vulkan and HIP device of every backend
 /// (on a phone, the Vulkan driver loaded in-process) with its measured kernel width, subgroup sizes and memory budget, and
 /// the memory each uses.
 /// </summary>

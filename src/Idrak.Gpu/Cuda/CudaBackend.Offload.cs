@@ -6,22 +6,22 @@ using static Idrak.Gpu.Cuda.CudaDriver;
 namespace Idrak.Gpu.Cuda;
 
 // Offloading (ComputeResources.OffloadToHostMemory): CUDA's implementation of IMemoryOffload. An offloaded storage lives
-// in pinned system memory mapped into the GPU's address space, so every kernel can still read and write it (over PCIe).
+// in pinned system memory mapped into the CUDA device's address space, so every kernel can still read and write it (over PCIe).
 //
 // - Moving: a storage moves by an asynchronous copy on the work stream and a swap of its address; the old block goes back
 //   to its pool, where stream order keeps it from being reused before the copy has read it. Moving is refused while a
 //   recorded graph exists (graphs hold raw addresses) or one is being recorded.
-// - Cold first: allocations that found the GPU full and went to system memory are counted; at the next step boundary
+// - Cold first: allocations that found the CUDA device full and went to system memory are counted; at the next step boundary
 //   (Rebalance, called by Optimizer.ZeroGrad) that many bytes of cold storages (optimizer state, then frozen weights,
-//   largest first) move out instead, so the next step's activations fit on the GPU. Moving happens at step boundaries;
+//   largest first) move out instead, so the next step's activations fit on the CUDA device. Moving happens at step boundaries;
 //   with other threads computing on the device, a move waits until none is inside an operation (the move guard of a device that offloads:
 //   every operation reads its addresses and queues its work inside one), and an allocation's placement of lookup tables
 //   runs only while none is.
-// - Staging: before a layer computes, its offloaded weights get a GPU copy (Pointer on the copy, Home on the system
+// - Staging: before a layer computes, its offloaded weights get a CUDA device copy (Pointer on the copy, Home on the system
 //   block) until the stage token is disposed; the next layer's copies start on a separate copy stream while this one
 //   computes (Prefetch). Copy blocks come from the caching pool, and layers of one model share shapes, so after the
 //   first pass staging allocates nothing.
-// - Returning: when the GPU has room again (beyond the return headroom (ComputeResources.OffloadReturnHeadroom), not counting the cache, so a
+// - Returning: when the CUDA device has room again (beyond the return headroom (ComputeResources.OffloadReturnHeadroom), not counting the cache, so a
 //   step's own activations are never pushed out), offloaded storages come back, hottest first.
 internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOffload
 {
@@ -33,7 +33,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     /// <summary>Recorded graphs not yet destroyed (tests: no move runs while one exists).</summary>
     internal int LiveGraphs => Volatile.Read(ref _liveGraphs);
 
-    // Under the pool lock: storages colder than Hot on the GPU (candidates to move out), storages in system memory (staged
+    // Under the pool lock: storages colder than Hot on the CUDA device (candidates to move out), storages in system memory (staged
     // or not), and the bytes of hot allocations that went to system memory since the last Rebalance.
     private readonly CudaStorageSet _cold = new(CudaStorageSet.Cold);
     private readonly CudaStorageSet _away = new(CudaStorageSet.Away);
@@ -41,7 +41,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     private long _spilled;
     private long _peakSpill;                                               // the largest spill since the last explicit return
 
-    // Background copies to the GPU (Prefetch): the copy block and the batch whose event marks the copy done, and the copies
+    // Background copies to the CUDA device (Prefetch): the copy block and the batch whose event marks the copy done, and the copies
     // dropped (their storage released, or not staged in time) whose blocks go back to the pool once the copy finished.
     internal sealed class PrefetchBatch(IntPtr done)
     {
@@ -69,7 +69,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     private IntPtr _copyStream;
     private readonly Stack<IntPtr> _offloadEvents = new();
 
-    /// <summary>Storages moved to system memory / back to the GPU, layers staged, and storages prefetched (for tests and diagnostics).</summary>
+    /// <summary>Storages moved to system memory / back to the CUDA device, layers staged, and storages prefetched (for tests and diagnostics).</summary>
     internal long MovedToHost, MovedToDevice, StagedStorages, PrefetchedStorages;
 
     public int OffloadedCount => Volatile.Read(ref _awayCount);
@@ -376,7 +376,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         return moved;
     }
 
-    // What a pass can still allocate on the GPU: the driver's free memory and the cache (released when an allocation needs
+    // What a pass can still allocate on the CUDA device: the driver's free memory and the cache (released when an allocation needs
     // it) past the reserve, within the memory limit.
     private long DeviceRoom()
     {
@@ -564,7 +564,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         return token;
     }
 
-    // Kernels read the GPU copy from now on; HomeBlock keeps the system block.
+    // Kernels read the CUDA device copy from now on; HomeBlock keeps the system block.
     private void StageLocked(CudaStorage s, CudaBlock block)
     {
         s.HomeBlock = s.Block;
@@ -621,7 +621,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         }
     }
 
-    // Moves a GPU storage to system memory (with the stream gate held); false when it cannot move now.
+    // Moves a CUDA device storage to system memory (with the stream gate held); false when it cannot move now.
     private bool MoveOut(CudaStorage s)
     {
         lock (_pool)
@@ -653,7 +653,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         }
     }
 
-    // Lookup tables (LookupTablePlacement.Automatic) still on the GPU: the first to leave it, for good, when an allocation
+    // Lookup tables (LookupTablePlacement.Automatic) still on the CUDA device: the first to leave it, for good, when an allocation
     // finds it full. Under the pool lock (the count is read without it, as a quick test).
     private readonly CudaStorageSet _lookupTables = new(CudaStorageSet.Tables);
     private int _lookupTableCount;
@@ -698,11 +698,11 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             return false;
         }
 
-        ReleaseCachedMemory();                                             // its GPU block back to the driver
+        ReleaseCachedMemory();                                             // its device block back to the driver
         return true;
     }
 
-    // The marked lookup tables to system memory for good, their GPU blocks back to the driver; false when none moved (none
+    // The marked lookup tables to system memory for good, their device blocks back to the driver; false when none moved (none
     // marked, another thread placed them meanwhile, or a graph may hold their addresses).
     private bool PlaceLookupTables(bool wait)
     {
@@ -783,7 +783,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         }
     }
 
-    // Moves an offloaded storage into GPU memory if it fits with keepFree bytes to spare; the system block goes to the host
+    // Moves an offloaded storage into CUDA device memory if it fits with keepFree bytes to spare; the system block goes to the host
     // pool, or into `released` when given (the caller frees those).
     private bool MoveIn(CudaStorage s, long keepFree, bool useCache, List<CudaBlock>? released)
     {
@@ -832,7 +832,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         }
     }
 
-    // A GPU block for `length` floats: from the cache (when allowed), else new memory if the GPU keeps the reserve plus
+    // A device block for `length` floats: from the cache (when allowed), else new memory if the CUDA device keeps the reserve plus
     // keepFree free and the memory limit allows it; null when there is no room. Never falls back to system memory.
     private CudaBlock? TryDeviceBlock(int length, long keepFree, bool useCache)
     {
@@ -904,7 +904,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     private void PushHostBlockLocked(CudaBlock block) => (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
 
-    // A GPU block back to the cache (or, while this thread records a graph, to the graph's blocks; or, marked for the
+    // A device block back to the cache (or, while this thread records a graph, to the graph's blocks; or, marked for the
     // driver, set apart: ReleaseToDriver). Under the pool lock.
     private void ReturnDeviceBlockLocked(CudaBlock block)
     {
@@ -936,7 +936,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     }
 
     // Offload bookkeeping when a storage is released for good (from Return, under the pool lock; possibly on the finalizer
-    // thread, so no driver calls): a staged storage gives back its GPU copy and points at its system block again.
+    // thread, so no driver calls): a staged storage gives back its device copy and points at its system block again.
     private void ForgetLocked(CudaStorage s)
     {
         _cold.Remove(s);

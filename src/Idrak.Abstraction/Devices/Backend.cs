@@ -603,7 +603,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual string KernelsIdentity => ProofRecords.Build(GetType().Assembly);
 
     /// <summary>
-    /// What this device's kernels run as, one line each, recorded with its proof (<see cref="ProofReport.Paths"/>): a GPU's
+    /// What this device's kernels run as, one line each, recorded with its proof (<see cref="ProofReport.Paths"/>): a CUDA, Vulkan or HIP device's
     /// instruction set version, target and features, and each module that loaded a plainer text than its own. None by default.
     /// </summary>
     public virtual IReadOnlyList<string> KernelPaths => [];
@@ -768,7 +768,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>What this device's kernels can do (see <see cref="BackendCapabilities"/>).</summary>
     public abstract BackendCapabilities Capabilities { get; }
 
-    /// <summary>A human-readable name of the device, such as the GPU model.</summary>
+    /// <summary>A human-readable name of the device, such as the card's model.</summary>
     public abstract string Name { get; }
 
     /// <summary>Whether this device can record and replay work as a graph now (<see cref="IGraphCaptureBackend"/>).</summary>

@@ -7,10 +7,10 @@ namespace Idrak.Optimizers;
 
 /// <summary>
 /// Runs another optimizer's step on the CPU, keeping its state (Adam's two moments: twice the parameters' size) in system
-/// memory instead of on the GPU. Each step downloads the gradients, updates CPU copies of the parameters with the CPU's
-/// SIMD kernels on all cores, and uploads the new values: only gradients and weights cross PCIe, never the state. On a GPU
+/// memory instead of on the device. Each step downloads the gradients, updates CPU copies of the parameters with the CPU's
+/// SIMD kernels on all cores, and uploads the new values: only gradients and weights cross PCIe, never the state. On a device with its own memory
 /// the copies go through pinned buffers in the background, so one parameter downloads while the previous one is updated
-/// and uploaded. Use it when the optimizer state does not fit on the GPU (full fine-tuning of a model that just fits).
+/// and uploaded. Use it when the optimizer state does not fit on the device (full fine-tuning of a model that just fits).
 /// Works with any optimizer that updates each parameter on its own (SGD, Adam, AdamW):
 /// <c>new HostOptimizer(model.Parameters(), ps =&gt; new AdamW(ps, 1e-4f))</c>. In data-parallel training (plan 23) the
 /// gradient synchronisation reduces the gradients on the host copies this optimizer downloads (<see cref="IHostGradients"/>),
@@ -71,7 +71,7 @@ public sealed class HostOptimizer : Optimizer, IHostGradients, IStatefulOptimize
 
         if (maxNorm > 0f)
         {
-            ClipGradientNormOnDevice(maxNorm);                             // on the GPU: no host wait, one pass
+            ClipGradientNormOnDevice(maxNorm);                             // on the device: no host wait, one pass
         }
 
         Update(release: true);
@@ -90,7 +90,7 @@ public sealed class HostOptimizer : Optimizer, IHostGradients, IStatefulOptimize
     }
 
     /// <summary>
-    /// Brings every gradient down to the host copies (in pieces through the pinned slots, a few ahead, on a GPU) without
+    /// Brings every gradient down to the host copies (in pieces through the pinned slots, a few ahead, on a device with its own memory) without
     /// updating: a gradient synchronisation then reduces them there (<see cref="IHostGradients"/>), and the next
     /// <see cref="Step()"/> or <see cref="ClipAndStep"/> clips and updates from the host values.
     /// </summary>

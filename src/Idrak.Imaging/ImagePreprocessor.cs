@@ -119,7 +119,7 @@ public sealed class ImagePreprocessor
     public bool Grayscale { get; init; }
 
     /// <summary>
-    /// Whether <see cref="Process(ImageData, Device?)"/> resizes, rescales and normalizes on a GPU in one device operation
+    /// Whether <see cref="Process(ImageData, Device?)"/> resizes, rescales and normalizes on a CUDA, Vulkan or HIP device in one device operation
     /// (<see cref="Backend.ResizeNormalize"/>) instead of on the host (default true). The device runs Pillow's 8-bit passes
     /// in integers with the same coefficients and the same per-channel table of the 256 byte values, so its values are the
     /// host path's bit for bit; a center crop, the CPU and <see cref="Pixels(ImageData)"/> take the host path.
@@ -257,7 +257,7 @@ public sealed class ImagePreprocessor
     /// <summary>
     /// The pixel values of several images (the views of a page, pages read together) as one [images, channels, height,
     /// width] tensor on <paramref name="device"/>, as <see cref="Process(ImageData, Device?)"/> makes each, so the same
-    /// values bit for bit: on a GPU (<see cref="ResizeOnDevice"/>, no center crop) each image's 8-bit planes are uploaded
+    /// values bit for bit: on a CUDA, Vulkan or HIP device (<see cref="ResizeOnDevice"/>, no center crop) each image's 8-bit planes are uploaded
     /// (a byte a value, not four) and resized, rescaled and normalized there, one device operation for the images of a
     /// size; on the CPU, and otherwise, the host path writes them into one pooled buffer, uploaded once.
     /// </summary>

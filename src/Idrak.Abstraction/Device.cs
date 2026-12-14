@@ -11,16 +11,16 @@ public enum DeviceType
     /// <summary>The host CPU, using SIMD and multi-threading.</summary>
     Cpu,
 
-    /// <summary>An NVIDIA GPU, driven through the CUDA driver API.</summary>
+    /// <summary>An NVIDIA card, driven through the CUDA driver API.</summary>
     Cuda,
 
-    /// <summary>A GPU driven through Vulkan compute (Intel, AMD and others), with kernels generated as SPIR-V.</summary>
+    /// <summary>A card driven through Vulkan compute (Intel, AMD and others), with kernels generated as SPIR-V.</summary>
     Vulkan,
 
     /// <summary>Another kind of device (a test's, an app's own kind).</summary>
     Other,
 
-    /// <summary>An AMD GPU driven through the HIP runtime (the graphics driver's on Windows, ROCm's on Linux), with Idrak's own GCN kernels; no SDK.</summary>
+    /// <summary>An AMD card driven through the HIP runtime (the graphics driver's on Windows, ROCm's on Linux), with Idrak's own GCN kernels; no SDK.</summary>
     Hip,
 }
 
@@ -77,7 +77,7 @@ public sealed class Device : IEquatable<Device>
     /// <summary>Makes <see cref="Default"/> the CPU by default again (a test runner restoring what it pinned).</summary>
     internal static void ClearDefault() => Volatile.Write(ref s_setDefault, null);
 
-    /// <summary>Whether this is the CPU or a GPU.</summary>
+    /// <summary>Whether this is the CPU or a CUDA, Vulkan or HIP device.</summary>
     public DeviceType Type { get; }
 
     /// <summary>The device's index among those of its kind; always 0 for the CPU.</summary>
@@ -95,7 +95,7 @@ public sealed class Device : IEquatable<Device>
     /// <summary>What was measured on the device (its bus, the links timed from it), each once, kept on the device itself.</summary>
     public DeviceMeasurements Measured { get; } = new();
 
-    /// <summary>A human-readable name, such as the GPU model.</summary>
+    /// <summary>A human-readable name, such as the card's model.</summary>
     public string Name => Backend.Name;
 
     /// <summary>
@@ -106,8 +106,8 @@ public sealed class Device : IEquatable<Device>
     public ProofReport? Proof { get; internal set; }
 
     /// <summary>
-    /// True for a GPU (a device with its own memory and kernels), false for the CPU. For questions such as "does a model
-    /// on this device use GPU memory"; which kernels a device has is the backend's to answer.
+    /// True for a CUDA, Vulkan or HIP device (a device with its own memory and kernels), false for the CPU. For questions such as "does a model
+    /// on this device use device memory"; which kernels a device has is the backend's to answer.
     /// </summary>
     public bool IsGpu => Type != DeviceType.Cpu;
 

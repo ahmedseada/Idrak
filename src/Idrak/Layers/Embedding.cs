@@ -7,7 +7,7 @@ namespace Idrak.Layers;
 
 /// <summary>
 /// Maps integer token ids to learned vectors: [..., ] ids → [..., dim]. Ids are stored as floats
-/// (exact up to 16,777,216) and must lie in [0, vocabulary). On the CPU an invalid id throws; on the GPU
+/// (exact up to 16,777,216) and must lie in [0, vocabulary). On the CPU an invalid id throws; on CUDA, Vulkan and HIP
 /// it is clamped to the valid range, so validate ids when loading data.
 /// </summary>
 public sealed class Embedding : Module, INamedWeights, IOffloadableLayer

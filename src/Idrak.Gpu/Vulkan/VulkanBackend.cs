@@ -9,7 +9,7 @@ using static Idrak.Gpu.Vulkan.VulkanDriver;
 namespace Idrak.Gpu.Vulkan;
 
 /// <summary>
-/// A GPU driven through Vulkan compute (Intel and AMD GPUs, and any other Vulkan 1.1 device). One compute queue; one
+/// A device driven through Vulkan compute (Intel and AMD cards, and any other Vulkan 1.1 device). One compute queue; one
 /// buffer and memory allocation per storage, pooled by exact size; kernels are SPIR-V dispatched in order
 /// (<see cref="Dispatch"/>, VulkanBackend.Dispatch.cs).
 ///
@@ -22,8 +22,8 @@ namespace Idrak.Gpu.Vulkan;
 /// copies through staging everywhere; IDRAK_VULKAN_STORAGE names a memory.
 ///
 /// Devices are numbered (vulkan:0, vulkan:1, …) by what they report, not the loader's order (<see cref="DeviceOrder"/>).
-/// An integrated GPU whose system memory is larger than its own carve-out (<see cref="SystemMemoryCandidates(IReadOnlyList{StorageCandidate}, VkPhysicalDeviceMemoryProperties)"/>)
-/// is listed a second time after all of them, as "NAME, system memory": the same GPU with its storages in the system
+/// An integrated device whose system memory is larger than its own carve-out (<see cref="SystemMemoryCandidates(IReadOnlyList{StorageCandidate}, VkPhysicalDeviceMemoryProperties)"/>)
+/// is listed a second time after all of them, as "NAME, system memory": the same device with its storages in the system
 /// memory it reaches, for models the carve-out cannot hold (the first keeps the measured choice and its faster reads).
 /// IDRAK_VULKAN_SYSTEM_MEMORY_DEVICE=0 lists only the first.
 /// </summary>
@@ -157,7 +157,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         _storageCandidates = [.. StorageCandidates(memory, typeBits, physical.Facts.DeviceType)];
         if (physical.SystemMemory)
         {
-            // The second listing of an integrated GPU: its storages only in the system memory larger than its carve-out,
+            // The second listing of an integrated device: its storages only in the system memory larger than its carve-out,
             // mapped (host-cached or write-combined) or reached through staging copies like any device memory (still
             // measured; IDRAK_VULKAN_STAGING and a test's staging backend take the last).
             var system = SystemMemoryCandidates(_storageCandidates, memory);
@@ -319,7 +319,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         long? stagingBytes = null, long? pageBytes = null) =>
         new(Probe.Value.Devices[ordinal], ordinal, preferMapped, pushDescriptors, maxAllocations, stagingBytes, pageBytes);
 
-    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one GPU): its own logical
+    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one Vulkan device): its own logical
     // device, queue, pool and cap, with the staging choice every backend of the process makes. Vulkan has no host
     // offloading, so the cap is hard.
     internal static VulkanBackend CreateSeparate(int ordinal, SeparateBackendOptions options) =>
@@ -473,9 +473,9 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
     /// <summary>
     /// The order of the devices (indices into <paramref name="devices"/>, as the loader enumerated them) that vulkan:0,
-    /// vulkan:1, … name. The loader's order is not stable across processes (on a laptop with two GPUs it changes with
+    /// vulkan:1, … name. The loader's order is not stable across processes (on a laptop with two cards it changes with
     /// power state), so ordinals come from what each device reports instead: its type (discrete, integrated, virtual,
-    /// CPU, other), then its deviceUUID's bytes, then its driverUUID's (one GPU through two drivers); a device without a
+    /// CPU, other), then its deviceUUID's bytes, then its driverUUID's (one card through two drivers); a device without a
     /// UUID (all zeros) comes after those with one, by PCI address (when reported), then name. The loader's order only
     /// breaks what is left (identical reports). Never the vendor or the card.
     /// </summary>

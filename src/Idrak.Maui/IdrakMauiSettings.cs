@@ -79,7 +79,7 @@ public sealed class IdrakSetting
     /// <summary>For a number that has one, the range a slider shows (its least, its most, its step); null for the rest.</summary>
     public (double Minimum, double Maximum, double Step)? Range { get; }
 
-    // The group of a setting by its key: the chat's, the GPU's and CPU's limits, storage, models in memory, the rest general.
+    // The group of a setting by its key: the chat's, the devices' and the CPU's limits, storage, models in memory, the rest general.
     private static string GroupOf(string key) => key switch
     {
         _ when key.StartsWith("chat_", StringComparison.Ordinal) => "Chat",

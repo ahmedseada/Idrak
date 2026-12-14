@@ -23,7 +23,7 @@ internal static class TuneTiming
     /// </summary>
     internal const float Margin = 0.97f;
 
-    /// <summary>GPU time (ms) every candidate runs, in turns, before timing, at the least (Warm)…</summary>
+    /// <summary>Device time (ms) every candidate runs, in turns, before timing, at the least (Warm)…</summary>
     internal const float WarmMinMs = 25f;
 
     /// <summary>… and at the most, when its speed has not settled before.</summary>
@@ -335,10 +335,10 @@ internal static class TuneTiming
     }
 
     /// <summary>
-    /// Runs <paramref name="pass"/> (every candidate once; returns its GPU time in ms) until the GPU's speed has settled:
-    /// at least <paramref name="minMs"/> of GPU time, then until two consecutive windows of about
+    /// Runs <paramref name="pass"/> (every candidate once; returns its device time in ms) until the device's speed has settled:
+    /// at least <paramref name="minMs"/> of device time, then until two consecutive windows of about
     /// <paramref name="windowMs"/> each take the same time per pass within <paramref name="tolerance"/>, or
-    /// <paramref name="maxMs"/> in all. Returns the GPU time spent. A GPU that was idle runs at a fraction of its clocks
+    /// <paramref name="maxMs"/> in all. Returns the device time spent. A device that was idle runs at a fraction of its clocks
     /// for the first milliseconds of work; timings taken then compare candidates at another speed than decoding runs at.
     /// With <paramref name="quietMs"/> (a host-timed pass: <see cref="HostQuietMs"/>), the passes also run until the
     /// runtime has compiled nothing for that long of them.

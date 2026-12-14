@@ -6,7 +6,7 @@ using Idrak.Gpu.Cuda;
 namespace Idrak.Gpu.Vulkan;
 
 /// <summary>
-/// GPUs through Vulkan compute as a device kind ("vulkan:N"): listed unless CUDA drives the same GPU (the same deviceUUID)
+/// Devices through Vulkan compute as a device kind ("vulkan:N"): listed unless CUDA drives the same card (the same deviceUUID)
 /// or they are CPU-type devices (software drivers: reached by name, e.g. for tests). Only what the device reports
 /// decides: its type and its UUID.
 /// </summary>
@@ -20,7 +20,7 @@ public static class VulkanDevices
 
     /// <summary>
     /// The first device of <paramref name="others"/> whose UUID is <paramref name="uuid"/> (its kind's display name and its
-    /// device name), or null: the same physical GPU, reached through another API. An empty or missing UUID matches none.
+    /// device name), or null: the same physical card, reached through another API. An empty or missing UUID matches none.
     /// </summary>
     public static (string Display, string Device)? DrivenBy(Guid? uuid, IEnumerable<IDeviceKind> others)
     {
@@ -109,7 +109,7 @@ public static class VulkanDevices
 
         public Backend? OpenSeparate(SeparateBackendOptions options) => VulkanBackend.CreateSeparate(ordinal, options);
 
-        // The CUDA device that reaches the same GPU, or null: CUDA's kernels drive it, so this listing is by name only.
+        // The CUDA device that reaches the same card, or null: CUDA's kernels drive it, so this listing is by name only.
         private (string Display, string Device)? DrivenElsewhere => DrivenBy(Uuid, [CudaDevices.Kind]);
     }
 }

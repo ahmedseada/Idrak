@@ -10,7 +10,7 @@ using Idrak.Cluster;
 using Idrak.Gpu.Vulkan;
 
 // A separate backend is disposable (plan 36, G-1b, item G6): its memory, kernels and streams go back to the device, a
-// call after that fails naming it, and the device's own backend lives for the process. On a GPU, creating and disposing a
+// call after that fails naming it, and the device's own backend lives for the process. On a CUDA, Vulkan or HIP device, creating and disposing a
 // separate backend again and again leaves the device's free memory where it started (rule 77).
 internal abstract partial class DesktopTests : Tests
 {

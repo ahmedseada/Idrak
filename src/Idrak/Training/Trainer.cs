@@ -92,7 +92,7 @@ public sealed record EvaluationResult(double Loss, IReadOnlyDictionary<string, d
 /// <summary>
 /// Runs the training loop: batches from a <see cref="DataLoader"/> (or any other <see cref="IBatchSource"/>), forward,
 /// loss, backward, optimizer step, metrics, validation, early stopping, and telemetry for every step. Memory for each
-/// step is recycled automatically, and the loss is accumulated on the device so the GPU is only synchronized once per
+/// step is recycled automatically, and the loss is accumulated on the device so it is only synchronized once per
 /// epoch (unless per-batch telemetry is requested).
 /// </summary>
 /// <example>

@@ -306,7 +306,7 @@ internal abstract partial class Tests
         public void OnTuning(in TuningCompleted e) => _counts[e.Operation] = Count(e.Operation) + 1;
     }
 
-    // Pure (no GPU): the comparison with an injected timer.
+    // Pure (no device): the comparison with an injected timer.
     internal static void TuneMedians(Device device)
     {
         if (device.Type != DeviceType.Cpu)
@@ -380,7 +380,7 @@ internal abstract partial class Tests
         Check(gainConfirmed * 2 >= gainOnce, $"and most real gains still are ({gainConfirmed}, {gainOnce} without)");
     }
 
-    // Pure (no GPU): the tie set, the busy device's retries and a lane's split around its launches.
+    // Pure (no device): the tie set, the busy device's retries and a lane's split around its launches.
     internal static void TuneTies(Device device)
     {
         if (device.Type != DeviceType.Cpu)
@@ -620,7 +620,7 @@ internal abstract partial class Tests
         }
     }
 
-    // Pure (no GPU): StepRetimes with a played decode, as CudaBackend.Retime.cs and VulkanBackend.Retime.cs drive it: each
+    // Pure (no device): StepRetimes with a played decode, as CudaBackend.Retime.cs and VulkanBackend.Retime.cs drive it: each
     // chunk replays the latest recording, recorded again where the epoch moved.
     internal static void TuneTiesInStep(Device device)
     {
@@ -711,7 +711,7 @@ internal abstract partial class Tests
             $"one lane a pass, forwards then backwards, twice; the faster pass wins ({string.Join(" ", passLanes)} -> {passes.Value(p)})");
     }
 
-    // Pure (no GPU): PassRetimes with a played device, as CudaBackend.Retime.cs drives it.
+    // Pure (no device): PassRetimes with a played device, as CudaBackend.Retime.cs drives it.
     internal static void TuneTiesInPass(Device device)
     {
         if (device.Type != DeviceType.Cpu)
@@ -893,7 +893,7 @@ internal abstract partial class Tests
         passes.Clear();
     }
 
-    // Pure (no GPU): a clock that drifts through the whole measurement (a device still raising its clocks, or one
+    // Pure (no device): a clock that drifts through the whole measurement (a device still raising its clocks, or one
     // lowering them under a power limit) does not move the choice. Shaped like the 151936-column head where the
     // formula's choice is 1 split: --bench-gemv found 1 split fastest, yet the measured choice, timed under a drifting
     // clock, ran slower.
@@ -957,7 +957,7 @@ internal abstract partial class Tests
         Check(CudaBackend.TimingRepeats(0.007f, cold: false) == 16 && CudaBackend.TimingRepeats(0.007f, cold: true) == 4, "7 µs: 16 back to back, 4 cold");
     }
 
-    // Pure (no GPU): TuneTiming's choice under a clock step and its warm-up, with fake timers shaped like --bench-gemv's
+    // Pure (no device): TuneTiming's choice under a clock step and its warm-up, with fake timers shaped like --bench-gemv's
     // results.
     internal static void GemvSelection(Device device)
     {
@@ -969,7 +969,7 @@ internal abstract partial class Tests
         // Times shaped like a measured decoding product's: 6 splits the fastest, the formula's 8 slower.
         var addNorm30 = new Dictionary<int, float> { [1] = 40f, [2] = 26f, [3] = 19f, [4] = 17f, [6] = 15f, [8] = 20f, [12] = 19f, [16] = 21f, [24] = 25f, [32] = 29f };
 
-        // A clock that rises 3x part way through the measurement (an idle laptop GPU): with ratios of pairs the choice
+        // A clock that rises 3x part way through the measurement (an idle laptop card): with ratios of pairs the choice
         // is 6 wherever the step falls; medians of the times themselves chose differently by where it fell.
         int[] list = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];                         // the split counts of k 2048
         int total = 2 * (list.Length - 1) * TuneTiming.Rounds;                 // the first pass's timings: pairs with the formula's choice
@@ -998,7 +998,7 @@ internal abstract partial class Tests
 
         Check(rawWrong > 0, $"medians of the raw times are thrown off by some step positions ({rawWrong} of {total + 1})");
 
-        // The warm-up: stops soon on a settled GPU, waits out a clock ramp, and is bounded.
+        // The warm-up: stops soon on a settled device, waits out a clock ramp, and is bounded.
         float steady = TuneTiming.Warm(() => 1f);
         Check(steady >= TuneTiming.WarmMinMs && steady <= TuneTiming.WarmMinMs + 10f, $"settled GPU: about the minimum ({steady} ms)");
         float spent = 0f;
@@ -1014,7 +1014,7 @@ internal abstract partial class Tests
         Check(noisy >= TuneTiming.WarmMaxMs && noisy < TuneTiming.WarmMaxMs + 3f, $"never settling: stops at the bound ({noisy} ms)");
     }
 
-    // Pure (no GPU apart from the backend-free helpers): the file format, identity checks, saving and loading.
+    // Pure (no device apart from the backend-free helpers): the file format, identity checks, saving and loading.
     internal static void TuningCacheFile(Device device)
     {
         if (device.Type != DeviceType.Cpu)

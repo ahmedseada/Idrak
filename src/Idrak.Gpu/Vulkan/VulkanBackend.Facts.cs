@@ -20,7 +20,7 @@ internal sealed record VulkanDeviceFacts
     /// <summary>VK_PHYSICAL_DEVICE_TYPE_* (integrated, discrete, virtual, CPU, other).</summary>
     public uint DeviceType { get; init; }
 
-    /// <summary>deviceUUID: the same GPU reports the same UUID through every API (CUDA's cuDeviceGetUuid too).</summary>
+    /// <summary>deviceUUID: the same card reports the same UUID through every API (CUDA's cuDeviceGetUuid too).</summary>
     public Guid DeviceUuid { get; init; }
 
     /// <summary>The device's PCI address (domain, bus, device, function) when it reports one (VK_EXT_pci_bus_info), else null.</summary>

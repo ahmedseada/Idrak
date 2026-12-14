@@ -8,11 +8,11 @@ namespace Idrak.Abstraction.Devices.Cpu;
 /// <summary>
 /// The owner's tie rule on the CPU: a measured choice's tie (<see cref="CpuChoices.Pick{TC}"/>: within 3 % of the
 /// fastest, re-timed head to head over the candidates' own repeated runs) is re-timed again inside the real pass as it
-/// runs (<see cref="PassRetimes"/>, the same sets the GPUs' tuners use): its lanes take the choice's uses in turns, each use
+/// runs (<see cref="PassRetimes"/>, the same sets the devices' tuners use): its lanes take the choice's uses in turns, each use
 /// timed by the host's clock as the segment of the pass it starts (the work after it, the caches as the pass leaves them),
 /// and the faster wins by any amount; the decision then replaces the choice where it is kept (<c>keep</c>: the plan's table
 /// and the machine's file). A measurement made inside a segment upsets it (taken again). Repeated runs of one product
-/// alone, its operands warm in the caches and nothing around it, are not the pass (the GPUs' ties so timed ran apart in
+/// alone, its operands warm in the caches and nothing around it, are not the pass (the devices' ties so timed ran apart in
 /// it): the pass decides. IDRAK_CPU_HIDE's "retime.pass": the tie keeps the head to head's winner, as before. One process-wide set of ties (the CPU's choices are the process's), fixed
 /// arrays by place: no lookup.
 /// </summary>
@@ -59,7 +59,7 @@ internal static class CpuRetimes
         }
     }
 
-    // Whether `setting` names retime.pass (an unknown name throws, as the GPUs' variables do).
+    // Whether `setting` names retime.pass (an unknown name throws, as IDRAK_CUDA_HIDE's and IDRAK_VULKAN_HIDE's do).
     private static bool Names(string? setting)
     {
         bool hidden = false;

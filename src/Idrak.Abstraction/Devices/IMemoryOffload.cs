@@ -35,8 +35,8 @@ public enum LookupTablePlacement : byte
 }
 
 /// <summary>
-/// Keeping tensors in system memory for a device whose own memory is full, implemented by each GPU backend that can
-/// (CUDA today; other GPU backends add their own). The library only talks to this interface: a device without it
+/// Keeping tensors in system memory for a device whose own memory is full, implemented by each device backend that can
+/// (CUDA today; Vulkan and HIP may add their own). The library only talks to this interface: a device without it
 /// (the CPU, whose tensors are in system memory already) offloads nothing, and every caller simply skips the step.
 /// </summary>
 /// <remarks>

@@ -5,8 +5,8 @@ namespace Idrak.Cli.Shared;
 
 /// <summary>
 /// The memory a device offers to the design rules. The CPU offers what the .NET runtime may use (or the CPU limit set
-/// on <see cref="ComputeResources"/>); a GPU offers the limit set on <see cref="ComputeResources.GpuMemoryLimit"/>. The
-/// library does not report a GPU's own memory size (a gap noted in the plan), so without a limit a GPU's memory is
+/// on <see cref="ComputeResources"/>); a CUDA, Vulkan or HIP device offers the limit set on <see cref="ComputeResources.GpuMemoryLimit"/>. The
+/// library does not report such a device's own memory size (a gap noted in the plan), so without a limit its memory is
 /// unknown and the rules say so instead of guessing.
 /// </summary>
 internal static class DeviceMemory

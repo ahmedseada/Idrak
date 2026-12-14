@@ -7,7 +7,7 @@ namespace Idrak.Abstraction.Devices;
 
 /// <summary>
 /// Whether the machine runs on mains power or on its battery, as the operating system reports it. Laptops clock their
-/// GPUs and CPUs down on battery, so a choice measured there (a split count, a cut-over) can be wrong on mains power and
+/// Cards and CPUs down on battery, so a choice measured there (a split count, a cut-over) can be wrong on mains power and
 /// the other way round: the tuning caches of every backend keep one set of choices per power source. Read once per
 /// process, so the choices a process measures and saves stay under one key. A machine without a battery, or one the
 /// operating system says nothing about, counts as mains. <c>IDRAK_POWER_SOURCE=ac|battery</c> overrides it (tests).

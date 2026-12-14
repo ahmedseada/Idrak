@@ -569,7 +569,7 @@ internal sealed unsafe partial class CpuBackend
                     return rowValues[rowShift + At(t, c)];
                 }
 
-                // Each row kept near zero, as the GPUs keep it (over hundreds of steps α itself falls to about -1,500, where
+                // Each row kept near zero, as the CUDA, Vulkan and HIP kernels keep it (over hundreds of steps α itself falls to about -1,500, where
                 // a float holds ~1e-4 and the rounding piles up): row t is a_t = α_t - P_t, the row's maximum subtracted
                 // and its offset P_t (the maxima so far) summed in double; an all -∞ row counts as maximum 0.
                 var alpha = new float[Math.Max(1, length) * states];

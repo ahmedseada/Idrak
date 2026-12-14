@@ -857,7 +857,7 @@ internal abstract partial class Tests
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {type}: written (relative error {error / energy:0.0000}), read, multiplied by the CPU (worst {worst:0.00000} of the magnitudes)"));
     }
 
-    // A prompt's rows (a GPU's tensor-core lanes: float16 values in float16, bfloat16 in bfloat16, x rounded to the kind,
+    // A prompt's rows (a CUDA or Vulkan device's tensor-core lanes: float16 values in float16, bfloat16 in bfloat16, x rounded to the kind,
     // float16's rows scaled into its range) against the float64 product of x and the stored values: each output's error
     // over the sum of its terms' magnitudes; row 5 holds values to 2e5 (past float16's 65504), row 9 values near 1e-6.
     private static void TypesHalfPrompt(Device device)

@@ -47,7 +47,7 @@ public sealed record BeamOptions
     /// log-softmax and each row's best 2·beams tokens (and one more for each token the row may not take that step) are
     /// found on the decoder's device (<c>Tensor.LogSoftmaxTopK</c>) and only those are read back, not beams × vocabulary
     /// logits. False reads every row back and chooses on the host. A <see cref="LogitsFilter"/> changes whole rows, so
-    /// with one the rows are always read back. The CPU chooses the same tokens with the same scores either way; a GPU's
+    /// with one the rows are always read back. The CPU chooses the same tokens with the same scores either way; a CUDA, Vulkan or HIP device's
     /// log-softmax sums in float32 where the host sums in double, so its scores may differ by float rounding.
     /// </summary>
     public bool SelectOnDevice { get; init; } = true;

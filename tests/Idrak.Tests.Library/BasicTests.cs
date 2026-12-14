@@ -305,7 +305,7 @@ internal abstract partial class Tests
         Check(after == before, $"in-use memory grew from {before} to {after} bytes");
     }
 
-    // 1.1 million rows: more than 65,535 blocks of the 16-row tile, the grid's y limit on CUDA GPUs. A Conv2d's im2col
+    // 1.1 million rows: more than 65,535 blocks of the 16-row tile, the grid's y limit on CUDA devices. A Conv2d's im2col
     // product over 10,000 MNIST images has 7.8 million (it failed with CUDA_ERROR_INVALID_VALUE).
     internal static void MatMulManyRows(Device device)
     {

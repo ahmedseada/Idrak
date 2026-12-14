@@ -158,7 +158,7 @@ internal sealed class TuneTool(ToolConsole console)
     private string optimizerName = "adamw", scheduleName = "cosine", lossName = "sft", adapterType = "lora";
     private float weightDecay, momentum = 0.9f;
     private float? beta, margin;
-    private Device device = Device.Default;                                    // the best GPU found, else the CPU
+    private Device device = Device.Default;                                    // the best CUDA, Vulkan or HIP device found, else the CPU
 
     // Images (a vision-language model) and answer scores.
     private string? dataFormat, imagesRoot, imageTransform, featureCache, tuningMetric, audiosRoot, audioPrompt;

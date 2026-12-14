@@ -8,7 +8,7 @@ using Idrak.Layers.Abstractions;
 namespace Idrak;
 
 /// <summary>
-/// Where the library meets <see cref="IMemoryOffload"/> (implemented by GPU backends that can keep tensors in system
+/// Where the library meets <see cref="IMemoryOffload"/> (implemented by the CUDA, Vulkan or HIP backends that can keep tensors in system
 /// memory): layers stage their offloaded weights on the device while they compute, forward and backward, with the next
 /// layer's copied in the background; frozen weights and optimizer state are marked cold; offloaded tensors move between
 /// steps. A device without offload support (the CPU) skips all of it, and with nothing offloaded each hook is one check.

@@ -21,7 +21,7 @@ public readonly record struct MemoryFigure(long Free, long Total)
 /// <summary>
 /// The device facts the library lists (<c>DeviceInfo.Facts</c>), read for the app's cards and tiles: the CPU's memory from
 /// the system's figure (not the runtime's, which under Mono is its heap budget), its core groups and vector paths in a
-/// line, and a GPU's kernels the driver refused (each run on a fallback). Only what the facts say; nothing is measured here.
+/// line, and a CUDA, Vulkan or HIP device's kernels the driver refused (each run on a fallback). Only what the facts say; nothing is measured here.
 /// </summary>
 public static class DeviceFacts
 {
@@ -124,7 +124,7 @@ public static class DeviceFacts
     }
 
     /// <summary>
-    /// The kernels a GPU's driver refused, one entry each ("int8_gemv at width 64 (…); instead: the host"), from its
+    /// The kernels a CUDA, Vulkan or HIP device's driver refused, one entry each ("int8_gemv at width 64 (…); instead: the host"), from its
     /// "refused kernels" fact; empty for "none" or no fact.
     /// </summary>
     public static IReadOnlyList<string> RefusedKernels(string? text)

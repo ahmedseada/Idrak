@@ -246,7 +246,7 @@ internal abstract partial class Tests
 
     // The sampler on a parallel device: the same input sampled again and again gives the same tokens and statistics, bit
     // for bit (a race between invocations or between the two top-k stages shows up as a run that differs). 1,000 runs on
-    // a GPU, 20 on a CPU driver (which runs a workgroup's invocations in turn, so it cannot show such races anyway). Run on
+    // a Vulkan device, 20 on a CPU driver (which runs a workgroup's invocations in turn, so it cannot show such races anyway). Run on
     // the Vulkan device itself, as the device copies.
     internal static void VulkanSamplerRepeatable(Device device)
     {
@@ -344,7 +344,7 @@ internal abstract partial class Tests
                     System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<AxpbArguments>(in arguments)));
             }
 
-            const int N = 300_000;                                       // enough work per dispatch for overlap to show on a GPU
+            const int N = 300_000;                                       // enough work per dispatch for overlap to show on a Vulkan device
             var storages = Enumerable.Range(0, 10).Select(_ => backend.Allocate(N, zeroed: true)).ToArray();
             try
             {

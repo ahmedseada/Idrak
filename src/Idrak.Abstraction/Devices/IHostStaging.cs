@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// Pinned system-memory buffers ("slots") that a GPU backend copies to and from in the background, queued after the
+/// Pinned system-memory buffers ("slots") that a CUDA, Vulkan or HIP backend copies to and from in the background, queued after the
 /// work already issued, so the host can compute on one slot while others are in flight (used by
 /// <c>Idrak.Optimizers.HostOptimizer</c>). A device without it (the CPU) returns null from
 /// <see cref="Backend.CreateHostStaging"/> and callers copy synchronously.

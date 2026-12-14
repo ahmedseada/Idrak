@@ -174,7 +174,7 @@ public sealed class Gemma3ImageEncoder : Module, ITrainableVisionEncoder, IVisio
 
         var config = Vision.Encoder;
 
-        // Every view's pixel values as one batch on the encoder's device (ImagePreprocessor.ProcessBatch): on a GPU the views'
+        // Every view's pixel values as one batch on the encoder's device (ImagePreprocessor.ProcessBatch): on a CUDA, Vulkan or HIP device the views'
         // bytes are uploaded and resized there (the host's values bit for bit); on the CPU written into one pooled buffer,
         // so a page leaves no 9.6 MB arrays on the managed heap either way.
         Tensor input;

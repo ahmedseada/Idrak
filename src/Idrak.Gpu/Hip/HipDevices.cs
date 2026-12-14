@@ -3,7 +3,7 @@
 
 namespace Idrak.Gpu.Hip;
 
-/// <summary>AMD GPUs through the HIP runtime as a device kind ("hip:N"), found by the runtime's probe alone, each listed.</summary>
+/// <summary>AMD HIP devices through the HIP runtime as a device kind ("hip:N"), found by the runtime's probe alone, each listed.</summary>
 public static class HipDevices
 {
     /// <summary>The HIP kind ("hip").</summary>

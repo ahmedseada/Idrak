@@ -342,7 +342,7 @@ internal sealed class VoiceTrainCommand : Command
     }
 
     // --time-steps: steps until the second pass over the recordings (the first takes every clip's training rows), then 3 timed
-    // by the clock and 2 with every GPU kernel timed (slower, so timed apart): what a step takes, in how many launches, and on what.
+    // by the clock and 2 with every kernel timed (slower, so timed apart): what a step takes, in how many launches, and on what.
     private static int Profile(CommandContext context, IAdversarialSpeechSynthesizer model, SpeechSource train, SpeechTrainingOptions options, string scratch)
     {
         const int Timed = 3, Profiled = 2;

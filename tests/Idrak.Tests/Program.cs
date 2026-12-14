@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-// Self-contained test runner (no test framework dependency). Runs on the CPU and every CUDA GPU;
+// Self-contained test runner (no test framework dependency). Runs on the CPU and every CUDA device;
 //   IDRAK_DEVICES=cpu,cuda:0,vulkan:1 …   only these devices (… -- --list-devices shows them all, as a table)
 //   dotnet run --project tests/Idrak.Tests                  run every test on every available device
 //   dotnet run --project tests/Idrak.Tests -- --dump-ptx f  write the generated CUDA kernels to f
@@ -10,9 +10,9 @@
 //   … -- --bench-vulkan [sections]                                               time every Vulkan device (or those IDRAK_DEVICES names): dispatches, copies, products, attention, decoders
 //   … -- --bench-hip [launch|copies|fill]                                        time every HIP device (or those IDRAK_DEVICES names): GCN launch cost (code object load cold and warm, tiny and large fill_f32), copies, fill bandwidth; see BenchHip.cs
 //   … -- --bench-text [text] [tokenizers] [trainers]                             time the text paths (default all): text: tokenizer, chat template, parsing, chunking, BM25 on the README; tokenizers: each fixture tokenizer's load, encodes and batches on the fixture corpus (IDRAK_BENCH_TEXT_CHARACTERS, _SECONDS, _LOADS, _WORKERS, _TOKENIZERS, _REFERENCE); trainers: bpe, unigram, wordpiece (IDRAK_BENCH_TEXT_TRAIN_FILES, _TRAIN_MB, _TRAIN_VOCAB, _WORKERS); see BenchText.cs
-//   … -- --bench-window                                                          time windowed and soft-capped attention, kernels against the composed path (IDRAK_DEVICES, default every GPU)
+//   … -- --bench-window                                                          time windowed and soft-capped attention, kernels against the composed path (IDRAK_DEVICES, default every CUDA, Vulkan and HIP device)
 //   … -- --bench-spans [spans|composed|fastest] [train]                          time a 4,096-token bidirectional attention pass: tiled, composed, the measured choice (default all); train: forward and backward (IDRAK_DEVICES, default the CPU)
-//   … -- --bench-conv                                                            time convolutions (forward, both gradients) per path: host fallback, composed, implicit tiles, depthwise, the measured choice (IDRAK_DEVICES, default every GPU)
+//   … -- --bench-conv                                                            time convolutions (forward, both gradients) per path: host fallback, composed, implicit tiles, depthwise, the measured choice (IDRAK_DEVICES, default every CUDA, Vulkan and HIP device)
 //   … -- --bench-vision                                                         time Gemma 3 4B's image encoder and projector (random weights, one 896 x 896 image; IDRAK_DEVICES, default the CPU)
 //   … -- --bench-image                                                         time the CPU side of reading a page (decoders, every image transform, the preprocessor, the preview PNG): cold, warm, bytes, output hashes
 //   … -- --bench-jpeg [cases]                                                    time the JPEG encoder (a grey page, colour images; inputs 8-bit and float): cold, warm, bytes allocated a call, file size and hash; cases: the SHA-256 of every case of the encoder's byte-identity test instead
@@ -176,11 +176,11 @@ if (args is ["--list"])
     return 0;
 }
 
-// What the run is on, so a pasted result says where it passed (each GPU's line adds its compute capability and driver).
+// What the run is on, so a pasted result says where it passed (each CUDA device's line adds its compute capability and driver).
 string runHeader = $"Idrak tests: {System.Runtime.InteropServices.RuntimeInformation.OSDescription} "
                    + $"({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}), {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}";
 
-// Every listed device of the kinds (the CPU, each CUDA GPU, each Vulkan GPU CUDA does not drive, each HIP GPU), unless
+// Every listed device of the kinds (the CPU, each CUDA device, each Vulkan device CUDA does not drive, each HIP device), unless
 // IDRAK_DEVICES names its own: each name found by walking the kinds, comparing each kind's own name.
 List<Device>? devices = Environment.GetEnvironmentVariable("IDRAK_DEVICES") is { Length: > 0 } chosen
     ? [.. chosen.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name => Tests.DeviceNamed(name, kinds)).Distinct()]

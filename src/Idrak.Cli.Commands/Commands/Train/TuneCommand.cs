@@ -364,7 +364,7 @@ internal sealed class TuneInitCommand : Command
               "data": [{{string.Join(", ", data.Select(Json))}}],
               // Where the adapter (PEFT format) and idrak-tuning.json are written.
               "out": {{Json(adapters)}},
-              // The device: cpu, cuda:0, vulkan:0, hip:0 (left out: the best GPU found, else the CPU).
+              // The device: cpu, cuda:0, vulkan:0, hip:0 (left out: the best device found, else the CPU).
               {{(device is null ? "// \"device\": \"cuda:0\"," : $"\"device\": {Json(device)},")}}
               // The loss: sft (conversations and texts), or dpo, orpo, simpo (rows with prompt, chosen and rejected).
               "loss": {{Json(loss)}},

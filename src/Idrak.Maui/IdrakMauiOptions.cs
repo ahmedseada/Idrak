@@ -67,22 +67,22 @@ public sealed class IdrakMauiOptions
     /// <summary>The most tensor memory on the CPU, in MiB (<see cref="ComputeResources.CpuMemoryLimit"/>); null: no limit, or IDRAK_CPU_MEMORY_LIMIT_MB.</summary>
     public long? CpuMemoryLimitMiB { get; set; }
 
-    /// <summary>The most tensor memory on each GPU, in MiB (<see cref="ComputeResources.GpuMemoryLimit"/>); null: what the device has.</summary>
+    /// <summary>The most tensor memory on each CUDA, Vulkan and HIP device, in MiB (<see cref="ComputeResources.GpuMemoryLimit"/>); null: what the device has.</summary>
     public long? GpuMemoryLimitMiB { get; set; }
 
-    /// <summary>GPU memory left free for the system, in MiB (<see cref="ComputeResources.GpuMemoryReserve"/>); null: measured from the device.</summary>
+    /// <summary>Device memory left free for the system, in MiB (<see cref="ComputeResources.GpuMemoryReserve"/>); null: measured from the device.</summary>
     public long? GpuMemoryReserveMiB { get; set; }
 
-    /// <summary>Whether a full GPU places tensors in system memory (<see cref="ComputeResources.OffloadToHostMemory"/>); null: the library's.</summary>
+    /// <summary>Whether a full device places tensors in system memory (<see cref="ComputeResources.OffloadToHostMemory"/>); null: the library's.</summary>
     public bool? OffloadToHostMemory { get; set; }
 
-    /// <summary>GPU memory kept free when offloaded tensors come back, in MiB (<see cref="ComputeResources.OffloadReturnHeadroom"/>); null: measured.</summary>
+    /// <summary>Device memory kept free when offloaded tensors come back, in MiB (<see cref="ComputeResources.OffloadReturnHeadroom"/>); null: measured.</summary>
     public long? OffloadReturnHeadroomMiB { get; set; }
 
-    /// <summary>The chunk a GPU places long-lived blocks in, in MiB (<see cref="ComputeResources.GpuChunkBytes"/>); null: from the device's pages. Next start.</summary>
+    /// <summary>The chunk a device places long-lived blocks in, in MiB (<see cref="ComputeResources.GpuChunkBytes"/>); null: from the device's pages. Next start.</summary>
     public long? GpuChunkMiB { get; set; }
 
-    /// <summary>The stack each GPU thread gets, in bytes (<see cref="ComputeResources.GpuStackBytes"/>); null: what kernels need. Next start.</summary>
+    /// <summary>The stack each kernel thread gets, in bytes (<see cref="ComputeResources.GpuStackBytes"/>); null: what kernels need. Next start.</summary>
     public long? GpuStackBytes { get; set; }
 
     /// <summary>The share of available memory one operation's buffers may take, in (0, 1] (<see cref="ComputeResources.WorkspaceShare"/>); null: the library's.</summary>
