@@ -28,6 +28,15 @@ internal sealed record SpirvKernel(string Name, uint[] Words, int Bindings, int 
     /// <summary>Whether the module declares subgroup operations (GroupNonUniform), as its builder made it.</summary>
     public bool UsesSubgroups { get; init; }
 
+    /// <summary>
+    /// A row kernel's row length (its columns) among its push constants' 4-byte words (KernelBuilder.PushRowLength), which a
+    /// measurement's column part lowers; −1 where it declares none.
+    /// </summary>
+    public int RowLengthWord { get; init; } = -1;
+
+    /// <summary>The push words a column part lowers in proportion to the row length (bit i: word i; KernelBuilder.PushRowShare).</summary>
+    public uint RowShareWords { get; init; }
+
     /// <summary>The module with 32-bit floats' signed zeros, infinities and NaNs kept (SpirvModule.Finish), as its builder made it.</summary>
     public uint[]? InfNanWords { get; init; }
 
@@ -87,6 +96,8 @@ internal sealed partial class KernelBuilder
     private readonly uint[] _builtIns = new uint[BuiltIns];
     private readonly Val?[] _builtInValues = new Val?[BuiltIns * 3];
     private int _sharedBytes;
+    private int _rowLength = -1;
+    private uint _rowShares;
     private readonly int _butterfly = t_butterfly;
 
     /// <summary>
@@ -167,6 +178,27 @@ internal sealed partial class KernelBuilder
 
     /// <summary>The next push constant, a 32-bit float.</summary>
     public Val PushFloat(string name) => Push(name, ScalarKind.Float);
+
+    /// <summary>
+    /// The next push constant, a signed 32-bit integer: a row kernel's row length (its columns). A measurement's column
+    /// part sets it lower (SpirvKernel.RowLengthWord): each row's first columns, rows that far apart, every storage read
+    /// and written within its first elements, the same work as a shorter row's.
+    /// </summary>
+    public Val PushRowLength(string name)
+    {
+        _rowLength = _push.Count;
+        return Push(name, ScalarKind.Int);
+    }
+
+    /// <summary>
+    /// The next push constant, a signed 32-bit integer that a column part lowers in proportion to the row length (a share of
+    /// the row, such as the rotated half of a head): SpirvKernel.RowShareWords.
+    /// </summary>
+    public Val PushRowShare(string name)
+    {
+        _rowShares |= 1u << _push.Count;
+        return Push(name, ScalarKind.Int);
+    }
 
     private Val Push(string name, ScalarKind kind)
     {
@@ -653,7 +685,7 @@ internal sealed partial class KernelBuilder
         var preserved = _m.Finish((uint)_localX, (uint)_localY, (uint)_localZ, infNanPreserved: true);
         return new SpirvKernel(_name, words, _bindingNames.Count, 4 * _push.Count, _localX, _localY, _localZ,
             [.. _bindingNames], [.. _push.Select(p => $"{p.Name}:{p.Kind.ToString().ToLowerInvariant()}")], _writes, _sharedBytes)
-        { UsesSubgroups = _m.Declares(61), InfNanWords = preserved };
+        { UsesSubgroups = _m.Declares(61), InfNanWords = preserved, RowLengthWord = _rowLength, RowShareWords = _rowShares };
     }
 
     // ------------------------------------------------------------------ helpers for Val

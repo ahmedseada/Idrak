@@ -537,7 +537,7 @@ internal sealed unsafe partial class VulkanBackend
     // parts of x's rows (VulkanParts: the products of x's first rows, a prompt's more than a decoding step's).
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
         TuneWithScratch(key, candidates, 0, [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true,
-            partsOf: s => new VulkanParts(m, static (_, rows) => rows > DecodeRows, (lane, rows) => RunPrompt(lane, kernels, s[0], s[1], s[2], rows, n, k)));
+            partsOf: s => new VulkanParts(m, "rows", static (_, rows) => rows > DecodeRows, (lane, rows) => RunPrompt(lane, kernels, s[0], s[1], s[2], rows, n, k)));
 
     // One prompt lane's product (a choice: its lane over its splits of k; the staged term lane over `terms` and a lane over
     // x's int8 digits over `digits` where a group of products of x made them, else its own); false where its grid passes

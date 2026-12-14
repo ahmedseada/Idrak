@@ -148,17 +148,21 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
-        return RunExperts(lane, prompt, grouped, x, offsets, weights, y, rows, most, k, n);
+        return RunExperts(lane, prompt, grouped, x, offsets, weights, y, rows, most, k, n, most);
     }
 
     // Measures the lanes over the experts, y replaced by scratch. Kept apart so the usual calls make no closure. At most 8
     // rows an expert (a decoding step's): timed replayed over copies of the experts' weights rotated past the L2, a tie
-    // re-timed in that replay (CUDA's experts likewise); more, cold.
+    // re-timed in that replay (CUDA's experts likewise); more, cold. The clearly slower lanes are left out on parts of the
+    // rows each expert takes (VulkanParts: the grid over each expert's first rows, the routing's offsets as they are, so
+    // a part is every expert's first rows of the same routing).
     private int MeasureExperts(VulkanTuneKey key, int[] candidates, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y,
         int rows, int most, int k, int n) =>
-        TuneWithScratch(key, candidates, 0, [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n),
+        TuneWithScratch(key, candidates, 0, [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n, most),
             replayOf: most > DecodeRows ? null
-                : s => new VulkanReplay(weights, (lane, copies) => RunExperts(lane, prompt, grouped, s[0], s[1], copies, s[2], rows, most, k, n)));
+                : s => new VulkanReplay(weights, (lane, copies) => RunExperts(lane, prompt, grouped, s[0], s[1], copies, s[2], rows, most, k, n, most)),
+            partsOf: s => new VulkanParts(most, "rows an expert", static (_, _) => true,
+                (lane, part) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n, part)));
 
     // Every prompt lane's kernel made over one expert's rows, for the lanes the type's prompt kernels have.
     private static ExpertKernels MakeExpertKernels(PromptKernels prompt)
@@ -191,24 +195,26 @@ internal sealed unsafe partial class VulkanBackend
         return new ExpertKernels(tiles, decodeTiles, terms, dotTiles, s8, coop2, coop2Terms);
     }
 
-    // One lane over every expert: a dispatch an expert, its grid for `most` rows (the lanes over x's int8 digits: x's `rows`
-    // written as its digits once, every expert's rows read from them).
-    private bool RunExperts(int lane, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y, int rows, int most, int k, int n)
+    // One lane over every expert: a dispatch an expert, its grid for `grid` rows (`most`; a measurement's part fewer: each
+    // expert's first rows, the workgroups past an expert's rows ending at once as they do; the lanes over x's int8 digits:
+    // x's `rows` written as its digits once, every expert's rows read from them).
+    private bool RunExperts(int lane, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y, int rows, int most, int k, int n,
+        int grid)
     {
         if ((uint)(lane - DotTileLane) < (uint)grouped.DotTiles.Length)
         {
             return DotTileTakes(prompt, k) && ExpertsOnDigits(grouped.DotTiles[lane - DotTileLane], 4 * VulkanKernels.DotTileRows[lane - DotTileLane], VulkanKernels.DecodeTileColumns,
-                prompt.Reader!, x, offsets, weights, y, rows, most, k, n);
+                prompt.Reader!, x, offsets, weights, y, rows, grid, k, n);
         }
 
         if (lane == S8Lane)
         {
-            return S8Takes(prompt, k) && ExpertsOnDigits(grouped.S8, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock, prompt.Reader!, x, offsets, weights, y, rows, most, k, n);
+            return S8Takes(prompt, k) && ExpertsOnDigits(grouped.S8, VulkanKernels.CoopBlock, VulkanKernels.CoopBlock, prompt.Reader!, x, offsets, weights, y, rows, grid, k, n);
         }
 
         if (lane == Coop2Lane)
         {
-            return Coop2Takes(prompt, k) && ExpertsOnDigits(grouped.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, prompt.Reader!, x, offsets, weights, y, rows, most, k, n);
+            return Coop2Takes(prompt, k) && ExpertsOnDigits(grouped.Coop2, VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, prompt.Reader!, x, offsets, weights, y, rows, grid, k, n);
         }
 
         VulkanKernel? kernel;
@@ -239,7 +245,7 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
-        long groupsX = (n + (long)columns - 1) / columns, groupsY = (most + (long)tileRows - 1) / tileRows;
+        long groupsX = (n + (long)columns - 1) / columns, groupsY = (grid + (long)tileRows - 1) / tileRows;
         if (kernel is null || groupsX > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY)
         {
             return false;
@@ -278,17 +284,17 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var grouped = Kept(VulkanTypePlan.Of(weights[0].Description!)).Form(VulkanForm.Experts, () => MakeExpertKernels(prompt));
-        return RunExperts(candidates[way], prompt, grouped, x, offsets, weights, y, rows, most, k, n) ? PromptName(candidates[way], prompt) : null;
+        return RunExperts(candidates[way], prompt, grouped, x, offsets, weights, y, rows, most, k, n, most) ? PromptName(candidates[way], prompt) : null;
     }
 
-    // An int8 lane over every expert (`tileRows` of x by `tileColumns` of W a workgroup, the grid for `most` rows): x's rows
+    // An int8 lane over every expert (`tileRows` of x by `tileColumns` of W a workgroup, the grid for `grid` rows): x's rows
     // written in XDigitFormat once (the digits the type's gate asks for, the chunk sums where the description has minimums)
     // into storages of the call, then a dispatch an expert over them (m pushed as x's rows: the digits' planes). False where
     // its kernel is not made here, its grid passes the device's workgroup counts or a row's bytes pass 32-bit offsets.
     private bool ExpertsOnDigits(VulkanKernel? kernel, int tileRows, int tileColumns, VulkanReader reader, Storage x, Storage offsets, Storage[] weights, Storage y,
-        int rows, int most, int k, int n)
+        int rows, int grid, int k, int n)
     {
-        long groupsX = (n + (long)tileColumns - 1) / tileColumns, groupsY = (most + (long)tileRows - 1) / tileRows;
+        long groupsX = (n + (long)tileColumns - 1) / tileColumns, groupsY = (grid + (long)tileRows - 1) / tileRows;
         long rowBytes = (long)k / reader.Description.UnitValues * reader.Description.UnitBytes;
         var narrow = reader.Narrow!;
         bool mins = reader.MinStep > 0;

@@ -966,9 +966,9 @@ internal static partial class VulkanKernels
         var (x, gain, y) = (k.Buffer("x"), k.Buffer("gain"), k.Buffer("y"));
         var (x2, gain2, y2) = pair ? (k.Buffer("x2"), k.Buffer("gain2"), k.Buffer("y2")) : (null, null, null);
         var (cos, sin, positions) = (k.Buffer("cos"), k.Buffer("sin"), k.Buffer("positions"));
-        var (rows, cols, eps, offset, heads) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"), k.PushInt("heads"));
+        var (rows, cols, eps, offset, heads) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushFloat("eps"), k.PushFloat("offset"), k.PushInt("heads"));
         var (rows2, eps2, offset2, heads2) = pair ? (k.PushInt("rows2"), k.PushFloat("eps2"), k.PushFloat("offset2"), k.PushInt("heads2")) : default;
-        var (steps, half, interleaved) = (k.PushInt("steps"), k.PushInt("half"), k.PushInt("interleaved"));
+        var (steps, half, interleaved) = (k.PushInt("steps"), k.PushRowShare("half"), k.PushInt("interleaved"));
         var w = new RowWork(k, narrow);
         var pairs = interleaved.Ne(0);
         var read = GainRead.Of(k, gains);

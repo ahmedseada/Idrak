@@ -46,6 +46,7 @@ public sealed class VulkanKernel : IDeviceKernel
         : this(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes, facts: (built.LocalSizeX, built.UsesSubgroups))
     {
         InfNanSpirv = built.InfNanWords;
+        (RowLengthWord, RowShareWords) = (built.RowLengthWord, built.RowShareWords);
     }
 
     /// <summary>`kernel` with its pipeline requiring subgroups of <paramref name="requiredSubgroupSize"/> (its facts as they are).</summary>
@@ -54,7 +55,17 @@ public sealed class VulkanKernel : IDeviceKernel
     {
         RequiredSubgroupSize = requiredSubgroupSize;
         InfNanSpirv = kernel.InfNanSpirv;
+        (RowLengthWord, RowShareWords) = (kernel.RowLengthWord, kernel.RowShareWords);
     }
+
+    /// <summary>
+    /// A row kernel's row length among its push constants' 4-byte words, which a measurement's column part lowers; −1 where
+    /// it declares none (a plug-in's own SPIR-V, any other kernel): SpirvKernel.RowLengthWord.
+    /// </summary>
+    internal int RowLengthWord { get; } = -1;
+
+    /// <summary>The push words a column part lowers in proportion to the row length (bit i: word i): SpirvKernel.RowShareWords.</summary>
+    internal uint RowShareWords { get; }
 
     // `facts`: the workgroup width and whether it uses subgroup operations as its builder made them; null: read from the
     // words once here (a plug-in's own SPIR-V).

@@ -284,11 +284,13 @@ internal sealed unsafe partial class VulkanBackend
     internal sealed record VulkanReplay(Storage[] Rotated, Action<int, Storage[]> Run);
 
     /// <summary>
-    /// How a measurement's candidates run on a part of the operation's <see cref="Rows"/> (TuneTimed's Screened):
-    /// <c>Fits(candidate, rows)</c>, whether a candidate takes that few rows; <c>Run(candidate, rows)</c>, the candidate on
-    /// the first <c>rows</c> of them (the same storages' first elements read and written: the same work as any of its parts).
+    /// How a measurement's candidates run on a part of the operation's <see cref="Whole"/> (TuneTimed's Screened): its rows,
+    /// a row kernel's columns (each row's first ones) or the rows an expert takes, as <see cref="Of"/> names them for the log.
+    /// <c>Fits(candidate, part)</c>, whether a candidate takes a part that small; <c>Run(candidate, part)</c>, the candidate on
+    /// the first <c>part</c> of them (the same storages read and written within their first elements: no more work than the
+    /// whole's, and less).
     /// </summary>
-    internal sealed record VulkanParts(int Rows, Func<int, int, bool> Fits, Action<int, int> Run);
+    internal sealed record VulkanParts(int Whole, string Of, Func<int, int, bool> Fits, Action<int, int> Run);
 
     // A product of at most this many rows is a decoding step's: its choices are timed replayed (CUDA's TypedGemvRows).
     private const int DecodeRows = 8;
@@ -355,11 +357,12 @@ internal sealed unsafe partial class VulkanBackend
     //
     // A submission of a measurement holds one candidate's run at most: the work recorded before goes to the device first,
     // and each candidate's first runs go alone in their submission (as every timed run does). Where the operation runs a
-    // part of its rows (`parts`: the float32 product, a stored product's prompt lanes), the candidates far slower than the
-    // formula's are left out on parts before any whole run of theirs (Screened; IDRAK_VULKAN_HIDE=tune.parts runs every
-    // one whole, as before), so no submission holds the device much longer than the formula's choice's own run (which the
-    // operation runs whole wherever nothing is measured): no candidate runs past the driver's time limit where the formula
-    // does not, on any device.
+    // part of its work (`parts`: the float32 product and a stored product's prompt lanes on their first rows, a row
+    // kernel on each row's first columns, a mixture's experts on each expert's first rows), the candidates far slower than
+    // the formula's are left out on parts before any whole run of theirs (Screened; IDRAK_VULKAN_HIDE=tune.parts runs
+    // every one whole, as before), so no submission holds the device much longer than the formula's choice's own run
+    // (which the operation runs whole wherever nothing is measured): no candidate runs past the driver's time limit where
+    // the formula does not, on any device, whatever the rows' count or length.
     private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, VulkanReplay? replay, bool inPass, VulkanParts? parts)
     {
         Interlocked.Increment(ref _measurements);
@@ -373,7 +376,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             int wholeFormula = formula;                                        // the formula's position among `whole`
-            var whole = parts is { Rows: > 1 } && !VulkanHide.Process.WholeRunsOnly ? Screened(key, all, formula, run, parts, out wholeFormula) : all;
+            var whole = parts is { Whole: > 1 } && !VulkanHide.Process.WholeRunsOnly ? Screened(key, all, formula, run, parts, out wholeFormula) : all;
 
             // The first runs before the timing state (CanTune holds in them, as in the real step): a choice a candidate needs
             // is measured there in its own mode, as wherever its key is first asked (a few rows' product replayed over its
@@ -480,11 +483,11 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // The candidates a measurement runs whole (TuneTimed): every one whose parts of the rows stay within PruneMargin times
-    // the formula's choice's whole run. The formula's whole run is timed first, alone (the lesser of two: a run's noise only
-    // adds time); then each other candidate runs on the first rows, alone in its submission, the part growing from one row
-    // to as many as its pace so far would run within that bound (at least twice the last part's), until the next part
-    // would be the whole. A part past the bound (the lesser of two runs) leaves the candidate out: its whole run takes
+    // The candidates a measurement runs whole (TuneTimed): every one whose parts (VulkanParts: of the rows, of each row's
+    // columns, of each expert's rows) stay within PruneMargin times the formula's choice's whole run. The formula's whole
+    // run is timed first, alone (the lesser of two: a run's noise only adds time); then each other candidate runs on a
+    // first part, alone in its submission, the part growing from one to as many as its pace so far would run within that
+    // bound (at least twice the last part), until the next part would be the whole. A part past the bound (the lesser of two runs) leaves the candidate out: its whole run takes
     // longer still, so it can neither win nor tie, and it would hold the device longest. No part runs much past the bound
     // (twice a part within it, at most), on any device. Where the formula is not a candidate (`formula`, its position in
     // `all`, −1), is refused, or does not take the whole, every candidate is kept; `keptFormula`: its position among those
@@ -492,7 +495,7 @@ internal sealed unsafe partial class VulkanBackend
     private int[] Screened(VulkanTuneKey key, int[] all, int formula, Action<int> run, VulkanParts parts, out int keptFormula)
     {
         keptFormula = formula;
-        if (formula < 0 || !parts.Fits(all[formula], parts.Rows))
+        if (formula < 0 || !parts.Fits(all[formula], parts.Whole))
         {
             return all;
         }
@@ -522,15 +525,15 @@ internal sealed unsafe partial class VulkanBackend
                 bool slower = false;
                 try
                 {
-                    for (int rows = 1; at != formula && rows < parts.Rows;)
+                    for (int size = 1; at != formula && size < parts.Whole;)
                     {
-                        if (!parts.Fits(candidate, rows))
+                        if (!parts.Fits(candidate, size))
                         {
-                            rows = (int)Math.Min(parts.Rows, 2L * rows);
+                            size = (int)Math.Min(parts.Whole, 2L * size);
                             continue;
                         }
 
-                        int part = rows;
+                        int part = size;
                         double time = TimeRuns(candidate, 1, c => parts.Run(c, part));
                         if (time > bound)
                         {
@@ -540,11 +543,11 @@ internal sealed unsafe partial class VulkanBackend
                         if (time > bound)
                         {
                             slower = true;
-                            left?.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{candidate} ({part} rows: {time / Math.Max(whole, 1e-9):F3})"));
+                            left?.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{candidate} ({part} {parts.Of}: {time / Math.Max(whole, 1e-9):F3})"));
                             break;
                         }
 
-                        rows = (int)Math.Min(parts.Rows, part * Math.Max(2.0, Math.Floor(bound / Math.Max(time, 1e-9))));
+                        size = (int)Math.Min(parts.Whole, part * Math.Max(2.0, Math.Floor(bound / Math.Max(time, 1e-9))));
                     }
                 }
                 catch (KernelUnavailableException)
@@ -562,7 +565,7 @@ internal sealed unsafe partial class VulkanBackend
             if (left is { Count: > 0 })
             {
                 Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (parts of its {parts.Rows} rows, each alone, time / formula {fallback}'s whole run): left out past {PruneMargin}: ")
+                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (parts of its {parts.Whole} {parts.Of}, each alone, time / formula {fallback}'s whole run): left out past {PruneMargin}: ")
                     + string.Join(", ", left));
             }
 

@@ -40,8 +40,9 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
     /// <summary>
     /// "tune.parts": a measurement runs every candidate whole from its first run (as before VK3M), where otherwise the
-    /// clearly slower ones are left out on parts of the operation's rows first (VulkanBackend.KernelTuning.cs: Screened). The
-    /// candidates' first runs still go alone in their submissions. No kernel or feature changes.
+    /// clearly slower ones are left out on parts first (VulkanBackend.KernelTuning.cs: Screened; of the rows of a product,
+    /// of each row's columns of a row kernel, of the rows each expert takes). The candidates' first runs still go alone in
+    /// their submissions. No kernel or feature changes.
     /// </summary>
     public bool WholeRunsOnly { get; init; }
 

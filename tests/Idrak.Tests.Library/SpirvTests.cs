@@ -218,6 +218,28 @@ internal abstract partial class Tests
         Check(VulkanKernels.Unary(Idrak.Abstraction.Devices.UnaryOp.Gelu).Words.SequenceEqual(
             VulkanKernels.Building(VulkanKernels.MaxWidth, 0, VulkanKernels.UnaryKernels[(int)Idrak.Abstraction.Devices.UnaryOp.Gelu].Build).Words), "a second build");
 
+        // Every row kernel's push layout describes its column part (KernelBuilder.PushRowLength: a measurement's parts of
+        // each row's columns, VulkanBackend.MeasureRows), the wide and narrow twins alike; the rope's rotated half a share.
+        var twins = new List<(VulkanKernelSpec Wide, VulkanKernelSpec Narrow)>();
+        for (int place = 0; place < VulkanKernels.RowKernelsWide.Length; place++)
+        {
+            twins.Add(VulkanKernels.Row(place));
+        }
+
+        twins.Add((VulkanKernels.RmsNormRopeKernel, VulkanKernels.RmsNormRopeNarrowKernel));
+        twins.Add((VulkanKernels.RmsNormRopePairKernel, VulkanKernels.RmsNormRopePairNarrowKernel));
+        twins.Add((VulkanKernels.LayerNormBackwardKernels[0], VulkanKernels.LayerNormBackwardKernels[1]));
+        foreach (var (wideSpec, narrowSpec) in twins)
+        {
+            var (wide, narrow) = (wideSpec.Built(VulkanKernels.MaxWidth, 0), narrowSpec.Built(VulkanKernels.MaxWidth, 0));
+            Check(wide.RowLengthWord >= 0 && wide.RowLengthWord == narrow.RowLengthWord && wide.RowShareWords == narrow.RowShareWords
+                  && wide.PushNames[wide.RowLengthWord].EndsWith(":int", StringComparison.Ordinal),
+                $"{wide.Name}: its row length declared for column parts (word {wide.RowLengthWord}, its narrow twin's {narrow.RowLengthWord})");
+            bool rope = wide.Name.StartsWith("rms_norm_rope", StringComparison.Ordinal);
+            Check(rope ? wide.RowShareWords != 0 && wide.PushNames[System.Numerics.BitOperations.TrailingZeroCount(wide.RowShareWords)] == "half:int" : wide.RowShareWords == 0,
+                $"{wide.Name}: {(rope ? "its rotated half a share of the row" : "no share of the row")} ({wide.RowShareWords})");
+        }
+
         ValidateWithSpirvVal(kernels.Select(e => (e.Kernel, $"{e.Kernel.Name}_w{e.Width}{(e.Butterfly > 0 ? $"_b{e.Butterfly}" : "")}.spv")).ToList());
     }
 

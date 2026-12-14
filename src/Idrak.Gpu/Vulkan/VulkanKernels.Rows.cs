@@ -33,7 +33,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("softmax"), Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
-            var (rows, cols, log) = (k.PushInt("rows"), k.PushInt("cols"), k.PushInt("log"));
+            var (rows, cols, log) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushInt("log"));
             var w = new RowWork(k, narrow);
             w.Each(rows, r =>
             {
@@ -63,7 +63,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("sum_axis_rows"), Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
-            var (rows, cols, scale, accumulate) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("scale"), k.PushInt("accumulate"));
+            var (rows, cols, scale, accumulate) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushFloat("scale"), k.PushInt("accumulate"));
             var w = new RowWork(k, narrow);
             w.Each(rows, r =>
             {
@@ -79,7 +79,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("softmax_backward"), Block);
             var (y, dy, dx) = (k.Buffer("y"), k.Buffer("dy"), k.Buffer("dx"));
-            var (rows, cols, log) = (k.PushInt("rows"), k.PushInt("cols"), k.PushInt("log"));
+            var (rows, cols, log) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushInt("log"));
             var w = new RowWork(k, narrow);
             w.Each(rows, r =>
             {
@@ -100,7 +100,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("scale_mask_softmax"), Block);
             var (x, mask, y) = (k.Buffer("x"), k.Buffer("mask"), k.Buffer("y"));
-            var (rows, cols, maskRows, scale, hasMask) = (k.PushInt("rows"), k.PushInt("cols"), k.PushInt("maskRows"), k.PushFloat("scale"), k.PushInt("hasMask"));
+            var (rows, cols, maskRows, scale, hasMask) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushInt("maskRows"), k.PushFloat("scale"), k.PushInt("hasMask"));
             var w = new RowWork(k, narrow);
             w.Each(rows, r =>
             {
@@ -133,7 +133,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("rms_norm"), Block);
             var (x, y, inv) = (k.Buffer("x"), k.Buffer("y"), k.Buffer("inv"));
-            var (rows, cols, eps) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"));
+            var (rows, cols, eps) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushFloat("eps"));
             var w = new RowWork(k, narrow);
             w.Each(rows, r =>
             {
@@ -151,7 +151,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("rms_norm_backward"), Block);
             var (dy, y, inv, dx) = (k.Buffer("dy"), k.Buffer("y"), k.Buffer("inv"), k.Buffer("dx"));
-            var (rows, cols) = (k.PushInt("rows"), k.PushInt("cols"));
+            var (rows, cols) = (k.PushInt("rows"), k.PushRowLength("cols"));
             var w = new RowWork(k, narrow);
             w.Each(rows, r =>
             {
@@ -168,7 +168,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("weight_norm"), Block);
             var (gain, x, w) = (k.Buffer("gain"), k.Buffer("x"), k.Buffer("w"));
-            var (rows, cols) = (k.PushInt("rows"), k.PushInt("cols"));
+            var (rows, cols) = (k.PushInt("rows"), k.PushRowLength("cols"));
             var work = new RowWork(k, narrow);
             work.Each(rows, r =>
             {
@@ -185,7 +185,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("weight_norm_backward"), Block);
             var (gain, x, dw, dgain, dx) = (k.Buffer("gain"), k.Buffer("x"), k.Buffer("dw"), k.Buffer("dgain"), k.Buffer("dx"));
-            var (rows, cols, flags) = (k.PushInt("rows"), k.PushInt("cols"), k.PushInt("flags"));
+            var (rows, cols, flags) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushInt("flags"));
             var work = new RowWork(k, narrow);
             work.Each(rows, r =>
             {
@@ -212,7 +212,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("arg_max"), Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
-            var (rows, cols) = (k.PushInt("rows"), k.PushInt("cols"));
+            var (rows, cols) = (k.PushInt("rows"), k.PushRowLength("cols"));
             var w = new RowWork(k, narrow);
             var values = narrow ? null : k.Shared("values", Block);
             var indices = narrow ? null : k.Shared("indices", Block);
@@ -264,7 +264,7 @@ internal static partial class VulkanKernels
         {
             var k = new KernelBuilder(Named("softmax_cross_entropy_rows"), Block);
             var (logits, targets, weights, losses) = (k.Buffer("logits"), k.Buffer("targets"), k.Buffer("weights"), k.Buffer("losses"));
-            var (rows, vocabulary, scale) = (k.PushInt("rows"), k.PushInt("vocabulary"), k.PushFloat("scale"));
+            var (rows, vocabulary, scale) = (k.PushInt("rows"), k.PushRowLength("vocabulary"), k.PushFloat("scale"));
             var w = new RowWork(k, narrow);
             w.Each(rows, r =>
             {
@@ -298,7 +298,7 @@ internal static partial class VulkanKernels
     {
         var k = new KernelBuilder(name, Block);
         var (x, gain, y) = (k.Buffer("x"), k.Buffer("gain"), k.Buffer("y"));
-        var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
+        var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
         var w = new RowWork(k, narrow);
         var read = GainRead.Of(k, gains);
         w.Each(rows, r =>
@@ -329,7 +329,7 @@ internal static partial class VulkanKernels
     {
         var k = new KernelBuilder(name, Block);
         var (a, b, sum, gain, y) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("sum"), k.Buffer("gain"), k.Buffer("y"));
-        var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
+        var (rows, cols, eps, offset) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushFloat("eps"), k.PushFloat("offset"));
         var w = new RowWork(k, narrow);
         var read = GainRead.Of(k, gains);
         w.Each(rows, r =>
@@ -371,7 +371,7 @@ internal static partial class VulkanKernels
         var k = new KernelBuilder(name, Block);
         var (x, gamma, beta, y) = (k.Buffer("x"), k.Buffer("gamma"), k.Buffer("beta"), k.Buffer("y"));
         var statistics = stats ? k.Buffer("stats") : null;
-        var (rows, cols, eps) = (k.PushInt("rows"), k.PushInt("cols"), k.PushFloat("eps"));
+        var (rows, cols, eps) = (k.PushInt("rows"), k.PushRowLength("cols"), k.PushFloat("eps"));
         var w = new RowWork(k, narrow);
         var read = GainRead.Of(k, reader);
         Buf[] operands = [gamma, beta];

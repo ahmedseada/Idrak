@@ -161,7 +161,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             choice = fallback;
             if (CanTune)
             {
-                choice = MeasureRows(key, kernel, narrowName, fallback, rows, storages, push);
+                choice = MeasureRows(key, kernel, narrowName, fallback, rows, cols, storages, push);
             }
         }
 
@@ -170,13 +170,43 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // Measures a row kernel's candidates: an invocation per row, a workgroup per row (with subgroup reductions where
     // reported, and through workgroup memory alone). Kept apart from Rows so its usual calls make no closure.
-    private int MeasureRows(VulkanTuneKey key, VulkanKernelSpec kernel, VulkanKernelSpec narrowName, int fallback, int rows, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    // The clearly slower candidates are left out on parts of each row's columns (VulkanParts), as the kernels' push layout
+    // describes them (VulkanKernel.RowLengthWord: the row length a part sets lower, RowShareWords: the words lowered in
+    // proportion), the two twins' alike and the length word holding `cols`; so no measurement dispatch's length is set by
+    // the row's (an invocation a row takes its whole length). Every row kernel declares its layout (a test checks it); a
+    // kernel that did not would run every candidate whole.
+    private int MeasureRows(VulkanTuneKey key, VulkanKernelSpec kernel, VulkanKernelSpec narrowName, int fallback, int rows, int cols, ReadOnlySpan<Storage> storages,
+        ReadOnlySpan<byte> push)
     {
         var saved = storages.ToArray();
         var pushed = push.ToArray();
+        var (wide, narrow) = (Kernel(kernel), Kernel(narrowName));
+        int at = wide.RowLengthWord;
+        bool columns = at >= 0 && at == narrow.RowLengthWord && wide.RowShareWords == narrow.RowShareWords && 4 * at + 4 <= pushed.Length
+                       && BinaryPrimitives.ReadInt32LittleEndian(pushed.AsSpan(4 * at)) == cols;
         return TuneWithScratch(key, [RowsNarrow, .. ReductionFlags], fallback == RowsNarrow ? 0 : 1, saved,          // RowsNarrow at 0, 0 at 1
-            Kernel(kernel).Writes | Kernel(narrowName).Writes,
-            (candidate, bound) => RunRows(kernel, narrowName, candidate, rows, bound, pushed));
+            wide.Writes | narrow.Writes,
+            (candidate, bound) => RunRows(kernel, narrowName, candidate, rows, bound, pushed),
+            partsOf: !columns ? null : bound => new VulkanParts(cols, "columns", static (_, _) => true,
+                (candidate, part) => RunRows(kernel, narrowName, candidate, rows, bound, ColumnPart(pushed, wide, cols, part))));
+    }
+
+    // A row kernel's push constants for a part of `part` of each row's `cols` columns: its row length set to it, each word
+    // that shares in it lowered in proportion (VulkanKernel.RowLengthWord, RowShareWords).
+    private static byte[] ColumnPart(byte[] push, VulkanKernel kernel, int cols, int part)
+    {
+        var made = (byte[])push.Clone();
+        BinaryPrimitives.WriteInt32LittleEndian(made.AsSpan(4 * kernel.RowLengthWord), part);
+        for (uint words = kernel.RowShareWords; words != 0; words &= words - 1)
+        {
+            int at = 4 * BitOperations.TrailingZeroCount(words);
+            if (at + 4 <= made.Length)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(made.AsSpan(at), (int)((long)BinaryPrimitives.ReadInt32LittleEndian(made.AsSpan(at)) * part / cols));
+            }
+        }
+
+        return made;
     }
 
     private const int RowsNarrow = 1;
@@ -955,7 +985,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         var pushed = push.ToArray();
         return TuneWithScratch(key, MatCandidates(batch, m, n, k, transA, transB, fallback, out int fallbackAt), fallbackAt, [a, b, c], 1UL << 2,
             (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, k, transA, transB, beta, pushed), rotated: m <= DecodeRows ? 1UL << 1 : 0,
-            partsOf: s => new VulkanParts(m, (choice, rows) => MatValid(choice, batch, rows, n, k, transA, transB), (choice, rows) =>
+            partsOf: s => new VulkanParts(m, "rows", (choice, rows) => MatValid(choice, batch, rows, n, k, transA, transB), (choice, rows) =>
             {
                 var part = new byte[28];
                 RunMatMul(choice, s[0], s[1], s[2], batch, rows, n, k, transA, transB, beta, new Push(part).I(batch).I(rows).I(n).I(k).B(transA).B(transB).F(beta).Bytes);

@@ -21,7 +21,7 @@ internal static partial class VulkanKernels
             {
                 var k = new KernelBuilder(name, Block);
                 var (x, gamma, dy, stats, dx) = (k.Buffer("x"), k.Buffer("gamma"), k.Buffer("dy"), k.Buffer("stats"), k.Buffer("dx"));
-                var (rows, cols) = (k.PushInt("rows"), k.PushInt("cols"));
+                var (rows, cols) = (k.PushInt("rows"), k.PushRowLength("cols"));
                 var w = new RowWork(k, narrow);
                 w.Each(rows, r =>
                 {
