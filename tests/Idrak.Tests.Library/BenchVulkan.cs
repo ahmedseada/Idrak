@@ -69,7 +69,7 @@ internal abstract partial class Tests
         string MatrixPath(Action run)
         {
             var kernels = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
-            backend.DispatchesByKernel = kernels;
+            backend.DispatchedKernel = name => kernels.AddOrUpdate(name, 1, static (_, n) => n + 1);
             try
             {
                 run();
@@ -77,7 +77,7 @@ internal abstract partial class Tests
             }
             finally
             {
-                backend.DispatchesByKernel = null;
+                backend.DispatchedKernel = null;
             }
 
             string names = string.Join(", ", kernels.Keys.Order(StringComparer.Ordinal));
@@ -107,7 +107,7 @@ internal abstract partial class Tests
             var push = new byte[8];
             BitConverter.TryWriteBytes(push, 1);
             BitConverter.TryWriteBytes(push.AsSpan(4), 2f);
-            var built = VulkanKernels.Get("fill");
+            var built = VulkanKernels.FillKernel.Built(VulkanKernels.MaxWidth, 0);
             var fill = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes);
             long submissions = backend.Submissions, barriers = backend.Barriers, dispatches = backend.Dispatches;
             const int Batch = 2000;
@@ -402,7 +402,7 @@ internal abstract partial class Tests
             // One more run counting by kernel and by fallback (prompt included, so the counts are per generation).
             var kernels = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
             var operations = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
-            backend.DispatchesByKernel = kernels;
+            backend.DispatchedKernel = name => kernels.AddOrUpdate(name, 1, static (_, n) => n + 1);
             CountHostCalls(backend, operations);
             try
             {
@@ -410,7 +410,7 @@ internal abstract partial class Tests
             }
             finally
             {
-                backend.DispatchesByKernel = null;
+                backend.DispatchedKernel = null;
                 CountHostCalls(backend, null);
             }
 

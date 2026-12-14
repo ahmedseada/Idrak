@@ -104,7 +104,7 @@ internal static partial class PtxKernels
         {
             bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
             var sb = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
-                $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n\n.extern .shared .align 16 .b8 terms_smem[];\n\n"));
+                $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n\n.extern .shared .align 16 .b8 terms_smem[];\n\n"));
             var kernels = new List<DescribedKernel>();
             for (int shape = 0; shape < TermTiles.Length; shape++)
             {
@@ -386,7 +386,7 @@ internal static partial class PtxKernels
             e.Mark(skip);
         }
 
-        e.L($"{WaitMark}");
+        e.Wait();
         for (int st = 0; st < stages - 1; st++)
         {
             string j = e.B(), skip = e.Label("NO_X");
@@ -780,7 +780,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_per
             )
             .maxntid {{threads}}, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             """);
         sb.Append(e.Declarations());
         sb.Append(e.ToString());

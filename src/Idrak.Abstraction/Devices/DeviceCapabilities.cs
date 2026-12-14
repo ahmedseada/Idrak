@@ -76,9 +76,12 @@ public interface IKernelProfiler
     /// <summary>Starts timing every kernel.</summary>
     void StartProfile();
 
-    /// <summary>Stops timing; the kernels by name with their calls, time (stopwatch ticks) and floating-point operations.</summary>
-    Dictionary<string, (long Calls, long Ticks, double Flops)> StopProfile();
+    /// <summary>Stops timing; the kernels timed, each once in the order it first ran, with their calls, time (stopwatch ticks) and floating-point operations.</summary>
+    IReadOnlyList<KernelProfile> StopProfile();
 }
+
+/// <summary>One kernel's times in a profile (<see cref="IKernelProfiler.StopProfile"/>): its calls, their time in stopwatch ticks and their floating-point operations.</summary>
+public readonly record struct KernelProfile(string Name, long Calls, long Ticks, double Flops);
 
 /// <summary>
 /// Attention for rows of different lengths decoded together, each row from its own start (<see cref="Backend.AttentionRows"/>),

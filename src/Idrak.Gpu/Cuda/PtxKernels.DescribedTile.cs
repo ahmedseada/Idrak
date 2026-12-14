@@ -62,7 +62,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_per, .param .u64 p_mn
             )
             .maxntid {{Threads}}, 1, 1
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<26>;
                 .reg .f32 %acc<{{tm * tn}}>;
                 .reg .f32 %part<{{tm * tn}}>;

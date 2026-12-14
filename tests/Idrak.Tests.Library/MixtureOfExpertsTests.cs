@@ -500,7 +500,7 @@ internal abstract partial class Tests
         _ = device;
         string source = Idrak.Gpu.Cuda.PtxKernels.Source;
         var entries = Idrak.Gpu.Cuda.PtxKernels.Entries(source);
-        var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCounts;
+        var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(Idrak.Gpu.Cuda.PtxKernels.Source).ToDictionary(e => e.Name, e => e.Parameters);
         // The launches' arguments (CudaBackend.Routing.cs): the routing's pointers, scalars and thread count; an expert
         // launch's x, offsets, output, scalars, then a slot of addresses for each expert it walks (R0d).
         int slots = Idrak.Gpu.Cuda.PtxKernels.ExpertsPerLaunch;

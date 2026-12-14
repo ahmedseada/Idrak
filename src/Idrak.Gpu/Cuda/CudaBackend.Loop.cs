@@ -51,13 +51,16 @@ internal sealed unsafe partial class CudaBackend
     {
         public IntPtr Graph;
         public IntPtr Executable;
+
+        // Its graph among the backend's held ones (destroyed by DestroyLoop or the dispose), once made.
+        public CudaGraphRecord? Held;
         public Storage? Count;
         public int Nodes;
         public string? Refused;
     }
 
     // The tick kernel (zero until loaded), or why it did not load.
-    private IntPtr _tick;
+    private CudaFunction? _tick;
     private string? _tickRefused;
 
     // The choice being measured (one at a time on a device, under _measuring): its key, a step's time (ms) of each chunk
@@ -85,8 +88,9 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    void IGraphCaptureBackend.ReplayGraph(IntPtr executable, IntPtr graph, int times, ref object? loop)
+    void IGraphCaptureBackend.ReplayGraph(IntPtr executable, IntPtr handle, int times, ref object? loop)
     {
+        IntPtr graph = StepGraph(handle);                                  // the caller's slot: a handle to the step's record
         MakeCurrent();
         if (ForcedTokenLoop is null && StepChunkMeasured(executable, times))
         {
@@ -153,17 +157,9 @@ internal sealed unsafe partial class CudaBackend
 
     void IGraphCaptureBackend.DestroyLoop(object loop)
     {
-        if (loop is not TokenLoop { Executable: not 0 } made)
+        if (loop is not TokenLoop { Executable: not 0, Held: { } held } made || !TakeGraph(held))
         {
-            return;
-        }
-
-        lock (_graphHandles)
-        {
-            if (IsDisposed || !_graphHandles.Remove((made.Executable, made.Graph)))
-            {
-                return;                                                    // the dispose destroyed it already
-            }
+            return;                                                        // none made, or the dispose destroyed it already
         }
 
         MakeCurrent();
@@ -367,7 +363,7 @@ internal sealed unsafe partial class CudaBackend
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void MakeLoop(TokenLoop loop, IntPtr graph)
     {
-        IntPtr tick = TickKernel();
+        CudaFunction? tick = TickKernel();
         if (tick == IntPtr.Zero)
         {
             loop.Refused = _tickRefused;
@@ -440,11 +436,8 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        lock (_graphHandles)
-        {
-            _graphHandles.Add((executable, outer));                        // destroyed by the dispose if its owner has not
-        }
-
+        loop.Held = new CudaGraphRecord(executable, outer);
+        HoldGraph(loop.Held);                                              // destroyed by the dispose if its owner has not
         GraphCreated();
         (loop.Graph, loop.Executable, loop.Count) = (outer, executable, count);
     }
@@ -452,28 +445,27 @@ internal sealed unsafe partial class CudaBackend
     // The tick kernel, loaded the first time (zero where it does not load: _tickRefused says why). A text the device
     // runs as one that loads only plain texts (IDRAK_CUDA_HIDE=plain) refuses it as intended; elsewhere a refusal is the
     // generator's fault (a failure the proof reports).
-    private IntPtr TickKernel()
+    private CudaFunction? TickKernel()
     {
-        if (_tick != IntPtr.Zero || _tickRefused is not null)
+        if (_tick != null || _tickRefused is not null)
         {
             return _tick;
         }
 
         lock (_typedLock)
         {
-            if (_tick != IntPtr.Zero || _tickRefused is not null)
+            if (_tick != null || _tickRefused is not null)
             {
                 return _tick;
             }
 
             string what = "the token loop's kernel";
-            if (LoadModuleText(what, PtxKernels.TokenLoopTick(), out string? reason) is { } loaded)
+            if (LoadModuleText(what, Ptx(PtxKernels.TokenLoopTick), out string? reason) is { } loaded)
             {
                 using var quiet = DeviceException.Handled();
                 try
                 {
                     var function = loaded.Function(PtxKernels.TokenLoopTickName, 2, 0, -1);
-                    loaded.Publish();
                     _tick = function;
                 }
                 catch (CudaException e)

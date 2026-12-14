@@ -69,8 +69,8 @@ internal static partial class PtxKernels
         {
             var inv = CultureInfo.InvariantCulture;
             var sb = new StringBuilder();
-            sb.AppendLine(".version 6.0");
-            sb.AppendLine(".target sm_50");
+            sb.AppendLine($".version {PtxVersion("6.0")}");
+            sb.AppendLine($".target {PtxTarget("sm_50")}");
             sb.AppendLine(".address_size 64");
             sb.AppendLine();
             StoredTable(sb, "stored_table", read);

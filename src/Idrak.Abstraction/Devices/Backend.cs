@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -227,6 +226,12 @@ public readonly record struct AttentionVariant(int Window, float Softcap)
 public abstract class Storage
 {
     private int _refs = 1;
+
+    // Its entry in the storage listing while tracking was on when it was made (StorageTracking), else null.
+    internal StorageTracking.Entry? Tracked;
+
+    // Its mirror in the host fallback that holds it now (HostCall: an argument passed twice stays one mirror), or null.
+    internal HostCall.Mirrored? HostMirror;
     private int _version;
 
     /// <summary>A storage of <paramref name="length"/> floats on <paramref name="backend"/> (recorded while <see cref="StorageTracking"/> is on).</summary>
@@ -423,14 +428,15 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // Operations this device has run through the host fallback, read through Kernels.HostCalls.
     private long _hostCalls;
 
-    // The operations whose first host fallback was reported to telemetry (HostFallback), made on the first report.
-    private ConcurrentDictionary<string, bool>? _hostFallbacksReported;
+    // The host fallbacks counted while someone listens at TelemetryLevel.Devices (Kernels.HostCallsByOperation), by slot (an
+    // operation's index; the copy's past them: HostCall.OfCopy), with each slot's name; and the slots whose first fallback was
+    // reported to telemetry (HostFallback), a bit each. Made up front.
+    private readonly long[] _hostCallsBySlot = new long[HostCall.Slots];
+    private readonly string?[] _hostCallNames = new string?[HostCall.Slots];
+    private readonly ulong[] _hostFallbacksReported = new ulong[(HostCall.Slots + 63) / 64];
 
-    // The host fallbacks by operation counted while someone listens at TelemetryLevel.Devices (Kernels.HostCallsByOperation).
-    private ConcurrentDictionary<string, long>? _hostCallsByOperation;
-
-    // Which operations this device has a kernel of its own for, read on first use (per device type, OwnKernelsOf).
-    private OwnKernelSet? _ownKernels;
+    // Which operations this device has a kernel of its own for, read on first use (OwnKernelsOf) and kept here.
+    private OperationSet? _ownKernels;
 
     // The capabilities this device implements, read once when it starts (rule 75): the operations they hold reach the
     // device's kernels through these, and SupportsGraphs and FusedKernels follow from them.
@@ -545,16 +551,20 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // (KernelsChanged) ends it atomically.
     private static readonly Delegate?[] s_guardedKernels = new Delegate?[OperationIndex.Count];
 
-    // Reports a refused kernel's fallback once per operation and kernel (KernelFellBack).
-    private void FellBack(string operation, KernelUnavailableException refused, string fallback)
+    // Reports a refused kernel's fallback once per operation and kernel (KernelFellBack), whether the device throws one
+    // refusal for its kernel or a new one each call: each operation's slot (by its index) holds the kernel it reported
+    // last, and a refusal of that kernel again is not reported again.
+    private void FellBack(Operation operation, KernelUnavailableException refused, string fallback)
     {
-        if (LazyInitializer.EnsureInitialized(ref _fellBack, static () => new(StringComparer.Ordinal)).TryAdd(operation + "\0" + refused.Kernel, true))
+        var told = Volatile.Read(ref _fellBack) ?? Interlocked.CompareExchange(ref _fellBack, new string?[OperationIndex.Count], null) ?? _fellBack!;
+        if (!string.Equals(Interlocked.Exchange(ref told[operation.Index], refused.Kernel), refused.Kernel, StringComparison.Ordinal))
         {
-            KernelFellBack(operation, refused, fallback);
+            KernelFellBack(operation.Name, refused, fallback);
         }
     }
 
-    private ConcurrentDictionary<string, bool>? _fellBack;
+    // The kernel each operation's fallback was last reported for (FellBack), at the operation's index; made at the first.
+    private string?[]? _fellBack;
 
     // The operations this device's proof refused (DeviceProof: its results differed from the CPU's), one bit each by
     // operation index, or null while none is: a refused operation takes its default path (the host, its composed path,
@@ -648,7 +658,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>
     /// The library's operations (<see cref="Ops"/>) this device has a kernel of its own for: its <c>NameKernel</c> overrides
     /// <see cref="Backend"/>'s, or the operation belongs to a capability interface the device implements
-    /// (<see cref="IRecurrentKernels.TryLstmCell"/> for <see cref="Ops.LstmCell"/>, say). Built once per device type, from
+    /// (<see cref="IRecurrentKernels.TryLstmCell"/> for <see cref="Ops.LstmCell"/>, say). Built once for the device, from
     /// delegates bound to the device's kernels (no method is looked up by name); what <see cref="Operations.Kernels.Chain"/>
     /// reads.
     /// </summary>
@@ -661,20 +671,36 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     internal long HostCalls => Interlocked.Read(ref _hostCalls);
 
     /// <summary>The host fallbacks by operation counted while someone listened at <see cref="TelemetryLevel.Devices"/>.</summary>
-    internal IReadOnlyDictionary<string, long> HostCallsByOperation =>
-        Volatile.Read(ref _hostCallsByOperation) is { } counts ? new Dictionary<string, long>(counts, StringComparer.Ordinal) : new Dictionary<string, long>(StringComparer.Ordinal);
+    internal IReadOnlyList<(string Operation, long Calls)> HostCallsByOperation
+    {
+        get
+        {
+            var counts = new List<(string Operation, long Calls)>();
+            for (int slot = 0; slot < _hostCallsBySlot.Length; slot++)
+            {
+                if (Interlocked.Read(ref _hostCallsBySlot[slot]) is var calls and > 0 && Volatile.Read(ref _hostCallNames[slot]) is { } name)
+                {
+                    counts.Add((name, calls));
+                }
+            }
+
+            return counts;
+        }
+    }
 
     /// <summary>
     /// Counts one host fallback of the operation named <paramref name="operation"/>, and reports its first to telemetry.
     /// </summary>
-    internal void HostCalled(string operation)
+    internal void HostCalled(int slot, string operation)
     {
         Interlocked.Increment(ref _hostCalls);
-        Volatile.Read(ref _trace)?.HostCalled(operation);
+        Volatile.Read(ref _trace)?.HostCalled(slot, operation);
         if (Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
-            LazyInitializer.EnsureInitialized(ref _hostCallsByOperation, static () => new(StringComparer.Ordinal)).AddOrUpdate(operation, 1, static (_, n) => n + 1);
-            if (LazyInitializer.EnsureInitialized(ref _hostFallbacksReported, static () => new(StringComparer.Ordinal)).TryAdd(operation, true))
+            Volatile.Write(ref _hostCallNames[slot], operation);
+            Interlocked.Increment(ref _hostCallsBySlot[slot]);
+            ulong bit = 1UL << (slot & 63);
+            if ((Interlocked.Or(ref _hostFallbacksReported[slot >> 6], bit) & bit) == 0)
             {
                 // once per operation, while someone listens; with why the kernels are off when they all are
                 Telemetry.HostFallback(new HostFallback(Kind, operation, (this as IKernelAvailability)?.KernelsUnavailable()));
@@ -1123,7 +1149,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>y[i] = value for i &lt; n.</summary>
     public virtual void FillKernel(Storage y, int n, float value)
     {
-        using var h = new HostCall(this, nameof(Fill));
+        using var h = new HostCall(this, Ops.Fill);
         Cpu.CpuBackend.Instance.Fill(h[y], n, value);
     }
 
@@ -1133,28 +1159,28 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void Copy(Storage x, Storage y, int n)
     {
-        using var h = new HostCall(this, nameof(Copy));
+        using var h = HostCall.OfCopy(this);
         Cpu.CpuBackend.Instance.Copy(h[x], h[y], n);
     }
 
     /// <summary>y = op(x).</summary>
     public virtual void UnaryKernel(UnaryOp op, Storage x, Storage y, int n)
     {
-        using var h = new HostCall(this, nameof(Unary));
+        using var h = new HostCall(this, Ops.Unary);
         Cpu.CpuBackend.Instance.Unary(op, h[x], h[y], n);
     }
 
     /// <summary>dx += dy * op'(x), where y = op(x) is passed in for ops whose derivative is cheaper from y.</summary>
     public virtual void UnaryBackwardKernel(UnaryOp op, Storage x, Storage y, Storage dy, Storage dx, int n)
     {
-        using var h = new HostCall(this, nameof(UnaryBackward));
+        using var h = new HostCall(this, Ops.UnaryBackward);
         Cpu.CpuBackend.Instance.UnaryBackward(op, h[x], h[y], h[dy], h[dx], n);
     }
 
     /// <summary>c = a op b, element-wise.</summary>
     public virtual void BinaryKernel(BinaryOp op, Storage a, Storage b, Storage c, int n)
     {
-        using var h = new HostCall(this, nameof(Binary));
+        using var h = new HostCall(this, Ops.Binary);
         Cpu.CpuBackend.Instance.Binary(op, h[a], h[b], h[c], n);
     }
 
@@ -1164,119 +1190,119 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void ExtremumBackwardKernel(BinaryOp op, Storage a, Storage b, Storage dy, Storage? da, Storage? db, int n)
     {
-        using var h = new HostCall(this, nameof(ExtremumBackward));
+        using var h = new HostCall(this, Ops.ExtremumBackward);
         Cpu.CpuBackend.Instance.ExtremumBackward(op, h[a], h[b], h[dy], h.Maybe(da), h.Maybe(db), n);
     }
 
     /// <summary>y = x^exponent, element-wise.</summary>
     public virtual void PowKernel(Storage x, Storage y, int n, float exponent)
     {
-        using var h = new HostCall(this, nameof(Pow));
+        using var h = new HostCall(this, Ops.Pow);
         Cpu.CpuBackend.Instance.Pow(h[x], h[y], n, exponent);
     }
 
     /// <summary>dx += dy · exponent · x^(exponent - 1).</summary>
     public virtual void PowBackwardKernel(Storage x, Storage dy, Storage dx, int n, float exponent)
     {
-        using var h = new HostCall(this, nameof(PowBackward));
+        using var h = new HostCall(this, Ops.PowBackward);
         Cpu.CpuBackend.Instance.PowBackward(h[x], h[dy], h[dx], n, exponent);
     }
 
     /// <summary>y = x limited to [min, max] (either may be infinite).</summary>
     public virtual void ClampKernel(Storage x, Storage y, int n, float min, float max)
     {
-        using var h = new HostCall(this, nameof(Clamp));
+        using var h = new HostCall(this, Ops.Clamp);
         Cpu.CpuBackend.Instance.Clamp(h[x], h[y], n, min, max);
     }
 
     /// <summary>dx += dy where min ≤ x ≤ max.</summary>
     public virtual void ClampBackwardKernel(Storage x, Storage dy, Storage dx, int n, float min, float max)
     {
-        using var h = new HostCall(this, nameof(ClampBackward));
+        using var h = new HostCall(this, Ops.ClampBackward);
         Cpu.CpuBackend.Instance.ClampBackward(h[x], h[dy], h[dx], n, min, max);
     }
 
     /// <summary>y = x where x &gt; 0, slope · x elsewhere: the leaky ReLU, for a slope in [0, 1).</summary>
     public virtual void LeakyReluKernel(Storage x, Storage y, int n, float slope)
     {
-        using var h = new HostCall(this, nameof(LeakyRelu));
+        using var h = new HostCall(this, Ops.LeakyRelu);
         Cpu.CpuBackend.Instance.LeakyRelu(h[x], h[y], n, slope);
     }
 
     /// <summary>dx += dy where x &gt; 0, slope · dy elsewhere.</summary>
     public virtual void LeakyReluBackwardKernel(Storage x, Storage dy, Storage dx, int n, float slope)
     {
-        using var h = new HostCall(this, nameof(LeakyReluBackward));
+        using var h = new HostCall(this, Ops.LeakyReluBackward);
         Cpu.CpuBackend.Instance.LeakyReluBackward(h[x], h[dy], h[dx], n, slope);
     }
 
     /// <summary>y = condition ≠ 0 ? a : b, element-wise.</summary>
     public virtual void WhereKernel(Storage condition, Storage a, Storage b, Storage y, int n)
     {
-        using var h = new HostCall(this, nameof(Where));
+        using var h = new HostCall(this, Ops.Where);
         Cpu.CpuBackend.Instance.Where(h[condition], h[a], h[b], h[y], n);
     }
 
     /// <summary>da += dy where condition ≠ 0, db += dy elsewhere (a null gradient is skipped).</summary>
     public virtual void WhereBackwardKernel(Storage condition, Storage dy, Storage? da, Storage? db, int n)
     {
-        using var h = new HostCall(this, nameof(WhereBackward));
+        using var h = new HostCall(this, Ops.WhereBackward);
         Cpu.CpuBackend.Instance.WhereBackward(h[condition], h[dy], h.Maybe(da), h.Maybe(db), n);
     }
 
     /// <summary>y = alpha * x + beta.</summary>
     public virtual void AffineKernel(Storage x, Storage y, int n, float alpha, float beta)
     {
-        using var h = new HostCall(this, nameof(Affine));
+        using var h = new HostCall(this, Ops.Affine);
         Cpu.CpuBackend.Instance.Affine(h[x], h[y], n, alpha, beta);
     }
 
     /// <summary>y += alpha * x.</summary>
     public virtual void AxpyKernel(Storage x, Storage y, int n, float alpha)
     {
-        using var h = new HostCall(this, nameof(Axpy));
+        using var h = new HostCall(this, Ops.Axpy);
         Cpu.CpuBackend.Instance.Axpy(h[x], h[y], n, alpha);
     }
 
     /// <summary>c += a * b, element-wise.</summary>
     public virtual void MulAddKernel(Storage a, Storage b, Storage c, int n)
     {
-        using var h = new HostCall(this, nameof(MulAdd));
+        using var h = new HostCall(this, Ops.MulAdd);
         Cpu.CpuBackend.Instance.MulAdd(h[a], h[b], h[c], n);
     }
 
     /// <summary>c[r, j] = a[r, j] + v[j].</summary>
     public virtual void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(AddRowVector));
+        using var h = new HostCall(this, Ops.AddRowVector);
         Cpu.CpuBackend.Instance.AddRowVector(h[a], h[v], h[c], rows, cols);
     }
 
     /// <summary>y[j] += sum over r of x[r, j].</summary>
     public virtual void SumRowsKernel(Storage x, Storage y, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(SumRows));
+        using var h = new HostCall(this, Ops.SumRows);
         Cpu.CpuBackend.Instance.SumRows(h[x], h[y], rows, cols);
     }
 
     /// <summary>result[0] = scale * sum(x).</summary>
     public virtual void SumKernel(Storage x, Storage result, int n, float scale)
     {
-        using var h = new HostCall(this, nameof(Sum));
+        using var h = new HostCall(this, Ops.Sum);
         Cpu.CpuBackend.Instance.Sum(h[x], h[result], n, scale);
     }
 
     /// <summary>y[offset] += alpha * x[0] (used to accumulate scalar losses without leaving the device).</summary>
     public virtual void AxpyAtKernel(Storage x, Storage y, int offset, float alpha)
     {
-        using var h = new HostCall(this, nameof(AxpyAt));
+        using var h = new HostCall(this, Ops.AxpyAt);
         Cpu.CpuBackend.Instance.AxpyAt(h[x], h[y], offset, alpha);
     }
 
     /// <summary>y[i] += scale * s[0].</summary>
     public virtual void AddBroadcastScalarKernel(Storage s, Storage y, int n, float scale)
     {
-        using var h = new HostCall(this, nameof(AddBroadcastScalar));
+        using var h = new HostCall(this, Ops.AddBroadcastScalar);
         Cpu.CpuBackend.Instance.AddBroadcastScalar(h[s], h[y], n, scale);
     }
 
@@ -1312,7 +1338,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>y[j] += Σ_r x[offset + r·ld + j] for j &lt; cols (column sums of a strided block; the bias gradient of a slice).</summary>
     public virtual void SumColumnsKernel(Storage x, long offset, int ld, Storage y, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(SumColumns));
+        using var h = new HostCall(this, Ops.SumColumns);
         Cpu.CpuBackend.Instance.SumColumns(h[x], offset, ld, h[y], rows, cols);
     }
 
@@ -1326,14 +1352,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary><see cref="MatMul"/> for <paramref name="batch"/> independent, contiguous matrix triples.</summary>
     public virtual void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
-        using var h = new HostCall(this, nameof(BatchedMatMul));
+        using var h = new HostCall(this, Ops.BatchedMatMul);
         Cpu.CpuBackend.Instance.BatchedMatMul(h[a], h[b], h[c], batch, m, n, k, transA, transB, beta);
     }
 
     /// <summary>Row-wise softmax (or log-softmax) over the last dimension: y[r, :] = softmax(x[r, :]).</summary>
     public virtual void SoftmaxKernel(Storage x, Storage y, int rows, int cols, bool log)
     {
-        using var h = new HostCall(this, nameof(Softmax));
+        using var h = new HostCall(this, Ops.Softmax);
         Cpu.CpuBackend.Instance.Softmax(h[x], h[y], rows, cols, log);
     }
 
@@ -1342,14 +1368,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void SoftmaxBackwardKernel(Storage y, Storage dy, Storage dx, int rows, int cols, bool log)
     {
-        using var h = new HostCall(this, nameof(SoftmaxBackward));
+        using var h = new HostCall(this, Ops.SoftmaxBackward);
         Cpu.CpuBackend.Instance.SoftmaxBackward(h[y], h[dy], h[dx], rows, cols, log);
     }
 
     /// <summary>y[r] = index of the largest element of row r.</summary>
     public virtual void ArgMaxKernel(Storage x, Storage y, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(ArgMax));
+        using var h = new HostCall(this, Ops.ArgMax);
         Cpu.CpuBackend.Instance.ArgMax(h[x], h[y], rows, cols);
     }
 
@@ -1364,7 +1390,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k)
     {
-        using var h = new HostCall(this, nameof(LogSoftmaxTopK));
+        using var h = new HostCall(this, Ops.LogSoftmaxTopK);
         Cpu.CpuBackend.Instance.LogSoftmaxTopK(h[x], h[values], h[indices], rows, cols, k);
     }
 
@@ -1374,7 +1400,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void ClassMatchKernel(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold)
     {
-        using var h = new HostCall(this, nameof(ClassMatch));
+        using var h = new HostCall(this, Ops.ClassMatch);
         Cpu.CpuBackend.Instance.ClassMatch(h[predictions], h[targets], h[y], rows, cols, threshold);
     }
 
@@ -1384,21 +1410,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>Per-group mean, (biased) variance and 1 / sqrt(variance + eps).</summary>
     public virtual void NormStatsKernel(Storage x, Storage mean, Storage variance, Storage invStd, int outer, int groups, int inner, float eps)
     {
-        using var h = new HostCall(this, nameof(NormStats));
+        using var h = new HostCall(this, Ops.NormStats);
         Cpu.CpuBackend.Instance.NormStats(h[x], h[mean], h[variance], h[invStd], outer, groups, inner, eps);
     }
 
     /// <summary>y = (x - mean[g]) * invStd[g].</summary>
     public virtual void NormApplyKernel(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
     {
-        using var h = new HostCall(this, nameof(NormApply));
+        using var h = new HostCall(this, Ops.NormApply);
         Cpu.CpuBackend.Instance.NormApply(h[x], h[mean], h[invStd], h[y], outer, groups, inner);
     }
 
     /// <summary>dx += invStd[g] / M * (M * dxhat - sum1[g] - xhat * sum2[g]).</summary>
     public virtual void NormBackwardKernel(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
     {
-        using var h = new HostCall(this, nameof(NormBackward));
+        using var h = new HostCall(this, Ops.NormBackward);
         Cpu.CpuBackend.Instance.NormBackward(h[dxhat], h[xhat], h[sum1], h[sum2], h[invStd], h[dx], outer, groups, inner);
     }
 
@@ -1407,14 +1433,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
-        using var h = new HostCall(this, nameof(GroupScaleShift));
+        using var h = new HostCall(this, Ops.GroupScaleShift);
         Cpu.CpuBackend.Instance.GroupScaleShift(h[x], h.Maybe(scale), h.Maybe(shift), h[y], n, groups, inner, accumulate);
     }
 
     /// <summary>sumA[g] += Σ a; sumAB[g] += Σ a·b over each group (see NormStats for the layout). b/sumAB may be null.</summary>
     public virtual void GroupReduceKernel(Storage a, Storage? b, Storage sumA, Storage? sumAB, int outer, int groups, int inner)
     {
-        using var h = new HostCall(this, nameof(GroupReduce));
+        using var h = new HostCall(this, Ops.GroupReduce);
         Cpu.CpuBackend.Instance.GroupReduce(h[a], h.Maybe(b), h[sumA], h.Maybe(sumAB), outer, groups, inner);
     }
 
@@ -1424,7 +1450,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void WeightNormKernel(Storage gain, Storage direction, Storage weight, int rows, int columns)
     {
-        using var h = new HostCall(this, nameof(WeightNorm));
+        using var h = new HostCall(this, Ops.WeightNorm);
         Cpu.CpuBackend.Instance.WeightNorm(h[gain], h[direction], h[weight], rows, columns);
     }
 
@@ -1434,63 +1460,63 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void WeightNormBackwardKernel(Storage gain, Storage direction, Storage dweight, Storage? dgain, Storage? ddirection, int rows, int columns)
     {
-        using var h = new HostCall(this, nameof(WeightNormBackward));
+        using var h = new HostCall(this, Ops.WeightNormBackward);
         Cpu.CpuBackend.Instance.WeightNormBackward(h[gain], h[direction], h[dweight], h.Maybe(dgain), h.Maybe(ddirection), rows, columns);
     }
 
     /// <summary>y = 1 / sqrt(x + eps).</summary>
     public virtual void InvSqrtKernel(Storage x, Storage y, int n, float eps)
     {
-        using var h = new HostCall(this, nameof(InvSqrt));
+        using var h = new HostCall(this, Ops.InvSqrt);
         Cpu.CpuBackend.Instance.InvSqrt(h[x], h[y], n, eps);
     }
 
     /// <summary>Embedding lookup: y[i, :] = table[indices[i], :] for count indices of width dim.</summary>
     public virtual void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
-        using var h = new HostCall(this, nameof(Gather));
+        using var h = new HostCall(this, Ops.Gather);
         Cpu.CpuBackend.Instance.Gather(h[table], h[indices], h[y], count, dim, vocabulary);
     }
 
     /// <summary>One-hot rows: y[i, :] = 0 except y[i, indices[i]] = 1, for count indices over classes columns.</summary>
     public virtual void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
-        using var h = new HostCall(this, nameof(OneHot));
+        using var h = new HostCall(this, Ops.OneHot);
         Cpu.CpuBackend.Instance.OneHot(h[indices], h[y], count, classes);
     }
 
     /// <summary>dtable[indices[i], :] += dy[i, :].</summary>
     public virtual void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
-        using var h = new HostCall(this, nameof(ScatterAdd));
+        using var h = new HostCall(this, Ops.ScatterAdd);
         Cpu.CpuBackend.Instance.ScatterAdd(h[dy], h[indices], h[dtable], count, dim, vocabulary);
     }
 
     /// <summary>Unfolds image patches: cols[(n, oh, ow), (c, kh, kw)] = x[n, c, oh*sh - ph + kh*dh, ow*sw - pw + kw*dw] (0 outside; dh, dw the dilation).</summary>
     public virtual void Im2ColKernel(Storage x, Storage cols, in ConvGeometry g)
     {
-        using var h = new HostCall(this, nameof(Im2Col));
+        using var h = new HostCall(this, Ops.Im2Col);
         Cpu.CpuBackend.Instance.Im2Col(h[x], h[cols], g);
     }
 
     /// <summary>The adjoint of <see cref="Im2Col"/>: dx += fold(dcols).</summary>
     public virtual void Col2ImKernel(Storage dcols, Storage dx, in ConvGeometry g)
     {
-        using var h = new HostCall(this, nameof(Col2Im));
+        using var h = new HostCall(this, Ops.Col2Im);
         Cpu.CpuBackend.Instance.Col2Im(h[dcols], h[dx], g);
     }
 
     /// <summary>Max pooling; argmax receives the flat input index of each maximum (as raw int bits).</summary>
     public virtual void MaxPoolKernel(Storage x, Storage y, Storage argmax, in ConvGeometry g)
     {
-        using var h = new HostCall(this, nameof(MaxPool));
+        using var h = new HostCall(this, Ops.MaxPool);
         Cpu.CpuBackend.Instance.MaxPool(h[x], h[y], h[argmax], g);
     }
 
     /// <summary>dx[argmax[i]] += dy[i].</summary>
     public virtual void MaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, int count)
     {
-        using var h = new HostCall(this, nameof(MaxPoolBackward));
+        using var h = new HostCall(this, Ops.MaxPoolBackward);
         Cpu.CpuBackend.Instance.MaxPoolBackward(h[dy], h[argmax], h[dx], count);
     }
 
@@ -1535,7 +1561,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void AvgPoolKernel(Storage x, Storage y, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
-        using var h = new HostCall(this, nameof(AvgPool));
+        using var h = new HostCall(this, Ops.AvgPool);
         Cpu.CpuBackend.Instance.AvgPool(h[x], h[y], g, countIncludePad, padBottom, padRight);
     }
 
@@ -1545,7 +1571,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void AvgPoolBackwardKernel(Storage dy, Storage dx, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
-        using var h = new HostCall(this, nameof(AvgPoolBackward));
+        using var h = new HostCall(this, Ops.AvgPoolBackward);
         Cpu.CpuBackend.Instance.AvgPoolBackward(h[dy], h[dx], g, countIncludePad, padBottom, padRight);
     }
 
@@ -1564,7 +1590,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void ResizeNormalizeKernel(Storage x, Storage coefficients, Storage values, Storage y, int planes, int channels, int height, int width,
         int outHeight, int outWidth, int xTaps, int yTaps, bool bytes)
     {
-        using var h = new HostCall(this, nameof(ResizeNormalize));
+        using var h = new HostCall(this, Ops.ResizeNormalize);
         Cpu.CpuBackend.Instance.ResizeNormalize(h[x], h[coefficients], h[values], h[y], planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
     }
 
@@ -1578,7 +1604,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void Interpolate2dKernel(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode,
         bool alignCorners, float scaleHeight, float scaleWidth)
     {
-        using var h = new HostCall(this, nameof(Interpolate2d));
+        using var h = new HostCall(this, Ops.Interpolate2d);
         Cpu.CpuBackend.Instance.Interpolate2d(h[x], h[y], planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
     }
 
@@ -1586,7 +1612,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void Interpolate2dBackwardKernel(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode,
         bool alignCorners, float scaleHeight, float scaleWidth)
     {
-        using var h = new HostCall(this, nameof(Interpolate2dBackward));
+        using var h = new HostCall(this, Ops.Interpolate2dBackward);
         Cpu.CpuBackend.Instance.Interpolate2dBackward(h[dy], h[dx], planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
     }
 
@@ -1597,14 +1623,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void AdaptiveAvgPoolKernel(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth)
     {
-        using var h = new HostCall(this, nameof(AdaptiveAvgPool));
+        using var h = new HostCall(this, Ops.AdaptiveAvgPool);
         Cpu.CpuBackend.Instance.AdaptiveAvgPool(h[x], h[y], planes, height, width, outHeight, outWidth);
     }
 
     /// <summary>The gradient of <see cref="AdaptiveAvgPoolKernel"/>: dx += dy of each window that covers the position, divided by the window's size.</summary>
     public virtual void AdaptiveAvgPoolBackwardKernel(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
     {
-        using var h = new HostCall(this, nameof(AdaptiveAvgPoolBackward));
+        using var h = new HostCall(this, Ops.AdaptiveAvgPoolBackward);
         Cpu.CpuBackend.Instance.AdaptiveAvgPoolBackward(h[dy], h[dx], planes, height, width, outHeight, outWidth);
     }
 
@@ -1614,7 +1640,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void AdaptiveMaxPoolKernel(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
     {
-        using var h = new HostCall(this, nameof(AdaptiveMaxPool));
+        using var h = new HostCall(this, Ops.AdaptiveMaxPool);
         Cpu.CpuBackend.Instance.AdaptiveMaxPool(h[x], h[y], h[argmax], planes, height, width, outHeight, outWidth);
     }
 
@@ -1637,7 +1663,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void CtcLossKernel(Storage logProbs, Storage targets, Storage losses, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths,
         ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
     {
-        using var h = new HostCall(this, nameof(CtcLoss));
+        using var h = new HostCall(this, Ops.CtcLoss);
         Cpu.CpuBackend.Instance.CtcLoss(h[logProbs], h[targets], h[losses], inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
     }
 
@@ -1649,7 +1675,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void CtcLossBackwardKernel(Storage logProbs, Storage targets, Storage lossGrads, Storage dLogProbs, ReadOnlySpan<int> inputLengths,
         ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
     {
-        using var h = new HostCall(this, nameof(CtcLossBackward));
+        using var h = new HostCall(this, Ops.CtcLossBackward);
         Cpu.CpuBackend.Instance.CtcLossBackward(h[logProbs], h[targets], h[lossGrads], h[dLogProbs], inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
     }
 
@@ -1810,7 +1836,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void BoxIouLossKernel(Storage predicted, Storage target, Storage losses, int count, BoxOverlap overlap, float eps)
     {
-        using var h = new HostCall(this, nameof(BoxIouLoss));
+        using var h = new HostCall(this, Ops.BoxIouLoss);
         Cpu.CpuBackend.Instance.BoxIouLoss(h[predicted], h[target], h[losses], count, overlap, eps);
     }
 
@@ -1821,7 +1847,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void BoxIouLossBackwardKernel(Storage predicted, Storage target, Storage lossGrads, Storage dPredicted, int count, BoxOverlap overlap, float eps)
     {
-        using var h = new HostCall(this, nameof(BoxIouLossBackward));
+        using var h = new HostCall(this, Ops.BoxIouLossBackward);
         Cpu.CpuBackend.Instance.BoxIouLossBackward(h[predicted], h[target], h[lossGrads], h[dPredicted], count, overlap, eps);
     }
 
@@ -1832,14 +1858,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void SigmoidFocalLossKernel(Storage logits, Storage targets, Storage losses, int count, float alpha, float gamma)
     {
-        using var h = new HostCall(this, nameof(SigmoidFocalLoss));
+        using var h = new HostCall(this, Ops.SigmoidFocalLoss);
         Cpu.CpuBackend.Instance.SigmoidFocalLoss(h[logits], h[targets], h[losses], count, alpha, gamma);
     }
 
     /// <summary>The gradient of <see cref="SigmoidFocalLossKernel"/>: dLogits[i] += lossGrads[i] · ∂losses[i] / ∂logits[i] (the targets are constants).</summary>
     public virtual void SigmoidFocalLossBackwardKernel(Storage logits, Storage targets, Storage lossGrads, Storage dLogits, int count, float alpha, float gamma)
     {
-        using var h = new HostCall(this, nameof(SigmoidFocalLossBackward));
+        using var h = new HostCall(this, Ops.SigmoidFocalLossBackward);
         Cpu.CpuBackend.Instance.SigmoidFocalLossBackward(h[logits], h[targets], h[lossGrads], h[dLogits], count, alpha, gamma);
     }
 
@@ -1849,7 +1875,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
-        using var h = new HostCall(this, nameof(Permute));
+        using var h = new HostCall(this, Ops.Permute);
         Cpu.CpuBackend.Instance.Permute(h[x], h[y], outShape, inStrides, accumulate);
     }
 
@@ -1859,42 +1885,42 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
-        using var h = new HostCall(this, nameof(Copy2D));
+        using var h = HostCall.OfCopy2D(this);
         Cpu.CpuBackend.Instance.Copy2D(h[src], srcOffset, srcStride, h[dst], dstOffset, dstStride, rows, cols, accumulate);
     }
 
     /// <summary>y[o, i] (+)= scale * Σ_d x[o, d, i] for a [outer, dim, inner] view.</summary>
     public virtual void SumAxisKernel(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
     {
-        using var h = new HostCall(this, nameof(SumAxis));
+        using var h = new HostCall(this, Ops.SumAxis);
         Cpu.CpuBackend.Instance.SumAxis(h[x], h[y], outer, dim, inner, scale, accumulate);
     }
 
     /// <summary>dx[o, d, i] += scale * dy[o, i] (the gradient of <see cref="SumAxis"/>).</summary>
     public virtual void BroadcastAxisKernel(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
     {
-        using var h = new HostCall(this, nameof(BroadcastAxis));
+        using var h = new HostCall(this, Ops.BroadcastAxis);
         Cpu.CpuBackend.Instance.BroadcastAxis(h[dy], h[dx], outer, dim, inner, scale);
     }
 
     /// <summary>SGD with optional momentum: v = momentum * v + g; p -= lr * v (v is null when momentum is 0).</summary>
     public virtual void SgdStepKernel(Storage p, Storage g, Storage? v, int n, float lr, float momentum)
     {
-        using var h = new HostCall(this, nameof(SgdStep));
+        using var h = new HostCall(this, Ops.SgdStep);
         Cpu.CpuBackend.Instance.SgdStep(h[p], h[g], h.Maybe(v), n, lr, momentum);
     }
 
     /// <summary>Adam: m, v moments updated in place; p -= lr * m / (sqrt(v) + eps). lr is already bias-corrected.</summary>
     public virtual void AdamStepKernel(Storage p, Storage g, Storage m, Storage v, int n, float lr, float beta1, float beta2, float eps)
     {
-        using var h = new HostCall(this, nameof(AdamStep));
+        using var h = new HostCall(this, Ops.AdamStep);
         Cpu.CpuBackend.Instance.AdamStep(h[p], h[g], h[m], h[v], n, lr, beta1, beta2, eps);
     }
 
     /// <summary>total[0] += Σ x² over <paramref name="n"/> elements (a gradient norm without temporary tensors).</summary>
     public virtual void SumSquaresKernel(Storage x, Storage total, int n)
     {
-        using var h = new HostCall(this, nameof(SumSquares));
+        using var h = new HostCall(this, Ops.SumSquares);
         Cpu.CpuBackend.Instance.SumSquares(h[x], h[total], n);
     }
 
@@ -1914,21 +1940,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void ClipFactorKernel(Storage sumSquares, Storage factor, float maxNorm)
     {
-        using var h = new HostCall(this, nameof(ClipFactor));
+        using var h = new HostCall(this, Ops.ClipFactor);
         Cpu.CpuBackend.Instance.ClipFactor(h[sumSquares], h[factor], maxNorm);
     }
 
     /// <summary>Inverted dropout: y = keep(i) ? x / (1 - p) : 0, where keep(i) comes from <see cref="DropoutMask"/>.</summary>
     public virtual void DropoutKernel(Storage x, Storage y, int n, float p, uint seed)
     {
-        using var h = new HostCall(this, nameof(Dropout));
+        using var h = new HostCall(this, Ops.Dropout);
         Cpu.CpuBackend.Instance.Dropout(h[x], h[y], n, p, seed);
     }
 
     /// <summary>dx += keep(i) ? dy / (1 - p) : 0, regenerating the same mask from the seed.</summary>
     public virtual void DropoutBackwardKernel(Storage dy, Storage dx, int n, float p, uint seed)
     {
-        using var h = new HostCall(this, nameof(DropoutBackward));
+        using var h = new HostCall(this, Ops.DropoutBackward);
         Cpu.CpuBackend.Instance.DropoutBackward(h[dy], h[dx], n, p, seed);
     }
 
@@ -1940,21 +1966,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>y[r, :] = softmax(scale * x[r, :] + mask[r % maskRows, :]) (mask optional).</summary>
     public virtual void ScaleMaskSoftmaxKernel(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale)
     {
-        using var h = new HostCall(this, nameof(ScaleMaskSoftmax));
+        using var h = new HostCall(this, Ops.ScaleMaskSoftmax);
         Cpu.CpuBackend.Instance.ScaleMaskSoftmax(h[x], h.Maybe(mask), h[y], rows, cols, maskRows, scale);
     }
 
     /// <summary>y[r, :] = (x[r, :] - mean) / sqrt(var + eps) * gamma + beta over the last dimension.</summary>
     public virtual void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
-        using var h = new HostCall(this, nameof(LayerNormFused));
+        using var h = new HostCall(this, Ops.LayerNormFused);
         Cpu.CpuBackend.Instance.LayerNormFused(h[x], h[gamma], h[beta], h[y], rows, cols, eps);
     }
 
     /// <summary><see cref="LayerNormFused"/> that also stores each row's mean (stats[r]) and 1 / sqrt(var + eps) (stats[rows + r]).</summary>
     public virtual void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
     {
-        using var h = new HostCall(this, nameof(LayerNormTrain));
+        using var h = new HostCall(this, Ops.LayerNormTrain);
         Cpu.CpuBackend.Instance.LayerNormTrain(h[x], h[gamma], h[beta], h[y], h[stats], rows, cols, eps);
     }
 
@@ -1963,28 +1989,28 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void LayerNormBackwardKernel(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(LayerNormBackward));
+        using var h = new HostCall(this, Ops.LayerNormBackward);
         Cpu.CpuBackend.Instance.LayerNormBackward(h[x], h[gamma], h[dy], h[stats], h.Maybe(dx), h.Maybe(dgamma), h.Maybe(dbeta), rows, cols);
     }
 
     /// <summary>y[i] = gelu(x[i] + bias[i % cols]).</summary>
     public virtual void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
     {
-        using var h = new HostCall(this, nameof(BiasGelu));
+        using var h = new HostCall(this, Ops.BiasGelu);
         Cpu.CpuBackend.Instance.BiasGelu(h[x], h[bias], h[y], n, cols);
     }
 
     /// <summary>y = x · inv per row, inv[r] = 1 / sqrt(mean(x[r]²) + eps) (stored for the backward pass).</summary>
     public virtual void RmsNormKernel(Storage x, Storage y, Storage inv, int rows, int cols, float eps)
     {
-        using var h = new HostCall(this, nameof(RmsNorm));
+        using var h = new HostCall(this, Ops.RmsNorm);
         Cpu.CpuBackend.Instance.RmsNorm(h[x], h[y], h[inv], rows, cols, eps);
     }
 
     /// <summary>dx += inv[r] · (dy - y · mean(dy · y)) per row, where y is the normalized forward output.</summary>
     public virtual void RmsNormBackwardKernel(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(RmsNormBackward));
+        using var h = new HostCall(this, Ops.RmsNormBackward);
         Cpu.CpuBackend.Instance.RmsNormBackward(h[dy], h[y], h[inv], h[dx], rows, cols);
     }
 
@@ -1995,21 +2021,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void RopeKernel(Storage x, Storage y, Storage cos, Storage sin, Storage positions, int rows, int heads, int steps, int dim, int half, bool interleaved, float sign)
     {
-        using var h = new HostCall(this, nameof(Rope));
+        using var h = new HostCall(this, Ops.Rope);
         Cpu.CpuBackend.Instance.Rope(h[x], h[y], h[cos], h[sin], h[positions], rows, heads, steps, dim, half, interleaved, sign);
     }
 
     /// <summary>y = x · inv · (gain[c] + offset) per row with inv = 1 / sqrt(mean(x²) + eps): normalization and gain in one pass (inference).</summary>
     public virtual void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        using var h = new HostCall(this, nameof(RmsNormAffine));
+        using var h = new HostCall(this, Ops.RmsNormAffine);
         Cpu.CpuBackend.Instance.RmsNormAffine(h[x], h[gain], h[y], rows, cols, eps, offset);
     }
 
     /// <summary>sum = a + b and y = RMS-normalized sum · (gain[c] + offset) per row, in one pass (inference).</summary>
     public virtual void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        using var h = new HostCall(this, nameof(AddRmsNormAffine));
+        using var h = new HostCall(this, Ops.AddRmsNormAffine);
         Cpu.CpuBackend.Instance.AddRmsNormAffine(h[a], h[b], h[sum], h[gain], h[y], rows, cols, eps, offset);
     }
 
@@ -2020,7 +2046,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
-        using var h = new HostCall(this, nameof(RmsNormRope));
+        using var h = new HostCall(this, Ops.RmsNormRope);
         Cpu.CpuBackend.Instance.RmsNormRope(h[x], h[gain], h[cos], h[sin], h[positions], h[y], rows, cols, eps, offset, heads, steps, half, interleaved);
     }
 
@@ -2055,21 +2081,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public virtual void SoftmaxCrossEntropyRowsKernel(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale)
     {
-        using var h = new HostCall(this, nameof(SoftmaxCrossEntropyRows));
+        using var h = new HostCall(this, Ops.SoftmaxCrossEntropyRows);
         Cpu.CpuBackend.Instance.SoftmaxCrossEntropyRows(h[logits], h[targets], h[weights], h[losses], rows, vocabulary, scale);
     }
 
     /// <summary>y = act(gate) · up element-wise; kind 0 = SiLU, 1 = GELU (tanh approximation), 2 = ReLU, 3 = tanh(gate) · sigmoid(up) (the up side through its own function).</summary>
     public virtual void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
-        using var h = new HostCall(this, nameof(GatedActivation));
+        using var h = new HostCall(this, Ops.GatedActivation);
         Cpu.CpuBackend.Instance.GatedActivation(h[gate], h[up], h[y], n, kind);
     }
 
     /// <summary>dgate += dy · up · act'(gate) when flags has bit 0, dup += dy · act(gate) when it has bit 1 (kind 3: up read as sigmoid(up), and dup += dy · tanh(gate) · sigmoid'(up)); bits 2 and 3 write dgate and dup (= instead of +=).</summary>
     public virtual void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags)
     {
-        using var h = new HostCall(this, nameof(GatedActivationBackward));
+        using var h = new HostCall(this, Ops.GatedActivationBackward);
         Cpu.CpuBackend.Instance.GatedActivationBackward(h[gate], h[up], h[dy], h[dgate], h[dup], n, kind, flags);
     }
 
@@ -2084,7 +2110,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        using var h = new HostCall(this, nameof(AttentionDecode));
+        using var h = new HostCall(this, Ops.AttentionDecode);
         Cpu.CpuBackend.Instance.AttentionDecode(h[q], h[keys], h[values], h[position], h[y], heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -2096,7 +2122,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void AttentionTiledBackwardKernel(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput,
         Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        using var h = new HostCall(this, nameof(AttentionTiledBackward));
+        using var h = new HostCall(this, Ops.AttentionTiledBackward);
         Cpu.CpuBackend.Instance.AttentionTiledBackward(h[q], h[keys], h[values], h[output], h[logSumExp], h[dOutput], h[dq], h[dkeys], h[dvalues], heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -2191,7 +2217,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void AttentionSpansKernel(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int heads,
         int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant = default)
     {
-        using var h = new HostCall(this, nameof(AttentionSpans));
+        using var h = new HostCall(this, Ops.AttentionSpans);
         Cpu.CpuBackend.Instance.AttentionSpans(h[q], h[keys], h[values], h[starts], h[ends], h[y], h.Maybe(logSumExp), heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
     }
 
@@ -2266,7 +2292,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale,
         AttentionVariant variant = default)
     {
-        using var h = new HostCall(this, nameof(AttentionSpansBackward));
+        using var h = new HostCall(this, Ops.AttentionSpansBackward);
         Cpu.CpuBackend.Instance.AttentionSpansBackward(h[q], h[keys], h[values], h[starts], h[ends], h[output], h[logSumExp], h[dOutput], h[dq], h[dkeys], h[dvalues], heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
     }
 
@@ -2344,14 +2370,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>mask[i, j] = j ≤ position + i ? 0 : -1e9 for a [rows, capacity] mask; position is read from device memory.</summary>
     public virtual void DecoderMaskKernel(Storage position, Storage mask, int rows, int capacity)
     {
-        using var h = new HostCall(this, nameof(DecoderMask));
+        using var h = new HostCall(this, Ops.DecoderMask);
         Cpu.CpuBackend.Instance.DecoderMask(h[position], h[mask], rows, capacity);
     }
 
     /// <summary>cache[bh, position + t, :] = source[bh, t, :] for [heads, steps, dim] → [heads, capacity, dim].</summary>
     public virtual void KeyValueWriteKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
-        using var h = new HostCall(this, nameof(KeyValueWrite));
+        using var h = new HostCall(this, Ops.KeyValueWrite);
         Cpu.CpuBackend.Instance.KeyValueWrite(h[source], h[cache], h[position], heads, steps, capacity, dim);
     }
 
@@ -2373,7 +2399,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
-        using var h = new HostCall(this, nameof(SampleRows));
+        using var h = new HostCall(this, Ops.SampleRows);
         Cpu.CpuBackend.Instance.SampleRows(h[logits], h[ids], h[stats], h[step], rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
     }
 
@@ -2386,14 +2412,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
         int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
-        using var h = new HostCall(this, nameof(PenalizeRows));
+        using var h = new HostCall(this, Ops.PenalizeRows);
         Cpu.CpuBackend.Instance.PenalizeRows(h[logits], h[work], h[history], h[length], rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
     }
 
     /// <summary>history[r, length % capacity] = ids[r] for every row (length read from device memory, not advanced).</summary>
     public virtual void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity)
     {
-        using var h = new HostCall(this, nameof(HistoryPush));
+        using var h = new HostCall(this, Ops.HistoryPush);
         Cpu.CpuBackend.Instance.HistoryPush(h[ids], h[history], h[length], rows, capacity);
     }
 }

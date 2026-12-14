@@ -27,13 +27,13 @@ internal sealed unsafe partial class VulkanBackend
 
     private readonly SubgroupSizeSupport _sizeControl;
 
-    // Kernels by the kernel they are a sized variant of (the chosen one, or the kernel itself for the default), and the
-    // variants by (kernel, size). Guarded by themselves.
-    private readonly Dictionary<VulkanKernel, VulkanKernel> _sized = [];
-    private readonly Dictionary<(VulkanKernel, int), VulkanKernel> _sizeVariants = [];
+    // The kernels this device chose a size for, in the order chosen (each kernel holds its choice here at this device's
+    // ordinal: VulkanKernel.Sized); for the device listing and tests. Guarded by itself.
+    private readonly List<VulkanKernel> _sized = [];
 
-    // The sizes a kernel of each workgroup width may require (SizeCandidatesAt). Guarded by itself.
-    private readonly Dictionary<int, int[]> _sizeCandidates = [];
+    // The sizes a kernel of each workgroup width may require, at log2 of the width (SizeCandidatesAt): made up front from
+    // the device's fixed facts.
+    private int[][]? _sizeCandidates;
 
     /// <summary>Whether subgroup size control is enabled on this device.</summary>
     internal bool SubgroupSizeControl => _sizeControl.Enabled;
@@ -66,19 +66,37 @@ internal sealed unsafe partial class VulkanBackend
         return [.. sizes];
     }
 
-    // SubgroupSizeCandidates(width), built once per width (they follow from the device's fixed facts): a dispatch whose
-    // size is not measured (IDRAK_AUTOTUNE=0, or inside another measurement) looks them up on every call.
+    // SubgroupSizeCandidates(width) at log2 of a power-of-two width, made for every width up front (they follow from the
+    // device's fixed facts): a dispatch whose size is not measured (IDRAK_AUTOTUNE=0, or inside another measurement) reads
+    // them on every call. A width that is no power of two takes none.
     private int[] SizeCandidatesAt(int width)
     {
-        lock (_sizeCandidates)
+        var all = Volatile.Read(ref _sizeCandidates);
+        if (all is null)
         {
-            if (!_sizeCandidates.TryGetValue(width, out var sizes))
+            all = new int[31][];
+            for (int bits = 0; bits < all.Length; bits++)
             {
-                _sizeCandidates[width] = sizes = SubgroupSizeCandidates(width);
+                all[bits] = SubgroupSizeCandidates(1 << bits);
             }
 
-            return sizes;
+            Volatile.Write(ref _sizeCandidates, all);
         }
+
+        return width > 0 && (width & (width - 1)) == 0 ? all[System.Numerics.BitOperations.Log2((uint)width)] : [];
+    }
+
+    // Whether a kernel of workgroup width `width` may require subgroups of `size` here (SubgroupSizeCandidates' test).
+    private bool SizeCandidate(int width, int size)
+    {
+        if (!_sizeControl.Enabled || width <= 0 || size <= 0)
+        {
+            return false;
+        }
+
+        long s = size;
+        return (s & (s - 1)) == 0 && s >= Math.Max(Facts.MinSubgroupSize, 1) && s <= Facts.MaxSubgroupSize && s <= width && width % s == 0
+            && (Facts.MaxComputeWorkgroupSubgroups == 0 || width <= s * Facts.MaxComputeWorkgroupSubgroups);
     }
 
     /// <summary>The subgroup size chosen for kernel <paramref name="name"/> (0: the device's default), or null when none
@@ -87,11 +105,11 @@ internal sealed unsafe partial class VulkanBackend
     {
         lock (_sized)
         {
-            foreach (var (kernel, chosen) in _sized)
+            foreach (var kernel in _sized)
             {
-                if (kernel.Name == name)
+                if (kernel.Name == name && SizedHere(kernel) is { } chosen)
                 {
-                    return chosen.RequiredSubgroupSize;
+                    return chosen.RequiredSubgroupSize;                    // (tests: by its name)
                 }
             }
         }
@@ -105,19 +123,36 @@ internal sealed unsafe partial class VulkanBackend
     /// </summary>
     internal string DescribeSubgroupChoices()
     {
-        var counts = new SortedDictionary<int, int>();
+        var counts = new int[32];                                           // by log2 of the size, the default (0) at 0's place apart
+        int defaults = 0, total = 0;
         lock (_sized)
         {
-            foreach (var chosen in _sized.Values)
+            foreach (var kernel in _sized)
             {
-                counts[chosen.RequiredSubgroupSize] = counts.GetValueOrDefault(chosen.RequiredSubgroupSize) + 1;
+                if (SizedHere(kernel) is { } chosen)
+                {
+                    total++;
+                    _ = chosen.RequiredSubgroupSize == 0 ? defaults++ : counts[System.Numerics.BitOperations.Log2((uint)chosen.RequiredSubgroupSize)]++;
+                }
             }
         }
 
-        int total = counts.Values.Sum();
+        var parts = new List<string>();
+        if (defaults > 0)
+        {
+            parts.Add($"{defaults} at the default");
+        }
+
+        for (int bits = 0; bits < counts.Length; bits++)
+        {
+            if (counts[bits] > 0)
+            {
+                parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{counts[bits]} at {1 << bits}"));
+            }
+        }
+
         return total == 0 ? "none measured yet"
-            : string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{total} kernel{(total == 1 ? "" : "s")}: {string.Join(", ", counts.Select(c => $"{c.Value} at {(c.Key == 0 ? "the default" : c.Key.ToString(System.Globalization.CultureInfo.InvariantCulture))}"))}");
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{total} kernel{(total == 1 ? "" : "s")}: {string.Join(", ", parts)}");
     }
 
     // Dispatches a generated kernel: its sized variant where subgroup size control is on and it uses subgroup
@@ -140,12 +175,9 @@ internal sealed unsafe partial class VulkanBackend
             return last.Kernel;                                                // looked up without a lock
         }
 
-        lock (_sized)
+        if (SizedHere(kernel) is { } known)
         {
-            if (_sized.TryGetValue(kernel, out var known))
-            {
-                return known;
-            }
+            return known;
         }
 
         int width = kernel.LocalSizeX;
@@ -156,7 +188,7 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var key = new VulkanTuneKey(VulkanTuneOp.SubgroupSize, StableId(kernel.Name), width, (int)Facts.MinSubgroupSize, (int)Facts.MaxSubgroupSize);
-        if (TryTuned(key, out int choice) && (choice == 0 || Array.IndexOf(sizes, choice) >= 0))
+        if (TryTuned(key, out int choice) && (choice == 0 || SizeCandidate(width, choice)))
         {
             return Remember(kernel, choice);
         }
@@ -185,14 +217,24 @@ internal sealed unsafe partial class VulkanBackend
     private VulkanKernel Remember(VulkanKernel kernel, int size)
     {
         var chosen = Variant(kernel, size);
+        var slots = Volatile.Read(ref kernel.Sized) ?? Interlocked.CompareExchange(ref kernel.Sized, new object?[DeviceCount], null) ?? kernel.Sized!;
         lock (_sized)
         {
-            _sized[kernel] = chosen;
+            if (SizedHere(kernel) is null)
+            {
+                _sized.Add(kernel);
+            }
+
+            Volatile.Write(ref slots[_ordinal], new SizedChoice(this, chosen));
         }
 
-        kernel.LastSized = new SizedChoice(this, chosen);
+        kernel.LastSized = slots[_ordinal];
         return chosen;
     }
+
+    // The variant this device chose for `kernel` (held by the kernel at this device's ordinal), or null.
+    private VulkanKernel? SizedHere(VulkanKernel kernel) =>
+        Volatile.Read(ref kernel.Sized) is { } slots && Volatile.Read(ref slots[_ordinal]) is SizedChoice { } mine && ReferenceEquals(mine.Owner, this) ? mine.Kernel : null;
 
     // The variant a backend chose for a kernel (kept on the kernel for the backend that chose last).
     private sealed record SizedChoice(VulkanBackend Owner, VulkanKernel Kernel);
@@ -205,15 +247,12 @@ internal sealed unsafe partial class VulkanBackend
             return kernel;
         }
 
-        lock (_sizeVariants)
+        // The kernel's variants at log2 of the size (the same on every device), each made the first time a size is run.
+        var variants = Volatile.Read(ref kernel.SizeVariants) ?? Interlocked.CompareExchange(ref kernel.SizeVariants, new VulkanKernel?[32], null) ?? kernel.SizeVariants!;
+        int at = System.Numerics.BitOperations.Log2((uint)size);
+        lock (variants)
         {
-            if (!_sizeVariants.TryGetValue((kernel, size), out var variant))
-            {
-                variant = new VulkanKernel(kernel.Spirv, kernel.Bindings, kernel.PushConstantBytes, kernel.Name, kernel.Writes) { RequiredSubgroupSize = size };
-                _sizeVariants[(kernel, size)] = variant;
-            }
-
-            return variant;
+            return variants[at] ??= new VulkanKernel(kernel, size);
         }
     }
 }

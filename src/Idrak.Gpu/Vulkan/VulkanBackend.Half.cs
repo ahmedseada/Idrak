@@ -31,11 +31,11 @@ namespace Idrak.Gpu.Vulkan;
 // measured faster.
 internal sealed partial class VulkanBackend : IHalfKeyValueBackend
 {
-    // The kernel an attention dispatch runs (Attend, the tiled and row passes): a generated kernel by its name (the
-    // float32 cache's), or a float16 cache kernel by its form.
-    private readonly record struct AttentionKernel(string? Name, VulkanKernels.HalfForm Form)
+    // The kernel an attention dispatch runs (Attend, the tiled and row passes): a generated kernel (the float32 cache's),
+    // or a float16 cache kernel by its form.
+    private readonly record struct AttentionKernel(VulkanKernelSpec? Spec, VulkanKernels.HalfForm Form)
     {
-        public static implicit operator AttentionKernel(string name) => new(name, default);
+        public static implicit operator AttentionKernel(VulkanKernelSpec spec) => new(spec, default);
 
         public static AttentionKernel Half(VulkanKernels.HalfForm form) => new(null, form);
     }
@@ -245,7 +245,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
 
         // Its subgroups at the device's default size (the KHR lanes' width gives every tile one; a workgroup-scope
         // matrix spans them all).
-        var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+        var kernel = new VulkanKernel(built) { DefaultSubgroupSize = true };
         try
         {
             using var quiet = DeviceException.Handled();
@@ -298,7 +298,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
             storages[^1] = part;
             Dispatch(kernel, RowGroups(blocks), (uint)splits, 1, storages, push);
             Span<byte> c = stackalloc byte[12];
-            Grid("attention_combine", (long)count * dim, [part, y], new Push(c).I(count).I(splits).I(dim).Bytes);
+            Grid(VulkanKernels.AttentionCombineKernel, (long)count * dim, [part, y], new Push(c).I(count).I(splits).I(dim).Bytes);
         }
         finally
         {
@@ -339,7 +339,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
             if (_halfKernels[slot] is not { } kept)
             {
                 var k = VulkanKernels.Half(form, width, sub ? Math.Min(width, Limits.Butterfly) : 0);
-                kept = new VulkanKernel(k.Words, k.Bindings, k.PushBytes, k.Name, k.Writes);
+                kept = new VulkanKernel(k);
                 Volatile.Write(ref _halfKernels[slot], kept);
             }
 
@@ -351,9 +351,9 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
     private void RunAt(AttentionKernel kernel, int width, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push,
         bool? subgroups = null)
     {
-        if (kernel.Name is { } name)
+        if (kernel.Spec is { } spec)
         {
-            RunAt(name, width, groupsX, groupsY, groupsZ, storages, push, subgroups);
+            RunAt(spec, width, groupsX, groupsY, groupsZ, storages, push, subgroups);
             return;
         }
 
@@ -590,7 +590,7 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         WithScratch([storages[^1].Length], scratch =>
         {
             Storage[] bound = [.. storages[..^1], scratch[0]];
-            width = Tune(key, CandidateWidths, Width, w => RunHalfSpans(w, bound, push, heads, rows));
+            width = Tune(key, CandidateWidths, CandidateWidths[0] == Width ? 0 : -1, w => RunHalfSpans(w, bound, push, heads, rows));
         });
         return width;
     }

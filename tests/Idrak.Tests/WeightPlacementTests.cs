@@ -144,8 +144,8 @@ internal abstract partial class DesktopTests : Tests
         OffloadTraffic.CountStaged(100);
         OffloadTraffic.CountPrefetched(50);
         OffloadTraffic.CountMapped(25);
-        OffloadTraffic.CountLayer("", staged: true, mapped: false);
-        OffloadTraffic.CountLayer("Linear up", staged: false, mapped: true);
+        OffloadTraffic.CountLayer(null, staged: true, mapped: false);
+        OffloadTraffic.CountLayer(OffloadTraffic.Layer("Linear up"), staged: false, mapped: true);
         OffloadTraffic.CountBoundary(16);
         var counted = OffloadTraffic.Read().Since(before);
         Check(counted is { StagedBytes: 100, PrefetchedBytes: 50, MappedBytes: 25, BoundaryBytes: 16, BoundaryCrossings: 1, LayersStaged: 1, LayersMapped: 1, BusBytes: 191 }

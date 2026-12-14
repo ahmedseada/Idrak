@@ -368,57 +368,30 @@ internal sealed unsafe partial class HipBackend
         return [.. splits];
     }
 
+    // Positions among a pass's candidates (ConvCandidates), noted as each is placed: the formula's choice, and the forced
+    // path's (ConvolutionPath, at ConvolutionSplits where given; else its kind's first), −1 none.
+    private readonly record struct ConvPlaces(int Formula, int Forced, int ForcedKind);
+
     // CUDA's candidates of a pass: the composed path where its patches fit (half the memory the device reports free), the
-    // implicit products on both tiles where their grid fits the device's (the weight gradient at each split count).
-    private int[] ConvCandidates(int pass, in ConvGeometry g, int filters, int groups)
+    // implicit products on both tiles where their grid fits the device's (the weight gradient at each split count). CUDA's
+    // formula among them: the composed path for a product of fewer rows than a quarter of the small tile (most of every
+    // tile's work-items idle), else the 64 × 64 tiles when they would be at least half full, with the most splits that
+    // leave each at least 4,096 positions (then one split, then the small tile so, then the composed path; else the first).
+    private int[] ConvCandidates(int pass, in ConvGeometry g, int filters, int groups, out ConvPlaces at)
     {
         var candidates = new List<int>();
+        int composedAt = -1, forced = -1, forcedKind = -1;
         long patches = (long)g.Positions * g.PatchSize;
         if (patches <= int.MaxValue && 4 * patches <= (((IMemoryReport)this).ReportAvailableMemory() ?? long.MaxValue) / 2)
         {
-            candidates.Add(ConvComposed);
-        }
-
-        if (!ImplicitFits(in g, filters, groups) || DeviceLimits.MaxGridDimZ <= 0)
-        {
-            return [.. candidates];
+            composedAt = Place(ConvComposed, 1);
         }
 
         var (rows, columns, _) = ImplicitProduct(pass, in g, filters, groups);
-        int[] splits = pass == ConvolutionShapes.Weight && PointwiseKernel("conv_split_reduce_f32", (long)filters * (g.PatchSize / groups)) is not null
-            ? ConvWeightSplits(in g, filters, groups) : [1];
-        foreach (int variant in (ReadOnlySpan<int>)[ConvTile, ConvBlocked])
-        {
-            int edge = variant == ConvBlocked ? GcnKernels.ConvBlockedEdge : GcnKernels.ConvTileEdge;
-            if (rows <= 0 || columns <= 0 || (rows + edge - 1) / edge > DeviceLimits.MaxGridDimY || (columns + edge - 1) / edge > DeviceLimits.MaxGridDimX
-                || Gcn(ImplicitName(pass, variant)) is null)
-            {
-                continue;
-            }
-
-            foreach (int s in splits)
-            {
-                candidates.Add(variant | System.Numerics.BitOperations.Log2((uint)s) << 4);
-            }
-        }
-
-        return [.. candidates];
-    }
-
-    // CUDA's formula among the candidates: the composed path for a product of fewer rows than a quarter of the small tile
-    // (most of every tile's work-items idle), else the 64 × 64 tiles when they would be at least half full, with the most
-    // splits that leave each at least 4,096 positions.
-    private static int ConvFormula(int pass, in ConvGeometry g, int filters, int groups, int[] candidates)
-    {
-        var (rows, columns, _) = ImplicitProduct(pass, in g, filters, groups);
-        if (rows * 4 < GcnKernels.ConvTileEdge && Array.IndexOf(candidates, ConvComposed) >= 0)
-        {
-            return ConvComposed;
-        }
-
+        int[] weightSplits = pass == ConvolutionShapes.Weight ? ConvWeightSplits(in g, filters, groups) : [1];
         int most = 1;
         long positions = (long)g.N * g.OH * g.OW;
-        foreach (int s in pass == ConvolutionShapes.Weight ? ConvWeightSplits(in g, filters, groups) : [1])
+        foreach (int s in weightSplits)
         {
             if (s == 1 || positions / s >= 4096)
             {
@@ -426,17 +399,53 @@ internal sealed unsafe partial class HipBackend
             }
         }
 
-        int splitBits = pass == ConvolutionShapes.Weight ? System.Numerics.BitOperations.Log2((uint)most) << 4 : 0;
-        int variant = rows >= GcnKernels.ConvBlockedEdge / 2 && columns >= GcnKernels.ConvBlockedEdge / 2 ? ConvBlocked : ConvTile;
-        foreach (int v in (ReadOnlySpan<int>)[variant | splitBits, variant, ConvTile | splitBits, ConvTile, ConvComposed])
+        int preferred = rows >= GcnKernels.ConvBlockedEdge / 2 && columns >= GcnKernels.ConvBlockedEdge / 2 ? ConvBlocked : ConvTile;
+        Span<int> tileAt = [-1, -1, -1, -1];                                    // [preferred at the formula's splits, at one; the small tile so]
+        if (ImplicitFits(in g, filters, groups) && DeviceLimits.MaxGridDimZ > 0)
         {
-            if (Array.IndexOf(candidates, v) >= 0)
+            int[] splits = pass == ConvolutionShapes.Weight && PointwiseKernel("conv_split_reduce_f32", (long)filters * (g.PatchSize / groups)) is not null
+                ? weightSplits : [1];
+            foreach (int variant in (ReadOnlySpan<int>)[ConvTile, ConvBlocked])
             {
-                return v;
+                int edge = variant == ConvBlocked ? GcnKernels.ConvBlockedEdge : GcnKernels.ConvTileEdge;
+                if (rows <= 0 || columns <= 0 || (rows + edge - 1) / edge > DeviceLimits.MaxGridDimY || (columns + edge - 1) / edge > DeviceLimits.MaxGridDimX
+                    || Gcn(ImplicitName(pass, variant)) is null)
+                {
+                    continue;
+                }
+
+                foreach (int s in splits)
+                {
+                    int placed = Place(variant | System.Numerics.BitOperations.Log2((uint)s) << 4, s);
+                    int slot = variant == preferred ? 0 : variant == ConvTile ? 2 : -1;
+                    if (slot >= 0)
+                    {
+                        tileAt[slot] = s == most && tileAt[slot] < 0 ? placed : tileAt[slot];
+                        tileAt[slot + 1] = s == 1 && tileAt[slot + 1] < 0 ? placed : tileAt[slot + 1];
+                    }
+                }
             }
         }
 
-        return candidates.Length > 0 ? candidates[0] : ConvComposed;
+        int formula = rows * 4 < GcnKernels.ConvTileEdge && composedAt >= 0 ? composedAt
+            : tileAt[0] >= 0 ? tileAt[0] : tileAt[1] >= 0 ? tileAt[1] : tileAt[2] >= 0 ? tileAt[2] : tileAt[3] >= 0 ? tileAt[3]
+            : composedAt >= 0 ? composedAt : 0;
+        at = new ConvPlaces(formula, forced, forcedKind);
+        return [.. candidates];
+
+        // A candidate placed, its position noted where it is the forced path's (its kind, and its splits where given).
+        int Place(int candidate, int splitCount)
+        {
+            int position = candidates.Count;
+            candidates.Add(candidate);
+            if (ConvolutionPath is int kind && (candidate & 15) == kind)
+            {
+                forcedKind = forcedKind < 0 ? position : forcedKind;
+                forced = forced < 0 && (ConvolutionSplits is not int wanted || wanted == splitCount) ? position : forced;
+            }
+
+            return position;
+        }
     }
 
     // The path of one pass for this shape: forced, measured once and kept in HIP's tuning table (the candidates write
@@ -444,13 +453,12 @@ internal sealed unsafe partial class HipBackend
     private int ConvChoice(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation, int outputLength, Action<int, Storage> run, bool writesOutput,
         Storage output)
     {
-        var candidates = ConvCandidates(pass, in g, filters, groups);
-        int fallback = ConvFormula(pass, in g, filters, groups, candidates);
-        if (ConvolutionPath is int forced)
+        var candidates = ConvCandidates(pass, in g, filters, groups, out var at);
+        int fallback = candidates.Length > 0 ? candidates[at.Formula] : ConvComposed;
+        if (ConvolutionPath is not null)
         {
-            int at = Array.FindIndex(candidates, c => (c & 15) == forced && (ConvolutionSplits is not int s || 1 << ((c >> 4) & 15) == s));
-            at = at >= 0 ? at : Array.FindIndex(candidates, c => (c & 15) == forced);
-            return at >= 0 ? candidates[at] : fallback;
+            int forced = at.Forced >= 0 ? at.Forced : at.ForcedKind;
+            return forced >= 0 ? candidates[forced] : fallback;
         }
 
         if (!ConvolutionShapes.Key(in g, filters, groups, out var shape) || candidates.Length <= 1)
@@ -461,18 +469,18 @@ internal sealed unsafe partial class HipBackend
         var key = new TuneKey(TuneOp.Convolution, ConvolutionShapes.Variant(pass, activation, groups), shape.A, shape.B, shape.C, shape.D, shape.E, shape.F);
         if (!Autotune || Tuning.TryKnown(key, candidates, out _) || !CanMeasure)
         {
-            return Tune(key, candidates, fallback, _ => { });                    // the known choice, else the formula
+            return Tune(key, candidates, at.Formula, _ => { });                    // the known choice, else the formula
         }
 
         if (writesOutput)
         {
-            return Tune(key, candidates, fallback, c => run(c, output));
+            return Tune(key, candidates, at.Formula, c => run(c, output));
         }
 
         var scratch = Allocate(outputLength, zeroed: true);
         try
         {
-            return Tune(key, candidates, fallback, c => run(c, scratch));
+            return Tune(key, candidates, at.Formula, c => run(c, scratch));
         }
         finally
         {
@@ -516,7 +524,7 @@ internal sealed unsafe partial class HipBackend
         // operands moved as stored, never widened; its own stored read is a later phase's).
         if (StoredOperand(weight) || StoredOperand(bias))
         {
-            using var h = new HostCall(this, nameof(Convolution));
+            using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.Convolution);
             Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
             return;
         }
@@ -553,7 +561,7 @@ internal sealed unsafe partial class HipBackend
         if (StoredOperand(weight))
         {
             // Filters kept as stored: the host's, which reads them through their type in registers (never widened).
-            using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
+            using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.ConvolutionBackwardInput);
             Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
             return;
         }

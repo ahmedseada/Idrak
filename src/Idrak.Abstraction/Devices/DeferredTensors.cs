@@ -23,7 +23,7 @@ public static class DeferredTensors
     public const string Kind = "deferred";
 
     [ThreadStatic]
-    private static Dictionary<int, float[]>? _placeholders;
+    private static float[]?[]? _placeholders;
 
     [ThreadStatic]
     private static int _staying;
@@ -65,24 +65,21 @@ public static class DeferredTensors
     public static IDisposable Build()
     {
         var outer = _placeholders;
-        _placeholders = [];
+        _placeholders = new float[]?[SizeClasses.Count];
         return new Restorer(() => _placeholders = outer);
     }
 
     /// <summary>
-    /// An array of <paramref name="length"/> floats standing for values not read (inside <see cref="Build"/>): one per length
-    /// on this thread, never written, so it costs address space and no memory.
+    /// An array of <paramref name="length"/> floats standing for values not read (inside <see cref="Build"/>): one at a time
+    /// per size class on this thread (its class's place holds the latest, of that exact length), never written, so it costs
+    /// address space and no memory. Give it to its tensor before asking another of its class.
     /// </summary>
     /// <exception cref="InvalidOperationException">Outside <see cref="Build"/>.</exception>
     public static float[] Placeholder(int length)
     {
         var placeholders = _placeholders ?? throw new InvalidOperationException("Placeholders are handed out inside DeferredTensors.Build only.");
-        if (!placeholders.TryGetValue(length, out var array))
-        {
-            placeholders[length] = array = GC.AllocateUninitializedArray<float>(length);
-        }
-
-        return array;
+        int cls = SizeClasses.Of(length);
+        return placeholders[cls] is { } kept && kept.Length == length ? kept : placeholders[cls] = GC.AllocateUninitializedArray<float>(length);
     }
 
     /// <summary>
@@ -97,7 +94,7 @@ public static class DeferredTensors
 
     // Whether `values` is this thread's placeholder of its length.
     internal static bool IsPlaceholder(ReadOnlySpan<float> values) =>
-        !values.IsEmpty && _placeholders is { } placeholders && placeholders.TryGetValue(values.Length, out var array)
+        !values.IsEmpty && _placeholders?[SizeClasses.Of(values.Length)] is { } array && array.Length == values.Length
         && Unsafe.AreSame(ref MemoryMarshal.GetReference(values), ref MemoryMarshal.GetArrayDataReference(array));
 
     // A move of a deferred tensor inside StayDeferred: the evicted tensor on `device`, or null (move it as any tensor: its

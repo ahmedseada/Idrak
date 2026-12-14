@@ -67,10 +67,10 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        string key = $"width4/{formula}";                              // 4: the widths as equals, a tie re-timed head to head
-        var cached = CachedChoices();
-        if (cached.TryGetValue(key, out string? text) && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stored)
-            && candidates.Contains(stored))
+        // The cached choice's slot: width4/{formula} (4: the widths as equals, a tie re-timed head to head).
+        string? text = CachedChoices()[WidthSlot(formula)];
+        if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stored)
+            && stored >= candidates[0] && stored <= formula && (stored & (stored - 1)) == 0)      // a candidate: a power of two from the first to the formula
         {
             SetWidth(stored);
             WidthChoice = "cached";
@@ -88,7 +88,9 @@ internal sealed partial class VulkanBackend
             TuningMeasured("kernel width", candidates.Count, began);       // the start's largest part, cold (telemetry)
         }
 
-        CacheChoices(new Dictionary<string, string> { [key] = chosen.ToString(CultureInfo.InvariantCulture) });
+        var choices = new string?[ChoiceSlots];
+        choices[WidthSlot(formula)] = chosen.ToString(CultureInfo.InvariantCulture);
+        CacheChoices(choices);
         SetWidth(chosen);
         WidthChoice = "measured";
     }
@@ -99,7 +101,6 @@ internal sealed partial class VulkanBackend
         {
             _limits = Limits with { Width = width };
             _candidateWidths = null;
-            _kernels.Clear();                                              // kernels by name are built at the width
             lock (_tuned)
             {
                 _tuned.Clear();                                            // stored choices are per width: read again
@@ -222,7 +223,7 @@ internal sealed partial class VulkanBackend
 
                 // A width at which the driver refused a kernel (its work ran another variant or on the host) is not a
                 // candidate: what it timed is not that width (VulkanBackend.Refusals.cs).
-                refusedAt[i] = _anyRefused && _refused.Values.Any(r => r.Width == candidates[i]);
+                refusedAt[i] = RefusedAtWidth(candidates[i]);
             }
 
             if (refusedAt.Any(r => r) && !refusedAt.All(r => r))           // refused at every width: it tells the widths nothing apart

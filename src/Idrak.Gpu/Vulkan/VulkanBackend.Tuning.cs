@@ -120,10 +120,10 @@ internal sealed unsafe partial class VulkanBackend
         return text.ToString();
     }
 
-    // The cached choices of this device and driver (empty when there are none).
-    private Dictionary<string, string> CachedChoices()
+    // The cached choices of this device and driver, by slot (VulkanBackend.DeviceChoices.cs; null where there is none).
+    private string?[] CachedChoices()
     {
-        var choices = new Dictionary<string, string>();
+        var choices = new string?[ChoiceSlots];
         string? file = TuningCacheFile;
         if (file is null)
         {
@@ -138,9 +138,9 @@ internal sealed unsafe partial class VulkanBackend
                 foreach (string line in File.ReadLines(file))
                 {
                     string[] fields = line.Split('\t');
-                    if (fields.Length >= 2 && fields[0].StartsWith(prefix, StringComparison.Ordinal))
+                    if (fields.Length >= 2 && fields[0].StartsWith(prefix, StringComparison.Ordinal) && SlotOf(fields[0].AsSpan(prefix.Length)) is int slot and >= 0)
                     {
-                        choices[fields[0][prefix.Length..]] = fields[1];
+                        choices[slot] = fields[1];
                     }
                 }
             }
@@ -152,8 +152,9 @@ internal sealed unsafe partial class VulkanBackend
         return choices;
     }
 
-    // Keeps `choices` for this device and driver, replacing those of the same names (best effort: a read-only or busy cache only means measuring again).
-    private void CacheChoices(IReadOnlyDictionary<string, string> choices)
+    // Keeps `choices` (by slot; null: left as it is) for this device and driver, replacing the lines of the same slots (best
+    // effort: a read-only or busy cache only means measuring again).
+    private void CacheChoices(string?[] choices)
     {
         string? file = TuningCacheFile;
         if (file is null)
@@ -167,9 +168,25 @@ internal sealed unsafe partial class VulkanBackend
             using var held = Idrak.Abstraction.Devices.TuningFiles.Lock(file);           // another process's merge waits: both keep their lines
             string prefix = TuningKey() + "/";
             // Other choices of this device and driver stay (the runtime policy and the storage memory are kept apart).
-            var replaced = choices.Keys.Select(k => $"{prefix}{k}\t").ToArray();
-            var lines = File.Exists(file) ? File.ReadAllLines(file).Where(l => !replaced.Any(r => l.StartsWith(r, StringComparison.Ordinal))).ToList() : [];
-            lines.AddRange(choices.Select(c => $"{prefix}{c.Key}\t{c.Value}\t{_physical.DeviceName} ({_physical.Driver})"));
+            var lines = new List<string>();
+            foreach (string line in File.Exists(file) ? File.ReadAllLines(file) : [])
+            {
+                int tab = line.IndexOf('\t', StringComparison.Ordinal);
+                bool replaced = tab > prefix.Length && line.StartsWith(prefix, StringComparison.Ordinal)
+                                && SlotOf(line.AsSpan(prefix.Length, tab - prefix.Length)) is int slot and >= 0 && choices[slot] is not null;
+                if (!replaced)
+                {
+                    lines.Add(line);
+                }
+            }
+
+            for (int slot = 0; slot < choices.Length; slot++)
+            {
+                if (choices[slot] is { } value)
+                {
+                    lines.Add($"{prefix}{SlotName(slot)}\t{value}\t{_physical.DeviceName} ({_physical.Driver})");
+                }
+            }
             string temporary = $"{file}.{Environment.ProcessId}.{Environment.CurrentManagedThreadId}.tmp";
             File.WriteAllLines(temporary, lines);
             File.Move(temporary, file, overwrite: true);
@@ -188,8 +205,9 @@ internal sealed unsafe partial class VulkanBackend
     {
         bool canPush = _pushDescriptorSet != null;
         var cached = CachedChoices();
-        bool complete = cached.ContainsKey(PushKey) && cached.ContainsKey("batch-commands/sets") && cached.ContainsKey("in-flight/sets") && cached.ContainsKey("batch-us/sets")
-                        && (!canPush || (cached.ContainsKey("batch-commands/pushed") && cached.ContainsKey("in-flight/pushed") && cached.ContainsKey("batch-us/pushed")));
+        bool complete = cached[PushSlot] is not null && cached[BatchCommandsSlot(false)] is not null && cached[InFlightSlot(false)] is not null
+                        && cached[BatchUsSlot(false)] is not null
+                        && (!canPush || (cached[BatchCommandsSlot(true)] is not null && cached[InFlightSlot(true)] is not null && cached[BatchUsSlot(true)] is not null));
         if (!complete)
         {
             var (measurement, choices) = MeasureRuntime(canPush);
@@ -203,20 +221,19 @@ internal sealed unsafe partial class VulkanBackend
             PushDescriptorsChoice = "cached";
         }
 
-        _usePush = canPush && (requestedPush ?? cached[PushKey] == "1");
+        _usePush = canPush && (requestedPush ?? cached[PushSlot] == "1");
         if (canPush && requestedPush is not null)
         {
             PushDescriptorsChoice = "override";
         }
 
-        string mode = _usePush ? "pushed" : "sets";
-        _maxBatchCommands = PositiveSetting("IDRAK_VULKAN_BATCH_COMMANDS") ?? Parse(cached[$"batch-commands/{mode}"]);
-        _maxInFlight = PositiveSetting("IDRAK_VULKAN_IN_FLIGHT") ?? Parse(cached[$"in-flight/{mode}"]);
-        _batchTicks = Has(VulkanFeatures.SubmitParts) && double.TryParse(cached[$"batch-us/{mode}"], NumberStyles.Float, CultureInfo.InvariantCulture, out double partUs) && partUs > 0
+        _maxBatchCommands = PositiveSetting("IDRAK_VULKAN_BATCH_COMMANDS") ?? Parse(cached[BatchCommandsSlot(_usePush)]);
+        _maxInFlight = PositiveSetting("IDRAK_VULKAN_IN_FLIGHT") ?? Parse(cached[InFlightSlot(_usePush)]);
+        _batchTicks = Has(VulkanFeatures.SubmitParts) && double.TryParse(cached[BatchUsSlot(_usePush)], NumberStyles.Float, CultureInfo.InvariantCulture, out double partUs) && partUs > 0
             ? (long)Math.Ceiling(partUs * Stopwatch.Frequency / 1e6) : 0;
         PrepareBatches();
 
-        static int Parse(string text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value > 0 ? value : 1;
+        static int Parse(string? text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value > 0 ? value : 1;
     }
 
     // The cached choice of the descriptor mode (its name follows the rule and the probe it was made by: settled turns, a tie
@@ -246,7 +263,7 @@ internal sealed unsafe partial class VulkanBackend
     // - batches in flight: enough that the batches the host records while one batch makes its round trip through the
     //   device fit, plus the one being waited for (at least two: one running while the next is recorded).
     // Leaves no pipeline or storage behind, and resets the dispatch counters.
-    private (RuntimeMeasurement, Dictionary<string, string>) MeasureRuntime(bool canPush)
+    private (RuntimeMeasurement, string?[]) MeasureRuntime(bool canPush)
     {
         const int Count = 1000, Rounds = DescriptorRounds, Bindings = 3;
         int[] modes = canPush ? [0, 1] : [1];                              // 0: pushed, 1: sets
@@ -260,7 +277,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             var built = builder.Build();
-            kernels[mode] = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes);
+            kernels[mode] = new VulkanKernel(built);
         }
 
         var storages = new Storage[Bindings];
@@ -369,9 +386,12 @@ internal sealed unsafe partial class VulkanBackend
                 SubmitAndWait();
                 foreach (var kernel in kernels)
                 {
-                    if (_pipelines.Remove(kernel, out var pipeline))
+                    if (Volatile.Read(ref kernel.Pipelines) is { } slots && slots[_ordinal] is Pipeline pipeline && ReferenceEquals(pipeline.Owner, this)
+                        && !pipeline.Destroyed)
                     {
                         vkDestroyPipeline(_device, pipeline.Handle, null);
+                        pipeline.Destroyed = true;                       // its kernel builds it again (PipelineOf)
+                        slots[_ordinal] = null;
                     }
                 }
 
@@ -406,16 +426,17 @@ internal sealed unsafe partial class VulkanBackend
                 + $" -> {(push ? "pushed" : "sets")}");
         }
 
-        var choices = new Dictionary<string, string> { [PushKey] = push ? "1" : "0" };
+        var choices = new string?[ChoiceSlots];
+        choices[PushSlot] = push ? "1" : "0";
         foreach (int mode in modes)
         {
             double recordUs = Math.Max(Median(record[mode]), 1e-3), submitUs = Median(submit[mode]), tripUs = Median(roundTrip[mode]);
             int batch = (int)Math.Clamp(Math.Ceiling(submitUs / (SubmitShare * recordUs)), 1, int.MaxValue);
             int inFlight = (int)Math.Clamp(Math.Ceiling(tripUs / (batch * recordUs)) + 1, 2, int.MaxValue);
-            string name = mode == 0 ? "pushed" : "sets";
-            choices[$"batch-commands/{name}"] = batch.ToString(CultureInfo.InvariantCulture);
-            choices[$"in-flight/{name}"] = inFlight.ToString(CultureInfo.InvariantCulture);
-            choices[$"batch-us/{name}"] = (submitUs / SubmitShare).ToString("F1", CultureInfo.InvariantCulture);
+            bool pushedMode = mode == 0;
+            choices[BatchCommandsSlot(pushedMode)] = batch.ToString(CultureInfo.InvariantCulture);
+            choices[InFlightSlot(pushedMode)] = inFlight.ToString(CultureInfo.InvariantCulture);
+            choices[BatchUsSlot(pushedMode)] = (submitUs / SubmitShare).ToString("F1", CultureInfo.InvariantCulture);
         }
 
         int chosen = push ? 0 : 1;

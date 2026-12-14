@@ -22,8 +22,8 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
     // kernel was not made or its module did not load).
     private sealed class AttentionLanes
     {
-        public readonly IntPtr[] Plain = new IntPtr[PtxKernels.PlainSlots];
-        public readonly IntPtr[] Tensor = new IntPtr[PtxKernels.TensorSlots];
+        public readonly CudaFunction?[] Plain = new CudaFunction?[PtxKernels.PlainSlots];
+        public readonly CudaFunction?[] Tensor = new CudaFunction?[PtxKernels.TensorSlots];
         public bool Loaded;
     }
 
@@ -68,23 +68,30 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LoadLanes(AttentionLanes lanes, int dim)
     {
+        // Each generator lists the kernels it writes (each text generated again in another form lists them anew).
         var plain = new List<PtxKernels.AttentionKernel>();
-        Load(PtxKernels.AttentionPlain(dim, plain), plain, lanes.Plain, $"the attention lanes of head size {dim}", refusable: false);
+        Load(Ptx(() => PtxKernels.AttentionPlain(dim, Anew(plain))), plain, lanes.Plain, $"the attention lanes of head size {dim}", refusable: false);
         var tensor = new List<PtxKernels.AttentionKernel>();
-        if (PtxKernels.AttentionTensor(dim, _limits.Features, tensor) is { } text)
+        if (Ptx(() => PtxKernels.AttentionTensor(dim, _limits.Features, Anew(tensor)), made => made ?? "") is ({ }, var text))
         {
             Load(text, tensor, lanes.Tensor, $"the tensor-core attention lanes of head size {dim}", refusable: _limits.PlainOnly);
         }
 
         // The clusters in a module of their own: one the driver refuses leaves the lanes above (its slots stay empty).
         var clustered = new List<PtxKernels.AttentionKernel>();
-        if (PtxKernels.AttentionClustered(dim, _limits.Features, clustered) is { } clusters)
+        if (Ptx(() => PtxKernels.AttentionClustered(dim, _limits.Features, Anew(clustered)), made => made ?? "") is ({ }, var clusters))
         {
             Load(clusters, clustered, lanes.Tensor, $"the clustered attention lanes of head size {dim}", refusable: _limits.PlainOnly);
         }
 
+        static List<PtxKernels.AttentionKernel> Anew(List<PtxKernels.AttentionKernel> kernels)
+        {
+            kernels.Clear();
+            return kernels;
+        }
+
         // `refusable`: a text the device runs as one that loads only plain texts (IDRAK_CUDA_HIDE=plain) may refuse.
-        void Load(string source, List<PtxKernels.AttentionKernel> kernels, IntPtr[] slots, string what, bool refusable)
+        void Load(PtxText source, List<PtxKernels.AttentionKernel> kernels, CudaFunction?[] slots, string what, bool refusable)
         {
             if (LoadModuleText(what, source, out string? reason) is not { } loaded)
             {
@@ -105,13 +112,12 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
                     slots[kernel.Slot] = loaded.Function(kernel.Name, kernel.Parameters, 0, -1);
                 }
 
-                loaded.Publish();
             }
             catch (CudaException e)
             {
                 foreach (var kernel in kernels)
                 {
-                    slots[kernel.Slot] = 0;                         // this module's kernels only
+                    slots[kernel.Slot] = null;                         // this module's kernels only
                 }
 
                 KeepFailure($"{what}: {e.Message}");
@@ -123,7 +129,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
     // A float16 cache of any even head size a generic span class takes, where that class's module loads here; a head size
     // the lanes take also needs their write, SIMT split and combine (the lanes then decode and prompt over it).
-    bool IHalfKeyValueBackend.HoldsHalfKeyValues(int dim) => HalfGeneric(dim) is { Write: not 0 }
+    bool IHalfKeyValueBackend.HoldsHalfKeyValues(int dim) => HalfGeneric(dim) is { Write: not null }
         && (!PtxKernels.AttentionTakes(dim) || HalfLaneKernels(dim) is { } lanes && lanes.Plain[PtxKernels.SimtPartSlot + 1] != 0 && lanes.Plain[PtxKernels.CombineSlot] != 0);
 
     // Why a float16 cache tensor of `words` four-byte words would not be held here: a head size no float16 kernel takes
@@ -192,7 +198,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         int count = 0, limit = Math.Clamp(capacity / 64, 1, 64);
         Span<int> splits = stackalloc int[SplitCountsLength];
         splits = splits[..SplitCounts(limit, splits)];
-        int formula;
+        int formula, formulaAt = -1, forcedAt = -1;                      // positions as the candidates are placed (Place)
         if (tensor)
         {
             // One kernel: one block, or the clusters the device runs (each split at least the block's turn of 64 positions).
@@ -200,10 +206,10 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             for (int c = 0; c < PtxKernels.AttentionClusters.Length; c++)
             {
                 int size = PtxKernels.AttentionClusters[c];
-                if (lanes.Tensor[PtxKernels.MmaCluster(c)] != 0 && size <= limit)
+                if (lanes.Tensor[PtxKernels.MmaCluster(c)] is not null && size <= limit)
                 {
-                    candidates[count++] = 128 + size;
-                    formula = 128 + size;
+                    (formula, formulaAt) = (128 + size, count);
+                    Place(128 + size, candidates);
                 }
             }
 
@@ -212,7 +218,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             {
                 if (s >= 2)
                 {
-                    candidates[count++] = 256 + s;
+                    Place(256 + s, candidates);
                 }
             }
         }
@@ -222,19 +228,27 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             simt = simt[..SplitCounts(SimtSplits(capacity), simt)];
             foreach (int s in simt)
             {
-                candidates[count++] = 384 + s;
+                Place(384 + s, candidates);
             }
 
-            formula = 384 + simt[Math.Min(simt.Length - 1, 4)];
+            formulaAt = Math.Min(simt.Length - 1, 4);                          // the SIMT lanes placed from 0
+            formula = candidates[formulaAt];
         }
 
         candidates = candidates[..count];
         var key = new TuneKey(TuneOp.DecodeSplits, WindowedTuning(42, variant, capacity), TuneSizes.Class(heads * rowsPerHead), TuneSizes.Class(capacity), dim,
             rowsPerHead);
-        int choice = ForcedDecodeLane is int forced ? Offered(forced, candidates)
-            : TryTuned(key, candidates, formula, out int known) ? known : MeasureLanes(key, candidates.ToArray(), formula, a, lanes, null);
+        int choice = ForcedDecodeLane is int forced ? Offered(forced, forcedAt, candidates)
+            : TryTuned(key, candidates, formula, out int known) ? known : MeasureLanes(key, candidates.ToArray(), formulaAt, a, lanes, null);
         MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
         RunLane(choice, a, lanes, P(position), null);
+
+        // A lane placed among the candidates, its position noted where it is the forced one (ForcedDecodeLane).
+        void Place(int lane, Span<int> placed)
+        {
+            forcedAt = ForcedDecodeLane == lane ? count : forcedAt;
+            placed[count++] = lane;
+        }
     }
 
     bool IHalfKeyValueBackend.AttentionTiledHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
@@ -261,8 +275,8 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
     // A float16 span module's kernels (zero where its module cannot run here), loaded when first needed.
     private sealed class HalfSpanKernels
     {
-        public IntPtr Attention;
-        public IntPtr Write;
+        public CudaFunction? Attention;
+        public CudaFunction? Write;
         public bool Loaded;
     }
 
@@ -283,7 +297,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         }
 
         int fd = PtxKernels.SpanFloatDim(dim);
-        IntPtr kernel;
+        CudaFunction? kernel;
         int blockRows, shared;
         if (fd > 0 && !ForcedGenericHalfSpans && HalfTiled(fd) is { } tiled)
         {
@@ -325,14 +339,14 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             {
                 if (!slot.Loaded)
                 {
-                    var (name, source) = PtxKernels.SpanHalfGenericModule(d);
-                    LoadHalfSpans(slot, name, source, PtxKernels.SpanHalfGenericName(d), PtxKernels.SpanHalfGenericShared(d), PtxKernels.HalfWriteAnyName);
+                    var ((name, _), text) = Ptx(() => PtxKernels.SpanHalfGenericModule(d), made => made.Source);
+                    LoadHalfSpans(slot, name, text, PtxKernels.SpanHalfGenericName(d), PtxKernels.SpanHalfGenericShared(d), PtxKernels.HalfWriteAnyName);
                     Volatile.Write(ref slot.Loaded, true);
                 }
             }
         }
 
-        return slot.Attention != 0 ? slot : null;
+        return slot.Attention is not null ? slot : null;
     }
 
     // The tiled float16 span module of padded head size `d` (loaded on first use), or null where it cannot run here.
@@ -345,21 +359,21 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             {
                 if (!slot.Loaded)
                 {
-                    var (name, source) = PtxKernels.SpanHalfModule(d);
-                    LoadHalfSpans(slot, name, source, PtxKernels.SpanHalfName(d), PtxKernels.SpanHalfShared(d), null);
+                    var ((name, _), text) = Ptx(() => PtxKernels.SpanHalfModule(d), made => made.Source);
+                    LoadHalfSpans(slot, name, text, PtxKernels.SpanHalfName(d), PtxKernels.SpanHalfShared(d), null);
                     Volatile.Write(ref slot.Loaded, true);
                 }
             }
         }
 
-        return slot.Attention != 0 ? slot : null;
+        return slot.Attention is not null ? slot : null;
     }
 
     // Loads a float16 span module into `slot`: its attention kernel, of `dynamicBytes` of shared memory, and its write
     // where named. A module whose shared memory the device's reported limits do not hold is left (a path, judged before it
     // is loaded); one the driver refuses is a failure.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void LoadHalfSpans(HalfSpanKernels slot, string moduleName, string source, string attention, int dynamicBytes, string? write)
+    private void LoadHalfSpans(HalfSpanKernels slot, string moduleName, PtxText source, string attention, int dynamicBytes, string? write)
     {
         if (dynamicBytes > _limits.SharedPerBlockOptin)
         {
@@ -383,11 +397,10 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
                 slot.Write = loaded.Function(write, PtxKernels.HalfWriteAnyParameterCount, 0, -1);
             }
 
-            loaded.Publish();
         }
         catch (CudaException e)
         {
-            (slot.Attention, slot.Write) = (0, 0);
+            (slot.Attention, slot.Write) = (null, null);
             KeepPath($"{moduleName}: not loaded ({e.Message})");
             KeepFailure($"{moduleName}: {e.Message}");
         }
@@ -415,10 +428,11 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             attention.Capacity, attention.Dim, attention.Scale, attention.Variant);
         int limit = SimtSplits(attention.Capacity);
         Span<int> candidates = stackalloc int[1 + SplitCountsLength];
-        int count = SplitCounts(limit, candidates[1..]);
+        int count = SplitCounts(limit, candidates[1..]), forcedAt = ForcedDecodeLane == 0 ? 0 : -1;
         for (int i = 1; i <= count; i++)
         {
             candidates[i] += 384;
+            forcedAt = ForcedDecodeLane == candidates[i] ? i : forcedAt;      // its position, noted as it is placed
         }
 
         candidates = candidates[..(count + 1)];
@@ -426,7 +440,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         var key = new TuneKey(TuneOp.DecodeSplits, variant + 40, TuneSizes.Class(attention.Rows), TuneSizes.Class(attention.Capacity), attention.Dim,
             attention.RowsPerHead);
         var existing = (attention, counters, config);
-        int choice = ForcedDecodeLane is int forced ? Offered(forced, candidates)
+        int choice = ForcedDecodeLane is int forced ? Offered(forced, forcedAt, candidates)
             : TryTuned(key, candidates, 0, out int known) ? known : MeasureLanes(key, candidates.ToArray(), 0, a, lanes, existing);
         MarkRepeatable([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]);
         RunLane(choice, a, lanes, P(position), existing);
@@ -437,12 +451,13 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
     private static int SimtSplits(int capacity) => Math.Clamp(capacity / 16, 1, 64);
 
     // A forced lane (tests, benchmarks), refused where this shape does not offer it.
-    private static int Offered(int forced, ReadOnlySpan<int> candidates) =>
-        candidates.Contains(forced) ? forced : throw new NotSupportedException($"The decoding lane {forced} is not offered here (offered: {string.Join(", ", candidates.ToArray())}).");
+    // (`at`: its position among the candidates as they were placed, −1 where it is none of them).
+    private static int Offered(int forced, int at, ReadOnlySpan<int> candidates) =>
+        at >= 0 ? forced : throw new NotSupportedException($"The decoding lane {forced} is not offered here (offered: {string.Join(", ", candidates.ToArray())}).");
 
     // Measures the lanes' candidates over the filled lengths of DecodeTuneLengths (scratch positions), replayed with the
     // caches rotated past the L2 as a step reads each layer's (as MeasureDecode).
-    private int MeasureLanes(TuneKey key, int[] candidates, int formula, LaneAttention a, AttentionLanes lanes,
+    private int MeasureLanes(TuneKey key, int[] candidates, int formulaAt, LaneAttention a, AttentionLanes lanes,
         (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing)
     {
         int[] lengths = DecodeTuneLengths(a.Capacity);
@@ -460,7 +475,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
         try
         {
-            return Tune(key, candidates, formula, c =>
+            return Tune(key, candidates, formulaAt, c =>
             {
                 for (int i = 0; i < lengths.Length; i++)
                 {
@@ -515,7 +530,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             }
 
             args[n++] = U((int)gridX);
-            IntPtr kernel = lane switch
+            CudaFunction? kernel = lane switch
             {
                 1 => lanes.Tensor[PtxKernels.MmaCluster(BitOperations.Log2((uint)splits))],
                 2 => lanes.Tensor[PtxKernels.MmaPartSlot],
@@ -551,7 +566,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             return false;
         }
 
-        IntPtr prompt = lanes.Tensor[PtxKernels.PromptFloatSlot];
+        CudaFunction? prompt = lanes.Tensor[PtxKernels.PromptFloatSlot];
         void Run(int lane)
         {
             if (lane == 1)
@@ -566,15 +581,15 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
         ReadOnlySpan<int> candidates = [0, 1];
         var key = new TuneKey(TuneOp.AttentionPath, 40, heads, TuneSizes.Class(rowsPerHead), TuneSizes.Class(capacity), dim);
-        int choice = ForcedPromptLane is int forced && candidates.Contains(forced) ? forced
-            : TryTuned(key, candidates, 1, out int known) ? known : Tune(key, candidates, 1, Run, cold: true);
+        int choice = ForcedPromptLane is int forced and (0 or 1) ? forced                    // the two candidates
+            : TryTuned(key, candidates, 1, out int known) ? known : Tune(key, candidates, 1, Run, cold: true);   // lane 1 at 1
         MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
         Run(choice);
         return true;
     }
 
     // A prompt kernel of the lanes: a block an m16 tile of a cache head's query rows.
-    private void LaunchPrompt(IntPtr kernel, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
+    private void LaunchPrompt(CudaFunction? kernel, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
         int capacity, float scale)
     {
         uint tiles = (uint)((rowsPerHead + PtxKernels.AttentionPromptRows - 1) / PtxKernels.AttentionPromptRows);

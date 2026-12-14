@@ -187,8 +187,8 @@ internal abstract partial class Tests
 
         // … each with its reductions through workgroup memory alone and finished by subgroup butterflies (a small
         // subgroup's and a common one's).
-        var kernels = VulkanKernels.Names.SelectMany(n => widths.SelectMany(w => new[] { 0, 8, 32 }
-            .Select(butterfly => (Width: w, Kernel: VulkanKernels.Get(n, w, butterfly), Butterfly: butterfly)))).ToList();
+        var kernels = VulkanKernels.All.SelectMany(spec => widths.SelectMany(w => new[] { 0, 8, 32 }
+            .Select(butterfly => (Width: w, Kernel: spec.Built(w, butterfly), Butterfly: butterfly)))).ToList();
         // … and the float16 key/value cache's kernels, each form likewise.
         kernels.AddRange(Enumerable.Range(0, VulkanKernels.HalfForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
             .Select(butterfly => (Width: w, Kernel: VulkanKernels.Half((VulkanKernels.HalfForm)form, w, butterfly), Butterfly: butterfly)))));
@@ -211,10 +211,12 @@ internal abstract partial class Tests
                 && CountInstructions(preserved, 10) == CountInstructions(kernel.Words, 10) + 1 && preserved.Length == kernel.Words.Length + 2 + 4 + 7,
                 $"{kernel.Name}: SignedZeroInfNanPreserve declared {CountInstructions(preserved, 17, 4466)} times");
             Check(ReferenceEquals(SpirvModule.WithInfNanPreserved(preserved), preserved), $"{kernel.Name}: SignedZeroInfNanPreserve added twice");
+            Check(kernel.InfNanWords is { } made && made.SequenceEqual(preserved), $"{kernel.Name}: the builder's SignedZeroInfNanPreserve form differs from the module with it added");
         }
 
         // Same words on a second build (deterministic generation).
-        Check(VulkanKernels.Unary(Idrak.Abstraction.Devices.UnaryOp.Gelu).Words.SequenceEqual(VulkanKernels.Get("unary_gelu").Words), "lookup by op");
+        Check(VulkanKernels.Unary(Idrak.Abstraction.Devices.UnaryOp.Gelu).Words.SequenceEqual(
+            VulkanKernels.Building(VulkanKernels.MaxWidth, 0, VulkanKernels.UnaryKernels[(int)Idrak.Abstraction.Devices.UnaryOp.Gelu].Build).Words), "a second build");
 
         ValidateWithSpirvVal(kernels.Select(e => (e.Kernel, $"{e.Kernel.Name}_w{e.Width}{(e.Butterfly > 0 ? $"_b{e.Butterfly}" : "")}.spv")).ToList());
     }
@@ -334,10 +336,10 @@ internal abstract partial class Tests
     {
         Directory.CreateDirectory(folder);
         var lines = new List<string>();
-        foreach (string name in VulkanKernels.Names.Order(StringComparer.Ordinal))
+        foreach (var spec in VulkanKernels.All.OrderBy(spec => spec.Name, StringComparer.Ordinal))
         {
-            var kernel = VulkanKernels.Get(name);
-            WriteSpirv(Path.Combine(folder, name + ".spv"), kernel.Words);
+            var kernel = spec.Built(VulkanKernels.MaxWidth, 0);
+            WriteSpirv(Path.Combine(folder, spec.Name + ".spv"), kernel.Words);
             lines.Add(kernel.ToString());
         }
 

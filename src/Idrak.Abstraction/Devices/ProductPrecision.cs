@@ -92,7 +92,7 @@ public static class ProductPrecision
                 : description.Scales is { Count: > 0 } ? 1.0 / Math.Max(1, Math.ScaleB(1, description.Code.Bits) - 1) : 0;
         }
 
-        var numbers = new SortedSet<double>();
+        var numbers = new List<double>();
         var code = description.Code;
         for (ulong c = 0; c < 1UL << code.Bits; c++)
         {
@@ -111,14 +111,25 @@ public static class ProductPrecision
             }
         }
 
-        if (numbers.Count < 2)
+        // The distinct numbers in order: sorted, equal neighbours walked past.
+        numbers.Sort();
+        int distinct = 0;
+        for (int i = 0; i < numbers.Count; i++)
+        {
+            if (distinct == 0 || numbers[i] != numbers[distinct - 1])
+            {
+                numbers[distinct++] = numbers[i];
+            }
+        }
+
+        if (distinct < 2)
         {
             return 0;
         }
 
-        double top = numbers.Max, bottom = numbers.Min;
-        double topStep = top - numbers.GetViewBetween(bottom, top).Reverse().Skip(1).First();
-        double bottomStep = numbers.GetViewBetween(bottom, top).Skip(1).First() - bottom;
+        double top = numbers[distinct - 1], bottom = numbers[0];
+        double topStep = top - numbers[distinct - 2];
+        double bottomStep = numbers[1] - bottom;
         return Math.Max(topStep, bottomStep) / (top - bottom);
     }
 

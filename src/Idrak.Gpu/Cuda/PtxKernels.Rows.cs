@@ -44,7 +44,7 @@ internal static partial class PtxKernels
             sb.AppendLine(CultureInfo.InvariantCulture, $".maxntid {maxThreads}, 1, 1");
         }
 
-        sb.AppendLine("{");
+        sb.AppendLine(EntryOpen());
         sb.AppendLine("    .reg .pred %p<17>;");
         sb.AppendLine("    .reg .f32 %f<32>;");
         sb.AppendLine("    .reg .b32 %r<32>;");
@@ -128,7 +128,7 @@ internal static partial class PtxKernels
         sb.AppendLine($".visible .entry {name}(");
         AppendParameters(sb, pointers, scalars);
         sb.AppendLine(")");
-        sb.AppendLine("{");
+        sb.AppendLine(EntryOpen());
         sb.AppendLine("    .reg .pred %p<17>;");
         sb.AppendLine("    .reg .f32 %f<32>;");
         sb.AppendLine("    .reg .b32 %r<32>;");
@@ -319,11 +319,11 @@ internal static partial class PtxKernels
     private static void Transpose(StringBuilder sb)
     {
         var s = new StringBuilder();
-        s.AppendLine("""
+        s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .visible .entry transpose_f32(
                 .param .u64 p_x, .param .u64 p_y, .param .u32 p_rows, .param .u32 p_cols, .param .u64 p_sx, .param .u64 p_sy
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<4>;
                 .reg .b32 %r<24>;
                 .reg .b64 %rd<12>;
@@ -583,7 +583,7 @@ internal static partial class PtxKernels
         .visible .entry sum_cols_strided_f32(
             .param .u64 p_x, .param .u64 p_y, .param .u64 p_partials, .param .u32 p_rows, .param .u32 p_cols, .param .u32 p_ld, .param .u32 p_chunk
         )
-        {
+        {{EntryOpen()}}
             .reg .pred %p<4>;
             .reg .b32 %r<16>;
             .reg .b64 %rd<12>;
@@ -722,7 +722,7 @@ internal static partial class PtxKernels
                 .param .u32 p_rph, .param .u32 p_steps, .param .u32 p_cap, .param .u32 p_dim, .param .f32 p_scale,
                 .param .u32 p_window, .param .f32 p_softcap
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .b32 %lo<{{Rows}}>;
                 .reg .b32 %window;
@@ -1329,7 +1329,7 @@ internal static partial class PtxKernels
             .visible .entry attn_bwd_kv_f32(
             {{BackwardParameters}}
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .pred %dv<4>;
                 .reg .f32 %gk<{{Keys * 4}}>;
@@ -1553,7 +1553,7 @@ internal static partial class PtxKernels
             .visible .entry attn_bwd_q_f32(
             {{BackwardParameters}}
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .pred %dv<4>;
                 .reg .f32 %gq<{{Rows * 4}}>;
@@ -1767,7 +1767,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_ta, .param .u32 p_tb, .param .f32 p_beta,
                 .param .u64 p_sa, .param .u64 p_sb, .param .u64 p_sc
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .f32 %acc<{{per * per}}>;
                 .reg .f32 %fa<{{per}}>;
@@ -2419,7 +2419,7 @@ internal static partial class PtxKernels
                     .param .u64 p_w2, .param .u64 p_bias2, .param .u64 p_y2, .param .u32 p_n2
                 )
                 .maxntid {{GemvThreads}}, 1, 1
-                {
+                {{EntryOpen()}}
                     .reg .pred %p<16>;
                     .reg .f32 %f<32>;
                     .reg .f32 %a<{{GemvRows}}>;
@@ -2486,7 +2486,7 @@ internal static partial class PtxKernels
                     .param .u64 p_sa, .param .u64 p_sb, .param .u64 p_sc
                 )
                 .maxntid {{GemvThreads}}, 1, 1
-                {
+                {{EntryOpen()}}
                     .reg .pred %p<16>;
                     .reg .f32 %f<32>;
                     .reg .f32 %a<{{GemvRows}}>;
@@ -2688,13 +2688,13 @@ internal static partial class PtxKernels
     private static void GemvNT(StringBuilder sb)
     {
         var s = new StringBuilder();
-        s.AppendLine("""
+        s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .visible .entry gemv_nt_f32(
                 .param .u64 p_a, .param .u64 p_b, .param .u64 p_c,
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .f32 p_beta,
                 .param .u64 p_sa, .param .u64 p_sb, .param .u64 p_sc
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .f32 %f<24>;
                 .reg .f32 %a<16>;

@@ -43,7 +43,7 @@ internal sealed partial class VulkanBackend
         if (dx is not null)
         {
             Span<byte> b = stackalloc byte[8];
-            Rows("layer_norm_backward", rows, cols, [x, gamma, dy, stats, dx], new Push(b).I(rows).I(cols).Bytes);
+            Rows((VulkanKernels.LayerNormBackwardKernels[0], VulkanKernels.LayerNormBackwardKernels[1]), rows, cols, [x, gamma, dy, stats, dx], new Push(b).I(rows).I(cols).Bytes);
         }
 
         if (dgamma is not null || dbeta is not null)
@@ -86,7 +86,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[8];
-        Rows("weight_norm", rows, columns, [gain, direction, weight], new Push(b).I(rows).I(columns).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsWeightNorm), rows, columns, [gain, direction, weight], new Push(b).I(rows).I(columns).Bytes);
     }
 
     public override void WeightNormBackwardKernel(Storage gain, Storage direction, Storage dweight, Storage? dgain, Storage? ddirection, int rows, int columns)
@@ -104,7 +104,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[12];
-        Rows("weight_norm_backward", rows, columns, [gain, direction, dweight, dgain ?? gain, ddirection ?? direction], new Push(b).I(rows).I(columns).I(flags).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsWeightNormBackward), rows, columns, [gain, direction, dweight, dgain ?? gain, ddirection ?? direction], new Push(b).I(rows).I(columns).I(flags).Bytes);
     }
 
     public override void NormApplyKernel(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
@@ -117,7 +117,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[12];
-        Grid("norm_apply", n, [x, mean, invStd, y], new Push(b).I((int)n).I(groups).I(inner).Bytes);
+        Grid(VulkanKernels.NormApplyKernel, n, [x, mean, invStd, y], new Push(b).I((int)n).I(groups).I(inner).Bytes);
     }
 
     public override void NormBackwardKernel(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
@@ -130,7 +130,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[16];
-        Grid("norm_backward", n, [dxhat, xhat, sum1, sum2, invStd, dx], new Push(b).I((int)n).I(groups).I(inner).F(outer * inner).Bytes);
+        Grid(VulkanKernels.NormBackwardKernel, n, [dxhat, xhat, sum1, sum2, invStd, dx], new Push(b).I((int)n).I(groups).I(inner).F(outer * inner).Bytes);
     }
 
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
@@ -147,7 +147,7 @@ internal sealed partial class VulkanBackend
 
         if (stored == 0)
         {
-            Grid("group_scale_shift", n, [x, scale ?? x, shift ?? x, y], push);
+            Grid(VulkanKernels.GroupScaleShiftKernel, n, [x, scale ?? x, shift ?? x, y], push);
         }
     }
 
@@ -178,7 +178,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> p = stackalloc byte[8];
-        Grid("broadcast_rows", (long)m * n, [bias, c], new Push(p).I(m * n).I(n).Bytes);
+        Grid(VulkanKernels.BroadcastRowsKernel, (long)m * n, [bias, c], new Push(p).I(m * n).I(n).Bytes);
         if (k > 0)
         {
             BatchedMatMul(a, b, c, 1, m, n, k, false, false, 1f);
@@ -241,7 +241,7 @@ internal sealed partial class VulkanBackend
 
     private int TuneColumnSums(VulkanTuneKey key, int most, int formula, int mode, Storage a, Storage b, Storage stats, int rows, int cols, int ld, int offset,
         Storage out0, Storage out1, int flags) =>
-        TuneWithScratch(key, PowersOfTwo(most), formula, [a, b, stats, out0, out1], 0b11000,
+        TuneWithScratch(key, PowersOfTwo(most), System.Numerics.BitOperations.Log2((uint)formula), [a, b, stats, out0, out1], 0b11000,
             (s, bound) => RunColumnSums(s, mode, bound[0], bound[1], bound[2], rows, cols, ld, offset, bound[3], bound[4], flags));
 
     // The rows (elements) per split of a reduction over `length` with `splits` (a power of two) in the two-pass
@@ -264,9 +264,9 @@ internal sealed partial class VulkanBackend
         try
         {
             Span<byte> p = stackalloc byte[24];
-            Grid("group_partials_columns", (long)splits * cols, [a, b, stats, part], new Push(p).I(rows).I(cols).I(ld).I(offset).I(chunk).I(mode).Bytes);
+            Grid(VulkanKernels.GroupPartialsColumnsKernel, (long)splits * cols, [a, b, stats, part], new Push(p).I(rows).I(cols).I(ld).I(offset).I(chunk).I(mode).Bytes);
             Span<byte> f = stackalloc byte[32];
-            Grid("group_finish", cols, [part, out0, out1, out1], new Push(f).I(cols).I(splits).I(cols).I(1).I(1).I(1).I(flags).F(0f).Bytes);
+            Grid(VulkanKernels.GroupFinishKernel, cols, [part, out0, out1, out1], new Push(f).I(cols).I(splits).I(cols).I(1).I(1).I(1).I(flags).F(0f).Bytes);
         }
         finally
         {
@@ -311,7 +311,7 @@ internal sealed partial class VulkanBackend
     private int TuneGroupSums(VulkanTuneKey key, int most, int formula, bool columns, int mode, Storage a, Storage b, int outer, int groups, int inner,
         Storage out0, Storage out1, Storage out2, int flags, float eps)
     {
-        return TuneWithScratch(key, PowersOfTwo(most), formula, [a, b, out0, out1, out2], 0b11100,
+        return TuneWithScratch(key, PowersOfTwo(most), System.Numerics.BitOperations.Log2((uint)formula), [a, b, out0, out1, out2], 0b11100,
             (s, bound) => RunGroupSums(s, columns, mode, bound[0], bound[1], outer, groups, inner, bound[2], bound[3], bound[4], flags, eps));
     }
 
@@ -327,18 +327,18 @@ internal sealed partial class VulkanBackend
             {
                 int cols = groups * inner;
                 Span<byte> p = stackalloc byte[24];
-                Grid("group_partials_columns", (long)splits * cols, [a, b, a, part], new Push(p).I(outer).I(cols).I(cols).I(0).I(chunk).I(mode).Bytes);
+                Grid(VulkanKernels.GroupPartialsColumnsKernel, (long)splits * cols, [a, b, a, part], new Push(p).I(outer).I(cols).I(cols).I(0).I(chunk).I(mode).Bytes);
             }
             else
             {
                 Span<byte> p = stackalloc byte[20];
-                Run("group_partials_rows", RowGroups((long)groups * splits), 1, 1, [a, b, part], new Push(p).I(outer).I(groups).I(inner).I(chunk).I(mode).Bytes);
+                Run(VulkanKernels.GroupPartialsRowsKernel, RowGroups((long)groups * splits), 1, 1, [a, b, part], new Push(p).I(outer).I(groups).I(inner).I(chunk).I(mode).Bytes);
             }
 
             // Partial p = s·strideS + g·strideG + i: columns (s·cols + g·inner + i, i < inner), groups (g·splits + s).
             Span<byte> f = stackalloc byte[32];
             var push = columns ? new Push(f).I(groups).I(splits).I(groups * inner).I(inner).I(inner) : new Push(f).I(groups).I(splits).I(1).I(splits).I(1);
-            Grid("group_finish", groups, [part, out0, out1, out2], push.I(mode == 0 ? 0 : 1).I(flags).F(eps).Bytes);
+            Grid(VulkanKernels.GroupFinishKernel, groups, [part, out0, out1, out2], push.I(mode == 0 ? 0 : 1).I(flags).F(eps).Bytes);
         }
         finally
         {
@@ -429,11 +429,11 @@ internal sealed partial class VulkanBackend
             {
                 if (state.Groups[t] > 0)
                 {
-                    Run("sum_squares_partials", (uint)state.Groups[t], 1, 1, [tensors[t].G, state.Partials!], new Push(b).I(tensors[t].N).I(state.Offsets[t]).Bytes);
+                    Run(VulkanKernels.SumSquaresPartialsKernel, (uint)state.Groups[t], 1, 1, [tensors[t].G, state.Partials!], new Push(b).I(tensors[t].N).I(state.Offsets[t]).Bytes);
                 }
             }
 
-            Run("clip_factor_partials", 1, 1, 1, [state.Partials!, state.Factor], new Push(b).I(state.Total).F(maxNorm).Bytes);
+            Run(VulkanKernels.ClipFactorPartialsKernel, 1, 1, 1, [state.Partials!, state.Factor], new Push(b).I(state.Total).F(maxNorm).Bytes);
         }
         else
         {
@@ -442,7 +442,7 @@ internal sealed partial class VulkanBackend
 
         foreach (var (p, g, m, v, n) in tensors)
         {
-            Grid("fused_adamw", n, [p, g, m, v, state.Factor], new Push(b).I(n).F(lr).F(decay).F(beta1).F(beta2).F(eps).B(zeroGradients).Bytes);
+            Grid(VulkanKernels.FusedAdamwKernel, n, [p, g, m, v, state.Factor], new Push(b).I(n).F(lr).F(decay).F(beta1).F(beta2).F(eps).B(zeroGradients).Bytes);
         }
 
         return true;
@@ -472,9 +472,9 @@ internal sealed partial class VulkanBackend
         {
             Span<byte> b = stackalloc byte[32];
             var push = new Push(b).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).F(scale).I(variant.Window).F(variant.Softcap).Bytes;
-            Run("attention_backward_dq",
+            Run(VulkanKernels.AttentionBackwardDqKernel,
  RowGroups(rows), 1, 1, [q, keys, values, output, logSumExp, dOutput, dq, delta], push);
-            Run("attention_backward_dkv", RowGroups((long)heads * Math.Min(capacity, steps)), 1, 1, [q, keys, values, logSumExp, dOutput, delta, dkeys, dvalues], push);
+            Run(VulkanKernels.AttentionBackwardDkvKernel, RowGroups((long)heads * Math.Min(capacity, steps)), 1, 1, [q, keys, values, logSumExp, dOutput, delta, dkeys, dvalues], push);
         }
         finally
         {

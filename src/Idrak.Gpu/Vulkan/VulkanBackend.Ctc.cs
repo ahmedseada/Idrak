@@ -27,7 +27,7 @@ internal sealed partial class VulkanBackend
         try
         {
             Span<byte> b = stackalloc byte[28];
-            Run(shared ? "ctc_loss" : "ctc_loss_global", RowGroups(batch), 1, 1, [logProbs, targets, meta, losses, work ?? losses],
+            Run(shared ? VulkanKernels.CtcLossKernel : VulkanKernels.CtcLossGlobalKernel, RowGroups(batch), 1, 1, [logProbs, targets, meta, losses, work ?? losses],
                 new Push(b).I(steps).I(batch).I(classes).I(blank).B(batchFirst).B(zeroInfinity).I(states).Bytes);
         }
         finally
@@ -57,7 +57,7 @@ internal sealed partial class VulkanBackend
         try
         {
             Span<byte> b = stackalloc byte[28];
-            Run(shared ? "ctc_loss_backward" : "ctc_loss_backward_global", RowGroups(batch), 1, 1, [logProbs, targets, meta, lossGrads, dLogProbs, alpha, work ?? alpha],
+            Run(shared ? VulkanKernels.CtcLossBackwardKernel : VulkanKernels.CtcLossBackwardGlobalKernel, RowGroups(batch), 1, 1, [logProbs, targets, meta, lossGrads, dLogProbs, alpha, work ?? alpha],
                 new Push(b).I(steps).I(batch).I(classes).I(blank).B(batchFirst).B(zeroInfinity).I(states).Bytes);
         }
         finally

@@ -109,7 +109,7 @@ internal sealed partial class VulkanBackend
             if (_strided is null)
             {
                 var built = VulkanKernels.StridedCopy(Width);
-                Volatile.Write(ref _strided, new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes));
+                Volatile.Write(ref _strided, new VulkanKernel(built));
             }
 
             return _strided!;

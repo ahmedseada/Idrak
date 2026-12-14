@@ -42,7 +42,7 @@ internal sealed unsafe partial class VulkanBackend
             if (DigitKernels[format.Digits - 1, at] is not { } kernel)
             {
                 var built = VulkanKernels.XDigitsKernel(format);
-                kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+                kernel = new VulkanKernel(built) { DefaultSubgroupSize = true };
                 DigitKernels[format.Digits - 1, at] = kernel;
             }
 
@@ -151,7 +151,7 @@ internal sealed unsafe partial class VulkanBackend
             }
         }, k.GridStrideX);
         var built = k.Build();
-        return new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+        return new VulkanKernel(built) { DefaultSubgroupSize = true };
     }
 
     // ------------------------------------------------------------------ the stored product (m ≤ 8 a pass)
@@ -244,7 +244,7 @@ internal sealed unsafe partial class VulkanBackend
                     return null;
                 }
 
-                Volatile.Write(ref kernels.Kernels[at], new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true });
+                Volatile.Write(ref kernels.Kernels[at], new VulkanKernel(built) { DefaultSubgroupSize = true });
             }
 
             return kernels.Kernels[at];
@@ -427,7 +427,7 @@ internal sealed unsafe partial class VulkanBackend
                 // no room for the copies), the tie re-timed inside the real pass, this product asking its lane once a use
                 // (CUDA's MeasureRouted likewise).
                 var saved = new[] { x, weight, y };
-                choice = TuneWithScratch(key, candidates, candidates[0], saved, 1UL << 2,
+                choice = TuneWithScratch(key, candidates, 0, saved, 1UL << 2,
                     (candidate, bound) => RunProduct(candidate, shaped, bound[0], bound[1], bound[2], m, n, k, shapedBytes, shapedBlocks), rotated: 1UL << 1, inPass: true);
             }
         }

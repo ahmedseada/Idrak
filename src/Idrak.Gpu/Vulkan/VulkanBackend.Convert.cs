@@ -123,7 +123,7 @@ internal sealed partial class VulkanBackend
             if (_convert is null)
             {
                 var built = VulkanKernels.ConvertValues(Width);
-                Volatile.Write(ref _convert, new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes));
+                Volatile.Write(ref _convert, new VulkanKernel(built));
             }
 
             return _convert!;

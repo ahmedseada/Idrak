@@ -28,8 +28,8 @@ internal static partial class VulkanKernels
 {
     /// <summary>
     /// Invocations per workgroup of the kernel being built (its 1-D width; the reductions are unrolled for it): the
-    /// width the device was given (<see cref="WidthFor"/>), set while <see cref="Get(string, int, int)"/> builds a
-    /// kernel, and <see cref="MaxWidth"/> otherwise.
+    /// width the device was given (<see cref="WidthFor"/>), set while <see cref="VulkanKernelSpec.Built(int, int)"/>
+    /// builds a kernel, and <see cref="MaxWidth"/> otherwise.
     /// </summary>
     public static int Block => t_width != 0 ? t_width : MaxWidth;
 
@@ -53,43 +53,21 @@ internal static partial class VulkanKernels
     [ThreadStatic]
     private static int t_width;
 
-    private static readonly ConcurrentDictionary<(string Name, int Width, int Butterfly), SpirvKernel> Built = new();
+    /// <summary>
+    /// Every kernel the generators declare (each a field or an array slot of its generator file), in the catalog's order:
+    /// listed once, after every field is made (the static constructor runs after every field initializer).
+    /// </summary>
+    internal static readonly VulkanKernelSpec[] All;
 
-    private static readonly Lazy<Dictionary<string, Func<SpirvKernel>>> LazyFactories = new(() =>
+    static VulkanKernels()
     {
-        var all = new Dictionary<string, Func<SpirvKernel>>();
-        foreach (var (name, build) in ElementwiseKernels().Concat(RowKernels()).Concat(ShapeKernels()).Concat(MatMulKernels()).Concat(DecodingKernels())
-            .Concat(SamplingKernels()).Concat(ConvKernels()).Concat(ConvolutionKernels()).Concat(ResamplingKernels()).Concat(CtcKernels()).Concat(PromptKernels()).Concat(SpanKernels()).Concat(TrainingKernels()).Concat(FusedKernels()).Concat(PointwiseKernels()).Concat(RoutingKernels()))
-        {
-            all.Add(name, build);
-        }
-
-        return all;
-    });
+        All = [.. ElementwiseKernels(), .. RowKernels(), .. ShapeKernels(), .. MatMulKernels(), .. DecodingKernels(), .. SamplingKernels(), .. ConvKernels(),
+            .. ConvolutionKernels(), .. ResamplingKernels(), .. CtcKernels(), .. PromptKernels(), .. SpanKernels(), .. TrainingKernels(), .. FusedKernels(),
+            .. PointwiseKernels(), .. RoutingKernels()];
+    }
 
     /// <summary>Every kernel's name.</summary>
-    public static IEnumerable<string> Names => LazyFactories.Value.Keys;
-
-    /// <summary>The kernel with this name for workgroups of <see cref="MaxWidth"/>, built on first use.</summary>
-    public static SpirvKernel Get(string name) => Get(name, MaxWidth);
-
-    /// <summary>The kernel with this name for workgroups of <paramref name="width"/> (a power of two in
-    /// [<see cref="MinWidth"/>, <see cref="MaxWidth"/>]), its reductions finished by a subgroup butterfly of
-    /// <paramref name="butterfly"/> invocations (a power of two no larger than the device's smallest subgroup; 0 for
-    /// workgroup memory alone, the same bits either way), built on first use.</summary>
-    public static SpirvKernel Get(string name, int width, int butterfly = 0)
-    {
-        CheckWidth(width, butterfly);
-        return Built.GetOrAdd((name, width, butterfly), static key =>
-        {
-            if (!LazyFactories.Value.TryGetValue(key.Name, out var build))
-            {
-                throw new KeyNotFoundException($"No Vulkan kernel named '{key.Name}'.");
-            }
-
-            return Building(key.Width, key.Butterfly, build);
-        });
-    }
+    public static IEnumerable<string> Names => All.Select(spec => spec.Name);
 
     // A width and butterfly a kernel is built for: a power of two in [MinWidth, MaxWidth], and 0 or a power of two.
     private static void CheckWidth(int width, int butterfly)
@@ -107,7 +85,7 @@ internal static partial class VulkanKernels
 
     // `build` run for workgroups of `width` with reductions finished by a butterfly of `butterfly` (Block and the
     // builder's butterfly read them while it runs).
-    private static SpirvKernel Building(int width, int butterfly, Func<SpirvKernel> build)
+    internal static SpirvKernel Building(int width, int butterfly, Func<SpirvKernel> build)
     {
         var (savedWidth, savedButterfly) = (t_width, KernelBuilder.t_butterfly);
         (t_width, KernelBuilder.t_butterfly) = (width, butterfly);
@@ -149,13 +127,13 @@ internal static partial class VulkanKernels
     }
 
     /// <summary>The kernel for y = op(x).</summary>
-    public static SpirvKernel Unary(UnaryOp op) => Get("unary_" + Snake(op));
+    public static SpirvKernel Unary(UnaryOp op) => UnaryKernels[(int)op].Built(MaxWidth, 0);
 
     /// <summary>The kernel for dx += dy · op'(x).</summary>
-    public static SpirvKernel UnaryBackward(UnaryOp op) => Get("unary_backward_" + Snake(op));
+    public static SpirvKernel UnaryBackward(UnaryOp op) => UnaryBackwardKernels[(int)op].Built(MaxWidth, 0);
 
     /// <summary>The kernel for c = a op b.</summary>
-    public static SpirvKernel Binary(BinaryOp op) => Get("binary_" + op.ToString().ToLowerInvariant());
+    public static SpirvKernel Binary(BinaryOp op) => BinaryKernels[(int)op].Built(MaxWidth, 0);
 
     private static string Snake(UnaryOp op) => op.ToString().ToLowerInvariant();
 
@@ -226,9 +204,7 @@ internal static partial class VulkanKernels
         return 0.5f * (1f + t) + 0.5f * x * (1f - t * t) * GeluK * k.Fma(k.Float(3f * GeluC), x2, k.Float(1f));
     }
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> ElementwiseKernels()
-    {
-        yield return ("fill", () =>
+    internal static readonly VulkanKernelSpec FillKernel = new("fill", () =>
         {
             var k = new KernelBuilder("fill", Block);
             var y = k.Buffer("y");
@@ -238,7 +214,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("copy", () =>
+    internal static readonly VulkanKernelSpec CopyKernel = new("copy", () =>
         {
             var k = new KernelBuilder("copy", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -247,10 +223,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        foreach (var op in Enum.GetValues<UnaryOp>())
+    internal static readonly VulkanKernelSpec[] UnaryKernels = [.. Enum.GetValues<UnaryOp>().Select(op =>
         {
             string name = "unary_" + Snake(op);
-            yield return (name, () =>
+                return new VulkanKernelSpec(name, () =>
             {
                 var k = new KernelBuilder(name, Block);
                 var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -278,13 +254,13 @@ internal static partial class VulkanKernels
                 });
                 return k.Build();
             });
-        }
+        })];
 
-        // Every backward kernel takes the same four buffers (x, y = op(x), dy, dx), whichever of x and y it reads.
-        foreach (var op in Enum.GetValues<UnaryOp>())
+    // Every backward kernel takes the same four buffers (x, y = op(x), dy, dx), whichever of x and y it reads.
+    internal static readonly VulkanKernelSpec[] UnaryBackwardKernels = [.. Enum.GetValues<UnaryOp>().Select(op =>
         {
             string name = "unary_backward_" + Snake(op);
-            yield return (name, () =>
+                return new VulkanKernelSpec(name, () =>
             {
                 var k = new KernelBuilder(name, Block);
                 var (x, y, dy, dx) = (k.Buffer("x"), k.Buffer("y"), k.Buffer("dy"), k.Buffer("dx"));
@@ -313,12 +289,12 @@ internal static partial class VulkanKernels
                 });
                 return k.Build();
             });
-        }
+        })];
 
-        foreach (var op in Enum.GetValues<BinaryOp>())
+    internal static readonly VulkanKernelSpec[] BinaryKernels = [.. Enum.GetValues<BinaryOp>().Select(op =>
         {
             string name = "binary_" + op.ToString().ToLowerInvariant();
-            yield return (name, () =>
+                return new VulkanKernelSpec(name, () =>
             {
                 var k = new KernelBuilder(name, Block);
                 var (a, b, c) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("c"));
@@ -333,9 +309,9 @@ internal static partial class VulkanKernels
                 });
                 return k.Build();
             });
-        }
+        })];
 
-        yield return ("affine", () =>
+    internal static readonly VulkanKernelSpec AffineKernel = new("affine", () =>
         {
             var k = new KernelBuilder("affine", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -344,7 +320,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("axpy", () =>
+    internal static readonly VulkanKernelSpec AxpyKernel = new("axpy", () =>
         {
             var k = new KernelBuilder("axpy", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -353,7 +329,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("mul_add", () =>
+    internal static readonly VulkanKernelSpec MulAddKernel = new("mul_add", () =>
         {
             var k = new KernelBuilder("mul_add", Block);
             var (a, b, c) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("c"));
@@ -362,10 +338,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("add_row_vector", () => AddRowVector("add_row_vector", null));
+    internal static readonly VulkanKernelSpec AddRowVectorKernel = new("add_row_vector", () => AddRowVector("add_row_vector", null));
 
-        // y[j] += Σ_r x[r, j]: one invocation per column. TODO(tuning): split the rows across a workgroup for few columns.
-        yield return ("sum_rows", () =>
+    // y[j] += Σ_r x[r, j]: one invocation per column. TODO(tuning): split the rows across a workgroup for few columns.
+    internal static readonly VulkanKernelSpec SumRowsKernel = new("sum_rows", () =>
         {
             var k = new KernelBuilder("sum_rows", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -379,8 +355,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[i] += scale · s[0].
-        yield return ("add_broadcast_scalar", () =>
+    // y[i] += scale · s[0].
+    internal static readonly VulkanKernelSpec AddBroadcastScalarKernel = new("add_broadcast_scalar", () =>
         {
             var k = new KernelBuilder("add_broadcast_scalar", Block);
             var (s, y) = (k.Buffer("s"), k.Buffer("y"));
@@ -389,8 +365,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[offset] += alpha · x[0] (one group; one invocation does it).
-        yield return ("axpy_at", () =>
+    // y[offset] += alpha · x[0] (one group; one invocation does it).
+    internal static readonly VulkanKernelSpec AxpyAtKernel = new("axpy_at", () =>
         {
             var k = new KernelBuilder("axpy_at", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -399,7 +375,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("inv_sqrt", () =>
+    internal static readonly VulkanKernelSpec InvSqrtKernel = new("inv_sqrt", () =>
         {
             var k = new KernelBuilder("inv_sqrt", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -408,10 +384,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("bias_gelu", () => BiasGelu("bias_gelu", null));
+    internal static readonly VulkanKernelSpec BiasGeluKernel = new("bias_gelu", () => BiasGelu("bias_gelu", null));
 
-        // y = act(gate) · up; kind 0 = SiLU, 1 = GELU (tanh), 3 = tanh(gate) · sigmoid(up), anything else = ReLU (uniform branches on the push constant).
-        yield return ("gated_activation", () =>
+    // y = act(gate) · up; kind 0 = SiLU, 1 = GELU (tanh), 3 = tanh(gate) · sigmoid(up), anything else = ReLU (uniform branches on the push constant).
+    internal static readonly VulkanKernelSpec GatedActivationKernel = new("gated_activation", () =>
         {
             var k = new KernelBuilder("gated_activation", Block);
             var (gate, up, y) = (k.Buffer("gate"), k.Buffer("up"), k.Buffer("y"));
@@ -425,8 +401,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dgate (+)= dy · up · act'(gate) with flags bit 0 (bit 2: =), dup (+)= dy · act(gate) with bit 1 (bit 3: =).
-        yield return ("gated_activation_backward", () =>
+    // dgate (+)= dy · up · act'(gate) with flags bit 0 (bit 2: =), dup (+)= dy · act(gate) with bit 1 (bit 3: =).
+    internal static readonly VulkanKernelSpec GatedActivationBackwardKernel = new("gated_activation_backward", () =>
         {
             var k = new KernelBuilder("gated_activation_backward", Block);
             var (gate, up, dy, dgate, dup) = (k.Buffer("gate"), k.Buffer("up"), k.Buffer("dy"), k.Buffer("dgate"), k.Buffer("dup"));
@@ -449,8 +425,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // SGD with momentum: v = momentum · v + g; p -= lr · v. (Without momentum the backend runs axpy with -lr.)
-        yield return ("sgd_momentum", () =>
+    // SGD with momentum: v = momentum · v + g; p -= lr · v. (Without momentum the backend runs axpy with -lr.)
+    internal static readonly VulkanKernelSpec SgdMomentumKernel = new("sgd_momentum", () =>
         {
             var k = new KernelBuilder("sgd_momentum", Block);
             var (p, g, v) = (k.Buffer("p"), k.Buffer("g"), k.Buffer("v"));
@@ -464,8 +440,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Adam with a bias-corrected lr: m, v updated in place; p -= lr · m / (sqrt(v) + eps).
-        yield return ("adam", () =>
+    // Adam with a bias-corrected lr: m, v updated in place; p -= lr · m / (sqrt(v) + eps).
+    internal static readonly VulkanKernelSpec AdamKernel = new("adam", () =>
         {
             var k = new KernelBuilder("adam", Block);
             var (p, g, m, v) = (k.Buffer("p"), k.Buffer("g"), k.Buffer("m"), k.Buffer("v"));
@@ -482,9 +458,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // result[0] = scale · Σ x: one workgroup, for a sum of at most a width of elements (one load per invocation). Larger
-        // sums take sum_partials over groups fixed by n, then sum_partials_finish (VulkanBackend.SumKernel).
-        yield return ("sum", () =>
+    // result[0] = scale · Σ x: one workgroup, for a sum of at most a width of elements (one load per invocation). Larger
+    // sums take sum_partials over groups fixed by n, then sum_partials_finish (VulkanBackend.SumKernel).
+    internal static readonly VulkanKernelSpec SumKernel = new("sum", () =>
         {
             var k = new KernelBuilder("sum", Block);
             var (x, result) = (k.Buffer("x"), k.Buffer("result"));
@@ -497,9 +473,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // total[0] += Σ x²: one workgroup, for at most a width of elements; larger ones take sum_squares_partials (its
-        // groups fixed by n) and sum_partials_finish.
-        yield return ("sum_squares", () =>
+    // total[0] += Σ x²: one workgroup, for at most a width of elements; larger ones take sum_squares_partials (its
+    // groups fixed by n) and sum_partials_finish.
+    internal static readonly VulkanKernelSpec SumSquaresKernel = new("sum_squares", () =>
         {
             var k = new KernelBuilder("sum_squares", Block);
             var (x, total) = (k.Buffer("x"), k.Buffer("total"));
@@ -512,10 +488,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // part[g] = Σ x[i] over i ≡ g · width + lane (mod groups · width), each lane's terms in order and then the group's
-        // tree: the first pass of a large sum. The groups are fixed by n (VulkanBackend.SumGroups), never by the device, so
-        // the order is the same on every run (rule 86); consecutive lanes read consecutive addresses (rule 83).
-        yield return ("sum_partials", () =>
+    // part[g] = Σ x[i] over i ≡ g · width + lane (mod groups · width), each lane's terms in order and then the group's
+    // tree: the first pass of a large sum. The groups are fixed by n (VulkanBackend.SumGroups), never by the device, so
+    // the order is the same on every run (rule 86); consecutive lanes read consecutive addresses (rule 83).
+    internal static readonly VulkanKernelSpec SumPartialsKernel = new("sum_partials", () =>
         {
             var k = new KernelBuilder("sum_partials", Block);
             var (x, part) = (k.Buffer("x"), k.Buffer("part"));
@@ -528,9 +504,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // The second pass of a large sum: one workgroup adds part[0 … count) lane-strided (each lane's in order), then through
-        // its fixed tree; out[0] = scale · Σ, or with accumulate ≠ 0 out[0] += scale · Σ (a sum of squares: scale 1).
-        yield return ("sum_partials_finish", () =>
+    // The second pass of a large sum: one workgroup adds part[0 … count) lane-strided (each lane's in order), then through
+    // its fixed tree; out[0] = scale · Σ, or with accumulate ≠ 0 out[0] += scale · Σ (a sum of squares: scale 1).
+    internal static readonly VulkanKernelSpec SumPartialsFinishKernel = new("sum_partials_finish", () =>
         {
             var k = new KernelBuilder("sum_partials_finish", Block);
             var (part, output) = (k.Buffer("part"), k.Buffer("result"));
@@ -544,7 +520,9 @@ internal static partial class VulkanKernels
                 () => output[k.Int(0)] = sum * scale));
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] ElementwiseKernels() => [FillKernel, CopyKernel, .. UnaryKernels, .. UnaryBackwardKernels, .. BinaryKernels, AffineKernel, AxpyKernel, MulAddKernel, AddRowVectorKernel, SumRowsKernel, AddBroadcastScalarKernel, AxpyAtKernel, InvSqrtKernel, BiasGeluKernel, GatedActivationKernel, GatedActivationBackwardKernel, SgdMomentumKernel, AdamKernel, SumKernel, SumSquaresKernel, SumPartialsKernel, SumPartialsFinishKernel];
 
     // act(g) (and act'(g) when asked) for the gated activations, chosen at run time by kind (0 SiLU, 1 GELU, else ReLU).
     private static (Var Value, Var? Slope) Activation(KernelBuilder k, Val g, Val kind, bool slope)

@@ -344,7 +344,7 @@ internal static partial class PtxKernels
             }
         }
 
-        sb.AppendLine().AppendLine(")").AppendLine("{");
+        sb.AppendLine().AppendLine(")").AppendLine(EntryOpen());
         sb.AppendLine("    .reg .pred %p<16>;");
         sb.AppendLine("    .reg .f32 %f<32>;");
         sb.AppendLine("    .reg .b32 %r<32>;");

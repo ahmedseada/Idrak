@@ -6,26 +6,25 @@ namespace Idrak.Gpu.Cuda;
 // Host-side launches for the kernels in PtxKernels.Advanced.cs.
 internal sealed unsafe partial class CudaBackend
 {
-    private readonly Dictionary<string, IntPtr> _kernels;
-
-    private IntPtr K(string name) => _kernels[name];
+    // The main module's kernels the backend launches by name of field (made once as the module loads).
+    private readonly MainKernels _k;
 
     private static ulong Pn(Storage? s) => s is null ? 0UL : P(s);
 
     public override void SoftmaxKernel(Storage x, Storage y, int rows, int cols, bool log) =>
-        LaunchRows(K("softmax_f32"), rows, P(x), P(y), U(cols), U(log ? 1 : 0), U(rows));
+        LaunchRows(_k.SoftmaxF32, rows, P(x), P(y), U(cols), U(log ? 1 : 0), U(rows));
 
     public override void SoftmaxBackwardKernel(Storage y, Storage dy, Storage dx, int rows, int cols, bool log) =>
-        LaunchRows(K("softmax_bwd_f32"), rows, P(y), P(dy), P(dx), U(cols), U(log ? 1 : 0), U(rows));
+        LaunchRows(_k.SoftmaxBwdF32, rows, P(y), P(dy), P(dx), U(cols), U(log ? 1 : 0), U(rows));
 
     public override void ArgMaxKernel(Storage x, Storage y, int rows, int cols) =>
-        LaunchRows(K("argmax_f32"), rows, P(x), P(y), U(cols), U(rows));
+        LaunchRows(_k.ArgmaxF32, rows, P(x), P(y), U(cols), U(rows));
 
     public override void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k) =>
-        LaunchRows(K("log_softmax_topk_f32"), rows, P(x), P(values), P(indices), U(cols), U(k), U(rows));
+        LaunchRows(_k.LogSoftmaxTopkF32, rows, P(x), P(values), P(indices), U(cols), U(k), U(rows));
 
     public override void ClassMatchKernel(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold) =>
-        LaunchRows(K("class_match_f32"), rows, P(predictions), P(targets), P(y), U(cols), F(threshold), U(rows));
+        LaunchRows(_k.ClassMatchF32, rows, P(predictions), P(targets), P(y), U(cols), F(threshold), U(rows));
 
     // A group of at least two chunks (PtxKernels.GroupChunk elements; sizes alone decide) runs split: a block per chunk of
     // every group writes its partial result to scratch, then a block per group combines its chunks in chunk order, so a
@@ -46,7 +45,7 @@ internal sealed unsafe partial class CudaBackend
 
         if (!GroupSplit(outer, groups, inner, out int chunks))
         {
-            Launch(K("norm_stats_f32"), (uint)groups, 1, (uint)_shapes.BlockSize, 1,
+            Launch(_k.NormStatsF32, (uint)groups, 1, (uint)_shapes.BlockSize, 1,
                 P(x), P(mean), P(variance), P(invStd), U(outer), U(groups), U(inner), F(eps));
             return;
         }
@@ -56,8 +55,8 @@ internal sealed unsafe partial class CudaBackend
         var part = Allocate(2 * blocks, zeroed: false);
         try
         {
-            Launch(K("norm_stats_part_f32"), (uint)blocks, 1, PtxKernels.GroupThreads, 1, P(x), P(part), U(outer), U(groups), U(inner), U(chunks));
-            Launch(K("norm_stats_final_f32"), (uint)groups, 1, PtxKernels.GroupThreads, 1,
+            Launch(_k.NormStatsPartF32, (uint)blocks, 1, PtxKernels.GroupThreads, 1, P(x), P(part), U(outer), U(groups), U(inner), U(chunks));
+            Launch(_k.NormStatsFinalF32, (uint)groups, 1, PtxKernels.GroupThreads, 1,
                 P(part), P(mean), P(variance), P(invStd), U(outer), U(groups), U(inner), U(chunks), F(eps));
         }
         finally
@@ -69,13 +68,13 @@ internal sealed unsafe partial class CudaBackend
     public override void NormApplyKernel(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
     {
         int n = outer * groups * inner;
-        Launch1D(K("norm_apply_f32"), n, P(x), P(mean), P(invStd), P(y), U(groups), U(inner), U(n));
+        Launch1D(_k.NormApplyF32, n, P(x), P(mean), P(invStd), P(y), U(groups), U(inner), U(n));
     }
 
     public override void NormBackwardKernel(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
     {
         int n = outer * groups * inner;
-        Launch1D(K("norm_bwd_f32"), n, P(dxhat), P(xhat), P(sum1), P(sum2), P(invStd), P(dx), U(groups), U(inner), F(outer * inner), U(n));
+        Launch1D(_k.NormBwdF32, n, P(dxhat), P(xhat), P(sum1), P(sum2), P(invStd), P(dx), U(groups), U(inner), F(outer * inner), U(n));
     }
 
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
@@ -97,11 +96,11 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        Launch1D(K("group_scale_shift_f32"), n, P(x), Pn(scale), Pn(shift), P(y), U(groups), U(inner), U(flags), U(n));
+        Launch1D(_k.GroupScaleShiftF32, n, P(x), Pn(scale), Pn(shift), P(y), U(groups), U(inner), U(flags), U(n));
     }
 
     public override void WeightNormKernel(Storage gain, Storage direction, Storage weight, int rows, int columns) =>
-        LaunchRows(K("weight_norm_f32"), rows, P(gain), P(direction), P(weight), U(columns), U(rows));
+        LaunchRows(_k.WeightNormF32, rows, P(gain), P(direction), P(weight), U(columns), U(rows));
 
     public override void WeightNormBackwardKernel(Storage gain, Storage direction, Storage dweight, Storage? dgain, Storage? ddirection, int rows, int columns)
     {
@@ -111,7 +110,7 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        LaunchRows(K("weight_norm_bwd_f32"), rows, P(gain), P(direction), P(dweight), P(dgain ?? gain), P(ddirection ?? direction), U(columns), U(flags), U(rows));
+        LaunchRows(_k.WeightNormBwdF32, rows, P(gain), P(direction), P(dweight), P(dgain ?? gain), P(ddirection ?? direction), U(columns), U(flags), U(rows));
     }
 
     public override void GroupReduceKernel(Storage a, Storage? b, Storage sumA, Storage? sumAB, int outer, int groups, int inner)
@@ -124,7 +123,7 @@ internal sealed unsafe partial class CudaBackend
         bool hasB = b is not null && sumAB is not null;
         if (!GroupSplit(outer, groups, inner, out int chunks))
         {
-            Launch(K("group_reduce_f32"), (uint)groups, 1, (uint)_shapes.BlockSize, 1,
+            Launch(_k.GroupReduceF32, (uint)groups, 1, (uint)_shapes.BlockSize, 1,
                 P(a), hasB ? P(b!) : P(a), P(sumA), hasB ? P(sumAB!) : P(sumA), U(outer), U(groups), U(inner), U(hasB ? 1 : 0));
             return;
         }
@@ -134,9 +133,9 @@ internal sealed unsafe partial class CudaBackend
         var part = Allocate(2 * blocks, zeroed: false);
         try
         {
-            Launch(K("group_reduce_part_f32"), (uint)blocks, 1, PtxKernels.GroupThreads, 1,
+            Launch(_k.GroupReducePartF32, (uint)blocks, 1, PtxKernels.GroupThreads, 1,
                 P(a), hasB ? P(b!) : P(a), P(part), U(outer), U(groups), U(inner), U(chunks), U(hasB ? 1 : 0));
-            Launch(K("group_reduce_final_f32"), (uint)groups, 1, PtxKernels.GroupThreads, 1,
+            Launch(_k.GroupReduceFinalF32, (uint)groups, 1, PtxKernels.GroupThreads, 1,
                 P(part), P(sumA), hasB ? P(sumAB!) : P(sumA), U(groups), U(chunks), U(hasB ? 1 : 0));
         }
         finally
@@ -146,7 +145,7 @@ internal sealed unsafe partial class CudaBackend
     }
 
     public override void InvSqrtKernel(Storage x, Storage y, int n, float eps) =>
-        Launch1D(K("inv_sqrt_f32"), n, P(x), P(y), F(eps), U(n));
+        Launch1D(_k.InvSqrtF32, n, P(x), P(y), F(eps), U(n));
 
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
@@ -168,7 +167,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = count * dim;
-        Launch1D(K("gather_f32"), n, P(table), P(indices), P(y), U(dim), U(vocabulary - 1), U(n));
+        Launch1D(_k.GatherF32, n, P(table), P(indices), P(y), U(dim), U(vocabulary - 1), U(n));
     }
 
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
@@ -180,7 +179,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = count * classes;
-        Launch1D(K("one_hot_f32"), n, P(indices), P(y), U(classes), U(classes - 1), U(n));
+        Launch1D(_k.OneHotF32, n, P(indices), P(y), U(classes), U(classes - 1), U(n));
     }
 
     // Each id's rows added in position order (rule 86): the positions linked id by id, then each chain walked by its head.
@@ -200,9 +199,9 @@ internal sealed unsafe partial class CudaBackend
         var chain = Allocate(count, zeroed: false);
         try
         {
-            Launch1D(K("scatter_chain_u32"), count, P(indices), P(chain), U(count), U(vocabulary - 1), U(count));
+            Launch1D(_k.ScatterChainU32, count, P(indices), P(chain), U(count), U(vocabulary - 1), U(count));
             int n = count * dim;
-            Launch1D(K("scatter_walk_f32"), n, P(dy), P(chain), P(indices), P(dtable), U(dim), U(vocabulary - 1), U(count), U(n));
+            Launch1D(_k.ScatterWalkF32, n, P(dy), P(chain), P(indices), P(dtable), U(dim), U(vocabulary - 1), U(count), U(n));
         }
         finally
         {
@@ -210,39 +209,39 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    private void LaunchPatches(string kernel, Storage a, Storage b, in ConvGeometry g)
+    private void LaunchPatches(CudaFunction kernel, Storage a, Storage b, in ConvGeometry g)
     {
         int n = g.Positions * g.PatchSize;
-        Launch1D(K(kernel), n, P(a), P(b),
+        Launch1D(kernel, n, P(a), P(b),
             U(g.C), U(g.H), U(g.W), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW),
             U(g.OW), U(g.PatchSize), U(g.KH * g.KW), U(g.OH * g.OW), U(g.DH), U(g.DW), U(n));
     }
 
-    public override void Im2ColKernel(Storage x, Storage cols, in ConvGeometry g) => LaunchPatches("im2col_f32", x, cols, g);
+    public override void Im2ColKernel(Storage x, Storage cols, in ConvGeometry g) => LaunchPatches(_k.Im2colF32, x, cols, g);
 
     // A gather over dx's elements (each adds the column entries that read it, in a fixed order: rule 86).
     public override void Col2ImKernel(Storage dcols, Storage dx, in ConvGeometry g)
     {
         int n = g.N * g.C * g.H * g.W;
-        Launch1D(K("col2im_f32"), n, P(dcols), P(dx),
+        Launch1D(_k.Col2imF32, n, P(dcols), P(dx),
             U(g.C), U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OH), U(g.OW), U(g.PatchSize), U(g.DH), U(g.DW), U(n));
     }
 
     public override void MaxPoolKernel(Storage x, Storage y, Storage argmax, in ConvGeometry g)
     {
         int n = g.N * g.C * g.OH * g.OW;
-        Launch1D(K("maxpool_f32"), n, P(x), P(y), P(argmax),
+        Launch1D(_k.MaxpoolF32, n, P(x), P(y), P(argmax),
             U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OW), U(g.OH * g.OW), U(n));
     }
 
     public override void MaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, int count) =>
-        Launch1D(K("maxpool_bwd_f32"), count, P(dy), P(argmax), P(dx), U(count));
+        Launch1D(_k.MaxpoolBwdF32, count, P(dy), P(argmax), P(dx), U(count));
 
     // A gather over dx's elements (each adds the gradients of the windows whose maximum it is, in output order: rule 86).
     public override void MaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, in ConvGeometry g)
     {
         int n = g.N * g.C * g.H * g.W;
-        Launch1D(K("maxpool_bwd_gather_f32"), n, P(dy), P(argmax), P(dx),
+        Launch1D(_k.MaxpoolBwdGatherF32, n, P(dy), P(argmax), P(dx),
             U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OH), U(g.OW), U(n));
     }
 
@@ -269,14 +268,14 @@ internal sealed unsafe partial class CudaBackend
 
         args[2 + 2 * R] = accumulate ? 1UL : 0UL;
         args[3 + 2 * R] = (uint)n;
-        Launch1D(K("permute_f32"), n, args);
+        Launch1D(_k.PermuteF32, n, args);
     }
 
     public override void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         int n = rows * cols;
-        Launch1D(K("copy2d_f32"), n, P(src), P(dst), U(srcOffset), U(srcStride), U(dstOffset), U(dstStride), U(cols), U(accumulate ? 1 : 0), U(n));
+        Launch1D(_k.Copy2dF32, n, P(src), P(dst), U(srcOffset), U(srcStride), U(dstOffset), U(dstStride), U(cols), U(accumulate ? 1 : 0), U(n));
     }
 
     public override void SumAxisKernel(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
@@ -285,17 +284,17 @@ internal sealed unsafe partial class CudaBackend
         {
             // A row sum: one warp a row reads coalesced, where the thread-per-output kernel reads each row serially.
             int lanes = outer * PtxKernels.WarpLanes;
-            Launch1D(K("sum_axis_rows_f32"), lanes, P(x), P(y), U(dim), F(scale), U(accumulate ? 1 : 0), U(lanes));
+            Launch1D(_k.SumAxisRowsF32, lanes, P(x), P(y), U(dim), F(scale), U(accumulate ? 1 : 0), U(lanes));
             return;
         }
 
         int n = outer * inner;
-        Launch1D(K("sum_axis_f32"), n, P(x), P(y), U(dim), U(inner), F(scale), U(accumulate ? 1 : 0), U(n));
+        Launch1D(_k.SumAxisF32, n, P(x), P(y), U(dim), U(inner), F(scale), U(accumulate ? 1 : 0), U(n));
     }
 
     public override void BroadcastAxisKernel(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
     {
         int n = outer * dim * inner;
-        Launch1D(K("broadcast_axis_f32"), n, P(dy), P(dx), U(dim * inner), U(inner), F(scale), U(n));
+        Launch1D(_k.BroadcastAxisF32, n, P(dy), P(dx), U(dim * inner), U(inner), F(scale), U(n));
     }
 }

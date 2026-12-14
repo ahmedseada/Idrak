@@ -74,9 +74,11 @@ internal sealed unsafe partial class HipBackend
     private bool CanMeasure => Autotune && !t_timing && _profile is null && hipEventCreate != null && hipEventRecord != null && hipEventSynchronize != null
                                && hipEventElapsedTime != null;
 
-    // The fastest of `candidates` for `key`, measured once (or kept); `fallback` (the default) while it cannot be measured.
-    private int Tune(TuneKey key, int[] candidates, int fallback, Action<int> run)
+    // The fastest of `candidates` for `key`, measured once (or kept); the default (at `formula` among the candidates as
+    // their maker placed it; −1: the first) while it cannot be measured.
+    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run)
     {
+        int fallback = candidates.Length > 0 ? candidates[Math.Max(formula, 0)] : 0;
         var table = Tuning;
         if (!Autotune || candidates.Length <= 1)
         {
@@ -100,7 +102,7 @@ internal sealed unsafe partial class HipBackend
                 return known;                                              // another thread measured it meanwhile
             }
 
-            int chosen = MeasureOnDevice(candidates, fallback, run);
+            int chosen = MeasureOnDevice(candidates, formula, run);
             table.Record(key, chosen);
             return chosen;
         }
@@ -108,7 +110,7 @@ internal sealed unsafe partial class HipBackend
 
     // Times the candidates between two HIP events on this device's stream (each first run outside the timing loads its
     // kernel), CUDA's comparison deciding.
-    private int MeasureOnDevice(int[] candidates, int fallback, Action<int> run)
+    private int MeasureOnDevice(int[] candidates, int formula, Action<int> run)
     {
         MakeCurrent();
         if (_tuneEvents.Start == IntPtr.Zero)
@@ -127,7 +129,7 @@ internal sealed unsafe partial class HipBackend
                 run(candidate);
             }
 
-            return MeasureChoice(candidates, fallback, (candidate, count) =>
+            return MeasureChoice(candidates, formula, (candidate, count) =>
             {
                 Check(hipEventRecord(_tuneEvents.Start, _stream), nameof(hipEventRecord));
                 for (int i = 0; i < count; i++)
@@ -152,9 +154,9 @@ internal sealed unsafe partial class HipBackend
     /// The choice among <paramref name="candidates"/>, <paramref name="time"/>(candidate, runs) giving the milliseconds of
     /// that many runs back to back: every candidate in turns until the timings settle (<see cref="TuneTiming.Warm"/>), the
     /// runs a timing takes from one run's time (about 0.2 ms, at most 16), then CUDA's paired comparison against
-    /// <paramref name="fallback"/> (<see cref="TuneTiming.Choose"/>). Pure, so tests run it with a made-up timer.
+    /// the candidate at <paramref name="formula"/> (<see cref="TuneTiming.Choose"/>). Pure, so tests run it with a made-up timer.
     /// </summary>
-    internal static int MeasureChoice(int[] candidates, int fallback, Func<int, int, float> time)
+    internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(time);
@@ -175,7 +177,7 @@ internal sealed unsafe partial class HipBackend
             repeats[i] = CudaBackend.TimingRepeats(time(candidates[i], 1), cold: false);
         }
 
-        return candidates[TuneTiming.Choose(candidates, fallback, i => time(candidates[i], repeats[i]) / repeats[i])];
+        return candidates[TuneTiming.Choose(candidates, formula, i => time(candidates[i], repeats[i]) / repeats[i])];
     }
 
     // ---- Sharing between a cluster's ranks (ClusterOptions.ShareTuning) -----------------------------------------------------

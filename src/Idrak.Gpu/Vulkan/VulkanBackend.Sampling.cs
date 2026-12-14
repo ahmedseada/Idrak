@@ -19,7 +19,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("history_push", rows, [ids, history, length], new Push(b).I(rows).I(capacity).Bytes);
+        Grid(VulkanKernels.HistoryPushKernel, rows, [ids, history, length], new Push(b).I(rows).I(capacity).Bytes);
     }
 
     public override void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
@@ -38,7 +38,7 @@ internal sealed partial class VulkanBackend
 
         Span<byte> b = stackalloc byte[36];
         bool narrow = vocabulary <= VulkanKernels.NarrowVocabulary;          // an invocation per row, no barriers
-        Run(narrow ? "penalize_rows_narrow" : "penalize_rows", narrow ? GridGroups(rows) : RowGroups(rows), 1, 1, [logits, work, history, length], new Push(b).I(rows).I(vocabulary).I(rowStride).I(rowOffset)
+        Run(narrow ? VulkanKernels.PenalizeRowsNarrowKernel : VulkanKernels.PenalizeRowsKernel, narrow ? GridGroups(rows) : RowGroups(rows), 1, 1, [logits, work, history, length], new Push(b).I(rows).I(vocabulary).I(rowStride).I(rowOffset)
             .I(capacity).I(Math.Min(lastN, capacity)).F(repeat).F(presence).F(frequency).Bytes);
     }
 
@@ -129,7 +129,7 @@ internal sealed partial class VulkanBackend
         if (!twoStage)
         {
             bool narrow = vocabulary <= VulkanKernels.NarrowVocabulary;
-            RunAt(narrow ? "sample_rows_narrow" : "sample_rows", Width, narrow ? GridGroups(rows) : RowGroups(rows), 1, 1, [logits, ids, stats, step], push, subgroups: false);
+            RunAt(narrow ? VulkanKernels.SampleRowsNarrowKernel : VulkanKernels.SampleRowsKernel, Width, narrow ? GridGroups(rows) : RowGroups(rows), 1, 1, [logits, ids, stats, step], push, subgroups: false);
             return;
         }
 
@@ -166,12 +166,14 @@ internal sealed partial class VulkanBackend
         int most = preFilter ? VulkanKernels.MinSliceCandidates : 0;
         int[] widths = [width / 2, width, 2 * width];
         var candidates = new List<int>();
+        int formulaAt = -1;                                                    // its position, noted as it is placed
         for (int depth = preFilter ? LeastPreFilterDepth : 0; ; depth *= 2)
         {
             foreach (int w in widths)
             {
                 if (SamplerWidthFits(w))
                 {
+                    formulaAt = depth * SamplerDepthUnit + w == formula ? candidates.Count : formulaAt;
                     candidates.Add(depth * SamplerDepthUnit + w);
                 }
             }
@@ -183,7 +185,7 @@ internal sealed partial class VulkanBackend
         }
 
         var pushed = push.ToArray();
-        return TuneWithScratch(key, candidates.ToArray(), formula, [logits, ids, stats, step], 0b0110,
+        return TuneWithScratch(key, candidates.ToArray(), formulaAt, [logits, ids, stats, step], 0b0110,
             (c, bound) => RunTwoStage(c, bound[0], bound[1], bound[2], bound[3], rows, vocabulary, rowStride, rowOffset, invT, topK, topKCut, preFilter, capacity,
                 blocks, pushed),
             rotated: 0b0001);                                                  // the ids and statistics written to scratch; the logits rotated
@@ -205,16 +207,16 @@ internal sealed partial class VulkanBackend
         try
         {
             Span<byte> s = stackalloc byte[36];
-            RunAt("topk_candidates", Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info, flags],
+            RunAt(VulkanKernels.TopkCandidatesKernel, Width, RowGroups(pairs), 1, 1, [logits, values, tokens, slots, info, flags],
                 new Push(s).I(vocabulary).I(rowStride).I(rowOffset).F(invT).I(preFilter ? choice / SamplerDepthUnit : topK).I(blocks).I(rows).B(!topKCut).I(capacity).Bytes,
                 subgroups: false);                                             // a workgroup per (row, slice), at the width SliceDepth was taken for
             // In the least room a pair has (its fixed stride), or top-k past it to full depth (room C, from the push).
-            RunAt(capacity > VulkanKernels.MinSliceCandidates ? "sample_rows_candidates_deep" : "sample_rows_candidates", choice % SamplerDepthUnit, RowGroups(rows), 1, 1,
+            RunAt(capacity > VulkanKernels.MinSliceCandidates ? VulkanKernels.SampleRowsCandidatesDeepKernel : VulkanKernels.SampleRowsCandidatesKernel, choice % SamplerDepthUnit, RowGroups(rows), 1, 1,
                 [logits, ids, stats, step, values, tokens, slots, info, flags], push, subgroups: false);
             // The rows it did not settle, read whole at the device's width: its workgroups as the candidate sampler wrote them
             // (none when it settled every row). Measured against reading them inside the candidate sampler (its narrow
             // width) and against a direct dispatch, with and without such rows: the fastest mean a step.
-            DispatchIndirect(KernelAt("sample_rows_flagged", Width, subgroups: false), flags, 4L * rows, [logits, ids, stats, step, flags], push);
+            DispatchIndirect(KernelAt(VulkanKernels.SampleRowsFlaggedKernel, Width, subgroups: false), flags, 4L * rows, [logits, ids, stats, step, flags], push);
         }
         finally
         {
@@ -242,7 +244,7 @@ internal sealed partial class VulkanBackend
 
         if (!StoredOperand(gain))
         {
-            Rows("rms_norm_rope", rows, cols, [x, gain, y, cos, sin, positions], push);
+            Rows((VulkanKernels.RmsNormRopeKernel, VulkanKernels.RmsNormRopeNarrowKernel), rows, cols, [x, gain, y, cos, sin, positions], push);
         }
     }
 
@@ -271,6 +273,6 @@ internal sealed partial class VulkanBackend
             return;
         }
 
-        Rows("rms_norm_rope_pair", rows1 + rows2, cols, [x, gain, y, x2, gain2, y2, cos, sin, positions], push);
+        Rows((VulkanKernels.RmsNormRopePairKernel, VulkanKernels.RmsNormRopePairNarrowKernel), rows1 + rows2, cols, [x, gain, y, x2, gain2, y2, cos, sin, positions], push);
     }
 }

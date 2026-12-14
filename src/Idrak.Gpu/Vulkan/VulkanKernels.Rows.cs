@@ -9,14 +9,27 @@ namespace Idrak.Gpu.Vulkan;
 internal static partial class VulkanKernels
 {
     // Every row kernel twice: a workgroup per row, and an invocation per row ("_narrow") for short rows.
-    private static IEnumerable<(string, Func<SpirvKernel>)> RowKernels() => RowKernels(narrow: false).Concat(RowKernels(narrow: true));
+    // The places of the row kernels in RowKernels (wide and narrow alike).
+    internal const int RowsSoftmax = 0, RowsSumAxisRows = 1, RowsSoftmaxBackward = 2, RowsScaleMaskSoftmax = 3, RowsRmsNorm = 4, RowsRmsNormBackward = 5, RowsWeightNorm = 6, RowsWeightNormBackward = 7, RowsRmsNormAffine = 8, RowsAddRmsNormAffine = 9, RowsArgMax = 10, RowsSoftmaxCrossEntropyRows = 11, RowsLayerNorm = 12, RowsLayerNormTrain = 13;
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> RowKernels(bool narrow)
+    // The row kernels, wide and narrow, made up front; the catalog lists both.
+    internal static readonly VulkanKernelSpec[] RowKernelsWide = RowKernels(narrow: false), RowKernelsNarrow = RowKernels(narrow: true);
+
+    /// <summary>The row kernel at <paramref name="place"/> (RowsSoftmax ...) and its narrow twin.</summary>
+    internal static (VulkanKernelSpec Wide, VulkanKernelSpec Narrow) Row(int place) => (RowKernelsWide[place], RowKernelsNarrow[place]);
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] RowKernels() => [.. RowKernelsWide, .. RowKernelsNarrow];
+
+    // The row kernels of one kind (wide: a workgroup a row; narrow: an invocation a row), each at its place (RowsSoftmax,
+    // ...: the order made here).
+    private static VulkanKernelSpec[] RowKernels(bool narrow)
     {
+        var made = new List<VulkanKernelSpec>();
         string Named(string name) => narrow ? name + "_narrow" : name;
 
         // y = softmax(x) per row, or log-softmax with log ≠ 0.
-        yield return (Named("softmax"), () =>
+        made.Add(new VulkanKernelSpec(Named("softmax"), () =>
         {
             var k = new KernelBuilder(Named("softmax"), Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -42,11 +55,11 @@ internal static partial class VulkanKernels
                 });
             });
             return k.Build();
-        });
+        }));
 
         // y[r] (+)= scale · Σ_j x[r, j]: the axis sum over a row (inner 1; sum_rows in VulkanKernels.cs sums the columns); sum_axis in VulkanKernels.Shapes.cs takes the
         // rest. The row's partial sums go through the workgroup reduction in a fixed order (rule 86).
-        yield return (Named("sum_axis_rows"), () =>
+        made.Add(new VulkanKernelSpec(Named("sum_axis_rows"), () =>
         {
             var k = new KernelBuilder(Named("sum_axis_rows"), Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -59,10 +72,10 @@ internal static partial class VulkanKernels
                 w.Leader(() => k.If(accumulate.Ne(0), () => y[r] = y[r] + s, () => y[r] = s));
             });
             return k.Build();
-        });
+        }));
 
         // Softmax: dx += y · (dy - Σ dy·y). Log-softmax: dx += dy - exp(y) · Σ dy.
-        yield return (Named("softmax_backward"), () =>
+        made.Add(new VulkanKernelSpec(Named("softmax_backward"), () =>
         {
             var k = new KernelBuilder(Named("softmax_backward"), Block);
             var (y, dy, dx) = (k.Buffer("y"), k.Buffer("dy"), k.Buffer("dx"));
@@ -80,10 +93,10 @@ internal static partial class VulkanKernels
                 });
             });
             return k.Build();
-        });
+        }));
 
         // y[r, :] = softmax(scale · x[r, :] + mask[r % maskRows, :]); hasMask = 0: no mask (bind any storage there).
-        yield return (Named("scale_mask_softmax"), () =>
+        made.Add(new VulkanKernelSpec(Named("scale_mask_softmax"), () =>
         {
             var k = new KernelBuilder(Named("scale_mask_softmax"), Block);
             var (x, mask, y) = (k.Buffer("x"), k.Buffer("mask"), k.Buffer("y"));
@@ -113,10 +126,10 @@ internal static partial class VulkanKernels
                 w.Columns(cols, j => y[o + j] = y[o + j] * inverse);
             });
             return k.Build();
-        });
+        }));
 
         // y = x · inv per row, inv[r] = 1 / sqrt(mean(x²) + eps).
-        yield return (Named("rms_norm"), () =>
+        made.Add(new VulkanKernelSpec(Named("rms_norm"), () =>
         {
             var k = new KernelBuilder(Named("rms_norm"), Block);
             var (x, y, inv) = (k.Buffer("x"), k.Buffer("y"), k.Buffer("inv"));
@@ -131,10 +144,10 @@ internal static partial class VulkanKernels
                 w.Columns(cols, j => y[o + j] = x[o + j] * scale);
             });
             return k.Build();
-        });
+        }));
 
         // dx += inv[r] · (dy - y · mean(dy · y)).
-        yield return (Named("rms_norm_backward"), () =>
+        made.Add(new VulkanKernelSpec(Named("rms_norm_backward"), () =>
         {
             var k = new KernelBuilder(Named("rms_norm_backward"), Block);
             var (dy, y, inv, dx) = (k.Buffer("dy"), k.Buffer("y"), k.Buffer("inv"), k.Buffer("dx"));
@@ -148,10 +161,10 @@ internal static partial class VulkanKernels
                 w.Columns(cols, j => dx[o + j] = k.AddRounded(dx[o + j], k.MulRounded(scale, dy[o + j] - k.MulRounded(y[o + j], mean))));   // never fused: the same bits at every width
             });
             return k.Build();
-        });
+        }));
 
         // w = gain[r] · x / ‖x‖ per row (weight normalization along the first axis).
-        yield return (Named("weight_norm"), () =>
+        made.Add(new VulkanKernelSpec(Named("weight_norm"), () =>
         {
             var k = new KernelBuilder(Named("weight_norm"), Block);
             var (gain, x, w) = (k.Buffer("gain"), k.Buffer("x"), k.Buffer("w"));
@@ -165,10 +178,10 @@ internal static partial class VulkanKernels
                 work.Columns(cols, j => w[o + j] = x[o + j] * scale);
             });
             return k.Build();
-        });
+        }));
 
         // With n = ‖x‖ and dot = Σ dw · x per row: dgain[r] += dot / n (flags & 1), dx += gain[r] / n · (dw − x · dot / n²) (flags & 2).
-        yield return (Named("weight_norm_backward"), () =>
+        made.Add(new VulkanKernelSpec(Named("weight_norm_backward"), () =>
         {
             var k = new KernelBuilder(Named("weight_norm_backward"), Block);
             var (gain, x, dw, dgain, dx) = (k.Buffer("gain"), k.Buffer("x"), k.Buffer("dw"), k.Buffer("dgain"), k.Buffer("dx"));
@@ -189,13 +202,13 @@ internal static partial class VulkanKernels
                 });
             });
             return k.Build();
-        });
+        }));
 
-        yield return (Named("rms_norm_affine"), () => RmsNormAffine(Named("rms_norm_affine"), narrow, gains: null));
-        yield return (Named("add_rms_norm_affine"), () => AddRmsNormAffine(Named("add_rms_norm_affine"), narrow, gains: null));
+        made.Add(new VulkanKernelSpec(Named("rms_norm_affine"), () => RmsNormAffine(Named("rms_norm_affine"), narrow, gains: null)));
+        made.Add(new VulkanKernelSpec(Named("add_rms_norm_affine"), () => AddRmsNormAffine(Named("add_rms_norm_affine"), narrow, gains: null)));
 
         // y[r] = index of the largest element of row r (the first one on ties), as a float.
-        yield return (Named("arg_max"), () =>
+        made.Add(new VulkanKernelSpec(Named("arg_max"), () =>
         {
             var k = new KernelBuilder(Named("arg_max"), Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -243,11 +256,11 @@ internal static partial class VulkanKernels
                 k.Barrier();
             });
             return k.Build();
-        });
+        }));
 
         // Token cross-entropy per row r (target t_r, weight w_r): losses[r] = w_r · (logsumexp(x_r) - x_r[t_r]); the logits
         // become scale · w_r · (softmax(x_r) - onehot(t_r)).
-        yield return (Named("softmax_cross_entropy_rows"), () =>
+        made.Add(new VulkanKernelSpec(Named("softmax_cross_entropy_rows"), () =>
         {
             var k = new KernelBuilder(Named("softmax_cross_entropy_rows"), Block);
             var (logits, targets, weights, losses) = (k.Buffer("logits"), k.Buffer("targets"), k.Buffer("weights"), k.Buffer("losses"));
@@ -267,12 +280,14 @@ internal static partial class VulkanKernels
                     logits[o + j] = g * (k.Exp(logits[o + j] - lse) - k.Select(j.Eq(target), k.Float(1f), k.Float(0f))));
             });
             return k.Build();
-        });
+        }));
 
-        yield return (Named("layer_norm"), () => LayerNorm(Named("layer_norm"), stats: false, narrow));
+        made.Add(new VulkanKernelSpec(Named("layer_norm"), () => LayerNorm(Named("layer_norm"), stats: false, narrow)));
 
         // layer_norm that also stores each row's mean (stats[r]) and 1 / sqrt(var + eps) (stats[rows + r]).
-        yield return (Named("layer_norm_train"), () => LayerNorm(Named("layer_norm_train"), stats: true, narrow));
+        made.Add(new VulkanKernelSpec(Named("layer_norm_train"), () => LayerNorm(Named("layer_norm_train"), stats: true, narrow)));
+
+        return [.. made];
     }
 
     /// <summary>

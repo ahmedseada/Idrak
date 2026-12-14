@@ -40,8 +40,8 @@ public static class GpuProfiler
         return [.. profiler.StopProfile()
             .Select(e =>
             {
-                double ms = e.Value.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                return new GpuProfileEntry(e.Key, e.Value.Calls, ms, e.Value.Flops > 0 ? e.Value.Flops / (ms * 1e9) : null);
+                double ms = e.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                return new GpuProfileEntry(e.Name, e.Calls, ms, e.Flops > 0 ? e.Flops / (ms * 1e9) : null);
             })
             .OrderByDescending(e => e.Milliseconds)];
     }

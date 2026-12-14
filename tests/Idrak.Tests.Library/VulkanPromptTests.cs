@@ -82,7 +82,7 @@ internal abstract partial class Tests
         var operations = new ConcurrentDictionary<string, long>();
         var ran = new ConcurrentDictionary<string, long>();
         CountHostCalls(backend, operations);
-        backend.DispatchesByKernel = ran;
+        backend.DispatchedKernel = name => ran.AddOrUpdate(name, 1, static (_, n) => n + 1);
         float[][] actual;
         try
         {
@@ -91,7 +91,7 @@ internal abstract partial class Tests
         finally
         {
             CountHostCalls(backend, null);
-            backend.DispatchesByKernel = null;
+            backend.DispatchedKernel = null;
         }
 
         Check(operations.IsEmpty, $"{what}: host fallback for {string.Join(", ", operations.Keys)}");

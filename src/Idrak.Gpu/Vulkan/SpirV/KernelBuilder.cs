@@ -25,6 +25,12 @@ internal sealed record SpirvKernel(string Name, uint[] Words, int Bindings, int 
     /// <summary>Invocations per workgroup.</summary>
     public int LocalSize => LocalSizeX * LocalSizeY * LocalSizeZ;
 
+    /// <summary>Whether the module declares subgroup operations (GroupNonUniform), as its builder made it.</summary>
+    public bool UsesSubgroups { get; init; }
+
+    /// <summary>The module with 32-bit floats' signed zeros, infinities and NaNs kept (SpirvModule.Finish), as its builder made it.</summary>
+    public uint[]? InfNanWords { get; init; }
+
     /// <summary>The contract in one line: "name(x, y | n:int, alpha:float) local 256".</summary>
     public override string ToString() =>
         $"{Name}({string.Join(", ", BindingNames)} | {string.Join(", ", PushNames)}) local {LocalSizeX}x{LocalSizeY}x{LocalSizeZ}";
@@ -75,8 +81,11 @@ internal sealed partial class KernelBuilder
     private readonly List<(string Name, ScalarKind Kind)> _push = [];
     private readonly uint _pushStruct, _pushVariable;
     private readonly uint _bufferPointer, _bufferElement;
-    private readonly Dictionary<BuiltIn, uint> _builtIns = [];
-    private readonly Dictionary<(BuiltIn, int), Val> _builtInValues = [];
+    // The built-ins loaded (their vector's id at the built-in's value; 0 until loaded) and their components' values (at
+    // the built-in's value · 3 + the component), each made the first time the kernel reads it.
+    private const int BuiltIns = 48;
+    private readonly uint[] _builtIns = new uint[BuiltIns];
+    private readonly Val?[] _builtInValues = new Val?[BuiltIns * 3];
     private int _sharedBytes;
     private readonly int _butterfly = t_butterfly;
 
@@ -258,7 +267,7 @@ internal sealed partial class KernelBuilder
     private Val ScalarBuiltIn(BuiltIn builtIn)
     {
         InEntry();
-        if (_builtInValues.TryGetValue((builtIn, 0), out var cached))
+        if (_builtInValues[(int)builtIn * 3] is { } cached)
         {
             return cached;
         }
@@ -269,7 +278,7 @@ internal sealed partial class KernelBuilder
         _m.Decorate(variable, Decoration.BuiltIn, (uint)builtIn);
         uint loaded = _m.PrologueValue(SpirvOp.Load, uintType, variable);
         var value = new Val(this, _m.PrologueValue(SpirvOp.Bitcast, TypeOf(ScalarKind.Int), loaded), ScalarKind.Int);
-        _builtInValues[(builtIn, 0)] = value;
+        _builtInValues[(int)builtIn * 3] = value;
         return value;
     }
 
@@ -287,23 +296,24 @@ internal sealed partial class KernelBuilder
     private Val BuiltInValue(BuiltIn builtIn, int component)
     {
         InEntry();
-        if (_builtInValues.TryGetValue((builtIn, component), out var cached))
+        if (_builtInValues[(int)builtIn * 3 + component] is { } cached)
         {
             return cached;
         }
 
         uint uint3 = _m.TypeVector(TypeOf(ScalarKind.UInt), 3);
-        if (!_builtIns.TryGetValue(builtIn, out uint loaded))
+        uint loaded = _builtIns[(int)builtIn];
+        if (loaded == 0)
         {
             uint variable = _m.GlobalVariable(_m.TypePointer(StorageClass.Input, uint3), StorageClass.Input);
             _m.Decorate(variable, Decoration.BuiltIn, (uint)builtIn);
             loaded = _m.PrologueValue(SpirvOp.Load, uint3, variable);
-            _builtIns[builtIn] = loaded;
+            _builtIns[(int)builtIn] = loaded;
         }
 
         uint part = _m.PrologueValue(SpirvOp.CompositeExtract, TypeOf(ScalarKind.UInt), loaded, (uint)component);
         var value = new Val(this, _m.PrologueValue(SpirvOp.Bitcast, TypeOf(ScalarKind.Int), part), ScalarKind.Int);
-        _builtInValues[(builtIn, component)] = value;
+        _builtInValues[(int)builtIn * 3 + component] = value;
         return value;
     }
 
@@ -640,8 +650,10 @@ internal sealed partial class KernelBuilder
         DecorateViews();
 
         var words = _m.Finish((uint)_localX, (uint)_localY, (uint)_localZ);
+        var preserved = _m.Finish((uint)_localX, (uint)_localY, (uint)_localZ, infNanPreserved: true);
         return new SpirvKernel(_name, words, _bindingNames.Count, 4 * _push.Count, _localX, _localY, _localZ,
-            [.. _bindingNames], [.. _push.Select(p => $"{p.Name}:{p.Kind.ToString().ToLowerInvariant()}")], _writes, _sharedBytes);
+            [.. _bindingNames], [.. _push.Select(p => $"{p.Name}:{p.Kind.ToString().ToLowerInvariant()}")], _writes, _sharedBytes)
+        { UsesSubgroups = _m.Declares(61), InfNanWords = preserved };
     }
 
     // ------------------------------------------------------------------ helpers for Val

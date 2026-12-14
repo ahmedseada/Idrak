@@ -1395,7 +1395,7 @@ internal sealed class KernelsProbe : IProfileProbe
             run.Device.Synchronize();
             direct.Dispose();
             var kernels = profiler.StopProfile()
-                .Select(e => (e.Key, e.Value.Calls, Ms: e.Value.Ticks * 1000.0 / Stopwatch.Frequency, e.Value.Flops))
+                .Select(e => (Key: e.Name, e.Calls, Ms: e.Ticks * 1000.0 / Stopwatch.Frequency, e.Flops))
                 .OrderByDescending(k => k.Ms).ToList();
             double total = kernels.Sum(k => k.Ms), productMs = kernels.Where(k => k.Flops > 0).Sum(k => k.Ms), flops = kernels.Sum(k => k.Flops);
             run.Record("kernel time", total, "ms");

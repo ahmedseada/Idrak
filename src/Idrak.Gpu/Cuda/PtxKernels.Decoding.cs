@@ -115,7 +115,7 @@ internal static partial class PtxKernels
                 .param .u64 p_x, .param .u64 p_dy, .param .u64 p_stats, .param .u64 p_dgamma, .param .u64 p_dbeta, .param .u64 p_partials,
                 .param .u32 p_rows, .param .u32 p_cols, .param .u32 p_chunk
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<6>;
                 .reg .b32 %r<16>;
                 .reg .b64 %rd<20>;

@@ -13,7 +13,7 @@ namespace Idrak.Gpu.Cuda;
 /// </summary>
 internal static partial class PtxKernels
 {
-    // The shapes the PTX is being generated for (KernelShapes; set by SourceFor on the generating thread).
+    // The shapes the PTX is being generated for (KernelShapes; set by MainModule on the generating thread).
     [ThreadStatic]
     private static KernelShapes? t_shapes;
 
@@ -38,18 +38,14 @@ internal static partial class PtxKernels
         "sgd_momentum_f32", "adam_f32", "matmul_f32", "clip_factor_f32",
     ];
 
-    // Built on first use (not in a static initializer): the kernels read static fields declared in the other
-    // partial files, whose initialization order relative to this file is unspecified. One text per distinct shapes.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<KernelShapes, Lazy<string>> Sources = new();
-
-    /// <summary>The main module for the shapes every CUDA GPU so far derives (KernelShapes.Default).</summary>
-    public static string Source => SourceFor(KernelShapes.Default);
-
-    /// <summary>The main module generated for <paramref name="shapes"/> (built once per distinct shapes).</summary>
-    public static string SourceFor(KernelShapes shapes) => Sources.GetOrAdd(shapes, s => new Lazy<string>(() =>
+    /// <summary>
+    /// The main module generated for <paramref name="shapes"/> in the form the generating thread is in (<see cref="Generate"/>;
+    /// as written outside one): made where it is wanted (the backend loads its own once), never kept here.
+    /// </summary>
+    public static string MainModule(KernelShapes shapes)
     {
         var previous = t_shapes;
-        t_shapes = s;
+        t_shapes = shapes;
         try
         {
             return Build();
@@ -58,192 +54,150 @@ internal static partial class PtxKernels
         {
             t_shapes = previous;
         }
-    })).Value;
+    }
 
-    private static readonly Lazy<IReadOnlyDictionary<string, int>> LazyParameterCounts = new(() => ParameterCountsOf(Source));
+    /// <summary>The main module for the shapes every CUDA GPU so far derives (KernelShapes.Default), as written.</summary>
+    public static string Source => MainModule(KernelShapes.Default);
 
-    /// <summary>Number of parameters each kernel declares, read from <see cref="Source"/>; every launch must pass exactly this many.</summary>
-    public static IReadOnlyDictionary<string, int> ParameterCounts => LazyParameterCounts.Value;
-
-    /// <summary>Parameters each kernel of <paramref name="source"/> declares (its <c>.param</c>s).</summary>
-    public static Dictionary<string, int> ParameterCountsOf(string source)
+    /// <summary>Parameters each kernel of <paramref name="source"/> declares (its <c>.param</c>s), in the order declared (tests).</summary>
+    public static List<(string Name, int Parameters)> ParameterCountsOf(string source)
     {
-        var counts = new Dictionary<string, int>();
+        var counts = new List<(string Name, int Parameters)>();
         foreach (var entry in Entries(source))
         {
             if (entry.Parameters is { } parameters)
             {
-                counts.Add(entry.Name, CountParams(source.AsSpan(parameters)));
+                counts.Add((entry.Name, CountParams(source.AsSpan(parameters))));
             }
         }
 
         return counts;
     }
 
-    /// <summary>The names of the kernels <paramref name="source"/> declares, in order.</summary>
-    private static string[] KernelNames(string source)
-    {
-        var entries = Entries(source);
-        var names = new string[entries.Count];
-        for (int i = 0; i < names.Length; i++)
-        {
-            names[i] = entries[i].Name;
-        }
+    // ------------------------------------------------------------------ the form a module's text is written in
 
-        return names;
+    /// <summary>
+    /// The form a module's text is generated in, for the device that loads it (CudaBackend.LoadLibraryModule's ladder):
+    /// <see cref="Dependent"/>, for a device that launches its kernels as programmatic dependents (compute 9.0 and later):
+    /// PTX 7.8 and sm_90 at least (griddepcontrol's), every kernel waiting for the kernels before it (griddepcontrol.wait)
+    /// as it starts, or where it says (<see cref="WaitPoint"/>, after reads of what no kernel writes, such as weights), and
+    /// letting the kernel after it launch once its blocks have begun (griddepcontrol.launch_dependents: they all hold
+    /// their room by then); <see cref="Version"/> and <see cref="Target"/> (as one number, 9.3 → 93), the PTX ISA and target
+    /// each module declares where it declares less (a text never declares less than its instructions need; an
+    /// architecture-specific target, sm_NNa or sm_NNf, is kept as declared), 0 for what the text declares. The default:
+    /// as written.
+    /// </summary>
+    internal readonly record struct PtxForm(bool Dependent, int Version, int Target)
+    {
+        /// <summary>The text as its generator writes it: what it declares, no dependent launch.</summary>
+        public static PtxForm AsWritten => default;
+    }
+
+    // The form the generating thread writes in (Generate), and the PTX ISA and target the module declares, recorded by its
+    // header (PtxVersion, PtxTarget: the first of each a module writes is its header's; null until written).
+    [ThreadStatic]
+    private static PtxForm t_form;
+
+    [ThreadStatic]
+    private static string? t_declaredVersion, t_declaredTarget;
+
+    /// <summary>
+    /// The text <paramref name="build"/> generates in <paramref name="form"/>, with the PTX ISA and target its header
+    /// declares as written ("6.0", "sm_50"; "?" and "" where it writes none).
+    /// </summary>
+    internal static (string Text, string Version, string Target) Generate(PtxForm form, Func<string> build)
+    {
+        var (previous, version, target) = (t_form, t_declaredVersion, t_declaredTarget);
+        (t_form, t_declaredVersion, t_declaredTarget) = (form, null, null);
+        try
+        {
+            string text = build();
+            return (text, t_declaredVersion ?? "?", t_declaredTarget ?? "");
+        }
+        finally
+        {
+            (t_form, t_declaredVersion, t_declaredTarget) = (previous, version, target);
+        }
     }
 
     /// <summary>
-    /// The text of <paramref name="ptx"/> for a device that launches its kernels as programmatic dependents (compute 9.0 and
-    /// later): PTX 7.8 and sm_90 at least (griddepcontrol's), and a griddepcontrol.wait before the first instruction of
-    /// each kernel that has none of its own. Such a kernel reads nothing the kernels before it write until they have ended
-    /// and their writes are seen, so it may be launched while they run: its launch and its blocks' start overlap their
-    /// last blocks. A kernel places its own wait with the comment <see cref="WaitMark"/> (after reads of what no kernel
-    /// writes, such as weights), and lets the kernel after it launch early with <see cref="DependentsMark"/> (once its
-    /// blocks need no more room: the next kernel's blocks may then take their places as they end); both are comments,
-    /// nothing, in the text as it is.
+    /// The PTX ISA a module's header declares (<c>.version</c>), as written <paramref name="declared"/> ("6.0"), in the
+    /// generating thread's form: PTX 7.8 at least for a dependent text, and the form's own where it is more. Only a module's
+    /// first is its header's; a later one is written as declared.
     /// </summary>
-    internal static string Dependent(string ptx) => DependentText(ptx).Replace(WaitMark, "griddepcontrol.wait;", StringComparison.Ordinal)
-        .Replace(DependentsMark, "griddepcontrol.launch_dependents;", StringComparison.Ordinal);
-
-    /// <summary>Where a kernel waits for the kernels before it, in a module loaded as <see cref="Dependent"/> gives it.</summary>
-    internal const string WaitMark = "//@wait";
-
-    /// <summary>Where a kernel lets the kernel after it launch, in a module loaded as <see cref="Dependent"/> gives it.</summary>
-    internal const string DependentsMark = "//@dependents";
-
-    private static string DependentText(string ptx)
+    internal static string PtxVersion(string declared)
     {
-        var sb = new StringBuilder(ptx.Length + 64 * 256);
-        ReadOnlySpan<char> text = ptx;
-        int position = 0;
-        if (text.IndexOf(".version ", StringComparison.Ordinal) is >= 0 and var version)
+        if (t_declaredVersion is not null)
         {
-            int start = version + ".version ".Length, end = start;
-            while (end < text.Length && (char.IsAsciiDigit(text[end]) || text[end] == '.'))
-            {
-                end++;
-            }
-
-            sb.Append(text[..start]);
-            sb.Append(Version.TryParse(text[start..end], out var v) && v >= new Version(7, 8) ? text[start..end] : "7.8");
-            position = end;
+            return declared;
         }
 
-        if (text.IndexOf(".target sm_", StringComparison.Ordinal) is >= 0 and var target && target >= position)
+        t_declaredVersion = declared;
+        string version = declared;
+        if (t_form.Dependent)
         {
-            int start = target + ".target sm_".Length, end = start;
-            while (end < text.Length && char.IsAsciiDigit(text[end]))
-            {
-                end++;
-            }
-
-            sb.Append(text[position..start]);
-            sb.Append(int.TryParse(text[start..end], out int sm) && sm >= 90 ? text[start..end] : "90");
-            position = end;
+            version = Version.TryParse(version, out var v) && v >= new Version(7, 8) ? version : "7.8";
         }
 
-        foreach (var entry in Entries(ptx))
+        if (t_form.Version > 0)
         {
-            if (entry.Start < position || entry.Parameters is not { } parameters)
-            {
-                continue;
-            }
-
-            int open = text[parameters.End.Value..].IndexOf('{');
-            if (open < 0)
-            {
-                continue;
-            }
-
-            open += parameters.End.Value + 1;
-            int next = text[open..].IndexOf(".entry", StringComparison.Ordinal) is >= 0 and var following ? open + following : text.Length;
-            sb.Append(text[position..open]);
-            var body = text[open..next];
-            if (body.IndexOf(WaitMark, StringComparison.Ordinal) < 0 && body.IndexOf("griddepcontrol.wait", StringComparison.Ordinal) < 0)
-            {
-                sb.Append("\n    griddepcontrol.wait;");
-            }
-
-            // The next kernel may launch once every block of this one has begun: they all hold their room by then.
-            if (body.IndexOf(DependentsMark, StringComparison.Ordinal) < 0 && body.IndexOf("griddepcontrol.launch_dependents", StringComparison.Ordinal) < 0)
-            {
-                sb.Append("\n    griddepcontrol.launch_dependents;");
-            }
-
-            position = open;
+            bool known = Version.TryParse(version, out var v);
+            version = known && v!.Major * 10 + v.Minor >= t_form.Version ? version
+                : string.Create(CultureInfo.InvariantCulture, $"{t_form.Version / 10}.{t_form.Version % 10}");
         }
 
-        sb.Append(text[position..]);
-        return sb.ToString();
+        return version;
     }
 
     /// <summary>
-    /// <paramref name="ptx"/> declaring PTX ISA <paramref name="version"/> and target sm_<paramref name="target"/> (both
-    /// as one number, 9.3 → 93), each where it is above what the text declares (a text never declares less than its
-    /// instructions need): every module is loaded at what the installed driver and the device take. An architecture-specific
-    /// target (sm_NNa, sm_NNf: <see cref="CudaDeviceLimits.SpecificTarget"/>) is kept as declared.
+    /// The target a module's header declares (<c>.target</c>), as written <paramref name="declared"/> ("sm_50", "sm_90a"),
+    /// in the generating thread's form: sm_90 at least for a dependent text, and the form's own where it is more (an
+    /// architecture-specific target, sm_NNa or sm_NNf, kept: that target alone has its instructions). Only a module's
+    /// first is its header's; a later one is written as declared.
     /// </summary>
-    internal static string Retarget(string ptx, int version, int target)
+    internal static string PtxTarget(string declared)
     {
-        ReadOnlySpan<char> text = ptx;
-        var sb = new StringBuilder(ptx.Length + 16);
-        int position = 0;
-        if (text.IndexOf(".version ", StringComparison.Ordinal) is >= 0 and var at)
+        if (t_declaredTarget is not null || !declared.StartsWith("sm_", StringComparison.Ordinal))
         {
-            int start = at + ".version ".Length, end = start;
-            while (end < text.Length && (char.IsAsciiDigit(text[end]) || text[end] == '.'))
-            {
-                end++;
-            }
-
-            sb.Append(text[..start]);
-            bool known = Version.TryParse(text[start..end], out var declared);
-            sb.Append(known && declared!.Major * 10 + declared.Minor >= version ? text[start..end]
-                : string.Create(CultureInfo.InvariantCulture, $"{version / 10}.{version % 10}"));
-            position = end;
+            return declared;
         }
 
-        if (text.IndexOf(".target sm_", StringComparison.Ordinal) is >= 0 and var t && t >= position)
-        {
-            int start = t + ".target sm_".Length, end = start;
-            while (end < text.Length && char.IsAsciiDigit(text[end]))
-            {
-                end++;
-            }
-
-            sb.Append(text[position..start]);
-            bool known = int.TryParse(text[start..end], NumberStyles.None, CultureInfo.InvariantCulture, out int sm);
-            bool specific = end < text.Length && char.IsAsciiLetter(text[end]);     // sm_NNa / sm_NNf: that target alone has its instructions
-            sb.Append(specific || (known && sm >= target) ? text[start..end] : target.ToString(CultureInfo.InvariantCulture));
-            position = end;
-        }
-
-        sb.Append(text[position..]);
-        return sb.ToString();
-    }
-
-    /// <summary>The PTX ISA a module declares as one number (6.0 → 60), or 0 where it declares none.</summary>
-    internal static int DeclaredVersionNumber(string ptx) =>
-        Version.TryParse(DeclaredVersion(ptx).AsSpan("PTX ".Length), out var v) ? v.Major * 10 + v.Minor : 0;
-
-    /// <summary>The PTX ISA a module declares ("PTX 6.0"), or "PTX ?" where it declares none.</summary>
-    internal static string DeclaredVersion(string ptx)
-    {
-        ReadOnlySpan<char> text = ptx;
-        if (text.IndexOf(".version ", StringComparison.Ordinal) is not (>= 0 and var at))
-        {
-            return "PTX ?";
-        }
-
-        int start = at + ".version ".Length, end = start;
-        while (end < text.Length && (char.IsAsciiDigit(text[end]) || text[end] == '.'))
+        t_declaredTarget = declared;
+        int end = 3;
+        while (end < declared.Length && char.IsAsciiDigit(declared[end]))
         {
             end++;
         }
 
-        return "PTX " + text[start..end].ToString();
+        string digits = declared[3..end], suffix = declared[end..];
+        if (t_form.Dependent)
+        {
+            digits = int.TryParse(digits, out int sm) && sm >= 90 ? digits : "90";
+        }
+
+        if (t_form.Target > 0)
+        {
+            bool specific = suffix.Length > 0 && char.IsAsciiLetter(suffix[0]);
+            bool known = int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out int sm);
+            digits = specific || (known && sm >= t_form.Target) ? digits : t_form.Target.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return "sm_" + digits + suffix;
     }
+
+    /// <summary>
+    /// A kernel's opening brace in the generating thread's form: in a dependent text followed by its wait for the kernels
+    /// before it (where it places none of its own: <paramref name="ownWait"/>) and its leave for the kernel after it to launch.
+    /// </summary>
+    internal static string EntryOpen(bool ownWait = false) => !t_form.Dependent ? "{"
+        : ownWait ? "{\n    griddepcontrol.launch_dependents;" : "{\n    griddepcontrol.wait;\n    griddepcontrol.launch_dependents;";
+
+    /// <summary>
+    /// Where a kernel waits for the kernels before it (after reads of what no kernel writes, such as weights), in the
+    /// generating thread's form: griddepcontrol.wait in a dependent text, a comment saying so in another. A kernel that
+    /// places one opens with <see cref="EntryOpen"/>(ownWait: true).
+    /// </summary>
+    internal static string WaitPoint => t_form.Dependent ? "griddepcontrol.wait;" : "//@wait";
 
     /// <summary>A kernel declared in PTX text: its name, where its <c>.entry</c> starts, and its parameter list (the text
     /// between the parentheses; null when the declaration has no closing one).</summary>
@@ -337,8 +291,8 @@ internal static partial class PtxKernels
     private static string Build()
     {
         var sb = new StringBuilder();
-        sb.AppendLine(".version 6.0");
-        sb.AppendLine(".target sm_50");
+        sb.AppendLine($".version {PtxVersion("6.0")}");
+        sb.AppendLine($".target {PtxTarget("sm_50")}");
         sb.AppendLine(".address_size 64");
         sb.AppendLine();
 
@@ -759,7 +713,7 @@ internal static partial class PtxKernels
         sb.AppendLine($".visible .entry {name}(");
         AppendParameters(sb, pointers, scalars);
         sb.AppendLine(")");
-        sb.AppendLine("{");
+        sb.AppendLine(EntryOpen());
         sb.AppendLine("    .reg .pred %p<16>;");
         sb.AppendLine("    .reg .f32 %f<32>;");
         sb.AppendLine("    .reg .b32 %r<32>;");
@@ -847,7 +801,7 @@ internal static partial class PtxKernels
             .param .u32 p_rows,
             .param .u32 p_cols
         )
-        {
+        {{EntryOpen()}}
             .reg .pred %p<4>;
             .reg .f32 %f<4>;
             .reg .b32 %r<8>;
@@ -903,7 +857,7 @@ internal static partial class PtxKernels
                 .param .u32 p_n,
                 .param .f32 p_scale
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<4>;
                 .reg .f32 %f<8>;
                 .reg .b32 %r<12>;
@@ -998,7 +952,7 @@ internal static partial class PtxKernels
                 .param .u32 p_sb,
                 .param .u32 p_sc
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<8>;
                 .reg .f32 %f<8>;
                 .reg .f32 %acc;

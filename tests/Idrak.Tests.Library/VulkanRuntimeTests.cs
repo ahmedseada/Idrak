@@ -258,16 +258,18 @@ internal abstract partial class Tests
         // has that candidate; a single candidate needs no measurement.
         var apuCandidates = VulkanBackend.StorageCandidates(apu, apuHeaps, Integrated);
         var none = new Dictionary<string, string>();
+        static (string?, string?) Of(Dictionary<string, string> cached) =>
+            (cached.GetValueOrDefault(VulkanBackend.StorageKey), cached.GetValueOrDefault(VulkanBackend.StorageTimingsKey));
         var cache = new Dictionary<string, string> { [VulkanBackend.StorageKey] = "mapped-uncached", [VulkanBackend.StorageTimingsKey] = text };
-        Check(VulkanBackend.DecideStorage(apuCandidates, Staging, "mapped-cached", cache) is (Staging, "override", _), "IDRAK_VULKAN_STAGING first");
-        Check(VulkanBackend.DecideStorage(apuCandidates, null, "Mapped-Cached", cache) is (MappedCached, "override", _), "IDRAK_VULKAN_STORAGE next");
-        Check(VulkanBackend.DecideStorage(apuCandidates, null, "mapped-device", cache) is (MappedUncached, "cached", var t) && t.SequenceEqual(measured),
+        Check(VulkanBackend.DecideStorage(apuCandidates, Staging, "mapped-cached", Of(cache)) is (Staging, "override", _), "IDRAK_VULKAN_STAGING first");
+        Check(VulkanBackend.DecideStorage(apuCandidates, null, "Mapped-Cached", Of(cache)) is (MappedCached, "override", _), "IDRAK_VULKAN_STORAGE next");
+        Check(VulkanBackend.DecideStorage(apuCandidates, null, "mapped-device", Of(cache)) is (MappedUncached, "cached", var t) && t.SequenceEqual(measured),
             "a memory the device lacks: ignored; the cached choice and its timings");
-        Check(VulkanBackend.DecideStorage(apuCandidates, null, null, none) is (null, "measured", _), "nothing decided: measured");
-        Check(VulkanBackend.DecideStorage(apuCandidates, null, null, new Dictionary<string, string> { [VulkanBackend.StorageKey] = "mapped-device" }) is (null, "measured", _),
+        Check(VulkanBackend.DecideStorage(apuCandidates, null, null, Of(none)) is (null, "measured", _), "nothing decided: measured");
+        Check(VulkanBackend.DecideStorage(apuCandidates, null, null, Of(new Dictionary<string, string> { [VulkanBackend.StorageKey] = "mapped-device" })) is (null, "measured", _),
             "a cached choice that is no longer a candidate: measured again");
         var windowCandidates = VulkanBackend.StorageCandidates(window, windowHeaps, Discrete);
-        Check(VulkanBackend.DecideStorage(windowCandidates, null, "mapped-cached", none) is (Staging, "only candidate", _), "one candidate: no measurement");
+        Check(VulkanBackend.DecideStorage(windowCandidates, null, "mapped-cached", Of(none)) is (Staging, "only candidate", _), "one candidate: no measurement");
         foreach (var kind in Enum.GetValues<StorageMemory>())
         {
             Check(VulkanBackend.ParseStorage(VulkanBackend.StorageName(kind)) == kind, $"{kind}: named {VulkanBackend.StorageName(kind)}");

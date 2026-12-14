@@ -213,6 +213,11 @@ internal abstract partial class Tests
                 kind.Found = [listed, hidden];
                 IDeviceKind[] kinds = [CpuDevices.Kind, kind];
 
+                // Each device opened first, as a device that recorded its proof was: its record walks the proof's own cases
+                // in their order, so the records written below (a few cases each) are not its own proof's, and a device
+                // opened after them (the head to head below) would prove itself again and write its record over them.
+                _ = (listed.Backend, hidden.Backend, other.Backend);
+
                 // A record of a model step of the step's type (asked among the open types) on a weight of 1000 x 1000 values:
                 // its decoding product `decode` ms on the device and `cpuDecode` on the CPU, its prompt's `prompt` and
                 // `cpuPrompt`; a step's score (ns a weight value) is then the prompt's ms plus 256 times the decoding product's.

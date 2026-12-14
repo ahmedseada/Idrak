@@ -213,7 +213,7 @@ internal abstract partial class Tests
         var operations = new ConcurrentDictionary<string, long>();
         var kernels = new ConcurrentDictionary<string, long>();
         CountHostCalls(backend, operations);
-        backend.DispatchesByKernel = kernels;
+        backend.DispatchedKernel = name => kernels.AddOrUpdate(name, 1, static (_, n) => n + 1);
         float[] actual;
         try
         {
@@ -222,7 +222,7 @@ internal abstract partial class Tests
         finally
         {
             CountHostCalls(backend, null);
-            backend.DispatchesByKernel = null;
+            backend.DispatchedKernel = null;
         }
 
         bool matrixRan = kernels.Keys.Any(name => name.StartsWith("coop2_bf16x3", StringComparison.Ordinal));

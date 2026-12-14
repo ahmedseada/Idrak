@@ -18,7 +18,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[56];
-        Grid("im2col", n, [x, cols], PushGeometry(b, g));
+        Grid(VulkanKernels.Im2colKernel, n, [x, cols], PushGeometry(b, g));
     }
 
     public override void Col2ImKernel(Storage dcols, Storage dx, in ConvGeometry g)
@@ -30,7 +30,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[56];
-        Grid("col2im", (long)g.N * g.C * g.H * g.W, [dcols, dx], PushGeometry(b, g));
+        Grid(VulkanKernels.Col2imKernel, (long)g.N * g.C * g.H * g.W, [dcols, dx], PushGeometry(b, g));
     }
 
     public override void MaxPoolKernel(Storage x, Storage y, Storage argmax, in ConvGeometry g)
@@ -42,7 +42,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[56];
-        Grid("max_pool", (long)g.N * g.C * g.OH * g.OW, [x, y, argmax], PushGeometry(b, g));
+        Grid(VulkanKernels.MaxPoolKernel, (long)g.N * g.C * g.OH * g.OW, [x, y, argmax], PushGeometry(b, g));
     }
 
     // The overload without the geometry stays on the host: gathering over the windows needs it, and scattering would add
@@ -58,7 +58,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[56];
-        Grid("max_pool_backward", (long)g.N * g.C * g.H * g.W, [dy, argmax, dx], PushGeometry(b, g));
+        Grid(VulkanKernels.MaxPoolBackwardKernel, (long)g.N * g.C * g.H * g.W, [dy, argmax, dx], PushGeometry(b, g));
     }
 
     // The fourteen geometry push constants of the window kernels: N, C, H, W, KH, KW, SH, SW, PH, PW, OH, OW, DH, DW.

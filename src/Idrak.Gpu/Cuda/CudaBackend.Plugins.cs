@@ -7,15 +7,12 @@ using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
 
-// Plug-ins' own kernels (CudaKernel): each PTX text JIT-compiled once on this device, each entry looked up once, then
-// launched like the library's kernels (on the stream, through the stream gate, profiled under the kernel's name).
+// Plug-ins' own kernels (CudaKernel): each kernel's PTX text JIT-compiled once on this device and its entry resolved once,
+// held by the kernel at this device's ordinal, then launched like the library's kernels (on the stream, through the stream
+// gate, profiled under the kernel's name).
 internal sealed unsafe partial class CudaBackend : IKernelLauncher<CudaKernel>
 {
     private readonly object _pluginGate = new();
-
-    // Loaded modules by PTX text, and functions by kernel (reference: two kernels of one text share the module).
-    private readonly Dictionary<string, IntPtr> _pluginModules = new(StringComparer.Ordinal);
-    private readonly Dictionary<CudaKernel, IntPtr> _pluginFunctions = new(ReferenceEqualityComparer.Instance);
 
     // Queues a plug-in's kernel (its arguments already checked against its parameters).
     void IKernelLauncher<CudaKernel>.Launch(CudaKernel kernel, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ,
@@ -53,16 +50,11 @@ internal sealed unsafe partial class CudaBackend : IKernelLauncher<CudaKernel>
             return;
         }
 
-        IntPtr function = PluginFunction(kernel);
+        CudaFunction function = PluginFunction(kernel);
         if (sharedBytes > _limits.SharedPerBlock)
         {
             MakeCurrent();
             Check(cuFuncSetAttribute(function, FunctionAttributeMaxDynamicSharedSizeBytes, (int)sharedBytes), $"cuFuncSetAttribute({kernel.Name})");
-        }
-
-        if (_profile is not null)
-        {
-            _profileLabel = kernel.Name;                                          // consumed by the profiled launch
         }
 
         t_sharedBytes = sharedBytes;
@@ -85,35 +77,29 @@ internal sealed unsafe partial class CudaBackend : IKernelLauncher<CudaKernel>
         return storage.Pointer + (ulong)argument.Offset * sizeof(float);
     }
 
-    // The kernel's function on this device: its module loaded (once per PTX text) and its entry looked up, once.
-    private IntPtr PluginFunction(CudaKernel kernel)
+    // The kernel's function on this device: made on its first launch here (its module loaded, its entry resolved) and held
+    // by the kernel at this device's ordinal. A separate backend of the same device (SeparateBackendOptions) makes its own
+    // in the slot when it launches the kernel there.
+    private CudaFunction PluginFunction(CudaKernel kernel)
     {
-        if (kernel.LastFunction is { } last && ReferenceEquals(last.Owner, this))
+        var slots = Volatile.Read(ref kernel.Loaded);
+        if (slots is not null && Volatile.Read(ref slots[_ordinal]) is { } last && ReferenceEquals(last.Owner, this))
         {
             return last.Function;
         }
 
         lock (_pluginGate)
         {
-            if (!_pluginFunctions.TryGetValue(kernel, out IntPtr function))
+            slots ??= Interlocked.CompareExchange(ref kernel.Loaded, new CudaKernel.LoadedFunction?[DeviceCount], null) ?? kernel.Loaded!;
+            if (Volatile.Read(ref slots[_ordinal]) is { } made && ReferenceEquals(made.Owner, this))
             {
-                MakeCurrent();
-                if (!_pluginModules.TryGetValue(kernel.Ptx, out IntPtr module))
-                {
-                    module = LoadModule(kernel.Ptx, $"the PTX of kernel '{kernel.Name}'");
-                    _pluginModules[kernel.Ptx] = module;
-                }
-
-                byte[] entry = Encoding.ASCII.GetBytes(kernel.Entry + "\0");
-                fixed (byte* p = entry)
-                {
-                    Check(cuModuleGetFunction(out function, module, p), $"cuModuleGetFunction({kernel.Entry})");
-                }
-
-                _pluginFunctions[kernel] = function;
+                return made.Function;
             }
 
-            kernel.LastFunction = new(this, function);
+            MakeCurrent();
+            IntPtr module = LoadModule(kernel.Ptx, $"the PTX of kernel '{kernel.Name}'");
+            var function = CudaFunction.Of(module, kernel.Entry, -1, dependent: false);
+            Volatile.Write(ref slots[_ordinal], new CudaKernel.LoadedFunction(this, function));
             return function;
         }
     }

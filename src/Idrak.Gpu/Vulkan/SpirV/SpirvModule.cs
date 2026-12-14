@@ -29,8 +29,13 @@ internal sealed class SpirvModule
     private readonly Dictionary<string, uint> _types = [];
     private readonly Dictionary<(uint Type, uint Bits), uint> _constants = [];
     private readonly List<uint> _interface = [];
-    private readonly SortedSet<uint> _capabilities = [];
-    private readonly SortedSet<string> _extensions = new(StringComparer.Ordinal);
+    // The capabilities declared, a bit each at its code (emitted in ascending order), and the extensions as declared
+    // (emitted sorted, each once).
+    private readonly ulong[] _capabilities = new ulong[CapabilityCodes / 64];
+    private readonly List<string> _extensions = [];
+
+    // Codes of the capabilities a module may declare: every one the generators use is below.
+    private const int CapabilityCodes = 8192;
     private readonly List<uint> _modes = [];                             // execution modes after LocalSize (whole instructions)
     private uint _next = 1;
     private bool _terminated;
@@ -59,10 +64,17 @@ internal sealed class SpirvModule
     public uint Id() => _next++;
 
     /// <summary>Declares a capability beyond Shader (61 GroupNonUniform, 63 GroupNonUniformArithmetic, …), once.</summary>
-    public void Capability(uint capability) => _capabilities.Add(capability);
+    public void Capability(uint capability)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(capability, (uint)CapabilityCodes);
+        _capabilities[capability >> 6] |= 1UL << (int)(capability & 63);
+    }
+
+    /// <summary>Whether the module declares <paramref name="capability"/>.</summary>
+    public bool Declares(uint capability) => capability < CapabilityCodes && (_capabilities[capability >> 6] & (1UL << (int)(capability & 63))) != 0;
 
     /// <summary>Declares a SPIR-V extension ("SPV_KHR_cooperative_matrix"), once.</summary>
-    public void Extension(string name) => _extensions.Add(name);
+    public void Extension(string name) => _extensions.Add(name);              // each emitted once (Build)
 
     /// <summary>Adds an execution mode of the entry point (after its LocalSize): <paramref name="mode"/> with its literal operands.</summary>
     public void ExecutionMode(uint mode, params uint[] operands) => Emit(_modes, SpirvOp.ExecutionMode, [Function, mode, .. operands]);
@@ -419,8 +431,14 @@ internal sealed class SpirvModule
 
     // ------------------------------------------------------------------ the module
 
-    /// <summary>The finished module's words: header, then each section in the order of the specification's logical layout.</summary>
-    public uint[] Finish(uint localX, uint localY, uint localZ)
+    /// <summary>
+    /// The finished module's words: header, then each section in the order of the specification's logical layout. With
+    /// <paramref name="infNanPreserved"/>, 32-bit floats' signed zeros, infinities and NaNs kept (SPV_KHR_float_controls:
+    /// the SignedZeroInfNanPreserve capability after the module's capabilities, the extension after its extensions and
+    /// the execution mode, width 32, after LocalSize), for a device that reports it: its driver may then not assume floats
+    /// are finite, so tests against ±∞ and NaN stay as written. Called once with and once without: the same module.
+    /// </summary>
+    public uint[] Finish(uint localX, uint localY, uint localZ, bool infNanPreserved = false)
     {
         if (!_terminated)
         {
@@ -431,20 +449,42 @@ internal sealed class SpirvModule
         uint functionType = TypeFunction(voidType);
         var words = new List<uint>(_globals.Count + _body.Count + 128) { Magic, Version, 0, 0, 0 };
         Emit(words, SpirvOp.Capability, 1);                              // Shader
-        foreach (uint capability in _capabilities)
+        for (uint capability = 0; capability < CapabilityCodes; capability++)
         {
-            Emit(words, SpirvOp.Capability, capability);
+            if (Declares(capability))
+            {
+                Emit(words, SpirvOp.Capability, capability);
+            }
         }
 
-        foreach (string extension in _extensions)
+        if (infNanPreserved)
         {
-            Emit(words, SpirvOp.Extension, Text(extension));
+            Emit(words, SpirvOp.Capability, PreserveCapability);
+        }
+
+        var extensions = new List<string>(_extensions);
+        extensions.Sort(StringComparer.Ordinal);
+        for (int i = 0; i < extensions.Count; i++)
+        {
+            if (i == 0 || extensions[i] != extensions[i - 1])
+            {
+                Emit(words, SpirvOp.Extension, Text(extensions[i]));
+            }
+        }
+
+        if (infNanPreserved)
+        {
+            Emit(words, SpirvOp.Extension, Text("SPV_KHR_float_controls"));   // (a second time where the module declares it)
         }
 
         Emit(words, SpirvOp.ExtInstImport, [GlslSet, .. Text("GLSL.std.450")]);
         Emit(words, SpirvOp.MemoryModel, 0, VulkanMemoryModel ? 3u : 1);  // Logical, Vulkan or GLSL450
         Emit(words, SpirvOp.EntryPoint, [5, Function, .. Text("main"), .. _interface]);   // GLCompute
         Emit(words, SpirvOp.ExecutionMode, Function, 17, localX, localY, localZ);         // LocalSize
+        if (infNanPreserved)
+        {
+            Emit(words, SpirvOp.ExecutionMode, Function, PreserveMode, 32);
+        }
         words.AddRange(_modes);
         words.AddRange(_debug);
         words.AddRange(_annotations);
@@ -472,16 +512,18 @@ internal sealed class SpirvModule
         };
     }
 
+    // SignedZeroInfNanPreserve: the execution mode and its capability.
+    private const uint PreserveMode = 4461, PreserveCapability = 4466;
+
     /// <summary>
-    /// The module with 32-bit floats' signed zeros, infinities and NaNs kept (SPV_KHR_float_controls: the
-    /// SignedZeroInfNanPreserve capability and execution mode, width 32), for a device that reports it: its driver may then
-    /// not assume floats are finite, so tests against ±∞ and NaN stay as written. The capability goes after the module's
-    /// capabilities, the extension after its extensions, the execution mode after the entry point's first; a module that
-    /// already declares the mode is returned as it is.
+    /// A plug-in's own module (SPIR-V the library did not generate) with 32-bit floats' signed zeros, infinities and NaNs
+    /// kept, as <see cref="Finish"/> makes the library's: the capability goes after the module's capabilities, the extension
+    /// after its extensions, the execution mode after the entry point's first; a module that already declares the mode is
+    /// returned as it is.
     /// </summary>
     public static uint[] WithInfNanPreserved(uint[] words)
     {
-        const uint Preserve = 4461, PreserveCapability = 4466;
+        const uint Preserve = PreserveMode;
         int capabilitiesEnd = -1, extensionsEnd = -1, modeEnd = -1;
         uint entry = 0;
         for (int i = 5; i < words.Length;)

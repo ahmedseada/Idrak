@@ -30,7 +30,7 @@ internal static partial class PtxKernels
                 .param .u32 p_rows, .param .u32 p_keys, .param .u32 p_dim, .param .f32 p_scale, .param .u32 p_group, .param .u32 p_hpt,
                 .param .f32 p_softcap
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .b32 %lo<{{Rows}}>;
                 .reg .b32 %hi<{{Rows}}>;

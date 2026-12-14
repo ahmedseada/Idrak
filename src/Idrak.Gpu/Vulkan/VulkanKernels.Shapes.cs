@@ -10,10 +10,8 @@ internal static partial class VulkanKernels
     /// <summary>Dimensions <c>permute</c> takes: shapes are padded at the front with 1 (stride 0) to this rank.</summary>
     public const int PermuteRank = 6;
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> ShapeKernels()
-    {
-        // dst[dstOffset + r·dstStride + c] (+)= src[srcOffset + r·srcStride + c] for r < rows, c < cols.
-        yield return ("copy_2d", () =>
+    // dst[dstOffset + r·dstStride + c] (+)= src[srcOffset + r·srcStride + c] for r < rows, c < cols.
+    internal static readonly VulkanKernelSpec Copy2dKernel = new("copy_2d", () =>
         {
             var k = new KernelBuilder("copy_2d", Block);
             var (src, dst) = (k.Buffer("src"), k.Buffer("dst"));
@@ -29,9 +27,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[flat output index] (+)= x[Σ_d coordinate_d · inStride_d] over the output shape (6 dimensions, padded in front
-        // with size 1 and stride 0).
-        yield return ("permute", () =>
+    // y[flat output index] (+)= x[Σ_d coordinate_d · inStride_d] over the output shape (6 dimensions, padded in front
+    // with size 1 and stride 0).
+    internal static readonly VulkanKernelSpec PermuteKernel = new("permute", () =>
         {
             var k = new KernelBuilder("permute", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -70,9 +68,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[o, i] (+)= scale · Σ_d x[o, d, i] for a [outer, dim, inner] view with inner > 1: one invocation per output
-        // (neighbouring invocations read neighbouring i: coalesced); inner 1 goes to the sum_axis_rows row kernel.
-        yield return ("sum_axis", () =>
+    // y[o, i] (+)= scale · Σ_d x[o, d, i] for a [outer, dim, inner] view with inner > 1: one invocation per output
+    // (neighbouring invocations read neighbouring i: coalesced); inner 1 goes to the sum_axis_rows row kernel.
+    internal static readonly VulkanKernelSpec SumAxisKernel = new("sum_axis", () =>
         {
             var k = new KernelBuilder("sum_axis", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -88,8 +86,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dx[o, d, i] += scale · dy[o, i].
-        yield return ("broadcast_axis", () =>
+    // dx[o, d, i] += scale · dy[o, i].
+    internal static readonly VulkanKernelSpec BroadcastAxisKernel = new("broadcast_axis", () =>
         {
             var k = new KernelBuilder("broadcast_axis", Block);
             var (dy, dx) = (k.Buffer("dy"), k.Buffer("dx"));
@@ -102,8 +100,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[i, :] = one-hot of indices[i] over classes columns (indices clamped into range; the CPU throws).
-        yield return ("one_hot", () =>
+    // y[i, :] = one-hot of indices[i] over classes columns (indices clamped into range; the CPU throws).
+    internal static readonly VulkanKernelSpec OneHotKernel = new("one_hot", () =>
         {
             var k = new KernelBuilder("one_hot", Block);
             var (indices, y) = (k.Buffer("indices"), k.Buffer("y"));
@@ -117,9 +115,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dtable[indices[i], :] += dy[i, :]: one invocation per column, walking the indices in order (repeated indices
-        // add up without atomics). TODO(tuning): parallel over the indices for narrow tables.
-        yield return ("scatter_add", () =>
+    // dtable[indices[i], :] += dy[i, :]: one invocation per column, walking the indices in order (repeated indices
+    // add up without atomics). TODO(tuning): parallel over the indices for narrow tables.
+    internal static readonly VulkanKernelSpec ScatterAddKernel = new("scatter_add", () =>
         {
             var k = new KernelBuilder("scatter_add", Block);
             // Repeated ids add into one row in turn, each add loading what the previous one stored: dtable is reread
@@ -134,14 +132,14 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Inverted dropout with the shared counter-based mask (DropoutMask.Keep): y = keep(i) ? x / (1 - p) : 0.
-        yield return ("dropout", () => Dropout("dropout", accumulate: false));
+    // Inverted dropout with the shared counter-based mask (DropoutMask.Keep): y = keep(i) ? x / (1 - p) : 0.
+    internal static readonly VulkanKernelSpec DropoutKernel = new("dropout", () => Dropout("dropout", accumulate: false));
 
-        // dx += keep(i) ? dy / (1 - p) : 0, regenerating the same mask from the seed.
-        yield return ("dropout_backward", () => Dropout("dropout_backward", accumulate: true));
+    // dx += keep(i) ? dy / (1 - p) : 0, regenerating the same mask from the seed.
+    internal static readonly VulkanKernelSpec DropoutBackwardKernel = new("dropout_backward", () => Dropout("dropout_backward", accumulate: true));
 
-        // factor[0] = min(1, maxNorm / sqrt(sumSquares[0])) (1 when the sum is 0). One invocation.
-        yield return ("clip_factor", () =>
+    // factor[0] = min(1, maxNorm / sqrt(sumSquares[0])) (1 when the sum is 0). One invocation.
+    internal static readonly VulkanKernelSpec ClipFactorKernel = new("clip_factor", () =>
         {
             var k = new KernelBuilder("clip_factor", Block);
             var (sumSquares, factor) = (k.Buffer("sumSquares"), k.Buffer("factor"));
@@ -153,7 +151,9 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] ShapeKernels() => [Copy2dKernel, PermuteKernel, SumAxisKernel, BroadcastAxisKernel, OneHotKernel, ScatterAddKernel, DropoutKernel, DropoutBackwardKernel, ClipFactorKernel];
 
     private static SpirvKernel Dropout(string name, bool accumulate)
     {

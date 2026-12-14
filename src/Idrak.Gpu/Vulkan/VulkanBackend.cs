@@ -49,15 +49,9 @@ internal sealed unsafe partial class VulkanBackend : Backend
     // IDRAK_VULKAN_PAGE_BYTES or a test's page size (null: from the storage heap).
     private readonly long? _pageSetting;
 
-    // Cached blocks by length (floats); their memory stays carved from its page until ReleaseCachedMemory.
-    private readonly Dictionary<int, Stack<VulkanBlock>> _pool = [];
-
-    // Lengths with cached blocks, for best-fit reuse when no block of the exact length is cached (as the CUDA pool).
-    private readonly PoolSizes _poolSizes = new();
-
-    // A cached block up to this fraction longer than a request (of at least BestFitMinimum floats) may serve it.
-    private const int BestFitSlack = 4;                                          // 1 / 4: at most 25% longer
-    private const int BestFitMinimum = 1024;
+    // Cached blocks by size class (SizeClasses: a request rounded up to its class, a block reused only within it, as the
+    // CUDA pool does); their memory stays carved from its page until ReleaseCachedMemory.
+    private readonly Stack<VulkanBlock>?[] _pool = new Stack<VulkanBlock>?[SizeClasses.Count];
 
     // The staging buffer, created on first use; copies larger than it go in chunks.
     private VulkanBlock? _staging;
@@ -176,8 +170,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
         }
 
         var (decided, how, timings) = DecideStorage(_storageCandidates, preferMapped ? null : StorageMemory.Staging,
-            Environment.GetEnvironmentVariable("IDRAK_VULKAN_STORAGE"), CachedChoices());
-        UseStorage(_storageCandidates.First(c => c.Kind == (decided ?? _storageCandidates[0].Kind)));
+            Environment.GetEnvironmentVariable("IDRAK_VULKAN_STORAGE"), CachedChoices() is var cached ? (cached[StorageSlot], cached[StorageTimingsSlot]) : default);
+        UseStorage(CandidatesByKind(_storageCandidates)[(int)(decided ?? _storageCandidates[0].Kind)]!.Value);
         (StorageChoice, StorageTimings) = (how, timings);
         StartQueue();
         TuneRuntime(pushDescriptors);
@@ -653,14 +647,16 @@ internal sealed unsafe partial class VulkanBackend : Backend
     {
         ThrowIfDisposed();
         ArgumentOutOfRangeException.ThrowIfNegative(length);
-        long bytes = BlockBytes(length);
+        int cls = SizeClasses.Of(length);                                    // a block of the length's class (SizeClasses)
+        int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
+        long bytes = BlockBytes(capacity);
         bool releaseCache = _memory.MustReleaseCacheFor(bytes);              // throws over the limit
         VulkanBlock? block = null;
         lock (_pool)
         {
             // While this thread records a graph, blocks the recording freed come first (VulkanBackend.Graphs.cs).
-            block = _capture is not null ? TakeCaptured(length) : null;
-            block ??= TakeCached(length);
+            block = _capture is not null ? TakeCaptured(cls) : null;
+            block ??= TakeCached(cls);
             if (block is not null)
             {
                 _memory.Reused(BlockBytes(block.Capacity));
@@ -674,7 +670,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
                 ReleaseCachedMemory();
             }
 
-            block = CreateBlock(length, _storageType, map: UnifiedMemory);
+            block = CreateBlock(capacity, _storageType, map: UnifiedMemory);
             _memory.Allocated(bytes);
         }
 
@@ -686,35 +682,9 @@ internal sealed unsafe partial class VulkanBackend : Backend
         return new VulkanStorage(this, block, length);
     }
 
-    // A cached block for `length` floats: the exact length, else the smallest cached length at most 25% longer (varying
-    // shapes, e.g. batches or prompts of other sizes, then reuse blocks instead of caching one of every length). Under
-    // the pool lock.
-    private VulkanBlock? TakeCached(int length)
-    {
-        if (!_pool.TryGetValue(length, out var bucket) || bucket.Count == 0)
-        {
-            if (length < BestFitMinimum || length == int.MaxValue || _poolSizes.Count == 0)
-            {
-                return null;
-            }
-
-            int fitting = _poolSizes.Smallest(length + 1, (int)Math.Min(int.MaxValue, (long)length + length / BestFitSlack));
-            if (fitting == 0)
-            {
-                return null;
-            }
-
-            bucket = _pool[fitting];
-        }
-
-        var block = bucket.Pop();
-        if (bucket.Count == 0)
-        {
-            _poolSizes.Remove(block.Capacity);
-        }
-
-        return block;
-    }
+    // A cached block of size class `cls` (varying shapes, e.g. batches or prompts of other sizes, share their classes'
+    // blocks instead of caching one of every length). Under the pool lock.
+    private VulkanBlock? TakeCached(int cls) => _pool[cls] is { Count: > 0 } cached ? cached.Pop() : null;
 
     // Called when the last reference is released, possibly from the finalizer thread, so it only touches the pool
     // (queued work may still use the block: it is reused in queue order, and freed only after a wait).
@@ -735,16 +705,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
             // Freed while this thread records a graph: the graph owns it (VulkanBackend.Graphs.cs), so other work does
             // not reuse memory the graph uses on every replay.
-            var bucket = _capture is not null ? CaptureFreeFor(block.Capacity) : null;
-            if (bucket is null)
-            {
-                if (!_pool.TryGetValue(block.Capacity, out bucket))
-                {
-                    _pool[block.Capacity] = bucket = new Stack<VulkanBlock>();
-                }
-
-                _poolSizes.Add(block.Capacity);
-            }
+            var bucket = (_capture is not null ? CaptureFreeFor(block.Capacity) : null)
+                ?? (_pool[SizeClasses.Below(block.Capacity)] ??= new Stack<VulkanBlock>());
 
             bucket.Push(block);
             _memory.Returned(BlockBytes(block.Capacity));
@@ -773,17 +735,17 @@ internal sealed unsafe partial class VulkanBackend : Backend
             SubmitAndWait();
             lock (_pool)
             {
-                foreach (var (length, bucket) in _pool)
+                foreach (var bucket in _pool)
                 {
-                    while (bucket.Count > 0)
+                    while (bucket is { Count: > 0 })
                     {
-                        DestroyBlock(bucket.Pop());
-                        _memory.Freed(BlockBytes(length));
+                        var block = bucket.Pop();
+                        DestroyBlock(block);
+                        _memory.Freed(BlockBytes(block.Capacity));
                     }
                 }
 
-                _pool.Clear();
-                _poolSizes.Clear();
+                Array.Clear(_pool);
             }
 
             FreeEmptyPages();
@@ -992,16 +954,15 @@ internal sealed unsafe partial class VulkanBackend : Backend
             FreeProfile();
             lock (_pool)
             {
-                foreach (var (_, bucket) in _pool)
+                foreach (var bucket in _pool)
                 {
-                    while (bucket.Count > 0)
+                    while (bucket is { Count: > 0 })
                     {
                         DestroyBlock(bucket.Pop());
                     }
                 }
 
-                _pool.Clear();
-                _poolSizes.Clear();
+                Array.Clear(_pool);
             }
 
             if (_staging is not null)

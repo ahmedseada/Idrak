@@ -1088,7 +1088,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
     /// <summary>
     /// The device this block computes on when its model is split between devices (<see cref="Models.Abstractions.WeightPlacements"/>: its
     /// weights were made there, its input is moved there first and its key/value cache is the context's counterpart there,
-    /// <see cref="DecodingContext.On"/>), or null (the default): it computes where its input is.
+    /// <see cref="DecodingContext.On(Device)"/>), or null (the default): it computes where its input is.
     /// </summary>
     public Device? PlacedOn { get; internal set; }
 

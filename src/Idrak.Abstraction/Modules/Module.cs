@@ -23,6 +23,10 @@ public abstract class Module : ITensorOwner
     /// <summary>The name, or a description of the module when no name was set.</summary>
     public string DisplayName => Name ?? ToString() ?? GetType().Name;
 
+    // What the offloading of the layers keeps for this module (Idrak's Offloading: its weights as last found, the layer that
+    // ran after it, the fused group it heads), held by the module itself; null until a device offloads.
+    internal object? OffloadingState;
+
     /// <summary>
     /// True in training mode (the default), false in evaluation mode. Layers such as
     /// <c>Dropout</c> behave differently in each. Change it with <see cref="Train"/> and <see cref="Eval"/>.

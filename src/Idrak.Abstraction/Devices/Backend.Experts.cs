@@ -25,7 +25,7 @@ public abstract partial class Backend
     public virtual void ExpertStoredGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden,
         int rows, int most, int k, int n, int activation)
     {
-        using var h = new HostCall(this, nameof(ExpertStoredGatedPair));
+        using var h = new HostCall(this, Ops.ExpertStoredGatedPair);
         var onExperts = new (Storage Gate, Storage Up)[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {
@@ -44,7 +44,7 @@ public abstract partial class Backend
     /// </summary>
     public virtual void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
     {
-        using var h = new HostCall(this, nameof(ExpertStoredMatMul));
+        using var h = new HostCall(this, Ops.ExpertStoredMatMul);
         var onExperts = new Storage[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {

@@ -37,6 +37,28 @@ public sealed class VulkanKernel : IDeviceKernel
 
     /// <summary>A kernel from its SPIR-V words; <paramref name="writes"/> has bit i set when it writes binding i (all of them when null).</summary>
     public VulkanKernel(uint[] spirv, int bindings, int pushConstantBytes, string name = "kernel", ulong? writes = null)
+        : this(spirv, bindings, pushConstantBytes, name, writes, facts: null)
+    {
+    }
+
+    /// <summary>A kernel the library generated: its facts (workgroup width, subgroup operations) as its builder made them.</summary>
+    internal VulkanKernel(SpirvKernel built)
+        : this(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes, facts: (built.LocalSizeX, built.UsesSubgroups))
+    {
+        InfNanSpirv = built.InfNanWords;
+    }
+
+    /// <summary>`kernel` with its pipeline requiring subgroups of <paramref name="requiredSubgroupSize"/> (its facts as they are).</summary>
+    internal VulkanKernel(VulkanKernel kernel, int requiredSubgroupSize)
+        : this(kernel.Spirv, kernel.Bindings, kernel.PushConstantBytes, kernel.Name, kernel.Writes, facts: (kernel.LocalSizeX, kernel.UsesSubgroups))
+    {
+        RequiredSubgroupSize = requiredSubgroupSize;
+        InfNanSpirv = kernel.InfNanSpirv;
+    }
+
+    // `facts`: the workgroup width and whether it uses subgroup operations as its builder made them; null: read from the
+    // words once here (a plug-in's own SPIR-V).
+    private VulkanKernel(uint[] spirv, int bindings, int pushConstantBytes, string name, ulong? writes, (int LocalSizeX, bool UsesSubgroups)? facts)
     {
         ArgumentNullException.ThrowIfNull(spirv);
         ArgumentNullException.ThrowIfNull(name);
@@ -62,10 +84,16 @@ public sealed class VulkanKernel : IDeviceKernel
         Writes = writes ?? (bindings == MaxBindings ? ulong.MaxValue : (1UL << bindings) - 1);
         PushConstantBytes = pushConstantBytes;
         Name = name;
+        Command = new VulkanRecordedCommand(name);
+        (LocalSizeX, UsesSubgroups) = facts ?? (ReadLocalSizeX(spirv), DeclaresCapability(spirv, 61));
     }
 
     /// <summary>The module's words.</summary>
     public uint[] Spirv { get; }
+
+    // The library's kernel with 32-bit floats' signed zeros, infinities and NaNs kept, as its builder made it (a device
+    // that keeps them takes it); null for a plug-in's own SPIR-V (SpirvModule.WithInfNanPreserved adds them there).
+    internal uint[]? InfNanSpirv { get; }
 
     /// <summary>The storage buffers it reads and writes (bindings 0 to Bindings - 1 of set 0).</summary>
     public int Bindings { get; }
@@ -152,11 +180,26 @@ public sealed class VulkanKernel : IDeviceKernel
         private Storage _first;
     }
 
+    /// <summary>Its recorded commands' name and diagnostics (VulkanRecordedCommand), made with it.</summary>
+    internal VulkanRecordedCommand Command { get; }
+
     /// <summary>The pipeline built for it on the backend that dispatched it last (looked up without a dictionary).</summary>
     internal object? LastPipeline;
 
+    /// <summary>The pipeline each device built for it, at the device's ordinal (VulkanBackend.Dispatch.cs), null until one did.</summary>
+    internal object?[]? Pipelines;
+
+    /// <summary>The refusal each device holds for it, at the device's ordinal (VulkanBackend.Refusals.cs), null until one refused it.</summary>
+    internal object?[]? Refusals;
+
     /// <summary>The sized variant chosen for it by the backend that chose last (VulkanBackend.SubgroupSize.cs).</summary>
     internal object? LastSized;
+
+    /// <summary>The sized variant each device chose for it, at the device's ordinal (VulkanBackend.SubgroupSize.cs), null until one did.</summary>
+    internal object?[]? Sized;
+
+    /// <summary>Its variants requiring a subgroup size, at log2 of the size (the same on every device), each made when first run.</summary>
+    internal VulkanKernel?[]? SizeVariants;
 
     /// <summary>The subgroup size its pipeline requires (VK_EXT_subgroup_size_control), or 0 for the device's default.</summary>
     internal int RequiredSubgroupSize { get; init; }
@@ -170,14 +213,10 @@ public sealed class VulkanKernel : IDeviceKernel
     internal bool DefaultSubgroupSize { get; init; }
 
     /// <summary>Whether the module uses subgroup operations (declares the GroupNonUniform capability).</summary>
-    internal bool UsesSubgroups => (_usesSubgroups ??= DeclaresCapability(Spirv, 61)) == true;
-
-    private bool? _usesSubgroups;
+    internal bool UsesSubgroups { get; }
 
     /// <summary>The module's workgroup width (its LocalSize execution mode's x; 0 when it declares none).</summary>
-    internal int LocalSizeX => _localSizeX ??= ReadLocalSizeX(Spirv);
-
-    private int? _localSizeX;
+    internal int LocalSizeX { get; }
 
     // Whether the module declares `capability` (OpCapability, which comes before every other instruction but the header).
     private static bool DeclaresCapability(uint[] words, uint capability)

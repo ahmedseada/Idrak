@@ -156,7 +156,7 @@ internal sealed unsafe partial class VulkanBackend
     // re-timed in that replay (CUDA's experts likewise); more, cold.
     private int MeasureExperts(VulkanTuneKey key, int[] candidates, PromptKernels prompt, ExpertKernels grouped, Storage x, Storage offsets, Storage[] weights, Storage y,
         int rows, int most, int k, int n) =>
-        TuneWithScratch(key, candidates, candidates[0], [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n),
+        TuneWithScratch(key, candidates, 0, [x, offsets, y], 1UL << 2, (lane, s) => RunExperts(lane, prompt, grouped, s[0], s[1], weights, s[2], rows, most, k, n),
             replayOf: most > DecodeRows ? null
                 : s => new VulkanReplay(weights, (lane, copies) => RunExperts(lane, prompt, grouped, s[0], s[1], copies, s[2], rows, most, k, n)));
 

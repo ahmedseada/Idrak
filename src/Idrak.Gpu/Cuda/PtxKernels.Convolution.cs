@@ -203,13 +203,16 @@ internal static partial class PtxKernels
 
     // The divisor of window (oh, ow), whose clipped rows and columns PoolWindow left in %r10 … %r13, into `target`: its
     // rows and columns up to the padded end (H + bottom, W + right), or the input positions it covers (at least 1).
-    private static string PoolDivisor(string oh, string ow, string target) => $"""
+    private static string PoolDivisor(string oh, string ow, string target)
+    {
+        string label = $"DIVISOR_{oh.TrimStart('%')}_{ow.TrimStart('%')}";             // the window's own label
+        return $"""
         sub.s32 %r28, %r11, %r10;
         sub.s32 %r29, %r13, %r12;
         mul.lo.s32 %r28, %r28, %r29;
         max.s32 %r28, %r28, 1;
         setp.eq.u32 %p5, %s_countpad, 0;
-        @%p5 bra {oh}_{ow}_DIVISOR;
+        @%p5 bra {label};
         mul.lo.u32 %r29, {oh}, %s_SH;
         sub.s32 %r29, %r29, %s_PH;
         add.s32 %r30, %r29, %s_KH;
@@ -223,9 +226,10 @@ internal static partial class PtxKernels
         min.s32 %r30, %r30, %r31;
         sub.s32 %r30, %r30, %r29;
         mul.lo.s32 %r28, %r28, %r30;
-        {oh}_{ow}_DIVISOR:
+        {label}:
         cvt.rn.f32.s32 {target}, %r28;
-        """.Replace($"{oh}_{ow}_DIVISOR", $"DIVISOR_{oh.TrimStart('%')}_{ow.TrimStart('%')}", StringComparison.Ordinal);
+        """;
+    }
 
     // The windows [first, last) along one axis whose span covers input coordinate i: o·stride - pad ≤ i < o·stride - pad + size.
     private static string Covering(string i, string pad, string size, string stride, string outputs, string first, string last, string label) => $"""
@@ -298,7 +302,7 @@ internal static partial class PtxKernels
         p.AppendLine("    .param .u64 p_x, .param .u64 p_dy, .param .u64 p_dw,");
         p.AppendLine(string.Join(",\n", ConvScalars.Select(s => $"    .param .u32 p_{s}")));
         p.AppendLine(")");
-        p.AppendLine("{");
+        p.AppendLine(EntryOpen());
         p.AppendLine("    .reg .pred %p<8>;");
         p.AppendLine("    .reg .f32 %f<8>;");
         p.AppendLine("    .reg .b32 %r<40>;");
@@ -584,7 +588,7 @@ internal static partial class PtxKernels
         p.AppendLine(invariant, $".visible .entry {name}(");
         p.AppendLine(string.Join(",\n", pointers.Select(q => $"    .param .u64 p_{q}").Concat(ConvScalars.Select(s => $"    .param .u32 p_{s}"))));
         p.AppendLine(")");
-        p.AppendLine("{");
+        p.AppendLine(EntryOpen());
         p.AppendLine("    .reg .pred %p<16>;");
         p.AppendLine("    .reg .pred %unit;");
         p.AppendLine("    .reg .f32 %f<32>;");

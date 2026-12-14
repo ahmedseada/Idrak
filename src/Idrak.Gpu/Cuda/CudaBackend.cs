@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -14,14 +13,32 @@ internal sealed class CudaStorage(CudaBackend backend, ulong pointer, int length
 {
     public ulong Pointer = pointer;                                     // 0 while evicted (Backend.Evict)
 
+    /// <summary>The block its words live in (<see cref="Pointer"/> its address), null while evicted and for a view of another's.</summary>
+    public CudaBlock? Block;
+
     /// <summary>
     /// While a copy of an offloaded storage is staged on the GPU (see CudaBackend.Offload.cs): the system-memory block it
-    /// lives in, with <see cref="Pointer"/> on the GPU copy; 0 otherwise.
+    /// lives in, with <see cref="Pointer"/> on the GPU copy; null otherwise.
     /// </summary>
-    public ulong Home;
+    public CudaBlock? HomeBlock;
 
-    /// <summary>Floats in the block of <see cref="Home"/>.</summary>
-    public int HomeCapacity;
+    /// <summary>The address of <see cref="HomeBlock"/>; 0 where none.</summary>
+    public ulong Home => HomeBlock?.Pointer ?? 0;
+
+    /// <summary>A storage of <paramref name="length"/> floats in <paramref name="block"/>.</summary>
+    public CudaStorage(CudaBackend backend, CudaBlock block, int length) : this(backend, block.Pointer, length, block.Capacity) => Block = block;
+
+    /// <summary>Its words now live in <paramref name="block"/> (null: nowhere, evicted).</summary>
+    public void Put(CudaBlock? block) => (Block, Pointer, Capacity) = (block, block?.Pointer ?? 0, block?.Capacity ?? Capacity);
+
+    /// <summary>The shapes of the products over it already reported (CudaBackend.FirstSaid: a bit each), made the first time.</summary>
+    public ulong[]? Said;
+
+    /// <summary>Its place in each of its backend's storage sets (CudaStorageSet: cold, away, tables, prefetched), −1 where none.</summary>
+    public readonly int[] SetPlaces = [-1, -1, -1, -1];
+
+    /// <summary>While a background copy of it is under way (CudaBackend.Offload.cs, Prefetch): the copy's block and the batch.</summary>
+    public (CudaBlock Block, CudaBackend.PrefetchBatch Batch) PrefetchCopy;
 
     /// <summary>Floats in the device block (at least <see cref="Storage.Length"/>: a cached block a little larger may be reused).</summary>
     public int Capacity = capacity;
@@ -60,8 +77,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     /// </summary>
     private readonly IntPtr _stream;
 
-    /// <summary>Non-null while a graph is being recorded: blocks freed during capture, owned by the graph.</summary>
-    private Dictionary<int, Stack<ulong>>? _captureFree;
+    /// <summary>Non-null while a graph is being recorded: blocks freed during capture, owned by the graph, by their floats.</summary>
+    private Stack<CudaBlock>?[]? _captureFree;
 
     /// <summary>
     /// Work on the stream (launches, copies, allocation, synchronization) holds this for reading; recording a graph
@@ -75,8 +92,19 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     /// </summary>
     private readonly ReaderWriterLockSlim _streamGate;
 
-    // The stream gate of each device (by ordinal), shared by its backends.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, ReaderWriterLockSlim> StreamGates = new();
+    // The stream gate of each device (by ordinal), shared by its backends: one made for each device up front.
+    private static readonly ReaderWriterLockSlim[] StreamGates = CreateStreamGates();
+
+    private static ReaderWriterLockSlim[] CreateStreamGates()
+    {
+        var gates = new ReaderWriterLockSlim[Instances.Length];
+        for (int i = 0; i < gates.Length; i++)
+        {
+            gates[i] = new ReaderWriterLockSlim(LockRecursionPolicy.SupportsRecursion);
+        }
+
+        return gates;
+    }
 
     /// <summary>Managed thread id of the thread recording a graph (0 when none).</summary>
     private int _captureThread;
@@ -91,14 +119,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     {
         public void Dispose() => gate.ExitReadLock();
     }
-    private readonly Dictionary<int, Stack<ulong>> _pool = [];
-
-    // Sizes with cached blocks, for best-fit reuse when no block of the exact size is cached.
-    private readonly PoolSizes _poolSizes = new();
-
-    // A cached block up to this fraction larger than a request (of at least BestFitMinimum floats) may serve it.
-    private const int BestFitSlack = 4;                                          // 1 / 4: at most 25% larger
-    private const int BestFitMinimum = 1024;
+    // The cached device blocks (the driver's alone and chunks' ranges) by size class (SizeClasses: a request rounded up to
+    // its class, a block reused only within it), a stack each at the class's place.
+    private readonly Stack<CudaBlock>?[] _pool = new Stack<CudaBlock>?[SizeClasses.Count];
     private readonly MemoryAccountant _memory;
     private readonly int _multiprocessors;
     private readonly long _totalMemory;
@@ -115,6 +138,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // What the device reports, and the kernel shapes derived from it (CudaDeviceLimits.cs).
     private readonly CudaDeviceLimits _limits;
     private readonly KernelShapes _shapes;
+
+    // The library build and its kernels' hash (TuningCache.LibraryBuild over the main module as this device loads it first).
+    private readonly string _kernelsBuild;
 
     /// <summary>What this GPU reports about itself (tests and diagnostics).</summary>
     internal CudaDeviceLimits Limits => _limits;
@@ -136,23 +162,32 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     [ThreadStatic]
     private static bool t_independent;
 
-    // Kernel times per name while GpuProfiler runs (null otherwise); matrix products are keyed by kernel and shape.
-    private Dictionary<string, (long Calls, long Ticks, double Flops)>? _profile;
+    // The kernels timed while GpuProfiler runs, in the order each was first launched (null otherwise): each kernel holds its
+    // own times (CudaFunction's), this list only where they are.
+    private List<CudaFunction>? _profile;
     private (IntPtr Start, IntPtr End) _profileEvents;
-
-    [ThreadStatic]
-    private static string? _profileLabel;
 
     [ThreadStatic]
     private static double _profileFlops;
 
     void IKernelProfiler.StartProfile() => _profile = [];
 
-    Dictionary<string, (long Calls, long Ticks, double Flops)> IKernelProfiler.StopProfile()
+    IReadOnlyList<KernelProfile> IKernelProfiler.StopProfile()
     {
         var profile = _profile ?? [];
         _profile = null;
-        return profile;
+        var entries = new KernelProfile[profile.Count];
+        lock (profile)
+        {
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var f = profile[i];
+                entries[i] = new KernelProfile(f.Name, f.ProfiledCalls, f.ProfiledTicks, f.ProfiledFlops);
+                (f.ProfiledCalls, f.ProfiledTicks, f.ProfiledFlops, f.Profiled) = (0, 0, 0, false);
+            }
+        }
+
+        return entries;
     }
 
     public override BackendCapabilities Capabilities { get; } = new()
@@ -174,71 +209,54 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             : null;
     }
 
-    // Kernel name and declared parameter count per loaded function: a launch with the wrong number of arguments
-    // would make the driver read past the argument array (CUDA_ERROR_INVALID_VALUE or silent garbage). Read on every
-    // launch without a lock: a frozen map, replaced whole (never changed) after each module load (AddSignatures).
-    private volatile FrozenDictionary<IntPtr, (string Name, int Parameters)> _signatures = FrozenDictionary<IntPtr, (string Name, int Parameters)>.Empty;
-
-    // Writers of _signatures (module loads, rare): each copies the current map with its kernels added and publishes it.
-    private readonly object _signaturesLock = new();
-
-    // Adds a loaded module's kernels to _signatures: one new frozen map, published once its entries are all in.
-    private void AddSignatures(IEnumerable<KeyValuePair<IntPtr, (string Name, int Parameters)>> added)
-    {
-        lock (_signaturesLock)
-        {
-            var next = new Dictionary<IntPtr, (string Name, int Parameters)>(_signatures);
-            foreach (var (function, signature) in added)
-            {
-                next[function] = signature;
-            }
-
-            _signatures = next.ToFrozenDictionary();
-        }
-    }
-
-    // The functions launched as programmatic dependents (their modules loaded as PtxKernels.Dependent gives them: every
-    // kernel waits for the kernels before it at griddepcontrol.wait), read on every launch like _signatures.
-    private volatile FrozenSet<IntPtr> _dependents = FrozenSet<IntPtr>.Empty;
-
-    private void AddDependents(IEnumerable<IntPtr> added)
-    {
-        lock (_signaturesLock)
-        {
-            _dependents = _dependents.Concat(added).ToFrozenSet();
-        }
-    }
-
     // Whether this device launches the library's kernels as programmatic dependents: compute 9.0 and later have
     // griddepcontrol (a kernel's launch and its blocks' start overlap the last blocks of the kernel before it); without it
     // (an older device, or IDRAK_CUDA_HIDE=pdl) each kernel starts once the one before has ended, as before part eight.
     private bool DependentLaunches => (_limits.Features & CudaFeatures.DependentLaunch) != 0;
 
+    // The form this device's modules are generated in first (PtxKernels.PtxForm): at the PTX ISA and target of this driver
+    // and device (CudaDeviceLimits.PtxVersion, Target), as programmatic dependents where the device launches them so; as
+    // written where IDRAK_CUDA_HIDE=plain keeps the driver to the plain texts.
+    private PtxKernels.PtxForm FirstForm => _limits.PlainOnly ? PtxKernels.PtxForm.AsWritten : new(DependentLaunches, _limits.PtxVersion, _limits.Target);
+
+    // A module's text generated in this device's first form (PtxText: generated again in another where that does not load).
+    private PtxText Ptx(Func<string> build) => new(FirstForm, build);
+
+    // A module's text and what its generator made with it (`made`: its kernels' names, roles, parameters), the text
+    // generated in this device's first form; another form's text is generated anew from the same call.
+    private (T Made, PtxText Text) Ptx<T>(Func<T> build, Func<T, string> textOf)
+    {
+        T made = default!;
+        var text = new PtxText(FirstForm, () => textOf(made = build()));
+        return (made, text);
+    }
+
     // Loads one of the library's modules at the PTX ISA and target of this driver and device (CudaDeviceLimits.PtxVersion,
     // Target), as a programmatic dependent's where the device launches them so (`dependent`). A text the driver does not
     // compile so falls back, never fails there: the same without the dependent launch, then the text as it is written
-    // (its own declared ISA and target, the least it needs); each fallback is kept in KernelPaths.
-    private IntPtr LoadLibraryModule(string ptx, string what, out bool dependent)
+    // (its own declared ISA and target, the least it needs); each fallback is kept in KernelPaths. Each form's text is
+    // generated as it is (PtxText), never changed after.
+    private IntPtr LoadLibraryModule(PtxText ptx, string what, out bool dependent)
     {
         dependent = false;
         string? failed = null;
         if (_limits.PlainOnly)
         {
             // IDRAK_CUDA_HIDE=plain: a driver that compiles only the plain texts, as written (every fallback runs).
-            if (PtxKernels.DeclaredVersionNumber(ptx) > 60 || PtxKernels.TargetNumber(PtxKernels.DeclaredTarget(ptx)) > 50)
+            if (ptx.VersionNumber > 60 || PtxKernels.TargetNumber(ptx.Target) > 50)
             {
-                throw new CudaException($"{PtxKernels.DeclaredVersion(ptx)} {PtxKernels.DeclaredTarget(ptx).ToString()} is not plain ({CudaDeviceLimits.HideVariable}: plain)");
+                throw new CudaException($"PTX {ptx.Version} {ptx.Target} is not plain ({CudaDeviceLimits.HideVariable}: plain)");
             }
 
-            KeepPath($"{what}: as written ({PtxKernels.DeclaredVersion(ptx)}, {PtxKernels.DeclaredTarget(ptx).ToString()}; {CudaDeviceLimits.HideVariable}: plain)");
-            return LoadModule(ptx, what);
+            KeepPath($"{what}: as written (PTX {ptx.Version}, {ptx.Target}; {CudaDeviceLimits.HideVariable}: plain)");
+            return LoadModule(ptx.In(PtxKernels.PtxForm.AsWritten), what);
         }
 
         if (DependentLaunches)
         {
             try
             {
-                var module = LoadModule(PtxKernels.Retarget(PtxKernels.Dependent(ptx), _limits.PtxVersion, _limits.Target), what);
+                var module = LoadModule(ptx.In(new PtxKernels.PtxForm(true, _limits.PtxVersion, _limits.Target)), what);
                 dependent = true;
                 return module;
             }
@@ -250,7 +268,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
         try
         {
-            var module = LoadModule(PtxKernels.Retarget(ptx, _limits.PtxVersion, _limits.Target), what);
+            var module = LoadModule(ptx.In(new PtxKernels.PtxForm(false, _limits.PtxVersion, _limits.Target)), what);
             if (failed is not null)
             {
                 KeepPath($"{what}: launched one after another (its dependent text did not load: {Short(failed)})");
@@ -261,16 +279,16 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
         catch (CudaException e)
         {
-            var declared = PtxKernels.DeclaredTarget(ptx).ToString();
-            if (PtxKernels.DeclaredVersionNumber(ptx) > _limits.PtxVersion || PtxKernels.TargetNumber(declared) > _limits.ComputeCapability)
+            var declared = ptx.Target;
+            if (ptx.VersionNumber > _limits.PtxVersion || PtxKernels.TargetNumber(declared) > _limits.ComputeCapability)
             {
                 // What the driver or device the backend runs as (IDRAK_CUDA_HIDE) would refuse, refused here too.
-                throw new CudaException($"{what}: it declares {PtxKernels.DeclaredVersion(ptx)} and {declared}; the driver takes PTX "
+                throw new CudaException($"{what}: it declares PTX {ptx.Version} and {declared}; the driver takes PTX "
                                         + $"{CudaDeviceLimits.Dotted(_limits.PtxVersion)}, the device compute {CudaDeviceLimits.Dotted(_limits.ComputeCapability)}: {e.Message}");
             }
 
-            var module = LoadModule(ptx, what);                          // as written: throws where even that does not load
-            KeepPath($"{what}: loaded as written ({PtxKernels.DeclaredVersion(ptx)}, {declared}); PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target} did not: {Short(e.Message)}");
+            var module = LoadModule(ptx.In(PtxKernels.PtxForm.AsWritten), what);   // as written: throws where even that does not load
+            KeepPath($"{what}: loaded as written (PTX {ptx.Version}, {declared}); PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target} did not: {Short(e.Message)}");
             KeepFailure($"{what}: its text at PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target} did not load: {Short(e.Message)}");
             return module;
         }
@@ -285,10 +303,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     {
         lock (_paths)
         {
-            if (!_paths.Contains(line))
-            {
-                _paths.Add(line);
-            }
+            _paths.Add(line);                                              // each module is loaded once by its owner: each line once
         }
     }
 
@@ -337,17 +352,14 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
         lock (_failures)
         {
-            if (!_failures.Contains(line))
-            {
-                _failures.Add(line);
-            }
+            _failures.Add(line);                                           // each module is loaded once by its owner: each line once
         }
     }
 
-    private readonly IntPtr _fill, _affine, _axpy, _mulAdd, _add, _sub, _mul, _clipFactor;
-    private readonly IntPtr _sigmoid, _tanh, _relu, _square, _abs;
-    private readonly IntPtr _sigmoidBwd, _tanhBwd, _reluBwd, _squareBwd, _absBwd, _dropout;
-    private readonly IntPtr _addRowVec, _addScalar, _sumRows, _sum, _sgdMomentum, _adam, _matmul;
+    private readonly CudaFunction _fill, _affine, _axpy, _mulAdd, _add, _sub, _mul, _clipFactor;
+    private readonly CudaFunction _sigmoid, _tanh, _relu, _square, _abs;
+    private readonly CudaFunction _sigmoidBwd, _tanhBwd, _reluBwd, _squareBwd, _absBwd, _dropout;
+    private readonly CudaFunction _addRowVec, _addScalar, _sumRows, _sum, _sgdMomentum, _adam, _matmul;
 
     // The device's ordinal among the driver's (cuda:N), which its own backend's part of each type's plan is kept by.
     private readonly int _ordinal;
@@ -372,19 +384,51 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     // Device blocks this backend took from the driver itself (cuMemAlloc, outside chunks), in use or cached: what a dispose
     // frees besides the chunks. Touched only when the driver allocates or frees (never on a pool hit), under the pool lock.
-    private readonly HashSet<ulong> _deviceBlocks = [];
+    private readonly CudaHeldBlocks _deviceBlocks = new();
 
-    // Graphs recorded on this backend and not destroyed yet (their executable and graph), destroyed when it is disposed.
-    private readonly HashSet<(IntPtr Executable, IntPtr Graph)> _graphHandles = [];
+    // Graphs recorded on this backend and not destroyed yet (a step's and the token loops'), destroyed when it is disposed.
+    private readonly List<CudaGraphRecord> _graphs = [];
+
+    // Holds a graph until its owner or the dispose destroys it.
+    private void HoldGraph(CudaGraphRecord graph)
+    {
+        lock (_graphs)
+        {
+            graph.HeldPlace = _graphs.Count;
+            _graphs.Add(graph);
+        }
+    }
+
+    // Takes `graph` out of the held ones for its owner to destroy: false where the dispose destroyed it (or it was taken).
+    private bool TakeGraph(CudaGraphRecord graph)
+    {
+        lock (_graphs)
+        {
+            int at = graph.HeldPlace;
+            if (IsDisposed || at < 0)
+            {
+                return false;
+            }
+
+            var last = _graphs[^1];
+            _graphs[at] = last;
+            last.HeldPlace = at;
+            _graphs.RemoveAt(_graphs.Count - 1);
+            graph.HeldPlace = -1;
+            return true;
+        }
+    }
 
     protected override bool LivesForProcess => !_separate;
 
     private CudaBackend(int ordinal, SeparateBackendOptions? separate = null)
     {
         _separate = separate is not null;
+        SeparateSlot = _separate ? TakeSeparateSlot() : 0;
         _ordinal = ordinal;
         _offload = separate?.Offload;
-        _streamGate = StreamGates.GetOrAdd(ordinal, static _ => new ReaderWriterLockSlim(LockRecursionPolicy.SupportsRecursion));
+        _streamGate = StreamGates[ordinal];
+        _peers = new int[StreamGates.Length];
         Check(cuDeviceGet(out int device, ordinal), nameof(cuDeviceGet));
         _deviceHandle = device;
         Check(cuDevicePrimaryCtxRetain(out _context, device), nameof(cuDevicePrimaryCtxRetain));
@@ -421,18 +465,17 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             Name = $"{separate.Name}: {Name}";
         }
 
-        IntPtr module = LoadLibraryModule(PtxKernels.SourceFor(_shapes), "the Idrak kernels", out bool dependentModule);
-        var signatures = new List<KeyValuePair<IntPtr, (string Name, int Parameters)>>();
-        IntPtr Fn(string kernel)
+        // The main module, generated for the shapes in this device's first form: its kernels' static shared memory within
+        // what a block may declare, its text the tuning identity's kernels (TuningIdentity).
+        var main = Ptx(() => PtxKernels.MainModule(_shapes));
+        if (PtxKernels.Fits(main.Text, _limits) is { } tooLarge)
         {
-            byte[] bytes = Encoding.ASCII.GetBytes(kernel + "\0");
-            fixed (byte* p = bytes)
-            {
-                Check(cuModuleGetFunction(out IntPtr function, module, p), $"cuModuleGetFunction({kernel})");
-                signatures.Add(new(function, (kernel, PtxKernels.ParameterCounts[kernel])));
-                return function;
-            }
+            throw new CudaException($"{Marshal.PtrToStringAnsi((IntPtr)name)} cannot run the Idrak kernels: {tooLarge}.");
         }
+
+        _kernelsBuild = TuningCache.LibraryBuild(main.Text);
+        IntPtr module = LoadLibraryModule(main, "the Idrak kernels", out bool dependentModule);
+        CudaFunction Fn(string kernel) => CudaFunction.Of(module, kernel, -1, dependentModule);
 
         _fill = Fn("fill_f32");
         _affine = Fn("affine_f32");
@@ -460,13 +503,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         _sgdMomentum = Fn("sgd_momentum_f32");
         _adam = Fn("adam_f32");
         _matmul = Fn("matmul_f32");
-        _kernels = PtxKernels.AdvancedNames.Concat(PtxKernels.DecodingNames).Concat(PtxKernels.DecoderNames).Concat(PtxKernels.RowNames).Concat(PtxKernels.ConvolutionNames).Concat(PtxKernels.ResamplingNames).Concat(PtxKernels.CtcNames).Concat(PtxKernels.RecurrentNames).Concat(PtxKernels.PointwiseNames).Concat(PtxKernels.RoutingNames).Append("add_dropout_f32").ToDictionary(k => k, Fn);
-        AddSignatures(signatures);                                  // the main module's kernels, before the first launch
-        if (dependentModule)
-        {
-            AddDependents(signatures.Select(loaded => loaded.Key));
-        }
-
+        _k = new MainKernels(Fn);                                   // the main module's kernels, each in its field
+        (_lstmSeq, _lstmSeqBwd, _gruSeq, _gruSeqBwd) = (SequenceKernelOf(_k.LstmSeqF32), SequenceKernelOf(_k.LstmSeqBwdF32), SequenceKernelOf(_k.GruSeqF32),
+            SequenceKernelOf(_k.GruSeqBwdF32));
         CtcOptIn();
         SequenceBarrier();
     }
@@ -671,7 +710,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     {
         MakeCurrent();
         using var use = UseStream();
-        long bytes = BlockBytes(length);
+        int cls = SizeClasses.Of(length);                          // a block of the length's class (SizeClasses)
+        int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
+        long bytes = BlockBytes(capacity);
         bool releaseCache;
         try
         {
@@ -686,60 +727,58 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return AllocateHost(length, zeroed);
         }
 
-        ulong pointer = 0;
-        int capacity = length;
+        CudaBlock? block = null;
         lock (_pool)
         {
-            if (_captureFree is not null && _captureFree.TryGetValue(length, out var captured) && captured.Count > 0)
+            if (_captureFree?[cls] is { Count: > 0 } captured)
             {
                 // Reuse a block freed earlier in this capture: stream order keeps the recorded uses apart.
-                pointer = captured.Pop();
-                if (_hostBlocks.ContainsKey(pointer))
+                block = captured.Pop();
+                if (block.OnHost)
                 {
-                    _memory.Offloaded(bytes);
+                    _memory.Offloaded(BlockBytes(block.Capacity));
                     if (zeroed && length > 0)
                     {
-                        Check(cuMemsetD32Async(pointer, 0, (nuint)length, _stream), nameof(cuMemsetD32Async));
+                        Check(cuMemsetD32Async(block.Pointer, 0, (nuint)length, _stream), nameof(cuMemsetD32Async));
                     }
 
-                    var host = new CudaStorage(this, pointer, length, capacity);
+                    var host = new CudaStorage(this, block, length);
                     AddAwayLocked(host);
                     return host;
                 }
 
-                _memory.Reused(bytes);
+                _memory.Reused(BlockBytes(block.Capacity));
             }
-            else if (TakeCached(length, out capacity) is var cached && cached != 0)
+            else if (TakeCached(cls) is { } cached)
             {
-                pointer = cached;
-                _memory.Reused(BlockBytes(capacity));
+                block = cached;
+                _memory.Reused(BlockBytes(cached.Capacity));
             }
         }
 
-        if (pointer == 0)
+        if (block is null)
         {
             if (releaseCache && _captureFree is null)
             {
                 ReleaseCachedMemory();
             }
 
-            if (Chunked(bytes) && ChunkTake(bytes, out int chunkCapacity) is var chunkBlock && chunkBlock != 0)
+            if (Chunked(bytes) && ChunkTake(bytes) is { } chunkBlock)
             {
-                (pointer, capacity) = (chunkBlock, chunkCapacity);              // a long-lived block in a shared chunk
-                _memory.Reused(BlockBytes(capacity));
+                block = chunkBlock;                                         // a long-lived block in a shared chunk
+                _memory.Reused(BlockBytes(block.Capacity));
             }
-            else if (_chunkBlocks.Count > 0 && Chunkable(bytes) && ChunkRoom(bytes, out int roomCapacity) is var room && room != 0)
+            else if (_chunkBlocks > 0 && Chunkable(bytes) && ChunkRoom(bytes) is { } room)
             {
-                (pointer, capacity) = (room, roomCapacity);                     // a chunk's free room before new memory
-                _memory.Reused(BlockBytes(capacity));
+                block = room;                                               // a chunk's free room before new memory
+                _memory.Reused(BlockBytes(block.Capacity));
             }
             else
             {
-                ulong last = 0;
-                int lastCapacity = 0;
+                CudaBlock? last = null;
                 try
                 {
-                    pointer = AllocateDevice(length, tablesPlaced, out bool placeTables);
+                    block = AllocateDevice(capacity, tablesPlaced, out bool placeTables);
                     if (placeTables)
                     {
                         return null;                                        // the lookup tables leave first
@@ -747,24 +786,24 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                 }
                 catch (ResourceLimitExceededException)
                 {
-                    last = ChunkRoom(bytes, out lastCapacity);             // the chunks' free room: the last place a block fits
-                    if (last == 0)
+                    last = ChunkRoom(bytes);                               // the chunks' free room: the last place a block fits
+                    if (last is null)
                     {
                         throw;
                     }
                 }
 
-                if (last == 0 && pointer == 0)
+                if (last is null && block is null)
                 {
-                    last = ChunkRoom(bytes, out lastCapacity);
+                    last = ChunkRoom(bytes);
                 }
 
-                if (last != 0)
+                if (last is not null)
                 {
-                    (pointer, capacity) = (last, lastCapacity);
-                    _memory.Reused(BlockBytes(capacity));
+                    block = last;
+                    _memory.Reused(BlockBytes(block.Capacity));
                 }
-                else if (pointer == 0)
+                else if (block is null)
                 {
                     return AllocateHost(length, zeroed);
                 }
@@ -777,48 +816,20 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
         if (zeroed && length > 0)
         {
-            Check(cuMemsetD32Async(pointer, 0, (nuint)length, _stream), nameof(cuMemsetD32Async));
+            Check(cuMemsetD32Async(block.Pointer, 0, (nuint)length, _stream), nameof(cuMemsetD32Async));
         }
 
-        return new CudaStorage(this, pointer, length, capacity);
+        return new CudaStorage(this, block, length);
     }
 
-    // A cached block for `length` floats: the exact size, else the smallest cached size at most 25% larger (varying
-    // shapes, e.g. prompt lengths, then reuse blocks instead of caching one of every size). Called under the pool lock.
-    private ulong TakeCached(int length, out int capacity)
-    {
-        capacity = length;
-        if (!_pool.TryGetValue(length, out var bucket) || bucket.Count == 0)
-        {
-            if (length < BestFitMinimum || _poolSizes.Count == 0)
-            {
-                return 0;
-            }
+    // A cached block of size class `cls` (varying shapes, e.g. prompt lengths, share their classes' blocks instead of
+    // caching one of every size); null where none. Called under the pool lock.
+    private CudaBlock? TakeCached(int cls) => _pool[cls] is { Count: > 0 } cached ? cached.Pop() : null;
 
-            // The smallest size in range (0 when none).
-            int fitting = _poolSizes.Smallest(length + 1, length + length / BestFitSlack);
-            if (fitting == 0)
-            {
-                return 0;
-            }
-
-            capacity = fitting;
-            bucket = _pool[capacity];
-        }
-
-        ulong pointer = bucket.Pop();
-        if (bucket.Count == 0)
-        {
-            _poolSizes.Remove(capacity);
-        }
-
-        return pointer;
-    }
-
-    // New GPU memory, or 0 when the GPU is full and offloading is on (the caller then uses system memory). A block
+    // New GPU memory, or null when the GPU is full and offloading is on (the caller then uses system memory). A block
     // "fits" when the GPU keeps MemoryReserve free afterwards, so the driver never pages GPU
     // memory out on its own.
-    private ulong AllocateDevice(int length, bool tablesPlaced, out bool placeTables)
+    private CudaBlock? AllocateDevice(int length, bool tablesPlaced, out bool placeTables)
     {
         placeTables = false;
         nuint bytes = (nuint)BlockBytes(length);
@@ -857,12 +868,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         {
             if (placeTables)
             {
-                return 0;
+                return null;
             }
 
             if (Offloading)
             {
-                return 0;
+                return null;
             }
 
             cuMemGetInfo(out nuint free, out nuint total);
@@ -875,44 +886,27 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
 
         Check(result, nameof(cuMemAlloc));
+        var block = CudaBlock.Device(pointer, length);
         lock (_pool)
         {
-            _deviceBlocks.Add(pointer);                                    // freed by the dispose if still held then
+            _deviceBlocks.Add(block);                                      // freed by the dispose if still held then
         }
 
-        return pointer;
+        return block;
     }
 
     // Pinned system memory the GPU reads and writes over PCIe, addressed by the kernels like GPU memory (unified
     // addressing): used when the GPU is full and ComputeResources.OffloadToHostMemory is on.
     private CudaStorage AllocateHost(int length, bool zeroed)
     {
-        ulong pointer = 0;
-        lock (_pool)
-        {
-            if (_hostPool.TryGetValue(length, out var bucket) && bucket.Count > 0)
-            {
-                pointer = bucket.Pop();
-            }
-        }
-
-        if (pointer == 0)
-        {
-            Check(cuMemHostAlloc(out IntPtr host, (nuint)BlockBytes(length), HostAllocPortable | HostAllocDeviceMap), nameof(cuMemHostAlloc));
-            Check(cuMemHostGetDevicePointer(out pointer, host, 0), nameof(cuMemHostGetDevicePointer));
-            lock (_pool)
-            {
-                _hostBlocks[pointer] = host;
-            }
-        }
-
-        _memory.Offloaded(BlockBytes(length));
+        var block = TakeHostBlock(length);
+        _memory.Offloaded(BlockBytes(block.Capacity));
         if (zeroed && length > 0)
         {
-            Check(cuMemsetD32Async(pointer, 0, (nuint)length, _stream), nameof(cuMemsetD32Async));
+            Check(cuMemsetD32Async(block.Pointer, 0, (nuint)length, _stream), nameof(cuMemsetD32Async));
         }
 
-        var storage = new CudaStorage(this, pointer, length, length);
+        var storage = new CudaStorage(this, block, length);
         lock (_pool)
         {
             AddAwayLocked(storage);
@@ -922,9 +916,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         return storage;
     }
 
-    // System-memory blocks by device address (to their host address), and the unused ones by size.
-    private readonly Dictionary<ulong, IntPtr> _hostBlocks = [];
-    private readonly Dictionary<int, Stack<ulong>> _hostPool = [];
+    // The pinned system blocks held (a dispose frees them), and the unused ones by size class.
+    private readonly CudaHeldBlocks _hostBlocks = new();
+    private readonly Stack<CudaBlock>?[] _hostPool = new Stack<CudaBlock>?[SizeClasses.Count];
 
     private static long BlockBytes(int length) => (long)Math.Max(length, 1) * sizeof(float);
 
@@ -954,95 +948,115 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         Check(cuStreamSynchronize(_stream), nameof(cuStreamSynchronize));
         lock (_pool)
         {
-            foreach (var (length, bucket) in _pool)
+            foreach (var bucket in _pool)
             {
-                while (bucket.Count > 0)
+                while (bucket is { Count: > 0 })
                 {
-                    ulong pointer = bucket.Pop();
-                    if (!ChunkRelease(pointer))                            // a chunk's block goes back to its chunk
-                    {
-                        Check(cuMemFree(pointer), nameof(cuMemFree));
-                        _deviceBlocks.Remove(pointer);
-                        _memory.Freed(BlockBytes(length));
-                    }
+                    FreeDeviceBlockLocked(bucket.Pop());
                 }
             }
 
-            _poolSizes.Clear();
-            foreach (var (_, bucket) in _hostPool)
+            foreach (var bucket in _hostPool)
             {
-                while (bucket.Count > 0)
+                while (bucket is { Count: > 0 })
                 {
-                    ulong pointer = bucket.Pop();
-                    Check(cuMemFreeHost(_hostBlocks[pointer]), nameof(cuMemFreeHost));
-                    _hostBlocks.Remove(pointer);
+                    var block = bucket.Pop();
+                    Check(cuMemFreeHost(block.Host), nameof(cuMemFreeHost));
+                    _hostBlocks.Remove(block);
                 }
             }
+
+            FreeSetApartLocked();
         }
     }
 
-    // Gives the cached blocks at `pointers` back to the driver now (a chunk's block to its chunk), leaving the rest of the
-    // cache: scratch used once whose sizes rarely come back. Not while a graph is recorded (its blocks are the graph's).
-    private void FreeCachedBlocks(HashSet<ulong> pointers)
+    // Device blocks returned to go back to the driver (ReleaseToDriver), not cached. Under the pool lock.
+    private readonly List<CudaBlock> _toDriver = [];
+
+    // Frees the blocks set apart for the driver. Under the pool lock, the work stream synchronized.
+    private void FreeSetApartLocked()
     {
-        if (pointers.Count == 0)
+        foreach (var block in _toDriver)
         {
-            return;
+            block.ToDriver = false;
+            FreeDeviceBlockLocked(block);
+        }
+
+        _toDriver.Clear();
+    }
+
+    // A cached device block back to the driver (a chunk's to its chunk). Under the pool lock, the work stream synchronized.
+    private void FreeDeviceBlockLocked(CudaBlock block)
+    {
+        if (!ChunkRelease(block))                                          // a chunk's block goes back to its chunk
+        {
+            Check(cuMemFree(block.Pointer), nameof(cuMemFree));
+            _deviceBlocks.Remove(block);
+            _memory.Freed(BlockBytes(block.Capacity));
+        }
+    }
+
+    // Gives the device blocks of `scratch` back to the driver now (a chunk's block to its chunk), not to the cache:
+    // scratch used once whose sizes rarely come back. Each block is marked before its storage is released, so its return
+    // (now, or later where another reference holds it) sets it apart (_toDriver) instead of caching it. While a graph is
+    // recorded (its blocks are the graph's) they are cached as any.
+    private void ReleaseToDriver(List<Storage> scratch)
+    {
+        foreach (var storage in scratch)
+        {
+            if (storage is CudaStorage { Block: { OnHost: false } block } && ReferenceEquals(storage.Backend, this))
+            {
+                block.ToDriver = true;
+            }
+
+            storage.Release();
         }
 
         MakeCurrent();
         using var use = UseStream();                                       // as ReleaseCachedMemory: after another thread's recording
-        if (_captureFree is not null)
+        lock (_pool)
         {
-            return;
+            if (_toDriver.Count == 0)
+            {
+                return;
+            }
+
+            if (_captureFree is not null)
+            {
+                foreach (var block in _toDriver)
+                {
+                    block.ToDriver = false;
+                    PoolLocked(block);                                     // cached: no free while a graph is recorded
+                }
+
+                _toDriver.Clear();
+                return;
+            }
         }
 
         Check(cuStreamSynchronize(_stream), nameof(cuStreamSynchronize));  // kernels queued earlier may still use them
         lock (_pool)
         {
-            foreach (var (length, bucket) in _pool)
-            {
-                if (!bucket.Any(pointers.Contains))
-                {
-                    continue;
-                }
-
-                var kept = bucket.Where(p => !pointers.Contains(p)).Reverse().ToArray();   // bottom first, as pushed
-                foreach (ulong pointer in bucket.Where(pointers.Contains))
-                {
-                    if (!ChunkRelease(pointer))
-                    {
-                        Check(cuMemFree(pointer), nameof(cuMemFree));
-                        _deviceBlocks.Remove(pointer);
-                        _memory.Freed(BlockBytes(length));
-                    }
-                }
-
-                bucket.Clear();
-                foreach (ulong pointer in kept)
-                {
-                    bucket.Push(pointer);
-                }
-
-                if (bucket.Count == 0)
-                {
-                    _poolSizes.Remove(length);
-                }
-            }
+            FreeSetApartLocked();
         }
     }
 
     // Called when the last reference is released, possibly from the finalizer thread, so it only
     // touches the pool and never the driver.
-    protected override void Detach(Storage storage) => (((CudaStorage)storage).Pointer, ((CudaStorage)storage).Home) = (0, 0);
+    protected override void Detach(Storage storage)
+    {
+        var s = (CudaStorage)storage;
+        s.Put(null);
+        s.HomeBlock = null;
+    }
 
     protected override void Attach(Storage storage, Storage fresh)
     {
         var (s, f) = ((CudaStorage)storage, (CudaStorage)fresh);
-        (s.Pointer, s.Capacity) = (f.Pointer, f.Capacity);                // the fresh storage object is dropped, its block kept
+        s.Put(f.Block);                                                    // the fresh storage object is dropped, its block kept
         lock (_pool)
         {
-            if (_awayCount > 0 && _away.Contains(f))
+            if (_awayCount > 0 && _away.Holds(f))
             {
                 RemoveAwayLocked(f);
                 AddAwayLocked(s);
@@ -1065,29 +1079,28 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                 return;                                                    // the dispose freed the block: nothing to keep
             }
 
-            if (_cold.Count > 0 || _awayCount > 0 || _prefetched.Count > 0 || _lookupTableCount > 0)
+            if (_cold.Members > 0 || _awayCount > 0 || _prefetched.Members > 0 || _lookupTableCount > 0)
             {
                 ForgetLocked(s);                                           // offload bookkeeping (CudaBackend.Offload.cs)
             }
 
+            if (s.Block is not { } block)
+            {
+                return;                                                    // a view of another's block: nothing its own
+            }
+
             bool recording = _captureFree is not null && Environment.CurrentManagedThreadId == _captureThread;
-            bool host = _hostBlocks.Count > 0 && _hostBlocks.ContainsKey(s.Pointer);
-            if (host && recording)
+            if (block.OnHost && recording)
             {
                 // Freed while a graph is recorded: the graph owns it (see TakeCaptureBlocks).
-                if (!_captureFree!.TryGetValue(s.Capacity, out var captured))
-                {
-                    _captureFree[s.Capacity] = captured = new Stack<ulong>();
-                }
-
-                captured.Push(s.Pointer);
+                CaptureLocked(block);
                 _memory.Offloaded(-BlockBytes(s.Capacity));
                 return;
             }
 
-            if (host)
+            if (block.OnHost)
             {
-                PushHostBlockLocked(s.Pointer, s.Capacity);
+                PushHostBlockLocked(block);
                 _memory.Offloaded(-BlockBytes(s.Capacity));
                 return;
             }
@@ -1095,7 +1108,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             // While recording a graph, blocks the recording frees belong to the graph: returning them to the shared pool
             // would let unrelated tensors reuse memory the graph writes on every replay. (Other threads' blocks,
             // including the finalizer's, go back to the pool.)
-            ReturnDeviceBlockLocked(s.Pointer, s.Capacity);
+            ReturnDeviceBlockLocked(block);
         }
     }
 
@@ -1188,23 +1201,23 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     public override void UnaryKernel(UnaryOp op, Storage x, Storage y, int n)
     {
-        IntPtr fn = op switch
+        CudaFunction? fn = op switch
         {
             UnaryOp.Sigmoid => _sigmoid,
             UnaryOp.Tanh => _tanh,
             UnaryOp.Relu => _relu,
             UnaryOp.Square => _square,
             UnaryOp.Abs => _abs,
-            UnaryOp.Exp => _kernels["exp_f32"],
-            UnaryOp.Log => _kernels["log_f32"],
-            UnaryOp.Gelu => _kernels["gelu_f32"],
-            UnaryOp.Sqrt => K("sqrt_f32"),
-            UnaryOp.Sin => K("sin_f32"),
-            UnaryOp.Cos => K("cos_f32"),
-            UnaryOp.Silu => K("silu_f32"),
-            UnaryOp.Sign => K("sign_f32"),
-            UnaryOp.GeluErf => K("gelu_erf_f32"),
-            _ => IntPtr.Zero,
+            UnaryOp.Exp => _k.ExpF32,
+            UnaryOp.Log => _k.LogF32,
+            UnaryOp.Gelu => _k.GeluF32,
+            UnaryOp.Sqrt => _k.SqrtF32,
+            UnaryOp.Sin => _k.SinF32,
+            UnaryOp.Cos => _k.CosF32,
+            UnaryOp.Silu => _k.SiluF32,
+            UnaryOp.Sign => _k.SignF32,
+            UnaryOp.GeluErf => _k.GeluErfF32,
+            _ => null,
         };
         if (fn == IntPtr.Zero)
         {
@@ -1222,22 +1235,22 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return;                                                                 // sign's gradient is zero: dx stays as it is
         }
 
-        IntPtr fn = op switch
+        CudaFunction? fn = op switch
         {
             UnaryOp.Sigmoid => _sigmoidBwd,
             UnaryOp.Tanh => _tanhBwd,
             UnaryOp.Relu => _reluBwd,
             UnaryOp.Square => _squareBwd,
             UnaryOp.Abs => _absBwd,
-            UnaryOp.Exp => _kernels["exp_bwd_f32"],
-            UnaryOp.Log => _kernels["log_bwd_f32"],
-            UnaryOp.Gelu => _kernels["gelu_bwd_f32"],
-            UnaryOp.Sqrt => K("sqrt_bwd_f32"),
-            UnaryOp.Sin => K("sin_bwd_f32"),
-            UnaryOp.Cos => K("cos_bwd_f32"),
-            UnaryOp.Silu => K("silu_bwd_f32"),
-            UnaryOp.GeluErf => K("gelu_erf_bwd_f32"),
-            _ => IntPtr.Zero,
+            UnaryOp.Exp => _k.ExpBwdF32,
+            UnaryOp.Log => _k.LogBwdF32,
+            UnaryOp.Gelu => _k.GeluBwdF32,
+            UnaryOp.Sqrt => _k.SqrtBwdF32,
+            UnaryOp.Sin => _k.SinBwdF32,
+            UnaryOp.Cos => _k.CosBwdF32,
+            UnaryOp.Silu => _k.SiluBwdF32,
+            UnaryOp.GeluErf => _k.GeluErfBwdF32,
+            _ => null,
         };
         if (fn == IntPtr.Zero)
         {
@@ -1250,14 +1263,14 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     public override void BinaryKernel(BinaryOp op, Storage a, Storage b, Storage c, int n)
     {
-        IntPtr fn = op switch
+        CudaFunction? fn = op switch
         {
             BinaryOp.Add => _add,
             BinaryOp.Sub => _sub,
             BinaryOp.Mul => _mul,
-            BinaryOp.Maximum => K("max_f32"),
-            BinaryOp.Minimum => K("min_f32"),
-            _ => IntPtr.Zero,
+            BinaryOp.Maximum => _k.MaxF32,
+            BinaryOp.Minimum => _k.MinF32,
+            _ => null,
         };
         if (fn == IntPtr.Zero)
         {
@@ -1325,7 +1338,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         try
         {
             Launch(_sum, (uint)blocks, 1, (uint)_shapes.BlockSize, 1, P(x), P(result), P(partials), U(n), F(scale));
-            LaunchRows(K("sum_blocks_f32"), 1, P(partials), P(result), U(blocks), F(scale), U(0), U(1));
+            LaunchRows(_k.SumBlocksF32, 1, P(partials), P(result), U(blocks), F(scale), U(0), U(1));
         }
         finally
         {
@@ -1366,7 +1379,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             widest = Math.Max(widest, used ? columns : 0);
         }
 
-        Launch(K("gemv_multi_f32"), (uint)((widest + 31) / 32), (uint)products.Length, 1, PtxKernels.GemvThreads, 1, args);
+        Launch(_k.GemvMultiF32, (uint)((widest + 31) / 32), (uint)products.Length, 1, PtxKernels.GemvThreads, 1, args);
     }
 
     // Row groups of GemvRows one few-row launch takes (grid y).
@@ -1434,7 +1447,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                 if (few)
                 {
                     uint columnsPerBlock = transB ? 8u : 32u;
-                    Launch(K(transB ? "gemv_nt_f32" : "gemv_nn_f32"), (uint)((n + columnsPerBlock - 1) / columnsPerBlock),
+                    Launch((transB ? _k.GemvNtF32 : _k.GemvNnF32), (uint)((n + columnsPerBlock - 1) / columnsPerBlock),
                         (uint)((rows + PtxKernels.GemvRows - 1) / PtxKernels.GemvRows), (uint)count,
                         (uint)(transB ? PtxKernels.RowThreads : PtxKernels.GemvThreads), 1, P(a) + offset * mk + aRow, P(b) + offset * kn, P(c) + offset * mn + cRow, U(rows), U(n), U(k), F(beta), mk, kn, mn);
                     continue;
@@ -1442,9 +1455,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
                 if (_profile is not null)
                 {
-                    string kind = few ? "gemv" : gemmTile > 0 ? $"gemm{gemmTile}" : "matmul16";
-                    _profileLabel = $"{kind}_{(transA ? 't' : 'n')}{(transB ? 't' : 'n')} {rows}x{n}x{k}{(count > 1 ? $" batch {count}" : "")}";
-                    _profileFlops = 2.0 * rows * n * k * count;
+                    _profileFlops = 2.0 * rows * n * k * count;             // the profile's rate for the product's kernel
                 }
 
                 if (gemmTile > 0)
@@ -1490,10 +1501,10 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     // The register-tiled float32 product's kernels (PtxKernels.GemmTiled, a module loaded on first use), or null where it
     // does not load.
-    private IntPtr[]? _gemmTiled;
+    private CudaFunction[]? _gemmTiled;
     private bool _gemmTiledTried;
 
-    private IntPtr[]? GemmTiled()
+    private CudaFunction[]? GemmTiled()
     {
         if (_gemmTiledTried)
         {
@@ -1504,8 +1515,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         {
             if (!_gemmTiledTried)
             {
-                var (names, source) = PtxKernels.GemmTiledModule();
-                _gemmTiled = LoadDynamicModule("gemm_tiled", names, source, static _ => 0, out _) is { } kernels ? [.. names.Select(name => kernels[name])] : null;
+                var ((names, _), text) = Ptx(PtxKernels.GemmTiledModule, made => made.Source);
+                _gemmTiled = LoadDynamicModule("gemm_tiled", names, text, new int[names.Length], out _);
                 _gemmTiledTried = true;
             }
 
@@ -1559,11 +1570,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     {
         if (p.Beta == 0f)
         {
-            return Tune(key, candidates, gemmTile, t => LaunchFloatTiled(p, t, cAt), cold: true);
+            return Tune(key, candidates, GemmTileAt(gemmTile), t => LaunchFloatTiled(p, t, cAt), cold: true);
         }
 
         int chosen = gemmTile;
-        WithScratch((long)p.Rows * p.N, scratch => chosen = Tune(key, candidates, gemmTile, t => LaunchFloatTiled(p, t, scratch), cold: true));
+        WithScratch((long)p.Rows * p.N, scratch => chosen = Tune(key, candidates, GemmTileAt(gemmTile), t => LaunchFloatTiled(p, t, scratch), cold: true));
         return chosen;
     }
 
@@ -1592,22 +1603,25 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     private static ReadOnlySpan<int> FloatTiles => [64, 128];
 
+    // The formula's tile's position among FloatTiles (the register-tiled candidates' first two alike): 64 at 0, 128 at 1.
+    private static int GemmTileAt(int gemmTile) => gemmTile == 128 ? 1 : gemmTile == 64 ? 0 : -1;
+
     // Measures the tile into `cAt` (written again by the launch after), or with beta != 0 into scratch memory; the
     // formula's tile when there is no room for the scratch.
     private int MeasureFloatTile(TuneKey key, int gemmTile, FloatProduct p, ulong cAt)
     {
         if (p.Beta == 0f)
         {
-            return Tune(key, FloatTiles, gemmTile, t => LaunchFloatTile(p, t, cAt));
+            return Tune(key, FloatTiles, GemmTileAt(gemmTile), t => LaunchFloatTile(p, t, cAt));
         }
 
         int tile = gemmTile;
-        WithScratch((long)p.Count * p.Rows * p.N, scratch => tile = Tune(key, FloatTiles, gemmTile, t => LaunchFloatTile(p, t, scratch)));
+        WithScratch((long)p.Count * p.Rows * p.N, scratch => tile = Tune(key, FloatTiles, GemmTileAt(gemmTile), t => LaunchFloatTile(p, t, scratch)));
         return tile;
     }
 
     private void LaunchFloatTile(in FloatProduct p, int tile, ulong target) =>
-        Launch(K(tile == 128 ? "gemm128_f32" : "gemm64_f32"), (uint)((p.N + tile - 1) / tile), (uint)((p.Rows + tile - 1) / tile),
+        Launch((tile == 128 ? _k.Gemm128F32 : _k.Gemm64F32), (uint)((p.N + tile - 1) / tile), (uint)((p.Rows + tile - 1) / tile),
             (uint)p.Count, PtxKernels.GemmThreads, 1, p.A, p.B, target,
             U(p.Rows), U(p.N), U(p.K), U(p.TransA ? 1 : 0), U(p.TransB ? 1 : 0), F(p.Beta), p.Mk, p.Kn, p.Mn);
 
@@ -1615,7 +1629,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     // y[b] = x[b]ᵀ for x [batch][rows, cols].
     private void TransposeBatched(Storage x, Storage y, int batch, int rows, int cols) =>
-        Launch(K("transpose_f32"), (uint)((cols + 31) / 32), (uint)((rows + 31) / 32), (uint)batch, 32, 8,
+        Launch(_k.TransposeF32, (uint)((cols + 31) / 32), (uint)((rows + 31) / 32), (uint)batch, 32, 8,
             P(x), P(y), U(rows), U(cols), (ulong)rows * (ulong)cols, (ulong)rows * (ulong)cols);
 
     public override void SgdStepKernel(Storage p, Storage g, Storage? v, int n, float lr, float momentum)
@@ -1660,10 +1674,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     public override bool FusedAdamWKernel(ReadOnlySpan<(Storage P, Storage G, Storage M, Storage V, int N)> tensors, ref IDisposable? cache, float maxNorm,
         float lr, float decay, float beta1, float beta2, float eps, bool zeroGradients)
     {
-        if (tensors.Length == 0 || !_kernels.TryGetValue("multi_adamw_f32", out var adam) || !_kernels.TryGetValue("multi_sumsq_f32", out var sumSquares))
+        if (tensors.Length == 0)
         {
             return false;
         }
+
+        var (adam, sumSquares) = (_k.MultiAdamwF32, _k.MultiSumsqF32);
 
         var state = cache as FusedAdamState;
         if (state is null)
@@ -1743,7 +1759,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         {
             // Each chunk's sum of squares, then their sum in chunk order (rule 86: the clipping factor the same on every run).
             LaunchRows(sumSquares, state.ChunkCount, P(state.Chunks!), P(state.Table!), P(state.Partials!), U(state.ChunkCount));
-            LaunchRows(K("sum_blocks_f32"), 1, P(state.Partials!), P(state.Factor), U(state.ChunkCount), F(1f), U(0), U(1));
+            LaunchRows(_k.SumBlocksF32, 1, P(state.Partials!), P(state.Factor), U(state.ChunkCount), F(1f), U(0), U(1));
             ClipFactor(state.Factor, state.Factor, maxNorm);
         }
         else
@@ -1767,15 +1783,15 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         int blocks = Math.Min(SumBlocks, (n + PtxKernels.RowThreads - 1) / PtxKernels.RowThreads);
         if (blocks == 1)
         {
-            LaunchRows(K("sumsq_f32"), 1, P(x), P(total), P(total), U(n), U(1), U(1));
+            LaunchRows(_k.SumsqF32, 1, P(x), P(total), P(total), U(n), U(1), U(1));
             return;
         }
 
         var partials = Allocate(blocks, zeroed: false);
         try
         {
-            LaunchRows(K("sumsq_f32"), blocks, P(x), P(total), P(partials), U(n), U(0), U(blocks));
-            LaunchRows(K("sum_blocks_f32"), 1, P(partials), P(total), U(blocks), F(1f), U(1), U(1));
+            LaunchRows(_k.SumsqF32, blocks, P(x), P(total), P(partials), U(n), U(0), U(blocks));
+            LaunchRows(_k.SumBlocksF32, 1, P(partials), P(total), U(blocks), F(1f), U(1), U(1));
         }
         finally
         {
@@ -1787,7 +1803,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         Launch1D(_dropout, n, P(x), P(y), F(p), F(1f / (1f - p)), seed, 0UL, U(n));
 
     public override void AddDropoutKernel(Storage residual, Storage x, Storage output, int n, float p, uint seed) =>
-        Launch1D(K("add_dropout_f32"), n, P(residual), P(x), P(output), F(p), F(1f / (1f - p)), seed, U(n));
+        Launch1D(_k.AddDropoutF32, n, P(residual), P(x), P(output), F(p), F(1f / (1f - p)), seed, U(n));
 
     public override void DropoutBackwardKernel(Storage dy, Storage dx, int n, float p, uint seed) =>
         Launch1D(_dropout, n, P(dy), P(dx), F(p), F(1f / (1f - p)), seed, 1UL, U(n));
@@ -1800,9 +1816,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     }
 
     // One block of PtxKernels.RowThreads threads per row (PtxKernels.RowBlock kernels).
-    private void LaunchRows(IntPtr function, int rows, params ReadOnlySpan<ulong> args) => LaunchRows(function, rows, PtxKernels.RowThreads, args);
+    private void LaunchRows(CudaFunction? function, int rows, params ReadOnlySpan<ulong> args) => LaunchRows(function, rows, PtxKernels.RowThreads, args);
 
-    private void LaunchRows(IntPtr function, int rows, int threads, params ReadOnlySpan<ulong> args)
+    private void LaunchRows(CudaFunction? function, int rows, int threads, params ReadOnlySpan<ulong> args)
     {
         if (rows > 0)
         {
@@ -1810,7 +1826,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
     }
 
-    private void Launch1D(IntPtr function, int n, params ReadOnlySpan<ulong> args)
+    private void Launch1D(CudaFunction? function, int n, params ReadOnlySpan<ulong> args)
     {
         if (n > 0)
         {
@@ -1840,13 +1856,13 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     // The last launch where it was repeatable (its launch index, the storages given back before it, function, grid, block,
     // shared bytes, arguments), else none.
-    private (long Index, long Returned, IntPtr Function, uint GridX, uint GridY, uint GridZ, uint BlockX, uint BlockY, uint BlockZ, uint Shared, ulong[] Args)? _lastRepeatable;
+    private (long Index, long Returned, CudaFunction Function, uint GridX, uint GridY, uint GridZ, uint BlockX, uint BlockY, uint BlockZ, uint Shared, ulong[] Args)? _lastRepeatable;
 
     // Storages given back to the pool (Return; any thread, the finalizer's too): a launch is run again only while none was
     // given back since it ran (Predecessor).
     private long _returned;
 
-    private void KeepLast(bool repeatable, long index, IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared,
+    private void KeepLast(bool repeatable, long index, CudaFunction function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared,
         ReadOnlySpan<ulong> args) =>
         _lastRepeatable = repeatable ? (index, Volatile.Read(ref _returned), function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args.ToArray()) : null;
 
@@ -1872,14 +1888,17 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     /// Launches a kernel. Every argument is widened to a 64-bit slot; the driver reads each
     /// parameter's actual size from the slot's start, which on little-endian hosts is the value itself.
     /// </summary>
-    private void Launch(IntPtr function, uint gridX, uint gridY, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
+    private void Launch(CudaFunction? function, uint gridX, uint gridY, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
         Launch(function, gridX, gridY, 1, blockX, blockY, args);
 
-    private void Launch(IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
+    private void Launch(CudaFunction? function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
         LaunchGrid(function, gridX, gridY, gridZ, blockX, blockY, 1, args);
 
-    private void LaunchGrid(IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, ReadOnlySpan<ulong> args)
+    private void LaunchGrid(CudaFunction? function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, ReadOnlySpan<ulong> args)
     {
+        // A slot whose kernel did not load is never launched (its caller asks first).
+        ArgumentNullException.ThrowIfNull(function);
+
         // This launch's settings, taken and reset first: a launch refused below must not leave them to the next one.
         long index = Interlocked.Increment(ref _launches);
         uint shared = t_sharedBytes;
@@ -1893,10 +1912,10 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             t_carveFunctions?.Add(function);
         }
 
-        if (_signatures.TryGetValue(function, out var signature) && signature.Parameters != args.Length)
+        if (function.Parameters >= 0 && function.Parameters != args.Length)
         {
             throw new InvalidOperationException(
-                $"Kernel {signature.Name} declares {signature.Parameters} parameters but was launched with {args.Length} arguments.");
+                $"Kernel {function.Name} declares {function.Parameters} parameters but was launched with {args.Length} arguments.");
         }
 
         MakeCurrent();
@@ -1917,7 +1936,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
     }
 
-    private void LaunchStaged(IntPtr function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared, bool cooperative,
+    private void LaunchStaged(CudaFunction function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared, bool cooperative,
         void** pointers, ReadOnlySpan<ulong> args, bool independent = false)
     {
         using var use = UseStream();
@@ -1939,19 +1958,23 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             Check(cuEventSynchronize(_profileEvents.End), nameof(cuEventSynchronize));
             Check(cuEventElapsedTime(out float elapsed, _profileEvents.Start, _profileEvents.End), nameof(cuEventElapsedTime));
             long ticks = (long)(elapsed * (System.Diagnostics.Stopwatch.Frequency / 1000.0));
-            string key = _profileLabel ?? (_signatures.TryGetValue(function, out var named) ? named.Name : $"0x{function:X}");
             lock (profile)
             {
-                var entry = profile.GetValueOrDefault(key);
-                profile[key] = (entry.Calls + 1, entry.Ticks + ticks, entry.Flops + _profileFlops);
+                if (!function.Profiled)
+                {
+                    function.Profiled = true;
+                    profile.Add(function);
+                }
+
+                (function.ProfiledCalls, function.ProfiledTicks, function.ProfiledFlops) =
+                    (function.ProfiledCalls + 1, function.ProfiledTicks + ticks, function.ProfiledFlops + _profileFlops);
             }
 
-            _profileLabel = null;
             _profileFlops = 0;
             return;
         }
 
-        if (!cooperative && !independent && _dependents.Contains(function))
+        if (!cooperative && !independent && function.Dependent)
         {
             // A programmatic dependent: launched while the kernel before it runs, it waits for it at griddepcontrol.wait.
             LaunchAttribute attribute = default;
@@ -1977,7 +2000,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             int result = cuStreamSynchronize(_stream);
             if (result != 0)
             {
-                string name = _signatures.TryGetValue(function, out var failed) ? failed.Name : $"0x{function:X}";
+                string name = function.Name;
                 var shown = new List<string>();
                 for (int i = 0; i < args.Length; i++)
                 {

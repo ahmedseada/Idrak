@@ -231,7 +231,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 new ReadOnlySpan<float>(a, rows * k).CopyTo(xs);
                 var lane = new StoredLane(D(w), w.Length, k, RowBytesOf(description, k));
-                if (DescribedProduct(description, lane, xs, ys, rows, n, k) || RowScaleProduct(description, w, xs, ys, rows, n, k))
+                if (DescribedProduct(description, lane, LanesOf(w), xs, ys, rows, n, k) || RowScaleProduct(description, w, xs, ys, rows, n, k))
                 {
                     s_describedMultiplied = true;
                     ys.AsSpan(0, rows * n).CopyTo(new Span<float>(c, rows * n));
@@ -282,7 +282,7 @@ internal sealed unsafe partial class CpuBackend
             if (bias is not null)
             {
                 var tb = new TypedInput(bias, wb, 3, n, "the experts' product");
-                Rows("AddRowVector", new RowVectorRows(c, tb.Range(0, n), c, n, rows, gelu: false), rows, n, 1);
+                Rows(CpuLaneSites.AddRowVector, new RowVectorRows(c, tb.Range(0, n), c, n, rows, gelu: false), rows, n, 1);
             }
         }
     }

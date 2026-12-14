@@ -17,30 +17,30 @@ internal sealed unsafe partial class CudaBackend
 {
     // The kernels of PtxKernels.StoredOperands for one type; Loaded false: none (the type not read so, or the module did
     // not load). Filters: the convolutions' (the type's zero bits read as +0: PtxKernels.StoredFilters).
-    private sealed record StoredOperandFunctions(bool Loaded, IntPtr[] Functions)
+    private sealed record StoredOperandFunctions(bool Loaded, CudaFunction?[] Functions)
     {
         public static readonly StoredOperandFunctions None = new(false, []);
 
-        public IntPtr AddRow => Functions[0];
+        public CudaFunction? AddRow => Functions[0];
 
-        public IntPtr BiasGelu => Functions[1];
+        public CudaFunction? BiasGelu => Functions[1];
 
-        public IntPtr LayerNorm => Functions[2];
+        public CudaFunction? LayerNorm => Functions[2];
 
-        public IntPtr GroupScale => Functions[3];
+        public CudaFunction? GroupScale => Functions[3];
 
-        public IntPtr GruCell => Functions[4];
+        public CudaFunction? GruCell => Functions[4];
 
-        public IntPtr MatMul => Functions[5];
+        public CudaFunction? MatMul => Functions[5];
 
         public bool Filters => Functions.Length > PtxKernels.StoredVectorKernels;
 
-        public IntPtr Depthwise => Functions[6];
+        public CudaFunction? Depthwise => Functions[6];
 
-        public IntPtr DepthwiseInput => Functions[7];
+        public CudaFunction? DepthwiseInput => Functions[7];
 
         // The implicit products: the forward pass's and the input gradient's, blocked or tiled.
-        public IntPtr Product(int pass, bool blocked) => Functions[pass == ConvolutionShapes.Forward ? (blocked ? 8 : 9) : (blocked ? 10 : 11)];
+        public CudaFunction? Product(int pass, bool blocked) => Functions[pass == ConvolutionShapes.Forward ? (blocked ? 8 : 9) : (blocked ? 10 : 11)];
     }
 
     // The stored operands' kernels of `s`'s type: null for float32's own words (the module's own kernels read them), else
@@ -70,20 +70,19 @@ internal sealed unsafe partial class CudaBackend
             if (DescribedPlan.ElementRead(description) is { } read)
             {
                 string moduleName = PtxKernels.StoredOperandsName(description);
-                if (LoadModuleText(moduleName, PtxKernels.StoredOperands(read, _shapes), out string? reason) is { } loaded)
+                if (LoadModuleText(moduleName, Ptx(() => PtxKernels.StoredOperands(read, _shapes)), out string? reason) is { } loaded)
                 {
                     using var quiet = DeviceException.Handled();
                     try
                     {
                         int count = PtxKernels.StoredFilters(read) ? PtxKernels.StoredOperandKernels.Length : PtxKernels.StoredVectorKernels;
-                        var made = new IntPtr[count];
+                        var made = new CudaFunction?[count];
                         for (int i = 0; i < count; i++)
                         {
                             var (name, parameters) = PtxKernels.StoredOperandKernels[i];
                             made[i] = loaded.Function(name, parameters, 0, -1);
                         }
 
-                        loaded.Publish();
                         functions = new StoredOperandFunctions(true, made);
                     }
                     catch (CudaException e)
@@ -135,7 +134,7 @@ internal sealed unsafe partial class CudaBackend
         long outputs = (long)batch * m * n;
         if (!stored.Loaded || transA || beta != 0f || outputs > int.MaxValue || (long)batch * k * Math.Max(m, n) > int.MaxValue)
         {
-            using var h = new HostCall(this, nameof(BatchedMatMul));
+            using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.BatchedMatMul);
             Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.BatchedMatMul(h[a], h[b], h[c], batch, m, n, k, transA, transB, beta);
             return true;
         }

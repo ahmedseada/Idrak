@@ -12,6 +12,9 @@ internal sealed class CpuStorage(CpuBackend backend, float[] data, int length) :
 {
     public float[] Data = data;                                         // null while evicted (Backend.Evict)
 
+    /// <summary>The described lanes settled for its products where it is a stored weight (made the first time one settles).</summary>
+    public ProductLanes? Lanes;
+
     /// <inheritdoc />
     public Span<float> HostMemory => Data.AsSpan(0, Length);
 }
@@ -27,12 +30,18 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     /// <summary>Element-wise work (≈ element operations) from which kernels split across cores: measured, see <see cref="CpuTuning.ParallelElements"/>.</summary>
     internal static int ParallelThreshold => CpuTuning.ParallelElements;
 
-    private readonly Dictionary<int, Stack<float[]>> _pool = [];
-
-    // When each size of the pool was last taken or given back (a count of pool events): the least recently used sizes go
-    // first when a miss frees cached blocks (ReleaseCachedFor).
-    private readonly Dictionary<int, long> _poolUsed = [];
+    // The pool: the arrays given back, by their size class (SizeClasses: a length rounded up to its class, each array of
+    // its class's length), a bucket each at the class's place, made the first time an array of the class comes back.
+    private readonly PoolBucket?[] _pool = new PoolBucket?[SizeClasses.Count];
     private long _poolClock;
+
+    // A class's arrays given back, and when the class was last taken or given back (a count of pool events): the least
+    // recently used classes go first when a miss frees cached blocks (ReleaseCachedFor).
+    private sealed class PoolBucket
+    {
+        public readonly Stack<float[]> Blocks = new();
+        public long Used;
+    }
     private readonly MemoryAccountant _memory;
     private readonly string? _name;
 
@@ -59,13 +68,20 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     {
         lock (_pool)
         {
-            foreach (var (length, bucket) in _pool)
+            foreach (var bucket in _pool)
             {
-                _memory.Freed((long)length * sizeof(float) * bucket.Count);
+                if (bucket is null)
+                {
+                    continue;
+                }
+
+                foreach (var data in bucket.Blocks)
+                {
+                    _memory.Freed((long)data.Length * sizeof(float));
+                }
             }
 
-            _pool.Clear();
-            _poolUsed.Clear();
+            Array.Clear(_pool);
         }
     }
 
@@ -123,16 +139,18 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     public override Storage Allocate(int length, bool zeroed)
     {
         ThrowIfDisposed();
-        long bytes = (long)length * sizeof(float);
+        int cls = SizeClasses.Of(length);                       // the array: the length rounded up to its class
+        int capacity = (int)Math.Min(SizeClasses.Size(cls), Array.MaxLength);
+        long bytes = (long)capacity * sizeof(float);
         bool releaseCache = _memory.MustReleaseCacheFor(bytes); // throws when over the in-use limit
         float[]? data = null;
         lock (_pool)
         {
-            if (_pool.TryGetValue(length, out var bucket) && bucket.Count > 0)
+            if (_pool[cls] is { Blocks.Count: > 0 } bucket)
             {
-                data = bucket.Pop();
-                _poolUsed[length] = ++_poolClock;
-                _memory.Reused(bytes);
+                data = bucket.Blocks.Pop();
+                bucket.Used = ++_poolClock;
+                _memory.Reused((long)data.Length * sizeof(float));
             }
         }
 
@@ -155,7 +173,7 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
                 ReleaseCachedFor(bytes);
             }
 
-            data = zeroed ? new float[length] : GC.AllocateUninitializedArray<float>(length);
+            data = zeroed ? new float[capacity] : GC.AllocateUninitializedArray<float>(capacity);
             _memory.Allocated(bytes);
         }
         else if (zeroed)
@@ -186,13 +204,10 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
                 return;                                                    // a tensor that outlived its backend: nothing to keep
             }
 
-            if (!_pool.TryGetValue(data.Length, out var bucket))
-            {
-                _pool[data.Length] = bucket = new Stack<float[]>();
-            }
-
-            bucket.Push(data);
-            _poolUsed[data.Length] = ++_poolClock;
+            int cls = SizeClasses.Below(data.Length);                     // (the class's length, or a longer one)
+            var bucket = _pool[cls] ??= new PoolBucket();
+            bucket.Blocks.Push(data);
+            bucket.Used = ++_poolClock;
             _memory.Returned((long)data.Length * sizeof(float));
         }
     }
@@ -206,26 +221,25 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
             long freed = 0;
             while (freed < bytes)
             {
-                int oldest = -1;
                 long stamp = long.MaxValue;
-                foreach (var (length, bucket) in _pool)
+                PoolBucket? found = null;
+                foreach (var bucket in _pool)
                 {
-                    if (bucket.Count > 0 && _poolUsed.GetValueOrDefault(length) < stamp)
+                    if (bucket is { Blocks.Count: > 0 } && bucket.Used < stamp)
                     {
-                        (oldest, stamp) = (length, _poolUsed.GetValueOrDefault(length));
+                        (stamp, found) = (bucket.Used, bucket);
                     }
                 }
 
-                if (oldest < 0)
+                if (found is null)
                 {
                     return;
                 }
 
-                var blocks = _pool[oldest];
-                long each = (long)oldest * sizeof(float);
+                var blocks = found.Blocks;
                 while (blocks.Count > 0 && freed < bytes)
                 {
-                    blocks.Pop();
+                    long each = (long)blocks.Pop().Length * sizeof(float);
                     _memory.Freed(each);
                     freed += each;
                 }
@@ -248,10 +262,12 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     {
         lock (_pool)
         {
-            foreach (var (length, bucket) in _pool)
+            foreach (var bucket in _pool)
             {
-                _memory.Freed((long)length * sizeof(float) * bucket.Count);
-                bucket.Clear();
+                while (bucket is { Blocks.Count: > 0 })
+                {
+                    _memory.Freed((long)bucket.Blocks.Pop().Length * sizeof(float));
+                }
             }
         }
     }
@@ -273,7 +289,7 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
         ThrowIfDisposed();
         if (source is MappedStorage mapped)
         {
-            CopyOutOfMapping(mapped, 0, destination, "downloaded (read whole, moved to another device)");
+            CopyOutOfMapping(mapped, 0, destination, s_downloaded);
             return;
         }
 
@@ -285,7 +301,7 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
         ThrowIfDisposed();
         if (source is MappedStorage mapped)
         {
-            CopyOutOfMapping(mapped, offset, destination, "downloaded (read whole, moved to another device)");
+            CopyOutOfMapping(mapped, offset, destination, s_downloaded);
             return;
         }
 
@@ -308,7 +324,7 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     {
         if (x is MappedStorage mapped)
         {
-            CopyOutOfMapping(mapped, 0, D(y).AsSpan(0, n), "copied (cloned)");
+            CopyOutOfMapping(mapped, 0, D(y).AsSpan(0, n), s_cloned);
             return;
         }
 

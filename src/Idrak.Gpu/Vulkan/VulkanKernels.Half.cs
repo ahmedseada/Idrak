@@ -36,7 +36,8 @@ internal static partial class VulkanKernels
     /// <summary>
     /// The float16 cache's kernel of <paramref name="form"/> for workgroups of <paramref name="width"/>, its reductions
     /// finished by a subgroup butterfly of <paramref name="butterfly"/> invocations (0: workgroup memory alone), as
-    /// <see cref="Get(string, int, int)"/> builds the others. Built anew each call: the backend keeps what it builds.
+    /// <see cref="VulkanKernelSpec.Built(int, int)"/> builds the others. Built anew each call: the backend keeps what it
+    /// builds.
     /// </summary>
     public static SpirvKernel Half(HalfForm form, int width, int butterfly = 0)
     {

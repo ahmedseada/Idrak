@@ -68,7 +68,7 @@ internal static partial class PtxKernels
 
     /// <summary>The float32 span module for padded head size <paramref name="d"/> (PTX 6.0, sm_50, as the main module).</summary>
     public static (string Name, string[] Kernels, string Source) SpanFloatModule(int d) =>
-        Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f32 d{d}"), sb =>
+        Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f32 d{d}"), [SpanFloatName(d), SpanFloatStridedName(d)], sb =>
         {
             SpanFloat(sb, d, strided: false);
             SpanFloat(sb, d, strided: true);
@@ -92,7 +92,7 @@ internal static partial class PtxKernels
     /// </summary>
     public static (string Name, string Source) SpanHalfModule(int d)
     {
-        var (name, _, source) = Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f16 d{d}"), sb => SpanFloat(sb, d, strided: false, half: true),
+        var (name, _, source) = Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f16 d{d}"), [SpanHalfName(d)], sb => SpanFloat(sb, d, strided: false, half: true),
             version: "6.0", target: "sm_50");
         return (name, source);
     }
@@ -204,17 +204,17 @@ internal static partial class PtxKernels
     // g = b·p_hk + h, key c at k (or v) + b·p_kb + h·p_kh + c·p_kr (floats).
     private const string SpanKeyLayoutParameters = ".param .u32 p_hk, .param .u32 p_kb, .param .u32 p_kh, .param .u32 p_kr";
 
-    // A module of its own: its PTX version and target, then the kernels `build` writes.
-    private static (string Name, string[] Kernels, string Source) Module(string name, Action<StringBuilder> build, string version, string target)
+    // A module of its own: its PTX version and target, then the kernels `build` writes (`kernels`, in the order it writes them).
+    private static (string Name, string[] Kernels, string Source) Module(string name, string[] kernels, Action<StringBuilder> build, string version, string target)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($".version {version}");
-        sb.AppendLine($".target {target}");
+        sb.AppendLine($".version {PtxVersion(version)}");
+        sb.AppendLine($".target {PtxTarget(target)}");
         sb.AppendLine(".address_size 64");
         sb.AppendLine();
         build(sb);
         string source = sb.ToString();
-        return (name, KernelNames(source), source);
+        return (name, kernels, source);
     }
 
     // The parameters of the kernels (as attention_spans_f32's).
@@ -383,7 +383,7 @@ internal static partial class PtxKernels
                 .visible .entry {{name}}(
                     {{SpanHalfParameters}}
                 )
-                {
+                {{EntryOpen()}}
                     .reg .pred %p<16>;
                     .reg .b32 %r<64>;
                     .reg .b64 %rd<24>;
@@ -441,7 +441,7 @@ internal static partial class PtxKernels
                 .visible .entry {{name}}(
                     {{SpanParameters}}, .param .f32 p_softcap{{(strided ? ",\n    " + SpanLayoutParameters + ",\n    " + SpanKeyLayoutParameters : "")}}
                 )
-                {
+                {{EntryOpen()}}
                     .reg .pred %p<16>;
                     .reg .b32 %r<64>;
                     .reg .b64 %rd<24>;

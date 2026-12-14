@@ -45,7 +45,7 @@ internal sealed partial class VulkanBackend
         {
             if (!StoredConvolution(x, weight, bias, y, in g, filters, groups, activation))
             {
-                using var h = new HostCall(this, nameof(Convolution));
+                using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.Convolution);
                 Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
             }
 
@@ -61,11 +61,11 @@ internal sealed partial class VulkanBackend
         int flags = (bias is null ? 0 : 1) | (int)activation << 1;
         ReadOnlySpan<Storage> storages = [x, weight, bias ?? weight, y];
         Span<int> buffer = stackalloc int[ConvCandidatesMost];
-        var candidates = ConvCandidates(ConvolutionShapes.Forward, in g, filters, groups, buffer);
-        int choice = ConvChoice(ConvolutionShapes.Forward, in g, filters, groups, activation, candidates, out var key, out bool measure);
+        var candidates = ConvCandidates(ConvolutionShapes.Forward, in g, filters, groups, buffer, out var at);
+        int choice = ConvChoice(ConvolutionShapes.Forward, in g, filters, groups, activation, candidates, at, out var key, out bool measure);
         if (measure)
         {
-            choice = MeasureConvolution(key, candidates.ToArray(), choice, storages, g, filters, groups, flags, activation);
+            choice = MeasureConvolution(key, candidates.ToArray(), at, storages, g, filters, groups, flags, activation);
         }
 
         RunConvolution(choice, storages, g, filters, groups, flags, activation);
@@ -79,7 +79,7 @@ internal sealed partial class VulkanBackend
             // through their type in registers (never widened).
             if (!StoredConvolutionInput(dy, weight, dx, in g, filters, groups))
             {
-                using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
+                using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.ConvolutionBackwardInput);
                 Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
             }
 
@@ -94,11 +94,11 @@ internal sealed partial class VulkanBackend
 
         ReadOnlySpan<Storage> storages = [dy, weight, dx];
         Span<int> buffer = stackalloc int[ConvCandidatesMost];
-        var candidates = ConvCandidates(ConvolutionShapes.Input, in g, filters, groups, buffer);
-        int choice = ConvChoice(ConvolutionShapes.Input, in g, filters, groups, ConvActivation.None, candidates, out var key, out bool measure);
+        var candidates = ConvCandidates(ConvolutionShapes.Input, in g, filters, groups, buffer, out var at);
+        int choice = ConvChoice(ConvolutionShapes.Input, in g, filters, groups, ConvActivation.None, candidates, at, out var key, out bool measure);
         if (measure)
         {
-            choice = MeasureConvolutionInput(key, candidates.ToArray(), choice, storages, g, filters, groups);
+            choice = MeasureConvolutionInput(key, candidates.ToArray(), at, storages, g, filters, groups);
         }
 
         RunConvolutionInput(choice, storages, g, filters, groups);
@@ -114,11 +114,12 @@ internal sealed partial class VulkanBackend
 
         ReadOnlySpan<Storage> storages = [x, dy, dweight];
         Span<int> buffer = stackalloc int[ConvCandidatesMost];
-        var candidates = ConvCandidates(ConvolutionShapes.Weight, in g, filters, groups, buffer);
-        int choice = ConvChoice(ConvolutionShapes.Weight, in g, filters, groups, ConvActivation.None, candidates, out var key, out bool measure);
+        var candidates = ConvCandidates(ConvolutionShapes.Weight, in g, filters, groups, buffer, out var at);
+        int choice = ConvChoice(ConvolutionShapes.Weight, in g, filters, groups, ConvActivation.None, candidates, at, out var key, out bool measure);
         if (measure)
         {
-            choice = MeasureConvolutionWeight(key, DistinctConvolutionWeight(candidates, choice, (long)g.N * g.OH * g.OW), choice, storages, g, filters, groups);
+            var distinct = DistinctConvolutionWeight(candidates, choice, (long)g.N * g.OH * g.OW);   // the formula's first
+            choice = MeasureConvolutionWeight(key, distinct, new ConvPlaces(0, -1, distinct[0] == WithWidth(Width, ConvComposed) ? 0 : -1), storages, g, filters, groups);
         }
 
         RunConvolutionWeight(choice, storages, g, filters, groups);
@@ -201,8 +202,8 @@ internal sealed partial class VulkanBackend
     private int StoredConvolutionVariant(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
         Span<int> buffer = stackalloc int[ConvCandidatesMost];
-        var candidates = ConvCandidates(pass, in g, filters, groups, buffer);
-        int variant = ConvChoice(pass, in g, filters, groups, activation, candidates, out _, out _) & 15;
+        var candidates = ConvCandidates(pass, in g, filters, groups, buffer, out var at);
+        int variant = ConvChoice(pass, in g, filters, groups, activation, candidates, at, out _, out _) & 15;
         if (variant == ConvDepthwise)
         {
             return ConvDepthwise;
@@ -227,17 +228,17 @@ internal sealed partial class VulkanBackend
     }
 
     // Measuring each pass, kept apart from the operations so their usual calls make no closure.
-    private int MeasureConvolution(VulkanTuneKey key, int[] candidates, int fallback, ReadOnlySpan<Storage> storages, ConvGeometry g, int filters, int groups,
+    private int MeasureConvolution(VulkanTuneKey key, int[] candidates, ConvPlaces at, ReadOnlySpan<Storage> storages, ConvGeometry g, int filters, int groups,
         int flags, ConvActivation activation) =>
-        ConvMeasure(key, candidates, fallback, storages.ToArray(), 1UL << 3, (c, s) => RunConvolution(c, s, g, filters, groups, flags, activation));
+        ConvMeasure(key, candidates, at, storages.ToArray(), 1UL << 3, (c, s) => RunConvolution(c, s, g, filters, groups, flags, activation));
 
-    private int MeasureConvolutionInput(VulkanTuneKey key, int[] candidates, int fallback, ReadOnlySpan<Storage> storages, ConvGeometry g, int filters,
+    private int MeasureConvolutionInput(VulkanTuneKey key, int[] candidates, ConvPlaces at, ReadOnlySpan<Storage> storages, ConvGeometry g, int filters,
         int groups) =>
-        ConvMeasure(key, candidates, fallback, storages.ToArray(), 1UL << 2, (c, s) => RunConvolutionInput(c, s, g, filters, groups));
+        ConvMeasure(key, candidates, at, storages.ToArray(), 1UL << 2, (c, s) => RunConvolutionInput(c, s, g, filters, groups));
 
-    private int MeasureConvolutionWeight(VulkanTuneKey key, int[] candidates, int fallback, ReadOnlySpan<Storage> storages, ConvGeometry g, int filters,
+    private int MeasureConvolutionWeight(VulkanTuneKey key, int[] candidates, ConvPlaces at, ReadOnlySpan<Storage> storages, ConvGeometry g, int filters,
         int groups) =>
-        ConvMeasure(key, candidates, fallback, storages.ToArray(), 1UL << 2, (c, s) => RunConvolutionWeight(c, s, g, filters, groups));
+        ConvMeasure(key, candidates, at, storages.ToArray(), 1UL << 2, (c, s) => RunConvolutionWeight(c, s, g, filters, groups));
 
     // Whether the kernels index every operand within an int (the storages' lengths are ints; the sums of positions too).
     private static bool ConvFits(in ConvGeometry g, int filters, int groups) =>
@@ -256,12 +257,12 @@ internal sealed partial class VulkanBackend
     // The path of one pass for this shape among `candidates` (ConvCandidates): stored, forced, or the formula's (see the
     // file's comment). `measure` is set when the shape should be measured now (ConvMeasure, under `key`; the formula's
     // choice is returned then).
-    private int ConvChoice(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation, ReadOnlySpan<int> candidates, out VulkanTuneKey key,
-        out bool measure)
+    private int ConvChoice(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation, ReadOnlySpan<int> candidates, ConvPlaces at,
+        out VulkanTuneKey key, out bool measure)
     {
         key = default;
         measure = false;
-        int fallback = ConvFormula(pass, in g, filters, groups, candidates);
+        int fallback = candidates.Length > 0 ? candidates[Math.Max(at.Formula, 0)] : WithWidth(Width, ConvComposed);
         if (ConvolutionPath is int forced)
         {
             if (forced == ConvComposed)
@@ -269,12 +270,9 @@ internal sealed partial class VulkanBackend
                 return WithWidth(Width, ConvComposed);                     // runs anywhere (the composition goes in chunks)
             }
 
-            foreach (int c in candidates)
+            if (at.Forced >= 0)
             {
-                if ((c & 15) == forced && (WidthOf(c) == Width || forced == ConvComposed))
-                {
-                    return c;
-                }
+                return candidates[at.Forced];                              // the forced path at the device's width
             }
 
             return fallback;
@@ -286,7 +284,7 @@ internal sealed partial class VulkanBackend
         }
 
         key = new VulkanTuneKey(VulkanTuneOp.Convolution, ConvolutionShapes.Variant(pass, activation, groups), shape.A, shape.B, shape.C, shape.D, shape.E, shape.F);
-        if (TryTuned(key, out int known) && candidates.IndexOf(known) >= 0)
+        if (TryTuned(key, out int known) && candidates.Contains(known))      // the record's read: still one of the candidates
         {
             return known;
         }
@@ -302,9 +300,9 @@ internal sealed partial class VulkanBackend
 
     // Measures a pass's candidates on scratch copies of what it writes (bit i of `writes`: storage i); the formula's
     // choice where memory runs short.
-    private int ConvMeasure(VulkanTuneKey key, int[] candidates, int fallback, Storage[] storages, ulong writes, Action<int, Storage[]> run)
+    private int ConvMeasure(VulkanTuneKey key, int[] candidates, ConvPlaces at, Storage[] storages, ulong writes, Action<int, Storage[]> run)
     {
-        int chosen = fallback;
+        int formula = candidates.Length > 0 ? candidates[Math.Max(at.Formula, 0)] : WithWidth(Width, ConvComposed), chosen = formula;
         var lengths = new int[storages.Length];
         for (int i = 0; i < storages.Length; i++)
         {
@@ -322,17 +320,17 @@ internal sealed partial class VulkanBackend
                 }
 
                 // The composed path once before the timing, so the products it runs measure their own choices first.
-                if (Array.IndexOf(candidates, WithWidth(Width, ConvComposed)) >= 0)
+                if (at.Composed >= 0)
                 {
                     run(WithWidth(Width, ConvComposed), bound);
                 }
 
-                chosen = Tune(key, candidates, fallback, c => run(c, bound));
+                chosen = Tune(key, candidates, at.Formula, c => run(c, bound));
             });
         }
         catch (ResourceLimitExceededException)
         {
-            return fallback;
+            return formula;
         }
 
         return chosen;
@@ -355,9 +353,10 @@ internal sealed partial class VulkanBackend
     // implicit product tiled and blocked at each candidate width where the workgroup counts take it (the weight gradient
     // at each split count whose partial sums fit a binding, and unfolded where the patches fit), the depthwise kernels
     // where every group reads one channel.
-    private ReadOnlySpan<int> ConvCandidates(int pass, in ConvGeometry g, int filters, int groups, Span<int> into)
+    private ReadOnlySpan<int> ConvCandidates(int pass, in ConvGeometry g, int filters, int groups, Span<int> into, out ConvPlaces at)
     {
-        int count = 0;
+        int count = 0, composedAt = -1, forcedAt = -1;
+        Span<int> tileAt = [-1, -1, -1, -1];                                    // at the device's width: [preferred at the formula's splits, at one; the small tile so]
         long patches = (long)g.Positions * g.PatchSize;
         long free = AvailableMemory() ?? long.MaxValue;
         bool composed = patches <= int.MaxValue && BlockBytes((int)Math.Min(patches, int.MaxValue)) <= MaxStorageBytes
@@ -365,12 +364,16 @@ internal sealed partial class VulkanBackend
         bool unfold = composed && pass == ConvolutionShapes.Weight;
         if (composed && pass != ConvolutionShapes.Weight)
         {
+            composedAt = count;
             into[count++] = WithWidth(Width, ConvComposed);
             composed = false;
         }
 
         var (rows, columns, _) = ConvProduct(pass, in g, filters, groups);
         long positions = (long)g.N * g.OH * g.OW;
+        int formulaEdge = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
+        int preferred = rows >= formulaEdge / 2 && columns >= formulaEdge / 2 ? ConvBlocked : ConvTile;
+        int formulaSplits = pass == ConvolutionShapes.Weight ? ConvolutionShapes.FormulaSplits(positions) : 1;
         long weights = (long)filters * (g.PatchSize / groups);
         ReadOnlySpan<int> splits = pass == ConvolutionShapes.Weight ? ConvSplitCounts : [1];
         ReadOnlySpan<int> variants = unfold ? [ConvTile, ConvBlocked, ConvUnfoldedTile, ConvUnfoldedBlocked] : [ConvTile, ConvBlocked];
@@ -395,22 +398,40 @@ internal sealed partial class VulkanBackend
                     long parts = pass == ConvolutionShapes.Weight ? ConvSplitPlan(choice, positions).Splits : 1;
                     if (parts == 1 || parts * weights <= int.MaxValue && BlockBytes((int)(parts * weights)) <= MaxStorageBytes)
                     {
+                        int slot = width != Width ? -1 : variant == preferred ? 0 : variant == ConvTile ? 2 : -1;
+                        if (slot >= 0)
+                        {
+                            tileAt[slot] = s == formulaSplits && tileAt[slot] < 0 ? count : tileAt[slot];
+                            tileAt[slot + 1] = s == 1 && tileAt[slot + 1] < 0 ? count : tileAt[slot + 1];
+                        }
+
+                        forcedAt = forcedAt < 0 && width == Width && ConvolutionPath == variant ? count : forcedAt;
                         into[count++] = choice;
                     }
                 }
             }
         }
 
+        int depthwiseAt = -1;
         if (ConvolutionShapes.Depthwise(in g, groups))
         {
+            depthwiseAt = count;
+            forcedAt = forcedAt < 0 && ConvolutionPath == ConvDepthwise ? count : forcedAt;
             into[count++] = WithWidth(Width, ConvDepthwise);
         }
 
         if (composed && count == 0)
         {
+            composedAt = count;
             into[count++] = WithWidth(Width, ConvComposed);               // the only path that runs
         }
 
+        // The formula's choice (see the file's comment): the depthwise kernels where offered; else at the device's width the
+        // preferred tile at the formula's splits, at one split, the small tile so; else the composed path; else the first.
+        int formula = depthwiseAt >= 0 ? depthwiseAt
+            : tileAt[0] >= 0 ? tileAt[0] : tileAt[1] >= 0 ? tileAt[1] : tileAt[2] >= 0 ? tileAt[2] : tileAt[3] >= 0 ? tileAt[3]
+            : composedAt >= 0 ? composedAt : 0;
+        at = new ConvPlaces(formula, forcedAt, composedAt);
         return into[..count];
     }
 
@@ -435,37 +456,41 @@ internal sealed partial class VulkanBackend
 
     // The weight gradient's candidates that ConvSplitPlan spreads differently, the formula's choice first: choices it
     // makes the same plan of would only be measured twice.
-    private int[] DistinctConvolutionWeight(ReadOnlySpan<int> candidates, int fallback, long positions) =>
-        [.. candidates.ToArray().Prepend(fallback).Distinct()
-            .DistinctBy(c => (c & 15) is ConvComposed or ConvDepthwise ? (WidthOf(c), c & 15, 0) : (WidthOf(c), c & 15, ConvSplitPlan(c, positions).Splits))];
-
-    // The formula's choice among the candidates (see the file's comment).
-    private int ConvFormula(int pass, in ConvGeometry g, int filters, int groups, ReadOnlySpan<int> candidates)
+    private int[] DistinctConvolutionWeight(ReadOnlySpan<int> candidates, int fallback, long positions)
     {
-        if (ConvFind(candidates, ConvDepthwise) is int depthwise and >= 0)
+        // Each (width, kind)'s splits kept last (the candidates come by width and kind, their splits ascending: ConvCandidates)
+        // and the formula's, at the width's place (half, the device's, twice: 0 to 2) and the kind: a candidate the plan
+        // spreads as one of those is measured already. The composed path and the depthwise kernels spread as one.
+        var last = new int[3 * 16];
+        var formulaSplits = new int[3 * 16];
+        var kept = new List<int>(candidates.Length + 1);
+        Keep(fallback, formula: true);
+        foreach (int c in candidates)
         {
-            return depthwise;
+            Keep(c, formula: false);
         }
 
-        var (rows, columns, _) = ConvProduct(pass, in g, filters, groups);
-        int edge = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
-        int splitBits = pass == ConvolutionShapes.Weight ? System.Numerics.BitOperations.Log2((uint)ConvolutionShapes.FormulaSplits((long)g.N * g.OH * g.OW)) << 4 : 0;
-        int variant = rows >= edge / 2 && columns >= edge / 2 ? ConvBlocked : ConvTile;
-        ReadOnlySpan<int> order = [variant | splitBits, variant, ConvTile | splitBits, ConvTile, ConvComposed];
-        foreach (int v in order)
+        return [.. kept];
+
+        void Keep(int c, bool formula)
         {
-            if (ConvFind(candidates, v) is int found and >= 0)
+            int kind = c & 15;
+            int slot = Math.Clamp(System.Numerics.BitOperations.Log2((uint)WidthOf(c)) - System.Numerics.BitOperations.Log2((uint)Width) + 1, 0, 2) * 16 + kind;
+            int splits = kind is ConvComposed or ConvDepthwise ? 1 : ConvSplitPlan(c, positions).Splits;
+            if (last[slot] == splits || formulaSplits[slot] == splits)
             {
-                return found;
+                return;
             }
-        }
 
-        return candidates.Length > 0 ? candidates[0] : WithWidth(Width, ConvComposed);
+            kept.Add(c);
+            last[slot] = splits;
+            formulaSplits[slot] = formula ? splits : formulaSplits[slot];
+        }
     }
 
-    // `variant` at the device's width when it is among the candidates, else -1.
-    private int ConvFind(ReadOnlySpan<int> candidates, int variant) =>
-        candidates.IndexOf(WithWidth(Width, variant)) >= 0 ? WithWidth(Width, variant) : -1;
+    // Positions among a pass's candidates (ConvCandidates), noted as each is placed: the formula's choice, the forced
+    // path's at the device's width (ConvolutionPath; −1 none), the composed path's (−1 none).
+    private readonly record struct ConvPlaces(int Formula, int Forced, int Composed);
 
     // The 76 bytes of push constants of every convolution kernel (chunk: the weight gradient's positions per split).
     private const int ConvPushBytes = 76;
@@ -476,7 +501,7 @@ internal sealed partial class VulkanBackend
 
     // Dispatches an implicit product (`kernel` blocked, `tile` its tiled variant): blocks of the tile along x (columns)
     // and y (rows), the batch entries along z (the kernels loop over those past the device's count).
-    private void RunConvProduct(string kernel, string tile, int choice, int rows, int columns, int batch, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    private void RunConvProduct(VulkanKernelSpec kernel, VulkanKernelSpec tile, int choice, int rows, int columns, int batch, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
     {
         int width = WidthOf(choice), variant = choice & 15;
         int edge = VulkanKernels.MatSide(width) * (ConvIsBlocked(variant) ? VulkanKernels.MatPer : 1);
@@ -495,7 +520,7 @@ internal sealed partial class VulkanBackend
             case ConvDepthwise:
             {
                 Span<byte> b = stackalloc byte[ConvPushBytes];
-                Grid("conv_depthwise", (long)g.N * filters * g.OH * g.OW, s, ConvPush(b, g, filters, groups, flags, 1));
+                Grid(VulkanKernels.ConvDepthwiseKernel, (long)g.N * filters * g.OH * g.OW, s, ConvPush(b, g, filters, groups, flags, 1));
                 return;
             }
 
@@ -503,7 +528,7 @@ internal sealed partial class VulkanBackend
             {
                 Span<byte> b = stackalloc byte[ConvPushBytes];
                 var (rows, columns, batch) = ConvProduct(ConvolutionShapes.Forward, in g, filters, groups);
-                RunConvProduct("conv_forward", "conv_forward_tile", choice, rows, columns, batch, s, ConvPush(b, g, filters, groups, flags, 1));
+                RunConvProduct(VulkanKernels.ConvForwardKernel, VulkanKernels.ConvForwardTileKernel, choice, rows, columns, batch, s, ConvPush(b, g, filters, groups, flags, 1));
                 return;
             }
         }
@@ -519,11 +544,11 @@ internal sealed partial class VulkanBackend
                 base.ConvolutionBackwardInputKernel(s[0], s[1], s[2], in g, filters, groups);
                 return;
             case ConvDepthwise:
-                Grid("conv_depthwise_backward_input", (long)g.N * g.C * g.H * g.W, s, ConvPush(b, g, filters, groups, 0, 1));
+                Grid(VulkanKernels.ConvDepthwiseBackwardInputKernel, (long)g.N * g.C * g.H * g.W, s, ConvPush(b, g, filters, groups, 0, 1));
                 return;
             default:
                 var (rows, columns, batch) = ConvProduct(ConvolutionShapes.Input, in g, filters, groups);
-                RunConvProduct("conv_backward_input", "conv_backward_input_tile", choice, rows, columns, batch, s, ConvPush(b, g, filters, groups, 0, 1));
+                RunConvProduct(VulkanKernels.ConvBackwardInputKernel, VulkanKernels.ConvBackwardInputTileKernel, choice, rows, columns, batch, s, ConvPush(b, g, filters, groups, 0, 1));
                 return;
         }
     }
@@ -540,7 +565,7 @@ internal sealed partial class VulkanBackend
                 base.ConvolutionBackwardWeightKernel(s[0], s[1], s[2], in g, filters, groups);
                 return;
             case ConvDepthwise:
-                Run("conv_depthwise_backward_weight", RowGroups((long)filters * g.KH * g.KW), 1, 1, s, ConvPush(b, g, filters, groups, 0, 1));
+                Run(VulkanKernels.ConvDepthwiseBackwardWeightKernel, RowGroups((long)filters * g.KH * g.KW), 1, 1, s, ConvPush(b, g, filters, groups, 0, 1));
                 return;
         }
 
@@ -548,7 +573,8 @@ internal sealed partial class VulkanBackend
         var (rows, columns, _) = ConvProduct(ConvolutionShapes.Weight, in g, filters, groups);
         int count = filters * (g.PatchSize / groups);
         bool unfolded = (choice & 15) is ConvUnfoldedTile or ConvUnfoldedBlocked;
-        var (kernel, tile) = unfolded ? ("conv_unfolded_weight", "conv_unfolded_weight_tile") : ("conv_backward_weight", "conv_backward_weight_tile");
+        var (kernel, tile) = unfolded ? (VulkanKernels.ConvUnfoldedWeightKernel, VulkanKernels.ConvUnfoldedWeightTileKernel)
+            : (VulkanKernels.ConvBackwardWeightKernel, VulkanKernels.ConvBackwardWeightTileKernel);
         Storage? cols = null, part = null;
         try
         {
@@ -569,7 +595,7 @@ internal sealed partial class VulkanBackend
             part = Allocate(splits * count, zeroed: false);
             RunConvProduct(kernel, tile, choice, rows, columns, groups * splits, [input, s[1], s[2], part], ConvPush(b, g, filters, groups, 0, splits, chunk));
             Span<byte> r = stackalloc byte[8];
-            Grid("conv_split_reduce", count, [part, s[2]], new Push(r).I(count).I(splits).Bytes);
+            Grid(VulkanKernels.ConvSplitReduceKernel, count, [part, s[2]], new Push(r).I(count).I(splits).Bytes);
         }
         finally
         {
@@ -589,7 +615,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[68];
-        Grid("avg_pool", (long)g.N * g.C * g.OH * g.OW, [x, y], PushPool(b, g, countIncludePad, padBottom, padRight));
+        Grid(VulkanKernels.AvgPoolKernel, (long)g.N * g.C * g.OH * g.OW, [x, y], PushPool(b, g, countIncludePad, padBottom, padRight));
     }
 
     public override void AvgPoolBackwardKernel(Storage dy, Storage dx, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
@@ -601,7 +627,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[68];
-        Grid("avg_pool_backward", (long)g.N * g.C * g.H * g.W, [dy, dx], PushPool(b, g, countIncludePad, padBottom, padRight));
+        Grid(VulkanKernels.AvgPoolBackwardKernel, (long)g.N * g.C * g.H * g.W, [dy, dx], PushPool(b, g, countIncludePad, padBottom, padRight));
     }
 
     private static ReadOnlySpan<byte> PushPool(Span<byte> bytes, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight) =>
@@ -620,7 +646,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[36];
-        Grid("resize_normalize", (long)planes * outHeight * outWidth, [x, coefficients, values, y],
+        Grid(VulkanKernels.ResizeNormalizeKernel, (long)planes * outHeight * outWidth, [x, coefficients, values, y],
             new Push(b).I(planes).I(Math.Max(channels, 1)).I(height).I(width).I(outHeight).I(outWidth).I(xTaps).I(yTaps).B(bytes).Bytes);
     }
 
@@ -636,7 +662,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[36];
-        Grid("interpolate", (long)planes * outHeight * outWidth, [x, y], PushInterpolation(b, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth));
+        Grid(VulkanKernels.InterpolateKernel, (long)planes * outHeight * outWidth, [x, y], PushInterpolation(b, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth));
     }
 
     public override void Interpolate2dBackwardKernel(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode,
@@ -649,7 +675,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[36];
-        Grid("interpolate_backward", (long)planes * height * width, [dy, dx],
+        Grid(VulkanKernels.InterpolateBackwardKernel, (long)planes * height * width, [dy, dx],
             PushInterpolation(b, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth));
     }
 
@@ -672,7 +698,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[20];
-        Grid("adaptive_avg_pool", (long)planes * outHeight * outWidth, [x, y], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
+        Grid(VulkanKernels.AdaptiveAvgPoolKernel, (long)planes * outHeight * outWidth, [x, y], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
     }
 
     public override void AdaptiveAvgPoolBackwardKernel(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
@@ -684,7 +710,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[20];
-        Grid("adaptive_avg_pool_backward", (long)planes * height * width, [dy, dx], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
+        Grid(VulkanKernels.AdaptiveAvgPoolBackwardKernel, (long)planes * height * width, [dy, dx], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
     }
 
     public override void AdaptiveMaxPoolKernel(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
@@ -696,7 +722,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[20];
-        Grid("adaptive_max_pool", (long)planes * outHeight * outWidth, [x, y, argmax], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
+        Grid(VulkanKernels.AdaptiveMaxPoolKernel, (long)planes * outHeight * outWidth, [x, y, argmax], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
     }
 
     public override void AdaptiveMaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
@@ -708,6 +734,6 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[20];
-        Grid("adaptive_max_pool_backward", (long)planes * height * width, [dy, argmax, dx], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
+        Grid(VulkanKernels.AdaptiveMaxPoolBackwardKernel, (long)planes * height * width, [dy, argmax, dx], new Push(b).I(planes).I(height).I(width).I(outHeight).I(outWidth).Bytes);
     }
 }

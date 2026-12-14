@@ -184,7 +184,7 @@ internal sealed unsafe partial class VulkanBackend : IDeviceTiming
     {
         int n = floats < 0 ? block.Length : floats;
         Span<byte> push = stackalloc byte[4];
-        Run("sum_partials", (uint)SumGroups(n), 1, 1, [block, _readPartials.Get(this, MostSumGroups)], new Push(push).I(n).Bytes);
+        Run(VulkanKernels.SumPartialsKernel, (uint)SumGroups(n), 1, 1, [block, _readPartials.Get(this, MostSumGroups)], new Push(push).I(n).Bytes);
     }
 
     private readonly KeptScratch _readPartials = new();

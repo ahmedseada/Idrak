@@ -140,6 +140,10 @@ internal static unsafe partial class CudaDriver
     [LibraryImport(Library)]
     public static partial int cuModuleGetFunction(out IntPtr function, IntPtr module, byte* name);
 
+    /// <summary>The offset and size of a kernel's parameter <paramref name="index"/>; CUDA_ERROR_INVALID_VALUE past its last (CUDA 12.4 drivers on).</summary>
+    [LibraryImport(Library)]
+    public static partial int cuFuncGetParamInfo(IntPtr function, nuint index, out nuint offset, out nuint size);
+
     public const int FunctionAttributeMaxDynamicSharedSizeBytes = 8;
 
     /// <summary>CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: the percent of each SM's L1 and shared memory a kernel prefers as shared memory (a hint).</summary>

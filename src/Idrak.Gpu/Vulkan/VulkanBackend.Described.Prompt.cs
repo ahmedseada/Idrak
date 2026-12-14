@@ -536,7 +536,7 @@ internal sealed unsafe partial class VulkanBackend
     // product, at its dispatch (StoredProductRounding asks it only from the proof). The clearly slower lanes are left out on
     // parts of x's rows (VulkanParts: the products of x's first rows, a prompt's more than a decoding step's).
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
-        TuneWithScratch(key, candidates, candidates[0], [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true,
+        TuneWithScratch(key, candidates, 0, [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true,
             partsOf: s => new VulkanParts(m, static (_, rows) => rows > DecodeRows, (lane, rows) => RunPrompt(lane, kernels, s[0], s[1], s[2], rows, n, k)));
 
     // One prompt lane's product (a choice: its lane over its splits of k; the staged term lane over `terms` and a lane over
@@ -847,7 +847,7 @@ internal sealed unsafe partial class VulkanBackend
                 into[i] = total.V;
             }, k.GridStrideX);
             var built = k.Build();
-            var made = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+            var made = new VulkanKernel(built) { DefaultSubgroupSize = true };
             kernel = Interlocked.CompareExchange(ref s_sumPlanes, made, null) ?? made;
         }
 

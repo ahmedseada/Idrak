@@ -38,7 +38,7 @@ internal sealed unsafe partial class CudaBackend
         try
         {
             t_sharedBytes = shared ? (uint)(4 * rows * states) : 0;
-            Launch(K(shared ? "ctc_loss_f32" : "ctc_loss_global_f32"), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta), P(losses),
+            Launch((shared ? _k.CtcLossF32 : _k.CtcLossGlobalF32), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta), P(losses),
                 P(work ?? losses), U(steps), U(batch), U(classes), U(blank), U(batchFirst ? 1 : 0), U(zeroInfinity ? 1 : 0), U(states));
         }
         finally
@@ -68,7 +68,7 @@ internal sealed unsafe partial class CudaBackend
         try
         {
             t_sharedBytes = shared ? (uint)(4 * rows * states) : 0;
-            Launch(K(shared ? "ctc_loss_bwd_f32" : "ctc_loss_bwd_global_f32"), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta),
+            Launch((shared ? _k.CtcLossBwdF32 : _k.CtcLossBwdGlobalF32), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta),
                 P(lossGrads), P(dLogProbs), P(alpha), P(work ?? alpha), U(steps), U(batch), U(classes), U(blank), U(batchFirst ? 1 : 0), U(zeroInfinity ? 1 : 0),
                 U(states));
         }
@@ -94,9 +94,9 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        foreach (string kernel in (ReadOnlySpan<string>)["ctc_loss_f32", "ctc_loss_bwd_f32"])
+        foreach (var kernel in (ReadOnlySpan<CudaFunction>)[_k.CtcLossF32, _k.CtcLossBwdF32])
         {
-            if (cuFuncSetAttribute(K(kernel), FunctionAttributeMaxDynamicSharedSizeBytes, room) != 0)
+            if (cuFuncSetAttribute(kernel, FunctionAttributeMaxDynamicSharedSizeBytes, room) != 0)
             {
                 return;
             }

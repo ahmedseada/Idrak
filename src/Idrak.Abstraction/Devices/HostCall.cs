@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Abstraction.Operations;
 
 namespace Idrak.Abstraction.Devices;
 
@@ -22,14 +23,35 @@ namespace Idrak.Abstraction.Devices;
 internal sealed class HostCall : IDisposable
 {
     private readonly Backend _device;
-    private readonly List<(Storage Device, Storage Host, float[] Before)> _mirrors = [];
+    private readonly List<Mirrored> _mirrors = [];
+
+    /// <summary>
+    /// A storage's mirror in a fallback: the call, the storage, its CPU storage and the words it held when mirrored. The
+    /// storage holds it (Storage.HostMirror) while the call runs, so an argument passed twice finds its mirror there; one
+    /// another call holds at the time (two threads' fallbacks on one storage) is mirrored apart.
+    /// </summary>
+    internal sealed record Mirrored(HostCall Call, Storage Device, Storage Host, float[] Before);
 
     /// <summary>Starts a fallback of the operation named <paramref name="operation"/> (counted under that name).</summary>
-    public HostCall(Backend device, string operation)
+    public HostCall(Backend device, Operation operation)
+        : this(device, operation.Index, operation.Name)
+    {
+    }
+
+    private HostCall(Backend device, int slot, string name)
     {
         _device = device;
-        device.HostCalled(operation);                                      // Kernels.HostCalls, KernelTrace, telemetry
+        device.HostCalled(slot, name);                                     // Kernels.HostCalls, KernelTrace, telemetry
     }
+
+    /// <summary>The fallbacks' slots: each operation's (its index), then the device's copy and its block copy.</summary>
+    internal const int Slots = OperationIndex.Count + 2;
+
+    /// <summary>Starts a fallback of the device's copy (counted as "Copy", at its own slot past the operations').</summary>
+    public static HostCall OfCopy(Backend device) => new(device, OperationIndex.Count, "Copy");
+
+    /// <summary>Starts a fallback of the device's strided block copy (counted as "Copy2D", at its own slot after the copy's).</summary>
+    public static HostCall OfCopy2D(Backend device) => new(device, OperationIndex.Count + 1, "Copy2D");
 
     /// <summary>The CPU's storage for <paramref name="storage"/>: itself where the CPU holds it, else its mirror.</summary>
     public Storage this[Storage storage]
@@ -41,12 +63,9 @@ internal sealed class HostCall : IDisposable
                 return storage;                                            // the CPU's own: its kernels read it as it is
             }
 
-            foreach (var (device, host, _) in _mirrors)
+            if (Volatile.Read(ref storage.HostMirror) is { } held && ReferenceEquals(held.Call, this))
             {
-                if (ReferenceEquals(device, storage))
-                {
-                    return host;
-                }
+                return held.Host;
             }
 
             var mirror = CpuBackend.Instance.Allocate(storage.Length, zeroed: false);
@@ -69,7 +88,9 @@ internal sealed class HostCall : IDisposable
 
                 var before = ArrayPool<float>.Shared.Rent(storage.Length);
                 values.CopyTo(before);
-                _mirrors.Add((storage, mirror, before));
+                var mirrored = new Mirrored(this, storage, mirror, before);
+                _mirrors.Add(mirrored);
+                Interlocked.CompareExchange(ref storage.HostMirror, mirrored, null);
             }
             catch
             {
@@ -89,8 +110,10 @@ internal sealed class HostCall : IDisposable
     {
         // Every mirror is freed and its snapshot returned even when a copy back fails; the first failure is rethrown.
         Exception? failure = null;
-        foreach (var (device, host, before) in _mirrors)
+        foreach (var mirrored in _mirrors)
         {
+            var (_, device, host, before) = mirrored;
+            Interlocked.CompareExchange(ref device.HostMirror, null, mirrored);
             try
             {
                 var values = CpuBackend.D(host).AsSpan(0, device.Length);

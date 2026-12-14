@@ -10,10 +10,8 @@ namespace Idrak.Gpu.Vulkan;
 // scatter, so they need no atomics and give the same bits run after run.
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> ConvKernels()
-    {
-        // cols[(n, oh, ow), (c, kh, kw)] = x[n, c, oh·sh - ph + kh·dh, ow·sw - pw + kw·dw], 0 outside the image.
-        yield return ("im2col", () =>
+    // cols[(n, oh, ow), (c, kh, kw)] = x[n, c, oh·sh - ph + kh·dh, ow·sw - pw + kw·dw], 0 outside the image.
+    internal static readonly VulkanKernelSpec Im2colKernel = new("im2col", () =>
         {
             var k = new KernelBuilder("im2col", Block);
             var (x, cols) = (k.Buffer("x"), k.Buffer("cols"));
@@ -37,9 +35,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dx += fold(dcols): an invocation per input element adds the column entries that read it, windows in row order
-        // (a dilated window reads the element only where its offset from the window's start is a whole number of steps).
-        yield return ("col2im", () =>
+    // dx += fold(dcols): an invocation per input element adds the column entries that read it, windows in row order
+    // (a dilated window reads the element only where its offset from the window's start is a whole number of steps).
+    internal static readonly VulkanKernelSpec Col2imKernel = new("col2im", () =>
         {
             var k = new KernelBuilder("col2im", Block);
             var (dcols, dx) = (k.Buffer("dcols"), k.Buffer("dx"));
@@ -74,10 +72,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y = the largest value of each window; argmax = its flat input index (int bits). The first maximum in row order
-        // wins; padded positions never do; a NaN wins and stays (as the CPU's Max); a window wholly in the padding gives
-        // -inf at the plane's first element.
-        yield return ("max_pool", () =>
+    // y = the largest value of each window; argmax = its flat input index (int bits). The first maximum in row order
+    // wins; padded positions never do; a NaN wins and stays (as the CPU's Max); a window wholly in the padding gives
+    // -inf at the plane's first element.
+    internal static readonly VulkanKernelSpec MaxPoolKernel = new("max_pool", () =>
         {
             var k = new KernelBuilder("max_pool", Block);
             var (x, y, argmax) = (k.Buffer("x"), k.Buffer("y"), k.Buffer("argmax"));
@@ -110,10 +108,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dx[argmax[o]] += dy[o]: an invocation per input element adds dy of the windows that cover it and chose it, in
-        // window order. Where a window can lie wholly in the padding (padding ≥ window), its argmax is the plane's first
-        // element, so that element's invocation walks every window of the plane.
-        yield return ("max_pool_backward", () =>
+    // dx[argmax[o]] += dy[o]: an invocation per input element adds dy of the windows that cover it and chose it, in
+    // window order. Where a window can lie wholly in the padding (padding ≥ window), its argmax is the plane's first
+    // element, so that element's invocation walks every window of the plane.
+    internal static readonly VulkanKernelSpec MaxPoolBackwardKernel = new("max_pool_backward", () =>
         {
             var k = new KernelBuilder("max_pool_backward", Block);
             var (dy, argmax, dx) = (k.Buffer("dy"), k.Buffer("argmax"), k.Buffer("dx"));
@@ -144,7 +142,9 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] ConvKernels() => [Im2colKernel, Col2imKernel, MaxPoolKernel, MaxPoolBackwardKernel];
 
     // The window geometry push constants, in the order every window kernel declares them.
     private readonly record struct WindowGeometry(Val N, Val C, Val H, Val W, Val KH, Val KW, Val SH, Val SW, Val PH, Val PW, Val OH, Val OW, Val DH, Val DW);

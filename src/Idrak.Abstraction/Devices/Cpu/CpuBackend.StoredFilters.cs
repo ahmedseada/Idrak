@@ -56,7 +56,7 @@ internal sealed unsafe partial class CpuBackend
                 fixed (float* pt = rented)
                 {
                     var transpose = new PatchColumns(pa, pt, m, k);
-                    Rows("FilterPatches", transpose, groups * k, m, 1);
+                    Rows(CpuLaneSites.FilterPatches, transpose, groups * k, m, 1);
                     var forward = new FilterForward(pt, pc, groups, m, n, k);
                     WithVector(weight, (byte*)ww, ref forward);
                 }
@@ -93,7 +93,7 @@ internal sealed unsafe partial class CpuBackend
         public bool Run<TG>(TG filters) where TG : struct, IVectorRead
         {
             int blocks = (m + FilterBlock - 1) / FilterBlock;
-            Rows("FilterProducts", new FilterForwardRows<TG>(t, filters, c, groups, m, n, k, blocks), groups * blocks, n, FilterBlock * Math.Max(1, Math.Min(k, 1 << 16)));
+            Rows(CpuLaneSites.FilterProducts, new FilterForwardRows<TG>(t, filters, c, groups, m, n, k, blocks), groups * blocks, n, FilterBlock * Math.Max(1, Math.Min(k, 1 << 16)));
             return true;
         }
     }
@@ -205,7 +205,7 @@ internal sealed unsafe partial class CpuBackend
                 return true;
             }
 
-            Rows("FilterProductsInput", new FilterInputRows<TG>(a, lda, filters, c, groups, m, n, k), groups * m, n, Math.Max(1, Math.Min(k, 1 << 16)));
+            Rows(CpuLaneSites.FilterProductsInput, new FilterInputRows<TG>(a, lda, filters, c, groups, m, n, k), groups * m, n, Math.Max(1, Math.Min(k, 1 << 16)));
             return true;
         }
     }

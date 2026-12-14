@@ -153,6 +153,17 @@ internal static class CpuChoices
         }
     }
 
+    /// <summary>
+    /// Keeps <paramref name="value"/> for <paramref name="group"/> under <paramref name="variant"/> in this process alone, never
+    /// in the machine's file: an open tie's code (CpuBackend.TieEntry) while the pass re-times it; its decision is kept by
+    /// <see cref="Keep"/>, as every decided choice is.
+    /// </summary>
+    public static void KeepHere(string group, string variant, string value)
+    {
+        EnsureLoaded();
+        s_kept[group + " " + variant] = value + "\t" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+    }
+
     // The group's variants (keys of its words and one more) past the MostVariants most recently measured.
     private static List<string> Older(Dictionary<string, string> entries, string group)
     {

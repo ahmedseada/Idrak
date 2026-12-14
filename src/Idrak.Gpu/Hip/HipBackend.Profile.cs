@@ -82,11 +82,11 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
         _profile = [];
     }
 
-    Dictionary<string, (long Calls, long Ticks, double Flops)> IKernelProfiler.StopProfile()
+    IReadOnlyList<KernelProfile> IKernelProfiler.StopProfile()
     {
         var profile = _profile ?? [];
         _profile = null;
-        return profile;
+        return [.. profile.Select(e => new KernelProfile(e.Key, e.Value.Calls, e.Value.Ticks, e.Value.Flops))];
     }
 
     /// <summary>

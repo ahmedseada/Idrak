@@ -16,25 +16,44 @@ namespace Idrak.Gpu.Cuda;
 // - Freeing: a chunk's block goes back to the pool by its size like any other (Return); only when the pool's cache is
 //   released (ReleaseCachedMemory) does it go back to its chunk's free ranges, merged with its neighbours, and a chunk
 //   with nothing taken goes back to the driver.
+// - A chunk's ranges, taken and free, are a list in address order (each linked to its neighbours): a block holds its own
+//   range, so giving it back merges it with the free ranges beside it at once.
 // - Accounting: a new chunk counts as cached; a block taken from it moves its bytes to in use, as a cached block reused.
 // - Never while a graph is recorded (the recording owns the blocks freed meanwhile), and never for a host block.
 // - A full device: any block may take a chunk's free room (ChunkRoom) before the allocation fails.
 internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
 {
-    private sealed class Chunk(ulong address, long bytes)
+    internal sealed class Chunk(ulong address, long bytes)
     {
         public readonly ulong Address = address;
         public readonly long Bytes = bytes;
-        public readonly SortedDictionary<long, long> Free = new() { [0] = bytes };   // offset → bytes
         public long FreeBytes = bytes;
+
+        // Its first range (the ranges in address order: the whole chunk, free, at first).
+        public ChunkRange First = null!;
+
+        // Its place among the backend's chunks.
+        public int Place;
+
+        // Blocks taken from it now.
+        public int Taken;
+    }
+
+    /// <summary>A range of a chunk, taken (a block's) or free, between its neighbours in address order.</summary>
+    internal sealed class ChunkRange(Chunk chunk, long offset, long bytes)
+    {
+        public readonly Chunk Chunk = chunk;
+        public long Offset = offset, Bytes = bytes;
+        public bool Free = true;
+        public ChunkRange? Previous, Next;
     }
 
     // Blocks start on this boundary inside a chunk (the driver's own allocations are at least 256-byte aligned).
     private const long ChunkAlignment = 512;
 
-    // Under the pool lock: the chunks, and every block taken from one by its address (its chunk and its bytes).
+    // Under the pool lock: the chunks in the order made (first fit across them), and how many blocks they hold.
     private readonly List<Chunk> _chunks = [];
-    private readonly Dictionary<ulong, (Chunk Chunk, long Bytes)> _chunkBlocks = [];
+    private int _chunkBlocks;
 
     [ThreadStatic]
     private static int t_longLived;
@@ -110,17 +129,16 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         return page > 0 && chunk > 0 && bytes >= page / 2 && bytes % page != 0 && bytes <= chunk / 4;
     }
 
-    // A block of `bytes` from a chunk (a new one when none has room), with its capacity in floats; 0 when no chunk can
-    // be made (the caller then allocates the block alone). With the work stream held, outside the pool lock.
-    private ulong ChunkTake(long bytes, out int capacity)
+    // A block of `bytes` from a chunk (a new one when none has room); null when no chunk can be made (the caller then
+    // allocates the block alone). With the work stream held, outside the pool lock.
+    private CudaBlock? ChunkTake(long bytes)
     {
         long size = (bytes + ChunkAlignment - 1) / ChunkAlignment * ChunkAlignment;
-        capacity = (int)(size / sizeof(float));
         lock (_pool)
         {
             foreach (var chunk in _chunks)
             {
-                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is var found && found != 0)
+                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is { } found)
                 {
                     return found;
                 }
@@ -130,12 +148,13 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         long chunkBytes = Math.Max(ChunkSize, (size + Page - 1) / Page * Page);
         if (cuMemGetInfo(out nuint free, out _) != 0 || (long)free - chunkBytes < MemoryReserve || cuMemAlloc(out ulong address, (nuint)chunkBytes) != 0)
         {
-            return 0;
+            return null;
         }
 
         lock (_pool)
         {
-            var made = new Chunk(address, chunkBytes);
+            var made = new Chunk(address, chunkBytes) { Place = _chunks.Count };
+            made.First = new ChunkRange(made, 0, chunkBytes);
             _chunks.Add(made);
             ChunksAllocated++;
             _memory.Allocated(chunkBytes);
@@ -145,83 +164,108 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
     }
 
     // A block of `bytes` from the chunks' free room, for any block once the device has no room of its own (no chunk is
-    // made for it); 0 when none holds it.
-    private ulong ChunkRoom(long bytes, out int capacity)
+    // made for it); null when none holds it.
+    private CudaBlock? ChunkRoom(long bytes)
     {
         long size = (bytes + ChunkAlignment - 1) / ChunkAlignment * ChunkAlignment;
-        capacity = (int)Math.Min(int.MaxValue, size / sizeof(float));
+        if (size / sizeof(float) > int.MaxValue)
+        {
+            return null;
+        }
+
         lock (_pool)
         {
             foreach (var chunk in _chunks)
             {
-                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is var found && found != 0)
+                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is { } found)
                 {
                     return found;
                 }
             }
         }
 
-        return 0;
+        return null;
     }
 
-    // The first free range of `chunk` that holds `size` bytes, taken from its start; 0 when none does. Under the pool lock.
-    private ulong TakeFrom(Chunk chunk, long size)
+    // The first free range of `chunk` (in address order) that holds `size` bytes, taken from its start (the rest a free
+    // range after it); null when none does. Under the pool lock.
+    private CudaBlock? TakeFrom(Chunk chunk, long size)
     {
-        foreach (var (offset, length) in chunk.Free)
+        for (var range = chunk.First; range is not null; range = range.Next)
         {
-            if (length < size)
+            if (!range.Free || range.Bytes < size)
             {
                 continue;
             }
 
-            chunk.Free.Remove(offset);
-            if (length > size)
+            if (range.Bytes > size)
             {
-                chunk.Free[offset + size] = length - size;
+                var rest = new ChunkRange(chunk, range.Offset + size, range.Bytes - size) { Previous = range, Next = range.Next };
+                if (range.Next is { } next)
+                {
+                    next.Previous = rest;
+                }
+
+                (range.Next, range.Bytes) = (rest, size);
             }
 
+            range.Free = false;
             chunk.FreeBytes -= size;
-            ulong address = chunk.Address + (ulong)offset;
-            _chunkBlocks[address] = (chunk, size);
+            chunk.Taken++;
+            _chunkBlocks++;
             ChunkedBlocks++;
-            return address;
+            return CudaBlock.Chunked(chunk.Address + (ulong)range.Offset, (int)(size / sizeof(float)), range);
         }
 
-        return 0;
+        return null;
     }
 
     // Gives a cached block back to its chunk (merged with the free ranges beside it), and the chunk back to the driver
     // when nothing in it is taken; false when the block is not a chunk's. Under the pool lock, the work stream synchronized.
-    private bool ChunkRelease(ulong pointer)
+    private bool ChunkRelease(CudaBlock block)
     {
-        if (_chunkBlocks.Count == 0 || !_chunkBlocks.Remove(pointer, out var block))
+        if (block.Range is not { Free: false } range)
         {
             return false;
         }
 
-        var chunk = block.Chunk;
-        long offset = (long)(pointer - chunk.Address), size = block.Bytes;
-        foreach (var (start, length) in chunk.Free)
+        var chunk = range.Chunk;
+        long bytes = range.Bytes;
+        range.Free = true;
+        if (range.Previous is { Free: true } before)
         {
-            if (start + length == offset)
+            before.Bytes += range.Bytes;                                   // merged with the range before it
+            before.Next = range.Next;
+            if (range.Next is { } following)
             {
-                chunk.Free.Remove(start);
-                (offset, size) = (start, length + size);                   // merged with the range before it
-                break;
+                following.Previous = before;
+            }
+
+            range = before;
+        }
+
+        if (range.Next is { Free: true } after)
+        {
+            range.Bytes += after.Bytes;                                    // and with the one after it
+            range.Next = after.Next;
+            if (after.Next is { } following)
+            {
+                following.Previous = range;
             }
         }
 
-        if (chunk.Free.Remove(offset + size, out long after))
-        {
-            size += after;                                                 // and with the one after it
-        }
-
-        chunk.Free[offset] = size;
-        chunk.FreeBytes += block.Bytes;
+        chunk.FreeBytes += bytes;
+        chunk.Taken--;
+        _chunkBlocks--;
         if (chunk.FreeBytes == chunk.Bytes)
         {
             Check(cuMemFree(chunk.Address), nameof(cuMemFree));
-            _chunks.Remove(chunk);
+            _chunks.RemoveAt(chunk.Place);                                 // the later chunks keep their order
+            for (int i = chunk.Place; i < _chunks.Count; i++)
+            {
+                _chunks[i].Place = i;
+            }
+
             _memory.Freed(chunk.Bytes);
         }
 

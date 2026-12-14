@@ -92,7 +92,7 @@ internal sealed partial class VulkanBackend
 
     // A gather from a table larger than a binding ([vocabulary, rows of `rowWords` words]): one dispatch per window of
     // table rows. False when the indices or the output do not fit a binding or no window of one row fits.
-    private bool GatherWindows(string kernel, Storage table, Storage indices, Storage y, int count, int dim, int vocabulary, int rowWords)
+    private bool GatherWindows(VulkanKernelSpec kernel, Storage table, Storage indices, Storage y, int count, int dim, int vocabulary, int rowWords)
     {
         long rowBytes = (long)rowWords * 4;
         long window = WindowRows(MaxStorageBytes, StorageAlignment, 1, [rowBytes]);

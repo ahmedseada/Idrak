@@ -142,20 +142,21 @@ internal static partial class PtxKernels
 
     /// <summary>
     /// The wide span gradient module (PTX 6.0, sm_50, as the main module): attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32 with
-    /// 8 dimensions per lane, their tiles in dynamic shared memory (<see cref="SpanBackwardWideShared"/>): loaded the first
+    /// 8 dimensions per lane, their tiles in dynamic shared memory (<see cref="SpanBackwardWideKeysShared"/>, <see cref="SpanBackwardWideQueriesShared"/>): loaded the first
     /// time a head size over 128 needs them, when the device's reported shared memory per block holds them.
     /// </summary>
     public static (string Name, string[] Kernels, string Source) SpanBackwardWideModule() =>
-        Module("attention spans backward f32 wide", sb =>
+        Module("attention spans backward f32 wide", [SpanBackwardWideKeysName, SpanBackwardWideQueriesName], sb =>
         {
             AttentionSpansBackwardKeys(sb, SpanBackwardWideKeysName, SpanWideSlots);
             AttentionSpansBackwardQueries(sb, SpanBackwardWideQueriesName, SpanWideSlots);
         }, version: "6.0", target: "sm_50");
 
-    /// <summary>Dynamic shared memory of a wide span gradient kernel (bytes): the kv kernel's Q and dO tiles, the q kernel's Kᵀ and Vᵀ.</summary>
-    public static int SpanBackwardWideShared(string kernel) => kernel == SpanBackwardWideKeysName
-        ? 2 * 4 * 32 * (32 * SpanWideSlots + 1)
-        : 2 * 4 * 32 * SpanWideSlots * 33;
+    /// <summary>Dynamic shared memory of the wide span gradient's kv kernel (bytes): its Q and dO tiles.</summary>
+    public const int SpanBackwardWideKeysShared = 2 * 4 * 32 * (32 * SpanWideSlots + 1);
+
+    /// <summary>Dynamic shared memory of the wide span gradient's q kernel (bytes): its Kᵀ and Vᵀ tiles.</summary>
+    public const int SpanBackwardWideQueriesShared = 2 * 4 * 32 * SpanWideSlots * 33;
 
     // A kernel's two shared tiles of `floats` each: static arrays (the main module's kernels, as they always were), or
     // the dynamic block at the kernel's own symbol (the wide ones), into %r16 and %r17.
@@ -185,7 +186,7 @@ internal static partial class PtxKernels
             .visible .entry {{name}}(
             {{SpanBackwardParameters}}
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .pred %dv<{{slots}}>;
                 .reg .f32 %gk<{{Keys * slots}}>;
@@ -431,7 +432,7 @@ internal static partial class PtxKernels
             .visible .entry {{name}}(
             {{SpanBackwardParameters}}
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .pred %dv<{{slots}}>;
                 .reg .f32 %gq<{{Rows * slots}}>;

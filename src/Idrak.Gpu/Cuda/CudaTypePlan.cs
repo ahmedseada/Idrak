@@ -47,58 +47,99 @@ internal sealed class CudaTypePlan
     /// <summary>What device <paramref name="ordinal"/>'s own backend keeps of the type, or null for an ordinal past the probe's.</summary>
     public OnDevice? On(int ordinal) => (uint)ordinal < (uint)_devices.Length ? _devices[ordinal] : null;
 
-    // The separate backends' own parts (each its own kernels, unloaded when it is disposed): few, held here until then.
-    private (Backend Owner, OnDevice Kept)[] _separate = [];
+    // The separate backends' own parts (each its own kernels, unloaded when it is disposed), at each backend's separate slot
+    // (CudaBackend.SeparateSlot: a number of its own while it lives), made the first time it keeps something of the type.
+    private OnDevice?[] _separate = [];
     private readonly Lock _gate = new();
 
-    /// <summary>What separate backend <paramref name="owner"/> keeps of the type (made the first time: <paramref name="added"/>).</summary>
-    public OnDevice Separate(Backend owner, out bool added)
+    public OnDevice Separate(int slot, out bool added)
     {
-        foreach (var (o, kept) in Volatile.Read(ref _separate))
+        var parts = Volatile.Read(ref _separate);
+        if ((uint)slot < (uint)parts.Length && Volatile.Read(ref parts[slot]) is { } kept)
         {
-            if (ReferenceEquals(o, owner))
+            added = false;
+            return kept;
+        }
+
+        lock (_gate)
+        {
+            if (slot >= _separate.Length)
+            {
+                var grown = new OnDevice?[Math.Max(slot + 1, 2 * _separate.Length)];
+                _separate.CopyTo(grown, 0);
+                Volatile.Write(ref _separate, grown);
+            }
+
+            if (_separate[slot] is { } made)
             {
                 added = false;
-                return kept;
-            }
-        }
-
-        lock (_gate)
-        {
-            foreach (var (o, kept) in _separate)
-            {
-                if (ReferenceEquals(o, owner))
-                {
-                    added = false;
-                    return kept;
-                }
+                return made;
             }
 
-            var made = new OnDevice();
-            Volatile.Write(ref _separate, [.. _separate, (owner, made)]);
             added = true;
-            return made;
+            return _separate[slot] = new OnDevice();
         }
     }
 
-    /// <summary>Drops what a disposed separate backend kept of the type.</summary>
-    public void Forget(Backend owner)
+    public void Forget(int slot)
     {
         lock (_gate)
         {
-            Volatile.Write(ref _separate, [.. _separate.Where(e => !ReferenceEquals(e.Owner, owner))]);
+            if (slot < _separate.Length)
+            {
+                _separate[slot] = null;
+            }
         }
     }
 
-    /// <summary>What one device's own backend keeps of the type.</summary>
+    /// <summary>
+    /// Where a rows product variant is kept (OnDevice.TryVariant): a place in fixed arrays of three tiers, each extent
+    /// derived from what the kernels and the measurements take (no growth): the row (alignment 1 to 32 bytes by log2 · 2 +
+    /// pairs, rows 1 to 16 by log2, the kind), the sizes' pair (stages, the span by log2, turn, ahead) and the block (lanes
+    /// and warps by log2), each a position computed directly from the values. Sizes past the bounds have no place: no
+    /// variant is loaded for them.
+    /// </summary>
+    internal readonly record struct VariantAt(int Align, bool Pairs, int Rows, PtxKernels.RowsKind Kind, PtxKernels.RowsSizes Sizes)
+    {
+        // The extents: alignments (FunctionsSlot) and rows (DescribedRowCounts) the module's kernels take, then the sizes'
+        // bounds (RowsSizes.Most*: SizeCandidates').
+        private const int AlignPlaces = 12, RowsPlaces = 5, StagePlaces = PtxKernels.RowsSizes.MostStages + 1, SpanPlaces = 9,
+            TurnPlaces = PtxKernels.RowsSizes.MostTurn + 1, AheadPlaces = PtxKernels.RowsSizes.MostAhead + 1, LanePlaces = 6, WarpPlaces = 6;
+
+        /// <summary>The rows' places, the pairs' and the blocks'.</summary>
+        public const int RowPlaces = AlignPlaces * RowsPlaces * PtxKernels.RowsKinds, PairPlaces = StagePlaces * SpanPlaces * TurnPlaces * AheadPlaces,
+            BlockPlaces = LanePlaces * WarpPlaces;
+
+        /// <summary>Whether every value is within its bounds (a place of its own).</summary>
+        public bool Fits => PowerOfTwo(Align, 32) && PowerOfTwo(Rows, 16) && Sizes.Stages is >= 0 and <= PtxKernels.RowsSizes.MostStages
+            && PowerOfTwo(Sizes.Span, PtxKernels.RowsSizes.MostSpan) && Sizes.Turn is >= 0 and <= PtxKernels.RowsSizes.MostTurn
+            && Sizes.Ahead is >= 0 and <= PtxKernels.RowsSizes.MostAhead && PowerOfTwo(Sizes.Lanes, PtxKernels.RowsSizes.MostLanes)
+            && PowerOfTwo(Sizes.Warps, PtxKernels.RowsSizes.MostWarps);
+
+        /// <summary>Its row's place.</summary>
+        public int Row => ((Log2(Align) * 2 + (Pairs ? 1 : 0)) * RowsPlaces + Log2(Rows)) * PtxKernels.RowsKinds + (int)Kind;
+
+        /// <summary>Its sizes' pair's place.</summary>
+        public int Pair => ((Sizes.Stages * SpanPlaces + Log2(Sizes.Span)) * TurnPlaces + Sizes.Turn) * AheadPlaces + Sizes.Ahead;
+
+        /// <summary>Its block's place.</summary>
+        public int Block => Log2(Sizes.Lanes) * WarpPlaces + Log2(Sizes.Warps);
+
+        private static bool PowerOfTwo(int value, int most) => value > 0 && value <= most && (value & (value - 1)) == 0;
+
+        private static int Log2(int value) => System.Numerics.BitOperations.Log2((uint)value);
+    }
+
     internal sealed class OnDevice
     {
-        // The kernels loaded for each (alignment, pairs), null where they could not be: few entries, walked.
-        private (int Align, bool Pairs, object? Functions)[] _functions = [];
+        // The kernels loaded for each (alignment, pairs) at log2 of the alignment · 2 + pairs (a row's alignment is a power
+        // of two up to 32 bytes), null where they could not be; each slot written once, as its module loads.
+        private readonly KeptFunctions?[] _functions = new KeptFunctions?[12];
 
-        // The shapes whose lane was reported: (what, its shape's five numbers): 0 a product (rows class, columns, depth), 1
-        // a group sharing x (rows, depth, each product's columns), 2 and 3 a fused pass (detail, rows, columns, depth).
-        private readonly HashSet<(int What, int A, int B, int C, int D, int E)> _said = [];
+        // A slot's kernels once their module was tried (null where they could not load).
+        private sealed record KeptFunctions(object? Functions);
+
+        private static int FunctionsSlot(int align, bool pairs) => System.Numerics.BitOperations.Log2((uint)align) * 2 + (pairs ? 1 : 0);
 
         /// <summary>The rate the device measured for the type's product (values a second), or null before it is measured.</summary>
         public double? Rate { get; set; }
@@ -115,21 +156,13 @@ internal sealed class CudaTypePlan
         /// <summary>The kernels loaded for (<paramref name="align"/>, <paramref name="pairs"/>): found (and what, null when they could not load) or not yet.</summary>
         public bool TryFunctions(int align, bool pairs, out object? functions)
         {
-            foreach (var entry in Volatile.Read(ref _functions))
-            {
-                if (entry.Align == align && entry.Pairs == pairs)
-                {
-                    functions = entry.Functions;
-                    return true;
-                }
-            }
-
-            functions = null;
-            return false;
+            var kept = Volatile.Read(ref _functions[FunctionsSlot(align, pairs)]);
+            functions = kept?.Functions;
+            return kept is not null;
         }
 
         /// <summary>Keeps the kernels loaded for (<paramref name="align"/>, <paramref name="pairs"/>) (the caller holds its load lock).</summary>
-        public void Keep(int align, bool pairs, object? functions) => Volatile.Write(ref _functions, [.. _functions, (align, pairs, functions)]);
+        public void Keep(int align, bool pairs, object? functions) => Volatile.Write(ref _functions[FunctionsSlot(align, pairs)], new KeptFunctions(functions));
 
         // The block-scaled float4 lane's kernels (CudaBackend.Float4.cs: one module a type and device), once loaded.
         private object? _float4;
@@ -201,43 +234,49 @@ internal sealed class CudaTypePlan
             Volatile.Write(ref _termsLoaded, true);
         }
 
-        // Kernels in sizes other than the module's (measured candidates and choices), each a module of its own, by name; 0
-        // where one did not load. Few entries, walked.
-        private (string Name, IntPtr Function)[] _variants = [];
+        // Kernels in sizes other than the module's (measured candidates and choices), each a module of its own, null where
+        // one did not load: at their places (VariantAt: a row's array made the first time one of its variants is kept, a
+        // pair's then), and every one kept in the order kept (Loaded).
+        private readonly KeptVariant?[]?[]?[] _variants = new KeptVariant?[]?[]?[VariantAt.RowPlaces];
+        private readonly List<CudaFunction?> _variantList = [];
 
-        /// <summary>The kernel <paramref name="name"/> in sizes of its own: found (0 where it did not load) or not yet.</summary>
-        public bool TryVariant(string name, out IntPtr function)
+        public bool TryVariant(in VariantAt at, out CudaFunction? function)
         {
-            foreach (var entry in Volatile.Read(ref _variants))
+            if (at.Fits && Volatile.Read(ref _variants[at.Row]) is { } row && Volatile.Read(ref row[at.Pair]) is { } pair
+                && Volatile.Read(ref pair[at.Block]) is { } kept)
             {
-                if (entry.Name == name)
-                {
-                    function = entry.Function;
-                    return true;
-                }
+                function = kept.Function;
+                return true;
             }
 
-            function = IntPtr.Zero;
+            function = null;
             return false;
         }
 
-        /// <summary>Keeps kernel <paramref name="name"/> (the caller holds its load lock).</summary>
-        public void KeepVariant(string name, IntPtr function) => Volatile.Write(ref _variants, [.. _variants, (name, function)]);
-
-        /// <summary>Every module's kernels kept (what <see cref="Keep"/> was given, null where they did not load) and every variant loaded.</summary>
-        public (object?[] Modules, IntPtr[] Variants) Loaded() =>
-            ([.. Volatile.Read(ref _functions).Select(f => f.Functions)], [.. Volatile.Read(ref _variants).Select(v => v.Function).Where(f => f != IntPtr.Zero)]);
-
-        /// <summary>Whether the product's shape is reported for the first time (true once a shape).</summary>
-        public bool FirstSaid(int rows, int columns, int depth) => FirstSaid(0, rows, columns, depth, 0, 0);
-
-        /// <summary>Whether a shape of <paramref name="what"/> (see the set's note) is reported for the first time (true once a shape).</summary>
-        public bool FirstSaid(int what, int a, int b, int c, int d, int e)
+        // Under the plan's typed lock (CudaBackend._typedLock); `at` within its bounds (VariantAt.Fits).
+        public void KeepVariant(in VariantAt at, CudaFunction? function)
         {
-            lock (_said)
+            var row = Volatile.Read(ref _variants[at.Row]);
+            if (row is null)
             {
-                return _said.Add((what, a, b, c, d, e));
+                row = new KeptVariant?[]?[VariantAt.PairPlaces];
+                Volatile.Write(ref _variants[at.Row], row);
             }
+
+            var pair = Volatile.Read(ref row[at.Pair]);
+            if (pair is null)
+            {
+                pair = new KeptVariant?[VariantAt.BlockPlaces];
+                Volatile.Write(ref row[at.Pair], pair);
+            }
+
+            Volatile.Write(ref pair[at.Block], new KeptVariant(function));
+            _variantList.Add(function);
         }
+
+        private sealed record KeptVariant(CudaFunction? Function);
+
+        public (object?[] Modules, CudaFunction?[] Variants) Loaded() =>
+            ([.. _functions.Where(f => f is not null).Select(f => f!.Functions)], [.. _variantList.Where(f => f is not null)]);
     }
 }

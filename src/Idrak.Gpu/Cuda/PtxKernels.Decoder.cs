@@ -691,8 +691,8 @@ internal static partial class PtxKernels
     internal static string StoredGainNorms(ElementGain read)
     {
         var sb = new StringBuilder();
-        sb.AppendLine(".version 6.0");
-        sb.AppendLine(".target sm_50");
+        sb.AppendLine($".version {PtxVersion("6.0")}");
+        sb.AppendLine($".target {PtxTarget("sm_50")}");
         sb.AppendLine(".address_size 64");
         sb.AppendLine();
         sb.AppendLine(".extern .shared .align 4 .b8 norm_chunks[];");
@@ -719,7 +719,7 @@ internal static partial class PtxKernels
     /// </summary>
     internal static (string Name, string Source) GainRowsModule(DescribedPlan p, int align, bool pairs)
     {
-        var sb = new StringBuilder(".version 6.0\n.target sm_50\n.address_size 64\n");
+        var sb = new StringBuilder($".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n");
         int words = DescribedModuleTables(sb, p);
         DescribedGather(sb, p, align, pairs, words, gainRows: true);
         return (GainRowsName(p, align, pairs), sb.ToString());
@@ -812,7 +812,7 @@ internal static partial class PtxKernels
         AppendParameters(sb, quant ? [.. pointers, "q", "s", "sums"] : float4 > 0 ? [.. pointers, "q", "s", "g"] : pointers,
             quant ? [("u32", "cols"), ("f32", "eps"), ("f32", "offset"), ("u32", "kp"), ("u32", "group")] : [("u32", "cols"), ("f32", "eps"), ("f32", "offset")]);
         sb.AppendLine(")");
-        sb.AppendLine("{");
+        sb.AppendLine(EntryOpen());
         sb.AppendLine("    .reg .pred %p<8>;");
         sb.AppendLine(inv, $"    .reg .pred %q<{U}>;");
         sb.AppendLine("    .reg .b32 %r<24>;");

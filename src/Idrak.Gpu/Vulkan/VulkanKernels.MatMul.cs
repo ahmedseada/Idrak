@@ -6,17 +6,16 @@ namespace Idrak.Gpu.Vulkan;
 // Matrix products: the float32 product tiled through workgroup memory.
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> MatMulKernels()
-    {
-        // The tiled float32 products: register-blocked (4 × 4 outputs per invocation) and one output per invocation, for
-        // workgroups of side × side invocations (side = MatSide(width)); the backend measures which (or the small kernel)
-        // is fastest per shape.
-        yield return ("batched_matmul", BatchedMatMul);
-        yield return ("batched_matmul_tile", BatchedMatMulTile);
+    // The tiled float32 products: register-blocked (4 × 4 outputs per invocation) and one output per invocation, for
+    // workgroups of side × side invocations (side = MatSide(width)); the backend measures which (or the small kernel)
+    // is fastest per shape.
+    internal static readonly VulkanKernelSpec BatchedMatmulKernel = new("batched_matmul", BatchedMatMul);
 
-        // batched_matmul for small products (attention heads, few rows): one invocation per output, no workgroup memory or
-        // barriers; any number of groups (grid stride over batch · m · n).
-        yield return ("batched_matmul_small", () =>
+    internal static readonly VulkanKernelSpec BatchedMatmulTileKernel = new("batched_matmul_tile", BatchedMatMulTile);
+
+    // batched_matmul for small products (attention heads, few rows): one invocation per output, no workgroup memory or
+    // barriers; any number of groups (grid stride over batch · m · n).
+    internal static readonly VulkanKernelSpec BatchedMatmulSmallKernel = new("batched_matmul_small", () =>
         {
             var k = new KernelBuilder("batched_matmul_small", Block);
             var (a, b, c) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("c"));
@@ -38,7 +37,9 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] MatMulKernels() => [BatchedMatmulKernel, BatchedMatmulTileKernel, BatchedMatmulSmallKernel];
 
     /// <summary>
     /// Side of the square workgroup of the tiled products for a width: the largest power of two whose square is at most

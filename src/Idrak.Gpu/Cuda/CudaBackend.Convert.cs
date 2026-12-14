@@ -15,7 +15,7 @@ namespace Idrak.Gpu.Cuda;
 internal sealed unsafe partial class CudaBackend
 {
     // The kernel (zero until loaded), or why it did not load.
-    private IntPtr _convert;
+    private CudaFunction? _convert;
     private string? _convertRefused;
 
     // Copies x's first n values into y in y's type where the kernel takes both types; false where it does not (the host's).
@@ -38,7 +38,7 @@ internal sealed unsafe partial class CudaBackend
             toField |= wide.NanSigned ? 1u << 12 : 0;
         }
 
-        IntPtr kernel = ConvertKernel();
+        CudaFunction? kernel = ConvertKernel();
         if (kernel == IntPtr.Zero)
         {
             return false;
@@ -109,28 +109,27 @@ internal sealed unsafe partial class CudaBackend
     // The kernel, loaded the first time (zero where it does not load: _convertRefused says why; the copy is then the host's).
     // Plain PTX: a refusal is the generator's fault (a failure the proof reports).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private IntPtr ConvertKernel()
+    private CudaFunction? ConvertKernel()
     {
-        if (_convert != IntPtr.Zero || _convertRefused is not null)
+        if (_convert != null || _convertRefused is not null)
         {
             return _convert;
         }
 
         lock (_typedLock)
         {
-            if (_convert != IntPtr.Zero || _convertRefused is not null)
+            if (_convert != null || _convertRefused is not null)
             {
                 return _convert;
             }
 
             string what = "the copy between element types";
-            if (LoadModuleText(what, PtxKernels.ConvertValues(), out string? reason) is { } loaded)
+            if (LoadModuleText(what, Ptx(PtxKernels.ConvertValues), out string? reason) is { } loaded)
             {
                 using var quiet = DeviceException.Handled();
                 try
                 {
                     var function = loaded.Function(PtxKernels.ConvertValuesName, 14, 0, -1);
-                    loaded.Publish();
                     _convert = function;
                 }
                 catch (CudaException e)

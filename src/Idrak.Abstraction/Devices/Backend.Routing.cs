@@ -27,7 +27,7 @@ public abstract partial class Backend
     public virtual void RouteTopKKernel(Storage probabilities, Storage weights, Storage offsets, Storage tokenOfRow, Storage slotRow, int tokens, int experts, int k,
         bool normalize)
     {
-        using var h = new HostCall(this, nameof(RouteTopK));
+        using var h = new HostCall(this, Ops.RouteTopK);
         Cpu.CpuBackend.Instance.RouteTopK(h[probabilities], h[weights], h[offsets], h[tokenOfRow], h[slotRow], tokens, experts, k, normalize);
     }
 
@@ -42,7 +42,7 @@ public abstract partial class Backend
     public virtual void ExpertGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden,
         int rows, int k, int n, int activation)
     {
-        using var h = new HostCall(this, nameof(ExpertGatedPair));
+        using var h = new HostCall(this, Ops.ExpertGatedPair);
         var onExperts = new (Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {
@@ -60,7 +60,7 @@ public abstract partial class Backend
     /// </summary>
     public virtual void ExpertMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
     {
-        using var h = new HostCall(this, nameof(ExpertMatMul));
+        using var h = new HostCall(this, Ops.ExpertMatMul);
         var onExperts = new (Storage Weight, Storage? Bias)[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {
@@ -87,7 +87,7 @@ public abstract partial class Backend
     public void CountHostFallback(Operation operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
-        HostCalled(operation.Name);
+        HostCalled(operation.Index, operation.Name);
     }
 
     // Whether a library operation runs a kernel of the device's own here (not its default body).

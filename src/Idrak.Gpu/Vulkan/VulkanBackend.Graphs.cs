@@ -47,8 +47,9 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
         // record into it as into any batch.
         public readonly Batch Batch = batch;
         public readonly List<IntPtr> Commands = [batch.Commands];
-        public readonly HashSet<VulkanBlock> Blocks = [];
-        public readonly Dictionary<int, Stack<VulkanBlock>> Free = [];
+        // The blocks its commands use, each once (a block marks the recording it was added to: VulkanBlock.CapturedBy).
+        public readonly List<VulkanBlock> Blocks = [];
+        public readonly Stack<VulkanBlock>?[] Free = new Stack<VulkanBlock>?[SizeClasses.Count];
         public readonly int Thread = thread;
         public Batch Normal = normal;
         public int Total;
@@ -284,7 +285,11 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
     {
         foreach (var block in blocks)
         {
-            capture.Blocks.Add(block);
+            if (!ReferenceEquals(block.CapturedBy, capture))
+            {
+                block.CapturedBy = capture;
+                capture.Blocks.Add(block);
+            }
         }
     }
 
@@ -297,12 +302,17 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
         lock (_pool)
         {
             _capture = null;
-            foreach (var (length, bucket) in capture.Free)
+            foreach (var bucket in capture.Free)
             {
+                if (bucket is null)
+                {
+                    continue;
+                }
+
                 foreach (var block in bucket)
                 {
-                    _memory.Reused(BlockBytes(length));
-                    owned.Add(new VulkanStorage(this, block, length));
+                    _memory.Reused(BlockBytes(block.Capacity));
+                    owned.Add(new VulkanStorage(this, block, block.Capacity));
                 }
             }
         }
@@ -330,27 +340,22 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
         pools.Clear();
     }
 
-    // A block freed during this thread's recording, of `length` floats, for an allocation of the recording; null when
+    // A block freed during this thread's recording, of size class `cls`, for an allocation of the recording; null when
     // none (or no recording). Under the pool lock.
-    private VulkanBlock? TakeCaptured(int length) =>
-        _capture is { } capture && capture.Thread == Environment.CurrentManagedThreadId && capture.Free.TryGetValue(length, out var bucket)
-        && bucket.Count > 0 ? bucket.Pop() : null;
+    private VulkanBlock? TakeCaptured(int cls) =>
+        _capture is { } capture && capture.Thread == Environment.CurrentManagedThreadId && capture.Free[cls] is { Count: > 0 } bucket
+            ? bucket.Pop() : null;
 
     // Whether a block freed now goes to the recording's blocks (freed by the recording thread while it records). Under
     // the pool lock.
-    private Stack<VulkanBlock>? CaptureFreeFor(int length)
+    private Stack<VulkanBlock>? CaptureFreeFor(int capacity)
     {
         if (_capture is not { } capture || capture.Thread != Environment.CurrentManagedThreadId)
         {
             return null;
         }
 
-        if (!capture.Free.TryGetValue(length, out var bucket))
-        {
-            capture.Free[length] = bucket = new Stack<VulkanBlock>();
-        }
-
-        return bucket;
+        return capture.Free[SizeClasses.Below(capacity)] ??= new Stack<VulkanBlock>();
     }
 
     // Runs `copy` on the queue's own batch while a graph is recorded (an upload through the staging buffer happens at

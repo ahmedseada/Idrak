@@ -620,7 +620,7 @@ internal abstract partial class Tests
     internal static void KernelSignatures(Device device)
     {
         _ = device;
-        var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCounts;
+        var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(Idrak.Gpu.Cuda.PtxKernels.Source).ToDictionary(e => e.Name, e => e.Parameters);
         string[] all = [.. Idrak.Gpu.Cuda.PtxKernels.Names, .. Idrak.Gpu.Cuda.PtxKernels.AdvancedNames,
             .. Idrak.Gpu.Cuda.PtxKernels.DecodingNames, .. Idrak.Gpu.Cuda.PtxKernels.DecoderNames, .. Idrak.Gpu.Cuda.PtxKernels.RowNames,
             .. Idrak.Gpu.Cuda.PtxKernels.ConvolutionNames, .. Idrak.Gpu.Cuda.PtxKernels.ResamplingNames, .. Idrak.Gpu.Cuda.PtxKernels.CtcNames, .. Idrak.Gpu.Cuda.PtxKernels.RecurrentNames,

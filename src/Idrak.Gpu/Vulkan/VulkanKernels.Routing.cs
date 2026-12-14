@@ -17,13 +17,11 @@ internal static partial class VulkanKernels
     /// <summary>The most experts per token the device's routing takes (a token's list in the invocation's own memory); more take the host fallback.</summary>
     public const int MaxRouteTopK = 64;
 
-    private static IEnumerable<(string Name, Func<SpirvKernel> Build)> RoutingKernels()
-    {
-        // Each token's k most probable experts (ties to the lowest index), listed in increasing expert order into choices
-        // [tokens · k] (int32), and their weights: the probabilities, or each divided by the sum of the chosen ones added
-        // in increasing expert order. One invocation per token, as the CPU's RouteTopK walks a row; the token's list is
-        // kept in the invocation's own memory (at most MaxRouteTopK) and written out once.
-        yield return ("route_choose", () =>
+    // Each token's k most probable experts (ties to the lowest index), listed in increasing expert order into choices
+    // [tokens · k] (int32), and their weights: the probabilities, or each divided by the sum of the chosen ones added
+    // in increasing expert order. One invocation per token, as the CPU's RouteTopK walks a row; the token's list is
+    // kept in the invocation's own memory (at most MaxRouteTopK) and written out once.
+    internal static readonly VulkanKernelSpec RouteChooseKernel = new("route_choose", () =>
         {
             var k = new KernelBuilder("route_choose", Block);
             var (probabilities, weights, choices) = (k.Buffer("probabilities"), k.Buffer("weights"), k.Buffer("choices"));
@@ -87,11 +85,11 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // From the choices, in three dispatches whose every buffer is only read or only written (no barrier): each
-        // expert's slot count; then, by one invocation, offsets[e] (expert e's first row when the slots are listed expert by
-        // expert, each expert's in slot order; offsets[experts] = slots); then each expert's rows: tokenOfRow[row] and
-        // slotRow[slot] (int32). One invocation per expert walks the slots in order.
-        yield return ("route_counts", () =>
+    // From the choices, in three dispatches whose every buffer is only read or only written (no barrier): each
+    // expert's slot count; then, by one invocation, offsets[e] (expert e's first row when the slots are listed expert by
+    // expert, each expert's in slot order; offsets[experts] = slots); then each expert's rows: tokenOfRow[row] and
+    // slotRow[slot] (int32). One invocation per expert walks the slots in order.
+    internal static readonly VulkanKernelSpec RouteCountsKernel = new("route_counts", () =>
         {
             var k = new KernelBuilder("route_counts", Block);
             var (choices, counts) = (k.Buffer("choices"), k.Buffer("counts"));
@@ -105,7 +103,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("route_offsets", () =>
+    internal static readonly VulkanKernelSpec RouteOffsetsKernel = new("route_offsets", () =>
         {
             var k = new KernelBuilder("route_offsets", Block);
             var (counts, offsets) = (k.Buffer("counts"), k.Buffer("offsets"));
@@ -123,7 +121,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("route_place", () =>
+    internal static readonly VulkanKernelSpec RoutePlaceKernel = new("route_place", () =>
         {
             var k = new KernelBuilder("route_place", Block);
             var (choices, offsets, tokenOfRow, slotRow) = (k.Buffer("choices"), k.Buffer("offsets"), k.Buffer("tokenOfRow"), k.Buffer("slotRow"));
@@ -141,10 +139,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Each expert's workgroups for its gated pair and product, from the offsets where they are (plan 37, R0d): counts
-        // [3 · experts] (int32) holds expert e's dispatch at 3e (x = its row blocks of ExpertRows, at most `most`; y = z =
-        // 1), read by vkCmdDispatchIndirect, so an expert without rows dispatches no workgroup.
-        yield return ("expert_sizes", () =>
+    // Each expert's workgroups for its gated pair and product, from the offsets where they are (plan 37, R0d): counts
+    // [3 · experts] (int32) holds expert e's dispatch at 3e (x = its row blocks of ExpertRows, at most `most`; y = z =
+    // 1), read by vkCmdDispatchIndirect, so an expert without rows dispatches no workgroup.
+    internal static readonly VulkanKernelSpec ExpertSizesKernel = new("expert_sizes", () =>
         {
             var k = new KernelBuilder("expert_sizes", Block);
             var (offsets, counts) = (k.Buffer("offsets"), k.Buffer("counts"));
@@ -159,10 +157,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // One expert's gate and up projections over its rows (offsets[expert] to offsets[expert + 1] of x [rows, k]) and
-        // their gated activation into those rows of hidden [rows, n]: gate and up [k, n], biases [n] where flagged. The
-        // workgroups take blocks of ExpertRows rows from the expert's first, their invocations the columns.
-        yield return ("expert_gated_pair", () =>
+    // One expert's gate and up projections over its rows (offsets[expert] to offsets[expert + 1] of x [rows, k]) and
+    // their gated activation into those rows of hidden [rows, n]: gate and up [k, n], biases [n] where flagged. The
+    // workgroups take blocks of ExpertRows rows from the expert's first, their invocations the columns.
+    internal static readonly VulkanKernelSpec ExpertGatedPairKernel = new("expert_gated_pair", () =>
         {
             var k = new KernelBuilder("expert_gated_pair", Block);
             var (x, offsets, gate, gateBias, up, upBias, hidden) = (k.Buffer("x"), k.Buffer("offsets"), k.Buffer("gate"), k.Buffer("gateBias"), k.Buffer("up"),
@@ -187,8 +185,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // One expert's product over its rows: those rows of y [rows, n] = x·weight + bias, weight [k, n], bias [n] where flagged.
-        yield return ("expert_matmul", () =>
+    // One expert's product over its rows: those rows of y [rows, n] = x·weight + bias, weight [k, n], bias [n] where flagged.
+    internal static readonly VulkanKernelSpec ExpertMatmulKernel = new("expert_matmul", () =>
         {
             var k = new KernelBuilder("expert_matmul", Block);
             var (x, offsets, weight, bias, y) = (k.Buffer("x"), k.Buffer("offsets"), k.Buffer("weight"), k.Buffer("bias"), k.Buffer("y"));
@@ -202,7 +200,9 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] RoutingKernels() => [RouteChooseKernel, RouteCountsKernel, RouteOffsetsKernel, RoutePlaceKernel, ExpertSizesKernel, ExpertGatedPairKernel, ExpertMatmulKernel];
 
     // body(row, column) over expert `expert`'s rows (offsets[expert] to offsets[expert + 1], read on the device) and the n
     // columns: workgroup g takes the expert's row blocks g, g + groups, … of ExpertRows rows, its invocations the columns.

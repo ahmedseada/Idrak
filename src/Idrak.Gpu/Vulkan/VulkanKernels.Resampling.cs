@@ -11,9 +11,7 @@ namespace Idrak.Gpu.Vulkan;
 // height, width, outHeight, outWidth (then mode, alignCorners, scaleHeight, scaleWidth for interpolation).
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> ResamplingKernels()
-    {
-        yield return ("interpolate", () =>
+    internal static readonly VulkanKernelSpec InterpolateKernel = new("interpolate", () =>
         {
             var k = new KernelBuilder("interpolate", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -36,9 +34,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dx[ih, iw] += Σ over the outputs reading it of their weight on it times dy, outputs in row order. The rows and
-        // columns tried: those whose source position can be within two of it, the scale's whole range when it is 0.
-        yield return ("interpolate_backward", () =>
+    // dx[ih, iw] += Σ over the outputs reading it of their weight on it times dy, outputs in row order. The rows and
+    // columns tried: those whose source position can be within two of it, the scale's whole range when it is 0.
+    internal static readonly VulkanKernelSpec InterpolateBackwardKernel = new("interpolate_backward", () =>
         {
             var k = new KernelBuilder("interpolate_backward", Block);
             var (dy, dx) = (k.Buffer("dy"), k.Buffer("dx"));
@@ -71,8 +69,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Adaptive windows (PyTorch's): output o covers input [floor(o · size / outSize), ceil((o + 1) · size / outSize)).
-        yield return ("adaptive_avg_pool", () =>
+    // Adaptive windows (PyTorch's): output o covers input [floor(o · size / outSize), ceil((o + 1) · size / outSize)).
+    internal static readonly VulkanKernelSpec AdaptiveAvgPoolKernel = new("adaptive_avg_pool", () =>
         {
             var k = new KernelBuilder("adaptive_avg_pool", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -91,7 +89,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("adaptive_avg_pool_backward", () =>
+    internal static readonly VulkanKernelSpec AdaptiveAvgPoolBackwardKernel = new("adaptive_avg_pool_backward", () =>
         {
             var k = new KernelBuilder("adaptive_avg_pool_backward", Block);
             var (dy, dx) = (k.Buffer("dy"), k.Buffer("dx"));
@@ -119,9 +117,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // The largest value of each window and its flat input index (int bits); the first in row order wins, a NaN wins
-        // (each later NaN too), as the CPU's.
-        yield return ("adaptive_max_pool", () =>
+    // The largest value of each window and its flat input index (int bits); the first in row order wins, a NaN wins
+    // (each later NaN too), as the CPU's.
+    internal static readonly VulkanKernelSpec AdaptiveMaxPoolKernel = new("adaptive_max_pool", () =>
         {
             var k = new KernelBuilder("adaptive_max_pool", Block);
             var (x, y, argmax) = (k.Buffer("x"), k.Buffer("y"), k.Buffer("argmax"));
@@ -149,8 +147,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dx[e] += dy[o] of each window covering element e whose argmax is e, windows in order.
-        yield return ("adaptive_max_pool_backward", () =>
+    // dx[e] += dy[o] of each window covering element e whose argmax is e, windows in order.
+    internal static readonly VulkanKernelSpec AdaptiveMaxPoolBackwardKernel = new("adaptive_max_pool_backward", () =>
         {
             var k = new KernelBuilder("adaptive_max_pool_backward", Block);
             var (dy, argmax, dx) = (k.Buffer("dy"), k.Buffer("argmax"), k.Buffer("dx"));
@@ -172,7 +170,9 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] ResamplingKernels() => [InterpolateKernel, InterpolateBackwardKernel, AdaptiveAvgPoolKernel, AdaptiveAvgPoolBackwardKernel, AdaptiveMaxPoolKernel, AdaptiveMaxPoolBackwardKernel];
 
     private readonly record struct ResamplePush(Val Planes, Val Height, Val Width, Val OutHeight, Val OutWidth, Val Mode, Val Align, Val ScaleHeight, Val ScaleWidth);
 

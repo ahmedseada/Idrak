@@ -12,15 +12,20 @@ namespace Idrak.Gpu.Vulkan;
 // that adds its terms in a fixed order: no atomics, the same sums every run.
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> SpanKernels()
-    {
-        yield return ("attention_spans", () => SpanAttention("attention_spans", logSumExp: false));
-        yield return ("attention_spans_lse", () => SpanAttention("attention_spans_lse", logSumExp: true));
-        yield return ("attention_spans_delta", SpanDelta);
-        yield return ("attention_spans_backward_dq", SpanBackwardQueries);
-        yield return ("attention_spans_backward_dkv", SpanBackwardKeys);
-        yield return ("segment_spans", SegmentSpans);
-    }
+    internal static readonly VulkanKernelSpec AttentionSpansKernel = new("attention_spans", () => SpanAttention("attention_spans", logSumExp: false));
+
+    internal static readonly VulkanKernelSpec AttentionSpansLseKernel = new("attention_spans_lse", () => SpanAttention("attention_spans_lse", logSumExp: true));
+
+    internal static readonly VulkanKernelSpec AttentionSpansDeltaKernel = new("attention_spans_delta", SpanDelta);
+
+    internal static readonly VulkanKernelSpec AttentionSpansBackwardDqKernel = new("attention_spans_backward_dq", SpanBackwardQueries);
+
+    internal static readonly VulkanKernelSpec AttentionSpansBackwardDkvKernel = new("attention_spans_backward_dkv", SpanBackwardKeys);
+
+    internal static readonly VulkanKernelSpec SegmentSpansKernel = new("segment_spans", SegmentSpans);
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] SpanKernels() => [AttentionSpansKernel, AttentionSpansLseKernel, AttentionSpansDeltaKernel, AttentionSpansBackwardDqKernel, AttentionSpansBackwardDkvKernel, SegmentSpansKernel];
 
     // The ranges of causal attention over packed sequences (Backend.AttentionSegmented), for the kernels above: row i of
     // table b (t = i % steps) sees the keys from its sequence's start, starts[b·steps + t], raised to t + 1 - window under

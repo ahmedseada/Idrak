@@ -347,18 +347,18 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
 
     public override void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant = default) =>
-        Causal(q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, "AttentionDecode");
+        Causal(q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, CpuLaneSites.AttentionDecode);
 
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default) =>
-        Causal(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant, "AttentionTiled", pairs: true);
+        Causal(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant, CpuLaneSites.AttentionTiled, pairs: true);
 
     // `at`: views' planes read where they lie (q, keys and values each from its element offset, steps by HeadSteps), or
     // null for packed operands.
     // `views`: operands of any strides, each row gathered from where its values lie (RowsIn's view mode), the steps packed.
     // `pairs`: a prompt's (many rows): query rows that share their keys taken two at a time (CausalRows' paired units).
     private static void Causal(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead,
-        int steps, int capacity, int dim, float scale, AttentionVariant variant, string operation, (long Q, long K, long V, HeadSteps Steps)? at = null,
+        int steps, int capacity, int dim, float scale, AttentionVariant variant, CpuLaneSite operation, (long Q, long K, long V, HeadSteps Steps)? at = null,
         (TensorLayout? Q, TensorLayout? K, TensorLayout? V)? views = null, bool pairs = false)
     {
         int rows = heads * rowsPerHead;
@@ -372,14 +372,14 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
             long start = IndicesOf(position, pp)[0];
             var (oq, ok, ov, layout) = at ?? (0, 0, 0, default);
             var (vq, vk, vv) = views ?? (null, null, null);
-            var rowsOfQ = Read(q, pq, oq, 0, operation, vq);
+            var rowsOfQ = Read(q, pq, oq, 0, operation.Name, vq);
             steps = Math.Max(1, steps);
 
             // A prompt's query heads that share a key/value head (rowsPerHead a multiple of steps) see the same keys at each
             // position: two of them a unit, the keys read once for both (q's rows where they lie: a typed or gathered q's
             // row is the thread's buffer).
             int paired = pairs && !rowsOfQ.Typed && rowsPerHead % steps == 0 && rowsPerHead / steps >= 2 ? steps * ((rowsPerHead / steps + 1) / 2) : 0;
-            var kernel = new CausalRows(rowsOfQ, Read(keys, pk, ok, 1, operation, vk), Read(values, pv, ov, 2, operation, vv), py, pl,
+            var kernel = new CausalRows(rowsOfQ, Read(keys, pk, ok, 1, operation.Name, vk), Read(values, pv, ov, 2, operation.Name, vv), py, pl,
                 (int)start, rowsPerHead, steps, capacity, dim, scale, variant, rows, default, false, 1, layout, paired);
             Rows(operation, kernel, paired > 0 ? heads * paired : rows, dim * Math.Min(capacity, (int)start + steps), paired > 0 ? 4 : 2);
         }
@@ -471,7 +471,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         {
             var kernel = new SpanRows(Read(q, pq, 0, 0, "AttentionSpans"), Read(keys, pk, 0, 1, "AttentionSpans"), Read(values, pv, 0, 2, "AttentionSpans"),
                 IndicesOf(starts, ps), IndicesOf(ends, pe), py, pl, heads, Math.Max(1, kvHeads), Math.Max(1, headsPerTable), rows, keyRows, dim, scale, variant.Softcap);
-            Rows("AttentionSpans", kernel, heads * rows, dim * Math.Max(1, keyRows), 2);
+            Rows(CpuLaneSites.AttentionSpans, kernel, heads * rows, dim * Math.Max(1, keyRows), 2);
         }
     }
 
@@ -526,7 +526,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         {
             var kernel = new BackwardHeads(BackwardReads(q, pq, keys, pk, values, pv, output, po, dOutput, pdo, "AttentionSpansBackward"), pl, pdq, pdk, pdv,
                 IndicesOf(starts, ps), IndicesOf(ends, pe), heads, Math.Max(1, kvHeads), Math.Max(1, headsPerTable), rows, keyRows, 0, dim, scale, variant, mode: 1);
-            Rows("AttentionSpansBackward", kernel, Math.Max(1, kvHeads), heads / Math.Max(1, kvHeads) * rows * dim * Math.Max(1, keyRows), 4);
+            Rows(CpuLaneSites.AttentionSpansBackward, kernel, Math.Max(1, kvHeads), heads / Math.Max(1, kvHeads) * rows * dim * Math.Max(1, keyRows), 4);
         }
     }
 
@@ -548,7 +548,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         {
             var kernel = new BackwardHeads(BackwardReads(q, pq, keys, pk, values, pv, output, po, dOutput, pdo, "AttentionTiledBackward", qView, keysView, valuesView), pl,
                 pdq, pdk, pdv, default, default, heads, heads, 1, rowsPerHead, capacity, Math.Max(1, steps), dim, scale, variant, mode: 0);
-            Rows("AttentionTiledBackward", kernel, heads, rowsPerHead * dim * Math.Max(1, steps), 4);
+            Rows(CpuLaneSites.AttentionTiledBackward, kernel, heads, rowsPerHead * dim * Math.Max(1, steps), 4);
         }
     }
 
@@ -665,7 +665,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
             var plain = variant with { Merged = 0 };
             var kernel = new CausalRows(Read(q, pq, 0, 0, "AttentionSegmented"), Read(keys, pk, 0, 1, "AttentionSegmented"), Read(values, pv, 0, 2, "AttentionSegmented"),
                 py, pl, 0, rowsPerHead, Math.Max(1, steps), steps, dim, scale, plain, heads * rowsPerHead, IndicesOf(starts, ps), true, Math.Max(1, headsPerRow));
-            Rows("AttentionSegmented", kernel, heads * rowsPerHead, dim * Math.Max(1, steps), 2);
+            Rows(CpuLaneSites.AttentionSegmented, kernel, heads * rowsPerHead, dim * Math.Max(1, steps), 2);
         }
 
         return true;
@@ -684,7 +684,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         {
             var kernel = new BackwardHeads(BackwardReads(q, pq, keys, pk, values, pv, output, po, dOutput, pdo, "AttentionSegmentedBackward"), pl, pdq, pdk, pdv,
                 IndicesOf(starts, ps), default, heads, heads, Math.Max(1, headsPerRow), rowsPerHead, steps, Math.Max(1, steps), dim, scale, variant, mode: 2);
-            Rows("AttentionSegmentedBackward", kernel, heads, rowsPerHead * dim * Math.Max(1, steps), 4);
+            Rows(CpuLaneSites.AttentionSegmentedBackward, kernel, heads, rowsPerHead * dim * Math.Max(1, steps), 4);
         }
 
         return true;
@@ -704,7 +704,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
             long start = IndicesOf(position, pp)[0];
             var kernel = new CausalRows(Read(q, pq, 0, 0, "AttentionRows"), Read(keys, pk, 0, 1, "AttentionRows"), Read(values, pv, 0, 2, "AttentionRows"), py, null,
                 (int)start, rowsPerHead, Math.Max(1, steps), capacity, dim, scale, variant, rows, IndicesOf(starts, ps), true, Math.Max(1, headsPerRow));
-            Rows("AttentionRows", kernel, rows, dim * Math.Min(capacity, (int)start + Math.Max(1, steps)), 2);
+            Rows(CpuLaneSites.AttentionRows, kernel, rows, dim * Math.Min(capacity, (int)start + Math.Max(1, steps)), 2);
         }
 
         return true;

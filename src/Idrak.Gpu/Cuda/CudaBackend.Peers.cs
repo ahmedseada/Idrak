@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
@@ -11,8 +10,9 @@ namespace Idrak.Gpu.Cuda;
 // access enabled once per pair, remembered), and through host memory otherwise (Backend.CopyTo's own path).
 internal sealed unsafe partial class CudaBackend : IPeerCopyBackend
 {
-    // (from device, to device) -> whether the first reaches the second's memory, asked and enabled once per pair.
-    private static readonly ConcurrentDictionary<(int From, int To), bool> PeerAccess = new();
+    // Whether this device reaches each other device's memory, by the other's ordinal: 0 not asked yet, 1 it does (peer access
+    // enabled), 2 it does not; one slot a device, made with the backend and written once each is asked.
+    private readonly int[] _peers;
 
     bool IPeerCopyBackend.ReachesDirectly(Backend destination) =>
         destination is CudaBackend other && (other._deviceHandle == _deviceHandle || Peer(other));
@@ -39,15 +39,23 @@ internal sealed unsafe partial class CudaBackend : IPeerCopyBackend
         Check(cuStreamSynchronize(_stream), nameof(cuStreamSynchronize));
     }
 
-    private bool Peer(CudaBackend other) => PeerAccess.GetOrAdd((_deviceHandle, other._deviceHandle), _ =>
+    private bool Peer(CudaBackend other)
     {
-        if (cuDeviceCanAccessPeer(out int can, _deviceHandle, other._deviceHandle) != 0 || can == 0)
+        int known = Volatile.Read(ref _peers[other._ordinal]);
+        if (known != 0)
         {
-            return false;
+            return known == 1;
         }
 
-        MakeCurrent();
-        int result = cuCtxEnablePeerAccess(other._context, 0);
-        return result == 0 || result == ErrorPeerAccessAlreadyEnabled;
-    });
+        bool reaches = false;
+        if (cuDeviceCanAccessPeer(out int can, _deviceHandle, other._deviceHandle) == 0 && can != 0)
+        {
+            MakeCurrent();
+            int result = cuCtxEnablePeerAccess(other._context, 0);
+            reaches = result == 0 || result == ErrorPeerAccessAlreadyEnabled;
+        }
+
+        Volatile.Write(ref _peers[other._ordinal], reaches ? 1 : 2);
+        return reaches;
+    }
 }

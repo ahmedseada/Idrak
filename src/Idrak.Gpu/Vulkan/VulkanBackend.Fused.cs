@@ -54,7 +54,7 @@ internal sealed partial class VulkanBackend
         (io[0], io[1], io[2], io[3], io[4], io[5]) = (q, k, v, gainQ ?? q, gainK ?? q, cos ?? q);
         (io[6], io[7], io[8], io[9], io[10], io[11]) = (sin ?? q, positions ?? q, position ?? q, yq, yk, yv);
         ReadOnlySpan<Storage> operands = io[..12];
-        if (!Fit(operands) || !Bindable("norm_rope_heads"))
+        if (!Fit(operands) || !Bindable(VulkanKernels.NormRopeHeadsKernel))
         {
             return false;
         }
@@ -193,7 +193,7 @@ internal sealed partial class VulkanBackend
         int width = WidthOf(choice);
         if ((choice & HeadTeams) == 0)
         {
-            RunAt("norm_rope_heads", width, RowGroups(rows), 1, 1, operands, push, SubgroupsOf(choice));
+            RunAt(VulkanKernels.NormRopeHeadsKernel, width, RowGroups(rows), 1, 1, operands, push, SubgroupsOf(choice));
             return true;
         }
 
@@ -216,7 +216,7 @@ internal sealed partial class VulkanBackend
             if (_headTeams[at] is not { } kernel)
             {
                 var built = VulkanKernels.NormRopeHeadsTeams(teams * Limits.Butterfly, Limits.Butterfly);
-                kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes);
+                kernel = new VulkanKernel(built);
                 Volatile.Write(ref _headTeams[at], kernel);
             }
 
@@ -230,7 +230,7 @@ internal sealed partial class VulkanBackend
     {
         var saved = operands.ToArray();
         var pushed = push.ToArray();
-        return Tune(key, candidates, formula, choice =>
+        return Tune(key, candidates, 0, choice =>                       // the formula (the default) first among HeadRowCandidates
         {
             if (stored is null)
             {

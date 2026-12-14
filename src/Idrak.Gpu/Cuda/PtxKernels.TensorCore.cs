@@ -32,17 +32,4 @@ internal static partial class PtxKernels
         int end = SkipDigits(target, 3);
         return end > 3 && int.TryParse(target[3..end], NumberStyles.None, CultureInfo.InvariantCulture, out int number) ? number : -1;
     }
-
-    /// <summary>The target a module's PTX declares (the word after <c>.target</c>), or an empty span when it declares none.</summary>
-    internal static ReadOnlySpan<char> DeclaredTarget(string source)
-    {
-        int at = source.AsSpan().IndexOf(".target", StringComparison.Ordinal);
-        if (at < 0)
-        {
-            return [];
-        }
-
-        int start = SkipWhiteSpace(source, at + ".target".Length);
-        return source.AsSpan(start, SkipWord(source, start) - start);
-    }
 }

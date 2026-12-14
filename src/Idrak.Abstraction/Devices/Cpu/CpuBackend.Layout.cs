@@ -390,11 +390,11 @@ internal sealed unsafe partial class CpuBackend
             {
                 // Each row's values read through x's type a chunk at a time, the sums kept in the thread's working row.
                 var tx = new TypedRanges(x, 0, "SumAxis");
-                Rows("SumAxis", new TypedAxisRows(tx, px, py, dim, inner, scale, accumulate, outer), outer, inner * Math.Max(1, dim), 1);
+                Rows(CpuLaneSites.SumAxis, new TypedAxisRows(tx, px, py, dim, inner, scale, accumulate, outer), outer, inner * Math.Max(1, dim), 1);
                 return;
             }
 
-            Rows("SumAxis", new AxisRows(px, py, dim, inner, scale, accumulate, outer, broadcast: false), outer, inner * Math.Max(1, dim), 1);
+            Rows(CpuLaneSites.SumAxis, new AxisRows(px, py, dim, inner, scale, accumulate, outer, broadcast: false), outer, inner * Math.Max(1, dim), 1);
         }
     }
 
@@ -405,11 +405,11 @@ internal sealed unsafe partial class CpuBackend
             if (!NativeFloats(dy))
             {
                 var tdy = new TypedRanges(dy, 0, "BroadcastAxis");
-                Rows("BroadcastAxis", new TypedBroadcastRows(tdy, pdy, pdx, dim, inner, scale, outer), outer, inner * Math.Max(1, dim), 1);
+                Rows(CpuLaneSites.BroadcastAxis, new TypedBroadcastRows(tdy, pdy, pdx, dim, inner, scale, outer), outer, inner * Math.Max(1, dim), 1);
                 return;
             }
 
-            Rows("BroadcastAxis", new AxisRows(pdy, pdx, dim, inner, scale, true, outer, broadcast: true), outer, inner * Math.Max(1, dim), 1);
+            Rows(CpuLaneSites.BroadcastAxis, new AxisRows(pdy, pdx, dim, inner, scale, true, outer, broadcast: true), outer, inner * Math.Max(1, dim), 1);
         }
     }
 
@@ -594,7 +594,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* px = D(x), pm = V(mean), pv = V(variance), pi = V(invStd))
         {
-            Rows("NormStats", new StatsRows(px, pm, pv, pi, outer, groups, inner, eps, new TypedRanges(x, 0, "NormStats")), groups, outer * inner, 2);
+            Rows(CpuLaneSites.NormStats, new StatsRows(px, pm, pv, pi, outer, groups, inner, eps, new TypedRanges(x, 0, "NormStats")), groups, outer * inner, 2);
         }
     }
 
@@ -625,7 +625,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* pa = D(a), pb = b is null ? null : D(b), psa = V(sumA), psab = sumAB is null ? null : V(sumAB))
         {
-            Rows("GroupReduce", new ReduceRows(pa, pb, psa, psab, outer, groups, inner, new TypedRanges(a, 0, "GroupReduce"),
+            Rows(CpuLaneSites.GroupReduce, new ReduceRows(pa, pb, psa, psab, outer, groups, inner, new TypedRanges(a, 0, "GroupReduce"),
                 b is null ? default : new TypedRanges(b, 1, "GroupReduce")), groups, outer * inner, 2);
         }
     }
@@ -657,7 +657,7 @@ internal sealed unsafe partial class CpuBackend
         {
             TypedInput tm = new(mean, wm, 0, groups, "NormApply"), ti = new(invStd, wi, 1, groups, "NormApply");
             float* pm = tm.Range(0, groups), pi = ti.Range(0, groups);
-            Rows("NormApply", new GroupRows(px, null, pm, pi, null, py, groups, inner, 0, (long)outer * groups, 0f, new TypedRanges(x, 0, "NormApply")), outer * groups,
+            Rows(CpuLaneSites.NormApply, new GroupRows(px, null, pm, pi, null, py, groups, inner, 0, (long)outer * groups, 0f, new TypedRanges(x, 0, "NormApply")), outer * groups,
                 inner, 1);
         }
     }
@@ -668,7 +668,7 @@ internal sealed unsafe partial class CpuBackend
         {
             TypedInput t1 = new(sum1, w1, 0, groups, "NormBackward"), t2 = new(sum2, w2, 1, groups, "NormBackward"), ti = new(invStd, wi, 2, groups, "NormBackward");
             float* p1 = t1.Range(0, groups), p2 = t2.Range(0, groups), pi = ti.Range(0, groups);
-            Rows("NormBackward", new GroupRows(pd, ph, p1, p2, pi, px, groups, inner, 1, (long)outer * groups, (float)outer * inner, new TypedRanges(dxhat, 0, "NormBackward"),
+            Rows(CpuLaneSites.NormBackward, new GroupRows(pd, ph, p1, p2, pi, px, groups, inner, 1, (long)outer * groups, (float)outer * inner, new TypedRanges(dxhat, 0, "NormBackward"),
                 new TypedRanges(xhat, 1, "NormBackward")), outer * groups, inner, 2);
         }
     }
@@ -692,7 +692,7 @@ internal sealed unsafe partial class CpuBackend
             TypedInput ts = scale is null ? default : new(scale, ws, 0, groups, "GroupScaleShift"), tt = shift is null ? default : new(shift, wt, 1, groups, "GroupScaleShift");
             float* ps = scale is null ? null : ts.Range(0, groups), pt = shift is null ? null : tt.Range(0, groups);
             int runs = n / Math.Max(1, inner);
-            Rows("GroupScaleShift", new GroupRows(px, null, ps, pt, null, py, groups, inner, accumulate ? 3 : 2, runs, 0f, new TypedRanges(x, 0, "GroupScaleShift")), runs,
+            Rows(CpuLaneSites.GroupScaleShift, new GroupRows(px, null, ps, pt, null, py, groups, inner, accumulate ? 3 : 2, runs, 0f, new TypedRanges(x, 0, "GroupScaleShift")), runs,
                 inner, 1);
         }
     }
@@ -713,7 +713,7 @@ internal sealed unsafe partial class CpuBackend
         public bool Run<TT>(TT shift) where TT : struct, IVectorRead
         {
             int runs = n / Math.Max(1, inner);
-            Rows("GroupScaleShift", new StoredGroupRows<TS, TT>(px, scale, shift, scaled, shifted, py, groups, inner, accumulate ? 3 : 2, runs,
+            Rows(CpuLaneSites.GroupScaleShift, new StoredGroupRows<TS, TT>(px, scale, shift, scaled, shifted, py, groups, inner, accumulate ? 3 : 2, runs,
                 new TypedRanges(x, 0, "GroupScaleShift")), runs, inner, 1);
             return true;
         }
@@ -797,7 +797,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wg = D(gain), pd = D(direction), pw = V(weight))
         {
             var tg = new TypedInput(gain, wg, 0, rows, "WeightNorm");
-            Rows("WeightNorm", new WeightNormRows(tg.Range(0, rows), pd, pw, null, null, columns, rows, backward: false, new TypedRanges(direction, 0, "WeightNorm"), default),
+            Rows(CpuLaneSites.WeightNorm, new WeightNormRows(tg.Range(0, rows), pd, pw, null, null, columns, rows, backward: false, new TypedRanges(direction, 0, "WeightNorm"), default),
                 rows, columns, 2);
         }
     }
@@ -807,7 +807,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wg = D(gain), pd = D(direction), pw = D(dweight), pdg = dgain is null ? null : V(dgain), pdd = ddirection is null ? null : V(ddirection))
         {
             var tg = new TypedInput(gain, wg, 0, rows, "WeightNormBackward");
-            Rows("WeightNormBackward", new WeightNormRows(tg.Range(0, rows), pd, pw, pdg, pdd, columns, rows, backward: true, new TypedRanges(direction, 0, "WeightNormBackward"),
+            Rows(CpuLaneSites.WeightNormBackward, new WeightNormRows(tg.Range(0, rows), pd, pw, pdg, pdd, columns, rows, backward: true, new TypedRanges(direction, 0, "WeightNormBackward"),
                 new TypedRanges(dweight, 1, "WeightNormBackward")), rows, columns, 4);
         }
     }

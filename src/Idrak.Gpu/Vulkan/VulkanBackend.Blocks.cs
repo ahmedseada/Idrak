@@ -69,7 +69,7 @@ internal sealed partial class VulkanBackend
             if (_blockKernels[slot] is not { } kept)
             {
                 var k = VulkanKernels.Blocks(half, width, sub ? Math.Min(width, Limits.Butterfly) : 0);
-                kept = new VulkanKernel(k.Words, k.Bindings, k.PushBytes, k.Name, k.Writes);
+                kept = new VulkanKernel(k);
                 Volatile.Write(ref _blockKernels[slot], kept);
             }
 
@@ -138,12 +138,12 @@ internal sealed partial class VulkanBackend
                 {
                     Fill(scratch[3], 1, capacity - 1);
                     Storage[] bound = [saved[0], saved[1], saved[2], scratch[3], scratch[4]];
-                    Attend("attention_decode", 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);   // its splits measured first, untimed
+                    Attend(VulkanKernels.AttentionDecodeKernel, 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);   // its splits measured first, untimed
                     choice = Tune(key, [0, BlocksChoice], 0, c =>
                     {
                         if (c != BlocksChoice || !RunBlocks(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant))
                         {
-                            Attend("attention_decode", 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                            Attend(VulkanKernels.AttentionDecodeKernel, 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
                         }
                     });
                 });

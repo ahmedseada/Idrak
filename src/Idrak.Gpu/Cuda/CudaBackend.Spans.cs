@@ -19,21 +19,30 @@ namespace Idrak.Gpu.Cuda;
 // the other measured choices.
 internal sealed unsafe partial class CudaBackend
 {
-    // The span modules by padded head size ("f32 72"): their kernels, or null when the module cannot
-    // run here (the reason in SpanModuleErrors).
-    private readonly Dictionary<string, Dictionary<string, IntPtr>?> _spanModules = [];
-    private readonly Dictionary<string, string> _spanModuleErrors = [];
+    // The float32 span modules by padded head size d (PtxKernels.SpanFloatDim: a multiple of 8), each at d / 8: made empty
+    // up front, its module loaded on the first use of its size; its kernels null where it cannot run here (Error says why).
+    private readonly SpanModule[] _spanModules = MakeSpanModules();
 
-    /// <summary>Span modules that did not load, with the reason (tests and diagnostics).</summary>
-    internal IReadOnlyDictionary<string, string> SpanModuleErrors
+    // The wide span gradient's module (head sizes over 128), loaded on first use.
+    private readonly SpanModule _spanBackwardWide = new();
+
+    private static SpanModule[] MakeSpanModules()
     {
-        get
+        var modules = new SpanModule[PtxKernels.SpanMaxDim / 8 + 1];
+        for (int i = 0; i < modules.Length; i++)
         {
-            lock (_spanModules)
-            {
-                return new Dictionary<string, string>(_spanModuleErrors);
-            }
+            modules[i] = new SpanModule();
         }
+
+        return modules;
+    }
+
+    // A span module of this device: tried once (under its own lock), then its two kernels (null where it cannot run here).
+    private sealed class SpanModule
+    {
+        public bool Tried;
+        public CudaFunction? First, Second;
+        public string? Error;
     }
 
     public override void AttentionSpansKernel(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int heads,
@@ -68,7 +77,7 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        Launch(K(PtxKernels.SpanAttentionName), (uint)((rows + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
+        Launch(_k.AttentionSpansF32, (uint)((rows + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), P(starts), P(ends), P(y), lse, U(rows), U(keyRows), U(dim), F(scale), U(heads / kvHeads), U(headsPerTable),
             F(variant.Softcap));
     }
@@ -97,19 +106,19 @@ internal sealed unsafe partial class CudaBackend
         var delta = Allocate(total, zeroed: false);
         try
         {
-            Launch1D(K("attn_bwd_d_f32"), total, P(output), P(dOutput), P(delta), U(dim), U(total));
+            Launch1D(_k.AttnBwdDF32, total, P(output), P(dOutput), P(delta), U(dim), U(total));
             ReadOnlySpan<ulong> args = [P(q), P(keys), P(values), P(starts), P(ends), P(dOutput), P(logSumExp), P(delta), P(dq), P(dkeys), P(dvalues),
                 U(rows), U(keyRows), U(dim), F(scale), U(heads / kvHeads), U(headsPerTable), F(variant.Softcap)];
-            var (keysKernel, queriesKernel) = wide ? SpanBackwardWide()!.Value : (K(PtxKernels.SpanBackwardKeysName), K(PtxKernels.SpanBackwardQueriesName));
+            var (keysKernel, queriesKernel) = wide ? SpanBackwardWide()!.Value : (_k.AttnSpansBwdKvF32, _k.AttnSpansBwdQF32);
             if (wide)
             {
-                t_sharedBytes = (uint)PtxKernels.SpanBackwardWideShared(PtxKernels.SpanBackwardWideKeysName);
+                t_sharedBytes = (uint)PtxKernels.SpanBackwardWideKeysShared;
             }
 
             Launch(keysKernel, (uint)((keyRows + PtxKernels.SpanBackwardKeys - 1) / PtxKernels.SpanBackwardKeys), (uint)kvHeads, 1, 128, 1, args);
             if (wide)
             {
-                t_sharedBytes = (uint)PtxKernels.SpanBackwardWideShared(PtxKernels.SpanBackwardWideQueriesName);
+                t_sharedBytes = (uint)PtxKernels.SpanBackwardWideQueriesShared;
             }
 
             Launch(queriesKernel, (uint)((rows + PtxKernels.SpanBackwardRows - 1) / PtxKernels.SpanBackwardRows), (uint)heads, 1, 128, 1, args);
@@ -164,71 +173,49 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The strided twin of the float32 span kernel of padded head size `d` (its module loaded by SpanFunction).
-    private IntPtr? SpanFloatStrided(int d)
+    private CudaFunction? SpanFloatStrided(int d)
     {
-        lock (_spanModules)
+        var module = _spanModules[d / 8];
+        lock (module)
         {
-            return _spanModules.TryGetValue($"f32 {d}", out var kernels) && kernels is not null
-                   && kernels.TryGetValue(PtxKernels.SpanFloatStridedName(d), out var function) ? function : null;
+            return module.Tried ? module.Second : null;
         }
     }
-
-    // Span kernels resolved so far by padded head size, null when one cannot run: a launch formats no name and looks up no
-    // module.
-    private readonly Dictionary<int, IntPtr?> _spanFunctions = [];
 
     // The float32 span kernel of the module for a padded head size. Loads the module on first use; null when it cannot run.
-    private IntPtr? SpanFunction(int d)
+    private CudaFunction? SpanFunction(int d)
     {
-        lock (_spanModules)
+        var module = _spanModules[d / 8];
+        lock (module)
         {
-            if (_spanFunctions.TryGetValue(d, out var resolved))
+            if (!module.Tried)
             {
-                return resolved;
+                var ((moduleName, names, _), text) = Ptx(() => PtxKernels.SpanFloatModule(d), made => made.Source);
+                int dynamicBytes = PtxKernels.SpanFloatShared(d);
+                var kernels = LoadDynamicModule(moduleName, names, text, [dynamicBytes, dynamicBytes], out module.Error);
+                (module.First, module.Second, module.Tried) = (kernels?[0], kernels?[1], true);   // SpanFloatModule's order: the kernel, its strided twin
             }
 
-            string key = $"f32 {d}";
-            if (!_spanModules.TryGetValue(key, out var kernels))
-            {
-                kernels = LoadSpanModule(d, out string? reason);
-                _spanModules[key] = kernels;
-                if (reason is not null)
-                {
-                    _spanModuleErrors[key] = reason;
-                }
-            }
-
-            resolved = kernels is not null && kernels.TryGetValue(PtxKernels.SpanFloatName(d), out var function) ? function : null;
-            _spanFunctions[d] = resolved;
-            return resolved;
+            return module.First;
         }
-    }
-
-    private Dictionary<string, IntPtr>? LoadSpanModule(int d, out string? reason)
-    {
-        var (moduleName, names, source) = PtxKernels.SpanFloatModule(d);
-        int dynamicBytes = PtxKernels.SpanFloatShared(d);
-        return LoadDynamicModule(moduleName, names, source, _ => dynamicBytes, out reason);
     }
 
     // The wide span gradient's kernels (head sizes over 128), loaded on first use; null when the device cannot hold them
-    // (the reason in SpanModuleErrors under "bwd wide").
-    private (IntPtr Keys, IntPtr Queries)? SpanBackwardWide()
+    // (the reason in the module's Error).
+    private (CudaFunction Keys, CudaFunction Queries)? SpanBackwardWide()
     {
-        lock (_spanModules)
+        var module = _spanBackwardWide;
+        lock (module)
         {
-            if (!_spanModules.TryGetValue("bwd wide", out var kernels))
+            if (!module.Tried)
             {
-                var (moduleName, names, source) = PtxKernels.SpanBackwardWideModule();
-                kernels = LoadDynamicModule(moduleName, names, source, PtxKernels.SpanBackwardWideShared, out string? reason);
-                _spanModules["bwd wide"] = kernels;
-                if (reason is not null)
-                {
-                    _spanModuleErrors["bwd wide"] = reason;
-                }
+                var ((moduleName, names, _), text) = Ptx(PtxKernels.SpanBackwardWideModule, made => made.Source);
+                var kernels = LoadDynamicModule(moduleName, names, text,
+                    [PtxKernels.SpanBackwardWideKeysShared, PtxKernels.SpanBackwardWideQueriesShared], out module.Error);
+                (module.First, module.Second, module.Tried) = (kernels?[0], kernels?[1], true);   // SpanBackwardWideModule's order: keys, then queries
             }
 
-            return kernels is not null ? (kernels[PtxKernels.SpanBackwardWideKeysName], kernels[PtxKernels.SpanBackwardWideQueriesName]) : null;
+            return module.First is { } keys ? (keys, module.Second!) : null;
         }
     }
 
@@ -239,8 +226,7 @@ internal sealed unsafe partial class CudaBackend
     /// </summary>
     internal static int SpanHeadDim(CudaDeviceLimits limits)
     {
-        int gradient = Math.Max(PtxKernels.SpanBackwardWideShared(PtxKernels.SpanBackwardWideKeysName),
-            PtxKernels.SpanBackwardWideShared(PtxKernels.SpanBackwardWideQueriesName));
+        int gradient = Math.Max(PtxKernels.SpanBackwardWideKeysShared, PtxKernels.SpanBackwardWideQueriesShared);
         if (gradient > limits.SharedPerBlockOptin)
         {
             return PtxKernels.FlashMaxDim;
@@ -257,20 +243,20 @@ internal sealed unsafe partial class CudaBackend
         return PtxKernels.FlashMaxDim;
     }
 
-    // Loads a module whose kernels take `dynamicBytes(kernel)` of dynamic shared memory, judged first by the device's
-    // reported limits: static shared memory within what a block may declare, static and dynamic within what it may opt in to.
+    // Loads a module whose kernels `names` take `dynamicBytes` (by their position in `names`) of dynamic shared memory,
+    // judged first by the device's reported limits (static shared memory within what a block may declare; static and
+    // dynamic within what it may opt in to, as each kernel is resolved); its kernels in the order of `names`.
     // `carveout`: the split of each SM's L1 and shared memory its kernels prefer (OneCarveout), or −1: the driver's.
-    private Dictionary<string, IntPtr>? LoadDynamicModule(string moduleName, string[] names, string source, Func<string, int> dynamicBytesOf, out string? reason,
+    private CudaFunction[]? LoadDynamicModule(string moduleName, string[] names, PtxText source, int[] dynamicBytes, out string? reason,
         int carveout = -1)
     {
         reason = null;
 
-        foreach (var (kernel, staticBytes) in PtxKernels.StaticSharedBytes(source))
+        foreach (var (kernel, staticBytes) in PtxKernels.StaticSharedBytes(source.Text))
         {
-            int dynamicBytes = dynamicBytesOf(kernel);
-            if (staticBytes > _limits.SharedPerBlock || staticBytes + dynamicBytes > _limits.SharedPerBlockOptin)
+            if (staticBytes > _limits.SharedPerBlock)
             {
-                reason = SharedReason(kernel, staticBytes, dynamicBytes);
+                reason = SharedReason(kernel, staticBytes, 0);
                 return null;
             }
         }
@@ -283,14 +269,12 @@ internal sealed unsafe partial class CudaBackend
         using var quiet = DeviceException.Handled();
         try
         {
-            var counts = PtxKernels.ParameterCountsOf(source);
-            var kernels = new Dictionary<string, IntPtr>();
-            foreach (var kernel in names)
+            var kernels = new CudaFunction[names.Length];
+            for (int i = 0; i < names.Length; i++)
             {
-                kernels[kernel] = loaded.Function(kernel, counts[kernel], dynamicBytesOf(kernel), carveout);
+                kernels[i] = loaded.Function(names[i], -1, dynamicBytes[i], carveout);
             }
 
-            loaded.Publish();                                       // before the caller can launch them
             return kernels;
         }
         catch (CudaException e)
@@ -305,9 +289,8 @@ internal sealed unsafe partial class CudaBackend
         $"{kernel} needs {staticBytes + dynamicBytes} bytes of shared memory per block ({staticBytes} static); the GPU allows "
         + $"{_limits.SharedPerBlock} static, {_limits.SharedPerBlockOptin} in all";
 
-    // Loads a module's text, or null (`reason` says why). Its caller then resolves each kernel it made (Function), and
-    // publishes them together before the first launch (Publish).
-    private LoadedModule? LoadModuleText(string moduleName, string source, out string? reason)
+    // Loads a module's text, or null (`reason` says why). Its caller then resolves each kernel it made (Function).
+    private LoadedModule? LoadModuleText(string moduleName, PtxText source, out string? reason)
     {
         reason = null;
         MakeCurrent();
@@ -325,28 +308,17 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // A loaded module whose kernels its caller resolves one by one straight from the driver (cuModuleGetFunction), each with
-    // what its maker knows of it: its parameters (for the launch's check: AddSignatures) and the dynamic shared memory it
+    // what its maker knows of it: its parameters (−1: the driver's; the launch's check) and the dynamic shared memory it
     // takes at most (given as its limit, and with its static shared memory held to the device's reported limits); the
-    // carveout given; the kernels resolved so far published together (Publish).
+    // carveout given. Each is launched as a programmatic dependent where the module was loaded as one.
     private sealed class LoadedModule(CudaBackend backend, IntPtr module, bool dependent)
     {
-        private readonly List<KeyValuePair<IntPtr, (string Name, int Parameters)>> _resolved = [];
-
-        // The kernels resolved so far, in the order they were.
-        public IEnumerable<IntPtr> Resolved => _resolved.Select(r => r.Key);
-
         // Kernel `name` of the module, its `parameters`, its dynamic shared memory `dynamicBytes` and the carveout
         // (OneCarveout; −1: the driver's) given; a CudaException where the module does not declare it or the device's
         // limits do not hold its shared memory.
-        public IntPtr Function(string name, int parameters, int dynamicBytes, int carveout)
+        public CudaFunction Function(string name, int parameters, int dynamicBytes, int carveout)
         {
-            byte[] bytes = Encoding.ASCII.GetBytes(name + "\0");
-            IntPtr function;
-            fixed (byte* p = bytes)
-            {
-                Check(cuModuleGetFunction(out function, module, p), $"cuModuleGetFunction({name})");
-            }
-
+            var function = CudaFunction.Of(module, name, parameters, dependent);
             Check(cuFuncGetAttribute(out int staticBytes, FunctionAttributeSharedSizeBytes, function), $"cuFuncGetAttribute({name})");
             if (staticBytes > backend._limits.SharedPerBlock || staticBytes + dynamicBytes > backend._limits.SharedPerBlockOptin)
             {
@@ -363,18 +335,7 @@ internal sealed unsafe partial class CudaBackend
                 OneCarveout(function, carveout);
             }
 
-            _resolved.Add(new(function, (name, parameters)));
             return function;
-        }
-
-        // Publishes the kernels resolved so far (their signatures, and as dependents where the module was loaded as one).
-        public void Publish()
-        {
-            backend.AddSignatures(_resolved);
-            if (dependent)
-            {
-                backend.AddDependents(_resolved.Select(loaded => loaded.Key));
-            }
         }
     }
 
@@ -467,18 +428,7 @@ internal sealed unsafe partial class CudaBackend
         {
             // The scratch (the full scores: often the largest blocks a model ever takes) goes back to the driver, not to
             // the pool: its sizes come back only for the composed path itself, chosen rarely.
-            var blocks = new HashSet<ulong>();
-            foreach (var storage in scratch)
-            {
-                if (storage is CudaStorage block)
-                {
-                    blocks.Add(block.Pointer);
-                }
-
-                storage.Release();
-            }
-
-            FreeCachedBlocks(blocks);
+            ReleaseToDriver(scratch);
         }
     }
 

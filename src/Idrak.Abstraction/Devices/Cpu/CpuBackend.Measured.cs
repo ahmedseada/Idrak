@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -44,17 +43,14 @@ internal sealed partial class CpuBackend
     /// <summary>A width every operation takes instead of its measured one, where it runs here (the lane-bits proof); null: measured.</summary>
     internal static Lanes? ForcedLanes;
 
-    // A choice of width: by the operation, its shape's classes, the vector paths setting and the threads it runs on.
-    private readonly record struct LanesKey(string Operation, int A, int B, CpuVectorPaths Vectors, int Threads);
-
-    // (A width, or an open tie's code while the pass re-times it: CpuRetimes.)
-    private static readonly ConcurrentDictionary<LanesKey, int> s_lanesChosen = new();
+    // A choice of width: the operation (its site, which keeps its choices: a width, or an open tie's code while the pass
+    // re-times it, CpuRetimes), its shape's classes, the vector paths setting and the threads it runs on.
+    private readonly record struct LanesKey(CpuLaneSite Site, int A, int B, CpuVectorPaths Vectors, int Threads);
 
     /// <summary>Forgets every measured choice of this process (the widths and the described lane's), so the next call measures or reads the machine's file again (tests).</summary>
     internal static void ForgetChoices()
     {
-        s_lanesChosen.Clear();
-        s_readChosen.Clear();
+        Array.Fill(s_readChosen, Unchosen);
         Interlocked.Increment(ref s_lanesForgotten);           // every plan's kept lanes are of an earlier generation now
         CpuChoices.Forget();
     }
@@ -69,11 +65,15 @@ internal sealed partial class CpuBackend
     /// without measuring (IDRAK_AUTOTUNE=0) the widest.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static Lanes ChosenLanes<TR>(string operation, int a, int b, ref TR run) where TR : struct, ILanesRun =>
+    internal static Lanes ChosenLanes<TR>(CpuLaneSite operation, int a, int b, ref TR run) where TR : struct, ILanesRun =>
         ForcedLanes is { } forced && LanesRun(forced) ? forced
-            : s_lanesChosen.TryGetValue(new LanesKey(operation, a, b, ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads), out int lanes)
+            : operation.TryGet(a, b, ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads, Volatile.Read(ref s_lanesForgotten), out int lanes)
                 && (lanes >= 0 || (lanes = CpuRetimes.Use(lanes)) >= 0) ? (Lanes)lanes      // a tie re-timed in the pass: its turn's
             : MeasureLanes(new LanesKey(operation, a, b, ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads), ref run);
+
+    // Keeps a width (or a tie's code) for `key` at its site, for this generation of choices.
+    private static void KeepLanes(in LanesKey key, int value) =>
+        key.Site.Keep(key.A, key.B, key.Vectors, key.Threads, Volatile.Read(ref s_lanesForgotten), value);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static Lanes MeasureLanes<TR>(LanesKey key, ref TR run) where TR : struct, ILanesRun
@@ -88,7 +88,7 @@ internal sealed partial class CpuBackend
             }
         }
 
-        string shape = string.Create(CultureInfo.InvariantCulture, $"{key.Operation} 2^{key.A}x2^{key.B}");
+        string shape = string.Create(CultureInfo.InvariantCulture, $"{key.Site.Name} 2^{key.A}x2^{key.B}");
         string fileKey = string.Create(CultureInfo.InvariantCulture, $"lanes {shape} {key.Vectors} t{key.Threads}");
         // What the candidates are: the code the operation's run reaches (CpuCode: its kernel's, by every width), then the
         // widths that run here.
@@ -139,17 +139,18 @@ internal sealed partial class CpuBackend
                 }
 
                 string listedVariant = variant.ToString();
-                s_lanesChosen[key] = CpuRetimes.Open(lanes, (lane, how) =>
+                var tieKey = key;
+                KeepLanes(key, CpuRetimes.Open(lanes, (lane, how) =>
                 {
-                    s_lanesChosen[key] = lane;
+                    KeepLanes(tieKey, lane);
                     CpuChoices.Keep(fileKey, listedVariant, ((Lanes)lane).ToString());
                     ProductRoutes.Chose("cpu", shape, $"{LanesName((Lanes)lane)} (a tie re-timed in the pass: {how})");
-                });
+                }));
                 return best;
             }
         }
 
-        s_lanesChosen[key] = (int)best;
+        KeepLanes(key, (int)best);
         return best;
     }
 
@@ -186,7 +187,7 @@ internal sealed partial class CpuBackend
     // `kernel` over [first, n) by the width measured for (operation, the range's class); `work` element operations an
     // element, for the parallel cut-over. A range past 0 is a chunk of a larger run (an operation reading a typed input a
     // chunk at a time): the kernel indexes its elements as in the whole run.
-    internal static void Elements<TK>(string operation, TK kernel, long n, int work = 1, long first = 0) where TK : struct, IMap
+    internal static void Elements<TK>(CpuLaneSite operation, TK kernel, long n, int work = 1, long first = 0) where TK : struct, IMap
     {
         if (n <= first)
         {
@@ -288,7 +289,7 @@ internal sealed partial class CpuBackend
     // `work` element operations an element of a row, for the parallel cut-over. A row is one thread's (its sums in order).
     // Rows past 0 are a chunk of a larger run (typed inputs read a chunk of rows at a time): the kernel indexes them as in
     // the whole run.
-    internal static void Rows<TK>(string operation, TK kernel, int rows, int cols, int work = 4, int first = 0) where TK : struct, IRowKernel
+    internal static void Rows<TK>(CpuLaneSite operation, TK kernel, int rows, int cols, int work = 4, int first = 0) where TK : struct, IRowKernel
     {
         if (rows <= first)
         {

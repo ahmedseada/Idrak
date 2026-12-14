@@ -59,8 +59,8 @@ internal static partial class PtxKernels
     public static string AttentionPlain(int dim, List<AttentionKernel> kernels)
     {
         var sb = new StringBuilder();
-        sb.AppendLine(".version 6.0");
-        sb.AppendLine(".target sm_50");
+        sb.AppendLine($".version {PtxVersion("6.0")}");
+        sb.AppendLine($".target {PtxTarget("sm_50")}");
         sb.AppendLine(".address_size 64");
         for (int form = 0; form < 2; form++)
         {
@@ -91,8 +91,8 @@ internal static partial class PtxKernels
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine(".version 7.8");
-        sb.AppendLine(".target sm_80");
+        sb.AppendLine($".version {PtxVersion("7.8")}");
+        sb.AppendLine($".target {PtxTarget("sm_80")}");
         sb.AppendLine(".address_size 64");
         if (half)
         {
@@ -125,8 +125,8 @@ internal static partial class PtxKernels
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine(".version 8.0");
-        sb.AppendLine(".target sm_90");
+        sb.AppendLine($".version {PtxVersion("8.0")}");
+        sb.AppendLine($".target {PtxTarget("sm_90")}");
         sb.AppendLine(".address_size 64");
         for (int c = 1; c < AttentionClusters.Length; c++)
         {
@@ -168,7 +168,7 @@ internal static partial class PtxKernels
             sb.AppendLine(CultureInfo.InvariantCulture, $".reqnctapercluster 1, {cluster}, 1");
         }
 
-        sb.AppendLine("{");
+        sb.AppendLine(EntryOpen());
         sb.AppendLine("    .reg .pred %p<48>;");
         sb.AppendLine("    .reg .f32 %f<64>;");
         sb.AppendLine("    .reg .b32 %r<64>;");

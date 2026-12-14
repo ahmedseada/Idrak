@@ -188,7 +188,13 @@ internal sealed unsafe partial class VulkanBackend
             string header = _features.Describe();
             lock (_paths)
             {
-                return [header, .. _unsized.Values.Order(StringComparer.Ordinal), .. _paths];
+                string[] unsized;
+                lock (_refusing)
+                {
+                    unsized = [.. _unsized.Order(StringComparer.Ordinal)];
+                }
+
+                return [header, .. unsized, .. _paths];
             }
         }
     }
@@ -199,5 +205,5 @@ internal sealed unsafe partial class VulkanBackend
     /// (IDRAK_VULKAN_REFUSE_KERNELS) made is not one.
     /// </summary>
     public override IReadOnlyList<string> KernelFailures =>
-        [.. _refused.Values.Where(r => !r.Injected).Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.Kernel} at width {r.Width}: {r.Tried}")).Order(StringComparer.Ordinal)];
+        RefusalFailures();
 }

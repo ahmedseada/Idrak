@@ -70,22 +70,24 @@ internal static partial class VulkanKernels
     // Entries of the depthwise weight gradient's stack: an invocation walks at most 2^20 leaves (2^30 positions over 64 invocations need 2^17).
     private const int ConvDepthwiseStackEntries = 20;
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> ConvolutionKernels()
-    {
-        foreach (var (name, spec) in new (string, Func<ConvPass>)[]
-        {
-            ("conv_forward", () => new ForwardPass()),
-            ("conv_backward_input", () => new InputPass()),
-            ("conv_backward_weight", () => new WeightPass(unfolded: false)),
-            ("conv_unfolded_weight", () => new WeightPass(unfolded: true)),
-        })
-        {
-            yield return (name, () => ConvGemmBlocked(name, spec()));
-            yield return (name + "_tile", () => ConvGemmTile(name + "_tile", spec()));
-        }
+    internal static readonly VulkanKernelSpec ConvForwardKernel = new("conv_forward", () => ConvGemmBlocked("conv_forward", new ForwardPass()));
 
-        // dweight[i] += Σ_s part[s · count + i], the splits (aligned subtrees of the leaves) in their pairwise tree.
-        yield return ("conv_split_reduce", () =>
+    internal static readonly VulkanKernelSpec ConvForwardTileKernel = new("conv_forward_tile", () => ConvGemmTile("conv_forward_tile", new ForwardPass()));
+
+    internal static readonly VulkanKernelSpec ConvBackwardInputKernel = new("conv_backward_input", () => ConvGemmBlocked("conv_backward_input", new InputPass()));
+
+    internal static readonly VulkanKernelSpec ConvBackwardInputTileKernel = new("conv_backward_input_tile", () => ConvGemmTile("conv_backward_input_tile", new InputPass()));
+
+    internal static readonly VulkanKernelSpec ConvBackwardWeightKernel = new("conv_backward_weight", () => ConvGemmBlocked("conv_backward_weight", new WeightPass(unfolded: false)));
+
+    internal static readonly VulkanKernelSpec ConvBackwardWeightTileKernel = new("conv_backward_weight_tile", () => ConvGemmTile("conv_backward_weight_tile", new WeightPass(unfolded: false)));
+
+    internal static readonly VulkanKernelSpec ConvUnfoldedWeightKernel = new("conv_unfolded_weight", () => ConvGemmBlocked("conv_unfolded_weight", new WeightPass(unfolded: true)));
+
+    internal static readonly VulkanKernelSpec ConvUnfoldedWeightTileKernel = new("conv_unfolded_weight_tile", () => ConvGemmTile("conv_unfolded_weight_tile", new WeightPass(unfolded: true)));
+
+    // dweight[i] += Σ_s part[s · count + i], the splits (aligned subtrees of the leaves) in their pairwise tree.
+    internal static readonly VulkanKernelSpec ConvSplitReduceKernel = new("conv_split_reduce", () =>
         {
             var k = new KernelBuilder("conv_split_reduce", Block);
             var (part, dw) = (k.Buffer("part"), k.Buffer("dw"));
@@ -95,22 +97,22 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Depthwise (one input channel per group, M = F / C filters a channel): an invocation per output sums its window,
-        // rows then columns, from +0 by fused multiply-adds (the forward product's order), adds the bias and applies the
-        // activation.
-        yield return ("conv_depthwise", () => ConvDepthwise("conv_depthwise", null, 0));
+    // Depthwise (one input channel per group, M = F / C filters a channel): an invocation per output sums its window,
+    // rows then columns, from +0 by fused multiply-adds (the forward product's order), adds the bias and applies the
+    // activation.
+    internal static readonly VulkanKernelSpec ConvDepthwiseKernel = new("conv_depthwise", () => ConvDepthwise("conv_depthwise", null, 0));
 
-        // dx[n, c, ih, iw] += the windows covering the element, kh then kw descending (col2im's order), each window's sum
-        // over the channel's filters in order from +0 by fused multiply-adds, added to dx in turn (the input gradient's
-        // order): an invocation per input element.
-        yield return ("conv_depthwise_backward_input", () => ConvDepthwiseInput("conv_depthwise_backward_input", null));
+    // dx[n, c, ih, iw] += the windows covering the element, kh then kw descending (col2im's order), each window's sum
+    // over the channel's filters in order from +0 by fused multiply-adds, added to dx in turn (the input gradient's
+    // order): an invocation per input element.
+    internal static readonly VulkanKernelSpec ConvDepthwiseBackwardInputKernel = new("conv_depthwise_backward_input", () => ConvDepthwiseInput("conv_depthwise_backward_input", null));
 
-        // dweight[f, i, j] += Σ_{n, oh, ow} dy[n, f, oh, ow] · x[n, f / M, ih, iw] in the weight gradient's order: a
-        // workgroup per weight; the positions in leaves of ConvLeaf, invocation t walking leaves [t · per, (t + 1) · per)
-        // (per the power of two that lets the workgroup cover them all) through a PairwiseStack, each leaf's terms in turn
-        // from +0; the invocations' subtrees then merged in the pairwise tree of consecutive invocations
-        // (KernelBuilder.ReducePairwise), so any width gives the bits of the implicit products at any split count.
-        yield return ("conv_depthwise_backward_weight", () =>
+    // dweight[f, i, j] += Σ_{n, oh, ow} dy[n, f, oh, ow] · x[n, f / M, ih, iw] in the weight gradient's order: a
+    // workgroup per weight; the positions in leaves of ConvLeaf, invocation t walking leaves [t · per, (t + 1) · per)
+    // (per the power of two that lets the workgroup cover them all) through a PairwiseStack, each leaf's terms in turn
+    // from +0; the invocations' subtrees then merged in the pairwise tree of consecutive invocations
+    // (KernelBuilder.ReducePairwise), so any width gives the bits of the implicit products at any split count.
+    internal static readonly VulkanKernelSpec ConvDepthwiseBackwardWeightKernel = new("conv_depthwise_backward_weight", () =>
         {
             var k = new KernelBuilder("conv_depthwise_backward_weight", Block);
             var (x, dy, dw) = (k.Buffer("x"), k.Buffer("dy"), k.Buffer("dw"));
@@ -155,9 +157,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Average pooling: an invocation per output sums its window in row order and divides (KH·KW, or the positions it
-        // covers); the gradient gathers dy / divisor of the windows covering each input element, in window order.
-        yield return ("avg_pool", () =>
+    // Average pooling: an invocation per output sums its window in row order and divides (KH·KW, or the positions it
+    // covers); the gradient gathers dy / divisor of the windows covering each input element, in window order.
+    internal static readonly VulkanKernelSpec AvgPoolKernel = new("avg_pool", () =>
         {
             var k = new KernelBuilder("avg_pool", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -179,7 +181,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("avg_pool_backward", () =>
+    internal static readonly VulkanKernelSpec AvgPoolBackwardKernel = new("avg_pool_backward", () =>
         {
             var k = new KernelBuilder("avg_pool_backward", Block);
             var (dy, dx) = (k.Buffer("dy"), k.Buffer("dx"));
@@ -203,10 +205,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Resampling and per-channel normalization (Backend.ResizeNormalize): an invocation per output takes the vertical
-        // taps in order, each the horizontal pass of its row (the taps in order) computed in place, so the result is the
-        // two-pass one without the intermediate image; floats, or Pillow's 8-bit passes in integers.
-        yield return ("resize_normalize", () =>
+    // Resampling and per-channel normalization (Backend.ResizeNormalize): an invocation per output takes the vertical
+    // taps in order, each the horizontal pass of its row (the taps in order) computed in place, so the result is the
+    // two-pass one without the intermediate image; floats, or Pillow's 8-bit passes in integers.
+    internal static readonly VulkanKernelSpec ResizeNormalizeKernel = new("resize_normalize", () =>
         {
             var k = new KernelBuilder("resize_normalize", Block);
             var (x, coefficients, values, y) = (k.Buffer("x"), k.Buffer("coefficients"), k.Buffer("values"), k.Buffer("y"));
@@ -262,7 +264,9 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] ConvolutionKernels() => [ConvForwardKernel, ConvForwardTileKernel, ConvBackwardInputKernel, ConvBackwardInputTileKernel, ConvBackwardWeightKernel, ConvBackwardWeightTileKernel, ConvUnfoldedWeightKernel, ConvUnfoldedWeightTileKernel, ConvSplitReduceKernel, ConvDepthwiseKernel, ConvDepthwiseBackwardInputKernel, ConvDepthwiseBackwardWeightKernel, AvgPoolKernel, AvgPoolBackwardKernel, ResizeNormalizeKernel];
 
     // Byte i of the packed words (bits 8·(i % 4) of word i / 4) as an int.
     private static Val Byte(KernelBuilder k, Buf x, Val i) => (x.UInt(i >> 2).ShiftRight(((i & 3) * 8).AsUInt()) & 0xFF).AsInt();

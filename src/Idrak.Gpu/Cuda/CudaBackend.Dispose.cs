@@ -34,25 +34,26 @@ internal sealed unsafe partial class CudaBackend
                 Note(cuStreamSynchronize(_copyStream), nameof(cuStreamSynchronize));
             }
 
-            lock (_graphHandles)
+            lock (_graphs)
             {
-                foreach (var (executable, graph) in _graphHandles)
+                foreach (var graph in _graphs)
                 {
-                    Note(cuGraphExecDestroy(executable), nameof(cuGraphExecDestroy));
-                    Note(cuGraphDestroy(graph), nameof(cuGraphDestroy));
+                    Note(cuGraphExecDestroy(graph.Executable), nameof(cuGraphExecDestroy));
+                    Note(cuGraphDestroy(graph.Graph), nameof(cuGraphDestroy));
+                    graph.HeldPlace = -1;                                  // its owner's destroy finds it gone
                     GraphDestroyed();
                 }
 
-                _graphHandles.Clear();
+                _graphs.Clear();
             }
 
             // Every block: those it took alone (in use by a tensor that outlives the backend, or cached), the chunks (with the
             // blocks placed in them) and the pinned system blocks.
             lock (_pool)
             {
-                foreach (ulong pointer in _deviceBlocks)
+                foreach (var block in _deviceBlocks.All)
                 {
-                    Note(cuMemFree(pointer), nameof(cuMemFree));
+                    Note(cuMemFree(block.Pointer), nameof(cuMemFree));
                 }
 
                 foreach (var chunk in _chunks)
@@ -60,18 +61,18 @@ internal sealed unsafe partial class CudaBackend
                     Note(cuMemFree(chunk.Address), nameof(cuMemFree));
                 }
 
-                foreach (var host in _hostBlocks.Values)
+                foreach (var block in _hostBlocks.All)
                 {
-                    Note(cuMemFreeHost(host), nameof(cuMemFreeHost));
+                    Note(cuMemFreeHost(block.Host), nameof(cuMemFreeHost));
                 }
 
                 _deviceBlocks.Clear();
                 _chunks.Clear();
-                _chunkBlocks.Clear();
+                _chunkBlocks = 0;
                 _hostBlocks.Clear();
-                _hostPool.Clear();
-                _pool.Clear();
-                _poolSizes.Clear();
+                Array.Clear(_hostPool);
+                Array.Clear(_pool);
+                _toDriver.Clear();
             }
 
             lock (_staging)

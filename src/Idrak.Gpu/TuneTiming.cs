@@ -41,8 +41,9 @@ internal static class TuneTiming
     internal const float HostWarmMaxMs = 1500f;
 
     /// <summary>
-    /// The index of the candidate to keep. Each candidate is timed in pairs with the reference (the formula's choice,
-    /// <paramref name="fallback"/>, when it is a candidate, else the first), the two timings back to back, over
+    /// The index of the candidate to keep. Each candidate is timed in pairs with the reference (the formula's choice, at
+    /// <paramref name="formula"/> among the candidates as their maker placed it, or −1 where it is none: the first), the two
+    /// timings back to back, over
     /// <paramref name="rounds"/> rounds; the reference runs first in even rounds and second in odd ones, and the
     /// candidates take their turns forwards, then backwards. Each pair gives the ratio of the candidate's timing to the
     /// reference's, and the medians of these ratios are compared. Every candidate whose median is within the margin of
@@ -63,11 +64,10 @@ internal static class TuneTiming
     /// time, the formula's choice where that is faster by the margin, and where the two come within the margin of each
     /// other they tie, re-timed head to head as above (a lucky first median rarely repeats, while a real gain does).
     /// </summary>
-    internal static int Choose(ReadOnlySpan<int> candidates, int fallback, Func<int, float> time, int rounds = Rounds, float margin = Margin,
+    internal static int Choose(ReadOnlySpan<int> candidates, int formula, Func<int, float> time, int rounds = Rounds, float margin = Margin,
         float[]? medians = null, bool confirm = true, float[]? confirmation = null, List<int>? tied = null)
     {
         int count = candidates.Length;
-        int formula = candidates.IndexOf(fallback);
         int reference = Math.Max(formula, 0);
         var ratios = new float[count * rounds];
         for (int round = 0; round < rounds; round++)

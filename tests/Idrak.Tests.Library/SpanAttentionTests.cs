@@ -321,7 +321,7 @@ internal abstract partial class Tests
         for (int d = 8; d <= Idrak.Gpu.Cuda.PtxKernels.SpanMaxDim; d += d < Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim ? 8 : 16)
         {
             var (_, kernels, source) = Idrak.Gpu.Cuda.PtxKernels.SpanFloatModule(d);
-            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source);
+            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source).ToDictionary(e => e.Name, e => e.Parameters);
             Check(kernels.SequenceEqual([Idrak.Gpu.Cuda.PtxKernels.SpanFloatName(d), Idrak.Gpu.Cuda.PtxKernels.SpanFloatStridedName(d)]) && counts[kernels[0]] == 14
                   && counts[kernels[1]] == 25, $"f32 d{d}: the kernel (14 parameters) and its strided twin (25)");
             // The PTX is written from raw string literals, so its line endings are the checkout's (CRLF on Windows with autocrlf).
@@ -338,7 +338,7 @@ internal abstract partial class Tests
         for (int d = 8; d <= Idrak.Gpu.Cuda.PtxKernels.SpanMaxDim; d += d < Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim ? 8 : 16)
         {
             var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfModule(d);
-            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source);
+            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source).ToDictionary(e => e.Name, e => e.Parameters);
             Check(counts.Count == 1 && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.SpanHalfName(d)) == Idrak.Gpu.Cuda.PtxKernels.SpanHalfParameterCount
                   && source.ReplaceLineEndings("\n").StartsWith(".version 6.0\n.target sm_50", StringComparison.Ordinal)
                   && Idrak.Gpu.Cuda.PtxKernels.SpanHalfShared(d) < Idrak.Gpu.Cuda.PtxKernels.SpanFloatShared(d) && Idrak.Gpu.Cuda.PtxKernels.SpanSlot(d) == slot++,
@@ -350,10 +350,10 @@ internal abstract partial class Tests
         {
             int d = 128 << c;
             var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericModule(d);
-            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source);
+            var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source).ToDictionary(e => e.Name, e => e.Parameters);
             Check(counts.Count == 2 && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericName(d)) == Idrak.Gpu.Cuda.PtxKernels.SpanHalfParameterCount
                   && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.HalfWriteAnyName) == Idrak.Gpu.Cuda.PtxKernels.HalfWriteAnyParameterCount
-                  && Idrak.Gpu.Cuda.PtxKernels.StaticSharedBytes(source).All(k => k.Value == 0) && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericSlot(d) == c
+                  && Idrak.Gpu.Cuda.PtxKernels.StaticSharedBytes(source).All(k => k.Bytes == 0) && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericSlot(d) == c
                   && Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericShared(d) == (16 << 10) + 64 * d,
                 $"f16 generic d{d}: {string.Join(", ", counts.Select(k => $"{k.Key} {k.Value}"))}, {Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericShared(d)} bytes");
         }
@@ -370,11 +370,11 @@ internal abstract partial class Tests
         // tiles within what the documented device opts in to; the head sizes a device runs on its own kernels follow from
         // the shared memory it reports.
         var wide = Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideModule();
-        var wideCounts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(wide.Source);
-        var wideStatic = Idrak.Gpu.Cuda.PtxKernels.StaticSharedBytes(wide.Source);
+        var wideCounts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(wide.Source).ToDictionary(e => e.Name, e => e.Parameters);
+        var wideStatic = Idrak.Gpu.Cuda.PtxKernels.StaticSharedBytes(wide.Source).ToDictionary(e => e.Name, e => e.Bytes);
         Check(wide.Kernels.SequenceEqual([Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideKeysName, Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideQueriesName])
-              && wide.Kernels.All(k => wideCounts[k] == 18 && wideStatic[k] == 0 && Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideShared(k) <= documented.SharedPerBlockOptin),
-            $"wide gradient: {string.Join(", ", wide.Kernels.Select(k => $"{k} {wideCounts.GetValueOrDefault(k)} parameters, {Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideShared(k)} bytes"))}");
+              && wide.Kernels.All(k => wideCounts[k] == 18 && wideStatic[k] == 0 && (k == Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideKeysName ? Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideKeysShared : Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideQueriesShared) <= documented.SharedPerBlockOptin),
+            $"wide gradient: {string.Join(", ", wide.Kernels.Select(k => $"{k} {wideCounts.GetValueOrDefault(k)} parameters, {(k == Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideKeysName ? Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideKeysShared : Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideQueriesShared)} bytes"))}");
         Check(Idrak.Gpu.Cuda.CudaBackend.SpanHeadDim(documented) == Idrak.Gpu.Cuda.PtxKernels.SpanMaxDim
               && Idrak.Gpu.Cuda.CudaBackend.SpanHeadDim(old) == Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim,
             $"span head sizes from the reported shared memory: {Idrak.Gpu.Cuda.CudaBackend.SpanHeadDim(documented)} at {documented.SharedPerBlockOptin} bytes, "

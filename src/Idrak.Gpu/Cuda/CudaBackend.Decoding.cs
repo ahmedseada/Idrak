@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.InteropServices;
 using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
@@ -9,7 +10,7 @@ namespace Idrak.Gpu.Cuda;
 internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
 {
     public override void ScaleMaskSoftmaxKernel(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale) =>
-        LaunchRows(K("scale_mask_softmax_f32"), rows, P(x), mask is null ? P(x) : P(mask), P(y),
+        LaunchRows(_k.ScaleMaskSoftmaxF32, rows, P(x), mask is null ? P(x) : P(mask), P(y),
             U(cols), U(Math.Max(maskRows, 1)), F(scale), U(mask is null ? 0 : 1), U(rows));
 
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
@@ -30,7 +31,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             return;
         }
 
-        LaunchRows(K("layernorm_fused_f32"), rows, P(x), P(gamma), P(beta), P(y), U(cols), F(eps), U(rows));
+        LaunchRows(_k.LayernormFusedF32, rows, P(x), P(gamma), P(beta), P(y), U(cols), F(eps), U(rows));
     }
 
     public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
@@ -41,14 +42,14 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             return;
         }
 
-        LaunchRows(K("layernorm_train_f32"), rows, P(x), P(gamma), P(beta), P(y), P(stats), U(cols), F(eps), U(rows));
+        LaunchRows(_k.LayernormTrainF32, rows, P(x), P(gamma), P(beta), P(y), P(stats), U(cols), F(eps), U(rows));
     }
 
     public override void LayerNormBackwardKernel(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
     {
         if (dx is not null)
         {
-            LaunchRows(K("layernorm_bwd_f32"), rows, P(x), P(gamma), P(dy), P(stats), P(dx), U(cols), U(rows));
+            LaunchRows(_k.LayernormBwdF32, rows, P(x), P(gamma), P(dy), P(stats), P(dx), U(cols), U(rows));
         }
 
         if (dgamma is not null || dbeta is not null)
@@ -59,18 +60,18 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             var partials = chunks > 1 ? Allocate(2 * chunks * cols, zeroed: false) : null;
             try
             {
-                Launch(K("layernorm_bwd_params_f32"), (uint)((cols + _shapes.BlockSize - 1) / _shapes.BlockSize), (uint)chunks, 1, (uint)_shapes.BlockSize, 1,
+                Launch(_k.LayernormBwdParamsF32, (uint)((cols + _shapes.BlockSize - 1) / _shapes.BlockSize), (uint)chunks, 1, (uint)_shapes.BlockSize, 1,
                     P(x), P(dy), P(stats), dgamma is null ? 0UL : P(dgamma), dbeta is null ? 0UL : P(dbeta), partials is null ? P(x) : P(partials), U(rows), U(cols), U(Chunk));
                 if (partials is not null)
                 {
                     if (dgamma is not null)
                     {
-                        Launch1D(K("fold_chunks_f32"), cols, P(partials), P(dgamma), U(cols), U(chunks), U(cols));
+                        Launch1D(_k.FoldChunksF32, cols, P(partials), P(dgamma), U(cols), U(chunks), U(cols));
                     }
 
                     if (dbeta is not null)
                     {
-                        Launch1D(K("fold_chunks_f32"), cols, P(partials) + (ulong)chunks * (ulong)cols * 4, P(dbeta), U(cols), U(chunks), U(cols));
+                        Launch1D(_k.FoldChunksF32, cols, P(partials) + (ulong)chunks * (ulong)cols * 4, P(dbeta), U(cols), U(chunks), U(cols));
                     }
                 }
             }
@@ -88,19 +89,19 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             return;                                                         // a bias kept as stored, read through its type
         }
 
-        Launch1D(K("bias_gelu_f32"), n, P(x), P(bias), P(y), U(cols), U(n));
+        Launch1D(_k.BiasGeluF32, n, P(x), P(bias), P(y), U(cols), U(n));
     }
 
     public override void DecoderMaskKernel(Storage position, Storage mask, int rows, int capacity)
     {
         int n = rows * capacity;
-        Launch1D(K("decoder_mask_f32"), n, P(position), P(mask), U(capacity), U(n));
+        Launch1D(_k.DecoderMaskF32, n, P(position), P(mask), U(capacity), U(n));
     }
 
     public override void KeyValueWriteKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
         int n = heads * steps * dim;
-        Launch1D(K("kv_write_f32"), n, P(source), P(cache), P(position), U(steps * dim), U(capacity * dim), U(dim), U(n));
+        Launch1D(_k.KvWriteF32, n, P(source), P(cache), P(position), U(steps * dim), U(capacity * dim), U(dim), U(n));
     }
 
     public override void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
@@ -109,7 +110,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         float invT = 1f / MathF.Max(temperature, 1e-3f);
         if (topK <= 0 || topK > PtxKernels.CandidateSlots || vocabulary <= 4 * PtxKernels.CandidateSlice)
         {
-            LaunchRows(K("sample_rows_f32"), rows, _shapes.SamplerThreads, P(logits), P(ids), P(stats), P(step),
+            LaunchRows(_k.SampleRowsF32, rows, _shapes.SamplerThreads, P(logits), P(ids), P(stats), P(step),
                 U(vocabulary), U(rowStride), U(rowOffset), F(invT), U(topK), F(topP), F(minP), seed, U(rows), U(rows));
             return;
         }
@@ -131,16 +132,16 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         {
             if (parts is not null && pending is not null)
             {
-                LaunchRows(K("topk_greedy_f32"), rows * blocks, P(logits), P(candidates), P(indices), P(flags), P(ids), P(stats), P(step), P(parts),
+                LaunchRows(_k.TopkGreedyF32, rows * blocks, P(logits), P(candidates), P(indices), P(flags), P(ids), P(stats), P(step), P(parts),
                     P(SplitCounters(rows)), P(pending), U(vocabulary), U(rowStride), U(rowOffset), F(invT), U(topK), U(blocks), U(rows), U(rows * blocks));
-                LaunchRows(K("sample_candidates_greedy_f32"), rows, P(logits), P(ids), P(stats), P(step), P(candidates), P(indices), P(flags), P(pending),
+                LaunchRows(_k.SampleCandidatesGreedyF32, rows, P(logits), P(ids), P(stats), P(step), P(candidates), P(indices), P(flags), P(pending),
                     U(vocabulary), U(rowStride), U(rowOffset), F(invT), U(topK), F(topP), F(minP), seed, U(rows), U(slots), U(rows));
                 return;
             }
 
-            LaunchRows(K("topk_candidates_f32"), rows * blocks, P(logits), P(candidates), P(indices), P(flags),
+            LaunchRows(_k.TopkCandidatesF32, rows * blocks, P(logits), P(candidates), P(indices), P(flags),
                 U(vocabulary), U(rowStride), U(rowOffset), F(invT), U(topK), U(blocks), U(rows * blocks));
-            LaunchRows(K("sample_candidates_f32"), rows, P(logits), P(ids), P(stats), P(step), P(candidates), P(indices), P(flags),
+            LaunchRows(_k.SampleCandidatesF32, rows, P(logits), P(ids), P(stats), P(step), P(candidates), P(indices), P(flags),
                 U(vocabulary), U(rowStride), U(rowOffset), F(invT), U(topK), F(topP), F(minP), seed, U(rows), U(slots), U(rows));
         }
         finally
@@ -158,11 +159,11 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
 
     public override void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
         int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency) =>
-        LaunchRows(K("penalize_rows_f32"), rows, P(logits), P(work), P(history), P(length),
+        LaunchRows(_k.PenalizeRowsF32, rows, P(logits), P(work), P(history), P(length),
             U(vocabulary), U(rowStride), U(rowOffset), U(capacity), U(Math.Min(lastN, capacity)), F(repeat), F(presence), F(frequency), U(rows), U(rows));
 
     public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity) =>
-        Launch1D(K("history_push_f32"), rows, P(ids), P(history), P(length), U(capacity), U(rows), U(rows));
+        Launch1D(_k.HistoryPushF32, rows, P(ids), P(history), P(length), U(capacity), U(rows), U(rows));
 
     // The recording's operation scope (the move guard), from BeginCapture to its end: no move while it records, and its own
     // operations never wait for one.
@@ -195,7 +196,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
                     throw new InvalidOperationException("A graph is already being recorded on this device.");
                 }
 
-                _captureFree = [];
+                _captureFree = new Stack<CudaBlock>?[SizeClasses.Count];
                 _captureThread = Environment.CurrentManagedThreadId;
             }
 
@@ -263,13 +264,10 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             }
 
             GraphCreated();
-            lock (_graphHandles)
-            {
-                _graphHandles.Add((executable, graph));                    // destroyed by the dispose if its owner has not
-            }
-
+            var record = new CudaGraphRecord(executable, graph);
+            HoldGraph(record);                                             // destroyed by the dispose if its owner has not
             StepRecorded(executable);
-            return (executable, graph, owned);
+            return (executable, GCHandle.ToIntPtr(GCHandle.Alloc(record)), owned);   // the graph's slot: a handle to its record
         }
         finally
         {
@@ -314,21 +312,26 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         lock (_pool)
         {
             var owned = new List<Storage>();
-            foreach (var (length, bucket) in _captureFree ?? [])
+            foreach (var bucket in _captureFree ?? [])
             {
-                foreach (ulong pointer in bucket)
+                if (bucket is null)
+                {
+                    continue;
+                }
+
+                foreach (var block in bucket)
                 {
                     // Re-count them as in use; releasing the storage later returns them to the shared pool.
-                    if (_hostBlocks.ContainsKey(pointer))
+                    if (block.OnHost)
                     {
-                        _memory.Offloaded(BlockBytes(length));
+                        _memory.Offloaded(BlockBytes(block.Capacity));
                     }
                     else
                     {
-                        _memory.Reused(BlockBytes(length));
+                        _memory.Reused(BlockBytes(block.Capacity));
                     }
 
-                    owned.Add(new CudaStorage(this, pointer, length));
+                    owned.Add(new CudaStorage(this, block, block.Capacity));
                 }
             }
 
@@ -347,17 +350,20 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
 
     void IGraphCaptureBackend.DestroyGraph(IntPtr executable, IntPtr graph)
     {
-        lock (_graphHandles)
+        var handle = GCHandle.FromIntPtr(graph);
+        var record = (CudaGraphRecord)handle.Target!;
+        handle.Free();
+        if (!TakeGraph(record))
         {
-            if (IsDisposed || !_graphHandles.Remove((executable, graph)))
-            {
-                return;                                                    // the dispose destroyed it already
-            }
+            return;                                                        // the dispose destroyed it already
         }
 
         MakeCurrent();
-        cuGraphExecDestroy(executable);
-        cuGraphDestroy(graph);
+        cuGraphExecDestroy(record.Executable);
+        cuGraphDestroy(record.Graph);
         GraphDestroyed();
     }
+
+    // The step graph a caller's graph slot names (EndCapture: a handle to its record).
+    private static IntPtr StepGraph(IntPtr graph) => ((CudaGraphRecord)GCHandle.FromIntPtr(graph).Target!).Graph;
 }

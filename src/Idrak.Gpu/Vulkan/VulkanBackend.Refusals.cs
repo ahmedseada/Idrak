@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using static Idrak.Gpu.Vulkan.VulkanDriver;
 
@@ -35,17 +34,32 @@ internal sealed unsafe partial class VulkanBackend
     // This backend's refused kernels (taken from RefuseKernels when it started), by kernel object (a name at a width and
     // reduction); guarded by itself. _anyRefused: whether any is (the paths that look them up skip the lookup otherwise).
     private readonly (string Name, bool SizedOnly)[] _injected = Injected();
-    private readonly ConcurrentDictionary<VulkanKernel, KernelRefusal> _refused = new(ReferenceEqualityComparer.Instance);
-    private readonly ConcurrentDictionary<VulkanKernel, string> _unsized = new(ReferenceEqualityComparer.Instance);
+    // This backend's refusals in the order made (each kernel holds its own at this device's ordinal:
+    // VulkanKernel.Refusals), the widths any was refused at (a bit at log2 of the width), and the kernels built without
+    // their subgroup-size request (lines for KernelPaths); guarded by _refusing.
+    private readonly List<KernelRefusal> _refused = [];
+    private readonly List<string> _unsized = [];
+    private readonly Lock _refusing = new();
+    private long _refusedWidths;
     private volatile bool _anyRefused;
+
+    // The refusal this thread threw last (ThrowIfRefused, Refuse): the fallback the caller takes is noted on it (KernelFellBack).
+    [ThreadStatic]
+    private static KernelRefusal? t_thrown;
+
+    // The refusal this backend holds for `kernel` (at this device's ordinal), or null.
+    private KernelRefusal? RefusalOf(VulkanKernel kernel) =>
+        Volatile.Read(ref kernel.Refusals) is { } slots && slots[_ordinal] is KernelRefusal mine && ReferenceEquals(mine.Owner, this) ? mine : null;
     private int _pipelineAttempts;
 
     private static (string Name, bool SizedOnly)[] Injected() =>
         RefuseKernels is { } names ? [.. names.Select(n => n.EndsWith(":sized", StringComparison.Ordinal) ? (n[..^":sized".Length], true) : (n, false))] : [];
 
     /// <summary>A refused kernel: what was tried, the error every later dispatch of it gets, and what ran instead.</summary>
-    private sealed class KernelRefusal(string kernel, int width, string tried, KernelUnavailableException error, bool injected)
+    private sealed class KernelRefusal(VulkanBackend owner, string kernel, int width, string tried, KernelUnavailableException error, bool injected)
     {
+        public VulkanBackend Owner { get; } = owner;
+
         public string Kernel { get; } = kernel;
 
         // Whether the tests' injection (RefuseKernels) refused it, not the driver: no failure of the kernels (KernelFailures).
@@ -68,10 +82,78 @@ internal sealed unsafe partial class VulkanBackend
     internal int PipelineAttempts => Volatile.Read(ref _pipelineAttempts);
 
     /// <summary>The kernels refused on this backend, by name and width (tests and listings).</summary>
-    internal IReadOnlyList<(string Kernel, int Width)> RefusedKernels => [.. _refused.Values.Select(r => (r.Kernel, r.Width)).Distinct()];
+    internal IReadOnlyList<(string Kernel, int Width)> RefusedKernels
+    {
+        get
+        {
+            lock (_refusing)
+            {
+                var named = new List<(string Kernel, int Width)>();
+                foreach (var run in Grouped())
+                {
+                    named.Add((run[0].Kernel, run[0].Width));
+                }
+
+                return named;
+            }
+        }
+    }
 
     /// <summary>Whether the kernel <paramref name="name"/> built for <paramref name="width"/> was refused here.</summary>
-    internal bool IsRefused(string name, int width) => _anyRefused && _refused.Values.Any(r => r.Kernel == name && r.Width == width);
+    internal bool IsRefused(string name, int width)
+    {
+        lock (_refusing)
+        {
+            foreach (var r in _refused)
+            {
+                if (r.Width == width && r.Kernel == name)
+                {
+                    return true;                                           // (tests: by its name)
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // The driver's refusals (not the injection's) as KernelFailures lists them.
+    private string[] RefusalFailures()
+    {
+        lock (_refusing)
+        {
+            return [.. _refused.Where(r => !r.Injected).Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.Kernel} at width {r.Width}: {r.Tried}")).Order(StringComparer.Ordinal)];
+        }
+    }
+
+    // Whether any kernel was refused at `width` (a bit a width).
+    private bool RefusedAtWidth(int width) => _anyRefused && (Interlocked.Read(ref _refusedWidths) & (1L << System.Numerics.BitOperations.Log2((uint)width))) != 0;
+
+    // The refusals by name, then width: each name and width one run of its refusals in the order made (a kernel with and
+    // without subgroup reductions is two objects), the runs found side by side once sorted. Under _refusing.
+    private List<List<KernelRefusal>> Grouped()
+    {
+        var order = new int[_refused.Count];
+        for (int i = 0; i < order.Length; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (a, b) => string.CompareOrdinal(_refused[a].Kernel, _refused[b].Kernel) is var c and not 0 ? c
+            : _refused[a].Width != _refused[b].Width ? _refused[a].Width.CompareTo(_refused[b].Width) : a.CompareTo(b));
+        var runs = new List<List<KernelRefusal>>();
+        foreach (int i in order)
+        {
+            var r = _refused[i];
+            if (runs.Count == 0 || runs[^1][0].Kernel != r.Kernel || runs[^1][0].Width != r.Width)
+            {
+                runs.Add([]);
+            }
+
+            runs[^1].Add(r);
+        }
+
+        return runs;
+    }
 
     // Whether the injection refuses this kernel (with its subgroup-size request when `sized`).
     private bool Injects(string name, bool sized)
@@ -108,8 +190,8 @@ internal sealed unsafe partial class VulkanBackend
             result = CreatePipeline(kernel, module, layout, sized: false, full: false, out handle);
             if (result == Success)
             {
-                _unsized[kernel] = string.Create(CultureInfo.InvariantCulture,
-                    $"{kernel.Name} at width {kernel.LocalSizeX}: built without its request for subgroups of {kernel.RequiredSubgroupSize} ({tried[0]})");
+                AddUnsized(string.Create(CultureInfo.InvariantCulture,
+                    $"{kernel.Name} at width {kernel.LocalSizeX}: built without its request for subgroups of {kernel.RequiredSubgroupSize} ({tried[0]})"));
                 return handle;
             }
 
@@ -172,8 +254,21 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         bool injected = _injected.Length > 0 && Injects(kernel.Name, sized: false);
-        var refusal = _refused.GetOrAdd(kernel, _ => new KernelRefusal(kernel.Name, kernel.LocalSizeX, tried, error, injected));
+        KernelRefusal refusal;
+        lock (_refusing)
+        {
+            refusal = RefusalOf(kernel) ?? new KernelRefusal(this, kernel.Name, kernel.LocalSizeX, tried, error, injected);
+            if (ReferenceEquals(refusal.Error, error))
+            {
+                var slots = Volatile.Read(ref kernel.Refusals) ?? Interlocked.CompareExchange(ref kernel.Refusals, new object?[DeviceCount], null) ?? kernel.Refusals!;
+                slots[_ordinal] = refusal;
+                _refused.Add(refusal);
+                _refusedWidths |= 1L << System.Numerics.BitOperations.Log2((uint)Math.Max(1, kernel.LocalSizeX));
+            }
+        }
+
         _anyRefused = true;
+        t_thrown = refusal;
         if (Telemetry.IsEnabled(TelemetryLevel.Devices) && ReferenceEquals(refusal.Error, error))
         {
             Telemetry.DeviceFailed(new DeviceFailed("vulkan", null, message, RetriedOnHost: false, Hint: null));
@@ -185,8 +280,9 @@ internal sealed unsafe partial class VulkanBackend
     // The kept refusal of `kernel`, thrown on its every dispatch after the first (no driver call).
     private void ThrowIfRefused(VulkanKernel kernel)
     {
-        if (_anyRefused && _refused.TryGetValue(kernel, out var refusal))
+        if (_anyRefused && RefusalOf(kernel) is { } refusal)
         {
+            t_thrown = refusal;
             throw refusal.Error;
         }
     }
@@ -195,21 +291,24 @@ internal sealed unsafe partial class VulkanBackend
     protected override void KernelFellBack(string operation, KernelUnavailableException refused, string fallback) =>
         NoteInstead(refused.Kernel, $"{operation}: {fallback}");
 
-    // Records what ran instead of the refused kernel `name` (at every width it was refused at).
+    // Records what ran instead of the refused kernel `name`: on the refusal this thread threw for it (the caller falls back
+    // right after), each fallback once (a fallback is noted the first time its operation takes it: Backend.FellBack).
     private void NoteInstead(string name, string instead)
     {
-        foreach (var refusal in _refused.Values)
+        if (t_thrown is { } refusal && refusal.Kernel == name)
         {
-            if (refusal.Kernel == name)
+            lock (refusal.Instead)
             {
-                lock (refusal.Instead)
-                {
-                    if (!refusal.Instead.Contains(instead))
-                    {
-                        refusal.Instead.Add(instead);
-                    }
-                }
+                refusal.Instead.Add(instead);
             }
+        }
+    }
+
+    private void AddUnsized(string line)
+    {
+        lock (_refusing)
+        {
+            _unsized.Add(line);
         }
     }
 
@@ -222,22 +321,33 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         // One entry per name and width (a kernel built with and without subgroup reductions is two objects).
-        return string.Join("; ", _refused.Values.GroupBy(r => (r.Kernel, r.Width)).OrderBy(g => g.Key.Kernel, StringComparer.Ordinal).ThenBy(g => g.Key.Width).Select(g =>
+        lock (_refusing)
         {
-            var instead = new List<string>();
-            foreach (var r in g)
+            return string.Join("; ", Grouped().Select(run =>
             {
-                lock (r.Instead)
+                // Each fallback is noted once, on the refusal thrown (NoteInstead): the run's together.
+                var instead = new List<string>();
+                foreach (var member in run)
                 {
-                    instead.AddRange(r.Instead.Where(i => !instead.Contains(i)));
+                    lock (member.Instead)
+                    {
+                        instead.AddRange(member.Instead);
+                    }
                 }
-            }
 
-            return string.Create(CultureInfo.InvariantCulture,
-                $"{g.Key.Kernel} at width {g.Key.Width} ({g.First().Tried}); instead: {(instead.Count == 0 ? "nothing has needed it since" : string.Join(", ", instead))}");
-        }));
+                var r = run[0];
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"{r.Kernel} at width {r.Width} ({r.Tried}); instead: {(instead.Count == 0 ? "nothing has needed it since" : string.Join(", ", instead))}");
+            }));
+        }
     }
 
     /// <summary>The kernels built without their subgroup-size request, for listings ("none" when every request was kept).</summary>
-    internal string DescribeUnsized() => _unsized.IsEmpty ? "none" : string.Join("; ", _unsized.Values.Order(StringComparer.Ordinal));
+    internal string DescribeUnsized()
+    {
+        lock (_refusing)
+        {
+            return _unsized.Count == 0 ? "none" : string.Join("; ", _unsized.Order(StringComparer.Ordinal));
+        }
+    }
 }

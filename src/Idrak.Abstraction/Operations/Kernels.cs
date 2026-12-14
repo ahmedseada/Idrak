@@ -1,8 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections;
-using System.Collections.Concurrent;
 using Idrak.Abstraction.Devices;
 
 namespace Idrak.Abstraction.Operations;
@@ -17,9 +15,6 @@ public static class Kernels
 {
     // Starting and ending a device's trace.
     private static readonly Lock TraceGate = new();
-
-    // Per backend type, which operations it has a kernel of its own for.
-    private static readonly ConcurrentDictionary<Type, OwnKernelSet> Overrides = new();
 
     /// <summary>
     /// Which kernel each operation runs on <paramref name="backend"/> now, in <see cref="Operation.Index"/> order (the
@@ -77,7 +72,29 @@ public static class Kernels
     public static IReadOnlyDictionary<string, long> HostCallsByOperation(Backend backend)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        return backend.HostCallsByOperation;
+        return ByName([.. backend.HostCallsByOperation]);                  // the public view, a copy (the device holds slots)
+    }
+
+    // Counts by name as the public views hold them: the names in order, the counts of equal names (an operation's
+    // overloads) summed.
+    internal static Dictionary<string, long> ByName(List<(string Operation, long Calls)> counted)
+    {
+        counted.Sort(static (a, b) => string.CompareOrdinal(a.Operation, b.Operation));
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+        for (int i = 0; i < counted.Count;)
+        {
+            long calls = 0;
+            int j = i;
+            for (; j < counted.Count && counted[j].Operation == counted[i].Operation; j++)
+            {
+                calls += counted[j].Calls;
+            }
+
+            counts.Add(counted[i].Operation, calls);
+            i = j;
+        }
+
+        return counts;
     }
 
     /// <summary>A fresh marker meaning "resolve again" (a new instance each time, so a resolution that raced a change is not kept).</summary>
@@ -102,52 +119,10 @@ public static class Kernels
         return slots;
     }
 
-    // Which operations the backend has a kernel of its own for (Backend.OwnKernels), built once per device type: the
-    // capabilities a device implements and the kernels it overrides belong to its type.
-    internal static OwnKernelSet OwnKernels(Backend backend) =>
-        Overrides.GetOrAdd(backend.GetType(), static (_, b) => new OwnKernelSet(Backend.OwnKernelsOf(b)), backend);
+    // Which operations the backend has a kernel of its own for (Backend.OwnKernels, which keeps it): the capabilities a
+    // device implements and the kernels it overrides.
+    internal static OperationSet OwnKernels(Backend backend) => new(Backend.OwnKernelsOf(backend));
 
-}
-
-/// <summary>The library's operations a device has a kernel of its own for (<see cref="Backend.OwnKernels"/>), by index.</summary>
-internal sealed class OwnKernelSet(bool[] own) : IReadOnlySet<Operation>
-{
-    private readonly bool[] _own = own;
-    private readonly int _count = own.Count(static o => o);
-
-    public int Count => _count;
-
-    // Whether the device has a kernel of its own for the operation at `index` (a library operation's).
-    public bool Has(int index) => _own[index];
-
-    public bool Contains(Operation item) => item is not null && _own[item.Index];
-
-    public IEnumerator<Operation> GetEnumerator()
-    {
-        foreach (var operation in Ops.All)
-        {
-            if (_own[operation.Index])
-            {
-                yield return operation;
-            }
-        }
-    }
-
-    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-
-    public bool IsProperSubsetOf(IEnumerable<Operation> other) => Others(other) is var set && set.Count > _count && IsSubsetOf(set);
-
-    public bool IsProperSupersetOf(IEnumerable<Operation> other) => Others(other) is var set && set.Count < _count && IsSupersetOf(set);
-
-    public bool IsSubsetOf(IEnumerable<Operation> other) => Others(other) is var set && this.All(set.Contains);
-
-    public bool IsSupersetOf(IEnumerable<Operation> other) => other.All(Contains);
-
-    public bool Overlaps(IEnumerable<Operation> other) => other.Any(Contains);
-
-    public bool SetEquals(IEnumerable<Operation> other) => Others(other) is var set && set.Count == _count && set.All(Contains);
-
-    private static HashSet<Operation> Others(IEnumerable<Operation> other) => other as HashSet<Operation> ?? [.. other];
 }
 
 /// <summary>Which kernel runs an operation on a device (<see cref="Kernels.Chain"/>).</summary>
@@ -162,7 +137,10 @@ public readonly record struct KernelChoice(Operation Operation, KernelSource Sou
 public sealed class KernelTrace : IDisposable
 {
     private readonly long[] _calls = new long[Ops.All.Count];
-    private readonly ConcurrentDictionary<string, long> _hostCalls = new(StringComparer.Ordinal);
+
+    // The host fallbacks by the operation's slot (its index; the last a copy's), with the name each was counted under.
+    private readonly long[] _hostCalls = new long[HostCall.Slots];
+    private readonly string?[] _hostCallNames = new string?[HostCall.Slots];
 
     internal KernelTrace(Backend backend) => Backend = backend;
 
@@ -179,13 +157,40 @@ public sealed class KernelTrace : IDisposable
     }
 
     /// <summary>The host fallbacks so far.</summary>
-    public long HostCalls => _hostCalls.Values.Sum();
+    public long HostCalls
+    {
+        get
+        {
+            long calls = 0;
+            for (int slot = 0; slot < _hostCalls.Length; slot++)
+            {
+                calls += Interlocked.Read(ref _hostCalls[slot]);
+            }
+
+            return calls;
+        }
+    }
 
     /// <summary>
     /// The host fallbacks so far by operation name (<see cref="Operation.Name"/> without the overload number, or a
     /// copy's method name), a snapshot.
     /// </summary>
-    public IReadOnlyDictionary<string, long> HostCallsByOperation => new Dictionary<string, long>(_hostCalls, StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, long> HostCallsByOperation
+    {
+        get
+        {
+            var counted = new List<(string Operation, long Calls)>();
+            for (int slot = 0; slot < _hostCalls.Length; slot++)
+            {
+                if (Interlocked.Read(ref _hostCalls[slot]) is var calls and > 0 && Volatile.Read(ref _hostCallNames[slot]) is { } name)
+                {
+                    counted.Add((name, calls));
+                }
+            }
+
+            return Kernels.ByName(counted);
+        }
+    }
 
     /// <summary>Stops counting; the counts stay readable.</summary>
     public void Dispose() => Kernels.EndTrace(this);
@@ -195,5 +200,9 @@ public sealed class KernelTrace : IDisposable
         Interlocked.Increment(ref _calls[operation]);
     }
 
-    internal void HostCalled(string operation) => _hostCalls.AddOrUpdate(operation, 1, static (_, n) => n + 1);
+    internal void HostCalled(int slot, string operation)
+    {
+        Volatile.Write(ref _hostCallNames[slot], operation);
+        Interlocked.Increment(ref _hostCalls[slot]);
+    }
 }

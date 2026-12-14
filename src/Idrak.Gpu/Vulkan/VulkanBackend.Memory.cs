@@ -153,6 +153,12 @@ internal sealed unsafe partial class VulkanBackend
     // of its own; mapped when the host sees it.
     internal sealed class VulkanBlock(ulong buffer, ulong memory, byte* mapped, int capacity, object? page, long offset, long reserved)
     {
+        /// <summary>Its place among the backend's live blocks (−1: not live, or destroyed). Under that list's lock.</summary>
+        public int LivePlace = -1;
+
+        /// <summary>The graph recording it was last added to (VulkanBackend.Graphs.cs: each block once a recording).</summary>
+        public object? CapturedBy;
+
         public readonly ulong Buffer = buffer;
         public readonly ulong Memory = memory;
         public readonly byte* Mapped = mapped;
@@ -311,13 +317,19 @@ internal sealed unsafe partial class VulkanBackend
     // uses it (ReleaseCachedMemory and Shutdown wait first).
     // Every block made and not destroyed yet (in use or cached): what a dispose destroys. Touched only when a block is
     // made or destroyed (never on a pool hit).
-    private readonly HashSet<VulkanBlock> _liveBlocks = new(ReferenceEqualityComparer.Instance);
+    // A list walked in order, each block holding its place in it (VulkanBlock.LivePlace; a removal moves the last block
+    // into the gap): no search.
+    private readonly List<VulkanBlock> _liveBlocks = [];
 
     private VulkanBlock Live(VulkanBlock block)
     {
         lock (_liveBlocks)
         {
-            _liveBlocks.Add(block);
+            if (block.LivePlace < 0)
+            {
+                block.LivePlace = _liveBlocks.Count;
+                _liveBlocks.Add(block);
+            }
         }
 
         return block;
@@ -327,10 +339,17 @@ internal sealed unsafe partial class VulkanBackend
     {
         lock (_liveBlocks)
         {
-            if (!_liveBlocks.Remove(block))
+            int at = block.LivePlace;
+            if (at < 0)
             {
                 return;                                                    // destroyed already
             }
+
+            var last = _liveBlocks[^1];
+            _liveBlocks[at] = last;
+            last.LivePlace = at;
+            _liveBlocks.RemoveAt(_liveBlocks.Count - 1);
+            block.LivePlace = -1;
         }
 
         vkDestroyBuffer(_device, block.Buffer, null);

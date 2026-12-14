@@ -366,7 +366,7 @@ internal sealed record CpuInfo
     // /sys/devices/system/cpu/cpu*/topology/{core_id,physical_package_id}; 0 where none can be read.
     private static int CountCoresLinux()
     {
-        var cores = new HashSet<(string Package, string Core)>();
+        var cores = new List<(string Package, string Core)>();
         try
         {
             if (Directory.Exists(LinuxRoot))
@@ -392,7 +392,15 @@ internal sealed record CpuInfo
             return 0;
         }
 
-        return cores.Count;
+        // The distinct ones: sorted, equal neighbours counted once.
+        cores.Sort(static (a, b) => string.CompareOrdinal(a.Package, b.Package) is var c and not 0 ? c : string.CompareOrdinal(a.Core, b.Core));
+        int distinct = 0;
+        for (int i = 0; i < cores.Count; i++)
+        {
+            distinct += i == 0 || cores[i] != cores[i - 1] ? 1 : 0;
+        }
+
+        return distinct;
     }
 
     // The core groups and the name from the whole of /proc/cpuinfo with each core's cpufreq (read when first asked: a

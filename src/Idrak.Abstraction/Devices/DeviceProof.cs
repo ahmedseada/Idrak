@@ -278,7 +278,7 @@ public static class DeviceProof
                 {
                     scored.Add((device, score));
                     cpu = Math.Min(cpu, cpuScore);
-                    types = types.Length > 0 ? types : string.Join(", ", steps.Select(s => s.Type).Distinct());
+                    types = types.Length > 0 ? types : string.Join(", ", Once(steps.Select(s => s.Type)));
                 }
             }
         }
@@ -510,6 +510,22 @@ public static class DeviceProof
         }
     }
 
+    // `names` in order, each once (equal ones side by side once sorted).
+    private static List<string?> Once(IEnumerable<string?> names)
+    {
+        var sorted = names.Order(StringComparer.Ordinal).ToList();
+        var once = new List<string?>(sorted.Count);
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            if (i == 0 || sorted[i] != sorted[i - 1])
+            {
+                once.Add(sorted[i]);
+            }
+        }
+
+        return once;
+    }
+
     private static string Described(ProvedCase proved) =>
         $"{proved.Operation}{(proved.Type is { } t ? " (" + t + ")" : "")} {(proved.Outcome == ProofOutcome.Failed ? "failed" : "differs")}: {proved.Difference}";
 
@@ -527,9 +543,10 @@ public static class DeviceProof
 
     private static string TypeRefusal(string operation, string type) => $"{operation} ({type}) → host";
 
-    // The device's record of a proof at the depth when it matches its identity: its refusals applied (a stored type's
-    // named among the types a proof as the device opens knows: the record's own names, read where it is read), its
-    // report kept.
+    // The device's record of a proof at the depth when it matches its identity, walked in the proof's own order (each
+    // case's place holding that case of that type, as Prove runs them, then the modules that did not load): its refusals
+    // applied as Prove applies them, its report kept; null where a place holds another case, or the count differs (the
+    // record is another proof's: the device is proved again whole). Nothing is looked up by name.
     private static ProofReport? Recorded(Device device, Backend backend, ProofDepth depth)
     {
         long start = Stopwatch.GetTimestamp();
@@ -538,22 +555,38 @@ public static class DeviceProof
             return null;
         }
 
+        var types = depth == ProofDepth.Open ? s_openTypes : s_ownTypes;
+        var cases = recorded.Cases;
         var typesRefused = new List<string>();
-        foreach (var proved in recorded.Cases)
+        int at = 0;
+        foreach (var proof in Cases)
         {
-            if (proved.Outcome is not (ProofOutcome.Differs or ProofOutcome.Failed)
-                || Cases.OfType<ProofCase>().FirstOrDefault(c => c.Operation == proved.Operation) is not { Basic: false } proof)
+            foreach (var type in Types(proof, backend, depth, types))
             {
-                continue;
-            }
+                if (at >= cases.Count || cases[at].Operation != proof.Operation || cases[at].Type != type?.Name)
+                {
+                    return null;
+                }
 
-            if (proof.Typed && s_ownTypes.FirstOrDefault(t => t.Name == proved.Type) is { } type && backend.RefuseType(type.Description))
-            {
-                typesRefused.Add(TypeRefusal(proved.Operation, type.Name));
+                if (cases[at++].Outcome is ProofOutcome.Differs or ProofOutcome.Failed)
+                {
+                    if (proof.Typed && type is not null && proof is ProofCase { Basic: false } && backend.RefuseType(type.Description))
+                    {
+                        typesRefused.Add(TypeRefusal(proof.Operation, type.Name));
+                    }
+                    else if (proof is ProofCase { Op: { } op, Basic: false })
+                    {
+                        backend.Refuse(op.Index);
+                    }
+                }
             }
-            else if (proof.Op is { } op)
+        }
+
+        for (; at < cases.Count; at++)
+        {
+            if (cases[at].Operation != "KernelLoad")
             {
-                backend.Refuse(op.Index);
+                return null;
             }
         }
 

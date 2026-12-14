@@ -71,7 +71,7 @@ internal sealed partial class VulkanBackend
             ? VulkanKernels.BuiltAt(() => VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, addNorm: true, splitAt: splitAt), DescribedWidth, 0)
             : VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, digits: 0, kind == GroupedGated ? 2 : kind, gated: kind == GroupedGated, splitAt: splitAt);
         return built.SharedBytes > Limits.SharedBytes ? null
-            : new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+            : new VulkanKernel(built) { DefaultSubgroupSize = true };
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ internal sealed partial class VulkanBackend
 
                 // At most 8 rows (a decoding step's): timed replayed over copies of the weights rotated past the L2, as a step
                 // reads them, a tie re-timed in that replay (CUDA's groups likewise).
-                choice = TuneWithScratch(key, candidates, ManySplit, saved, writes,
+                choice = TuneWithScratch(key, candidates, 0, saved, writes,
                     (candidate, bound) => RunMany(candidate, reader, bound[0], m, k, Bound(array, bound), rowBytes, blocks),
                     rotated: ((1UL << array.Length) - 1) << 1);
             }
@@ -314,7 +314,7 @@ internal sealed partial class VulkanBackend
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
             {
                 // A decoding step's (at most 8 rows): replayed over copies of the weight rotated past the L2.
-                lane = TuneWithScratch(key, candidates, ManySplit, [x, weight, y, residual, sum, gain, normalized], 0b1010100,
+                lane = TuneWithScratch(key, candidates, 0, [x, weight, y, residual, sum, gain, normalized], 0b1010100,
                     (candidate, bound) => RunAddNorm(candidate, reader, bound[0], bound[1], bound[2], m, n, k, bound[3], bound[4], bound[5], bound[6], eps, offset,
                         rowBytes, blocks), rotated: 1UL << 1);
             }
@@ -400,7 +400,7 @@ internal sealed partial class VulkanBackend
             {
                 // A decoding step's (at most 8 rows): replayed over copies of the gate's and up's weights rotated past the L2
                 // (CUDA's gated pass likewise).
-                lane = TuneWithScratch(key, candidates, ManySplit, [x, array[0].Values, array[1].Values, array[0].Output, array[1].Output, hidden], 0b111000,
+                lane = TuneWithScratch(key, candidates, 0, [x, array[0].Values, array[1].Values, array[0].Output, array[1].Output, hidden], 0b111000,
                     (candidate, bound) => RunGated(candidate, activation, reader, bound[0], m, k,
                         [(bound[1], bound[3], n), (bound[2], bound[4], n)], bound[5], rowBytes, blocks), rotated: 0b110);
             }

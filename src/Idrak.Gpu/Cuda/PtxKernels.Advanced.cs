@@ -416,7 +416,7 @@ internal static partial class PtxKernels
         sb.Append("    .param .u32 p_inner");
         sb.AppendLine(extraParams);
         sb.AppendLine(")");
-        sb.AppendLine("{");
+        sb.AppendLine(EntryOpen());
         sb.AppendLine($"""
                 .reg .pred %p<8>;
                 .reg .f32 %f<32>;
@@ -876,7 +876,7 @@ internal static partial class PtxKernels
         sb.AppendLine(string.Join(",\n", pointers.Select(p => $"    .param .u64 p_{p}").Concat(scalars.Select(s => $"    .param .{s.Type} p_{s.Name}"))));
         sb.AppendLine(")");
         sb.AppendLine(invariant, $".maxntid {GroupThreads}, 1, 1");
-        sb.AppendLine("{");
+        sb.AppendLine(EntryOpen());
         sb.AppendLine(invariant, $"""
                 .reg .pred %p<8>;
                 .reg .f32 %f<32>;
@@ -1071,7 +1071,7 @@ internal static partial class PtxKernels
         // time into shared memory (coalesced) and every thread compares its own against them there; a thread stops
         // comparing once it has found the next copy (it has then seen every earlier position). Every thread meets each
         // barrier, the ones past the positions too.
-        sb.Append("""
+        sb.Append(CultureInfo.InvariantCulture, $$"""
             .visible .entry scatter_chain_u32(
                 .param .u64 p_indices,
                 .param .u64 p_chain,
@@ -1079,7 +1079,7 @@ internal static partial class PtxKernels
                 .param .u32 p_maxindex,
                 .param .u32 p_n
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<8>;
                 .reg .f32 %f<4>;
                 .reg .b32 %r<24>;

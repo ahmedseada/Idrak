@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Operations;
 
 namespace Idrak.Abstraction.Devices;
 
@@ -20,7 +21,7 @@ public abstract partial class Backend
     /// </summary>
     public virtual void KeyValueWriteStridedKernel(Storage source, TensorLayout sourceLayout, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
-        using var h = new HostCall(this, nameof(KeyValueWriteStrided));
+        using var h = new HostCall(this, Ops.KeyValueWriteStrided);
         Cpu.CpuBackend.Instance.KeyValueWriteStrided(h[source], sourceLayout, h[cache], h[position], heads, steps, capacity, dim);
     }
 }

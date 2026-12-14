@@ -34,15 +34,15 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     }
 
     public override void RmsNormKernel(Storage x, Storage y, Storage inv, int rows, int cols, float eps) =>
-        LaunchRows(K("rms_norm_f32"), rows, P(x), P(y), P(inv), U(cols), F(eps), U(rows));
+        LaunchRows(_k.RmsNormF32, rows, P(x), P(y), P(inv), U(cols), F(eps), U(rows));
 
     public override void RmsNormBackwardKernel(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols) =>
-        LaunchRows(K("rms_norm_backward_f32"), rows, P(dy), P(y), P(inv), P(dx), U(cols), U(rows));
+        LaunchRows(_k.RmsNormBackwardF32, rows, P(dy), P(y), P(inv), P(dx), U(cols), U(rows));
 
     public override void RopeKernel(Storage x, Storage y, Storage cos, Storage sin, Storage positions, int rows, int heads, int steps, int dim, int half, bool interleaved, float sign)
     {
         int n = rows * half;
-        Launch1D(K("rope_f32"), n, P(x), P(y), P(cos), P(sin), P(positions), U(heads), U(steps), U(dim), U(half), U(interleaved ? 1 : 0), F(sign), U(n));
+        Launch1D(_k.RopeF32, n, P(x), P(y), P(cos), P(sin), P(positions), U(heads), U(steps), U(dim), U(half), U(interleaved ? 1 : 0), F(sign), U(n));
     }
 
     public override void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
@@ -106,7 +106,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             // Once both are known, they are read without allocating (no candidate arrays, no closures).
             int formula = Math.Clamp((5 * Math.Max(1, _multiprocessors) + rows - 1) / rows, 1, Math.Min(32, limit));
             Span<int> candidates = stackalloc int[SplitCountsLength];
-            candidates = candidates[..DecodeSplitCandidates(limit, formula, candidates)];
+            candidates = candidates[..DecodeSplitCandidates(limit, formula, candidates, out int formulaAt)];
             Span<int> chunks = stackalloc int[DecodeChunksLength];
             bool known = TryTuned(new TuneKey(TuneOp.DecodeSplits, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim), candidates, formula, out splits);
             if (known && DecodeMinChunk is int forcedChunk)
@@ -121,33 +121,55 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
             if (!known)
             {
-                (splits, minChunk) = MeasureDecode(variant, attention, counters, candidates.ToArray(), formula);
+                (splits, minChunk) = MeasureDecode(variant, attention, counters, candidates.ToArray(), formulaAt);
             }
         }
 
         return (splits, minChunk);
     }
 
-    // Split counts decoding attention is measured with: SplitCounts up to `limit`, and the formula's choice in order.
-    private static int DecodeSplitCandidates(int limit, int formula, Span<int> values)
+    // Split counts decoding attention is measured with: SplitCounts up to `limit` (in their ascending order), and the
+    // formula's choice in order among them, placed as they are made (`at`: its position).
+    private static int DecodeSplitCandidates(int limit, int formula, Span<int> values, out int at)
     {
-        int count = SplitCounts(limit, values);
-        if (!values[..count].Contains(formula))
+        int count = 0;
+        int place = -1;                                                       // `at` (a local function takes no out parameter)
+        for (int s = 1; s <= Math.Max(1, limit); s *= 2)
         {
-            int at = count++;
-            for (; at > 0 && values[at - 1] > formula; at--)
+            Place(s, values);
+            if (s >= 2 && s + s / 2 <= limit)
             {
-                values[at] = values[at - 1];
+                Place(s + s / 2, values);
             }
-
-            values[at] = formula;
         }
 
+        if (place < 0)
+        {
+            place = count;
+            values[count++] = formula;                                   // past the last split count
+        }
+
+        at = place;
         return count;
+
+        // A split count, with the formula's choice before it where it falls there (or it is that count).
+        void Place(int value, Span<int> values)
+        {
+            if (place < 0 && formula <= value)
+            {
+                place = count;
+                if (formula < value)
+                {
+                    values[count++] = formula;
+                }
+            }
+
+            values[count++] = value;
+        }
     }
 
     // Measures the split count, then the least chunk, over the filled lengths of DecodeTuneLengths (scratch positions).
-    private (int Splits, int MinChunk) MeasureDecode(int variant, DecodeAttention attention, Storage counters, int[] candidates, int formula)
+    private (int Splits, int MinChunk) MeasureDecode(int variant, DecodeAttention attention, Storage counters, int[] candidates, int formulaAt)
     {
         int rows = attention.Rows, capacity = attention.Capacity, dim = attention.Dim;
         int[] lengths = DecodeTuneLengths(capacity);
@@ -166,7 +188,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         try
         {
             // Replayed (MeasureReplayed): the caches rotated past the L2, as a step reads each layer's from memory.
-            int splits = Tune(new TuneKey(TuneOp.DecodeSplits, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim), candidates, formula, c =>
+            int splits = Tune(new TuneKey(TuneOp.DecodeSplits, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim), candidates, formulaAt, c =>
             {
                 for (int i = 0; i < lengths.Length; i++)
                 {
@@ -176,7 +198,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
                 replay: new Replayed([attention.Keys, attention.Values], (c, i, kv) => RunDecode(attention with { Keys = kv[0], Values = kv[1] }, counters, c, 1, At(i)),
                     lengths.Length) { Step = true });
             int[] chunks = splits > 1 ? DecodeMinChunks(capacity, splits) : [];
-            int minChunk = DecodeMinChunk ?? Tune(new TuneKey(TuneOp.DecodeMinChunk, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim, splits), chunks, 1, c =>
+            int minChunk = DecodeMinChunk ?? Tune(new TuneKey(TuneOp.DecodeMinChunk, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim, splits), chunks, 0, c =>                    // the least chunk, 1, first
             {
                 for (int i = 0; i < lengths.Length; i++)
                 {
@@ -222,13 +244,13 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     {
         if (a.Format == 3)
         {
-            Launch(K("attention_rows_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+            Launch(_k.AttentionRowsF32, (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
                 P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), P(a.Starts!), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale),
                 U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(a.HeadsPerRow), U(a.Rows));
             return;
         }
 
-        Launch(K("attention_decode_f32"), (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+        Launch(_k.AttentionDecodeF32, (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
             P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale), U(minChunk),
             U(a.Variant.Window), F(a.Variant.Softcap), U(a.Rows));
     }
@@ -285,7 +307,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
         MarkRepeatable([P(y)], [P(x), P(gain)]);
         if (stored is { Loaded: false }
-            || !LaunchNorm(stored is { } own ? whole ? own.Rms4 : own.Rms : K(whole ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
+            || !LaunchNorm(stored is { } own ? whole ? own.Rms4 : own.Rms : (whole ? _k.RmsNormAffineF32V4 : _k.RmsNormAffineF32), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
             t_repeatable = false;
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
@@ -321,19 +343,18 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             if (DescribedPlan.ElementRead(description) is { } read)
             {
                 string moduleName = PtxKernels.StoredGainNormsName(description);
-                if (LoadModuleText(moduleName, PtxKernels.StoredGainNorms(read), out string? reason) is { } loaded)
+                if (LoadModuleText(moduleName, Ptx(() => PtxKernels.StoredGainNorms(read)), out string? reason) is { } loaded)
                 {
                     using var quiet = DeviceException.Handled();
                     try
                     {
-                        var made = new IntPtr[PtxKernels.StoredGainNormKernels.Length];
+                        var made = new CudaFunction?[PtxKernels.StoredGainNormKernels.Length];
                         for (int i = 0; i < made.Length; i++)
                         {
                             var (name, parameters) = PtxKernels.StoredGainNormKernels[i];
                             made[i] = loaded.Function(name, parameters, 0, -1);
                         }
 
-                        loaded.Publish();
                         functions = new StoredGainFunctions(true, made[0], made[1], made[2], made[3], made[4], made[5], made[6], made[7], made[8], made[9]);
                     }
                     catch (CudaException e)
@@ -377,8 +398,8 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         Fill(zeros, cols, 0f);
         bool whole = b is null ? Whole(cols, a, zeros, y) : Whole(cols, a, b, sum!, zeros, y);
         bool normed = b is null
-            ? LaunchNorm(K(whole ? "rms_norm_affine_f32_v4" : "rms_norm_affine_f32"), rows, cols, P(a), P(zeros), P(y), U(cols), F(eps), F(1f), U(rows))
-            : LaunchNorm(K(whole ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols, P(a), P(b), P(sum!), P(zeros), P(y), U(cols), F(eps), F(1f), U(rows));
+            ? LaunchNorm((whole ? _k.RmsNormAffineF32V4 : _k.RmsNormAffineF32), rows, cols, P(a), P(zeros), P(y), U(cols), F(eps), F(1f), U(rows))
+            : LaunchNorm((whole ? _k.AddRmsNormAffineF32V4 : _k.AddRmsNormAffineF32), rows, cols, P(a), P(b), P(sum!), P(zeros), P(y), U(cols), F(eps), F(1f), U(rows));
         if (!normed)
         {
             return false;
@@ -387,13 +408,17 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         // The threads a block: whole groups of four lanes, a warp to the lookup's most, those the device's blocks and shared
         // memory take; measured on rows of their own (each run scales them again: its values are not read), 64 before.
         Span<int> candidates = stackalloc int[4];
-        int offered = 0, fallback = 0;
+        int offered = 0, fallback = 0, fallbackAt = -1;
         for (int threads = _limits.WarpSize; threads <= PtxKernels.DescribedGatherThreads; threads *= 2)
         {
             if (threads <= _limits.MaxThreadsPerBlock && PtxKernels.DescribedGatherShared(plan, threads) <= _limits.SharedPerBlockOptin)
             {
+                if (threads == 64 || fallbackAt < 0)
+                {
+                    (fallback, fallbackAt) = (threads, offered);           // 64 where it is offered, else the first
+                }
+
                 candidates[offered++] = threads;
-                fallback = threads == 64 || fallback == 0 ? threads : fallback;   // 64 where it is offered, else the first
             }
         }
 
@@ -406,7 +431,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         if (!TryTuned(key, candidates[..offered], fallback, out int chosen))
         {
             var scratch = _gainRowsScratch.Get(this, rows * cols);
-            chosen = Tune(key, candidates[..offered], fallback, t => ScaleRows(plan, scale, t, gain, scratch, rows, cols, rowBytes, offset));
+            chosen = Tune(key, candidates[..offered], fallbackAt, t => ScaleRows(plan, scale, t, gain, scratch, rows, cols, rowBytes, offset));
         }
 
         ScaleRows(plan, scale, chosen, gain, y, rows, cols, rowBytes, offset);
@@ -414,7 +439,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     }
 
     // y [rows, cols] scaled in place by (gain + offset), the gain read through its plan (GainRows), `threads` a block.
-    private void ScaleRows(DescribedPlan plan, IntPtr scale, int threads, Storage gain, Storage y, int rows, int cols, int rowBytes, float offset)
+    private void ScaleRows(DescribedPlan plan, CudaFunction? scale, int threads, Storage gain, Storage y, int rows, int cols, int rowBytes, float offset)
     {
         int chunks = (cols + plan.PatternValues - 1) / plan.PatternValues;
         chunks = (chunks + threads / 4 - 1) / (threads / 4);
@@ -424,7 +449,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     // A plan's gain-rows kernel for rows of `align` (DescribedFunctions.GainRows: PtxKernels.GainRowsModule), loaded once;
     // 0 where it does not load (KernelPaths says why).
-    private IntPtr? GainRowsOf(DescribedPlan plan, int align, bool pairs, DescribedFunctions functions)
+    private CudaFunction? GainRowsOf(DescribedPlan plan, int align, bool pairs, DescribedFunctions functions)
     {
         if (functions.GainRowsTried)
         {
@@ -435,15 +460,14 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         {
             if (!functions.GainRowsTried)
             {
-                var (name, source) = PtxKernels.GainRowsModule(plan, align, pairs);
-                IntPtr loaded = IntPtr.Zero;
-                if (LoadModuleText(name, source, out string? reason) is { } module)
+                var ((name, _), text) = Ptx(() => PtxKernels.GainRowsModule(plan, align, pairs), made => made.Source);
+                CudaFunction? loaded = null;
+                if (LoadModuleText(name, text, out string? reason) is { } module)
                 {
                     using var quiet = DeviceException.Handled();
                     try
                     {
                         loaded = module.Function(name, 7, PtxKernels.DescribedGatherShared(plan), Carveout(plan));
-                        module.Publish();
                     }
                     catch (CudaException e)
                     {
@@ -467,20 +491,20 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // A stored gain's RMS norm kernels (StoredGainNorms): rms_norm_affine, add_rms_norm_affine (each for any row and for
     // rows of whole fours), the residual norm's rounding writers of one and two digits, and the q / k norms with the
     // rotation (rms_norm_rope, its pair, norm_rope_heads and its warp-a-head form); Loaded false: none.
-    private sealed record StoredGainFunctions(bool Loaded, IntPtr Rms, IntPtr Rms4, IntPtr Add, IntPtr Add4, IntPtr Quant, IntPtr Quant2, IntPtr Rope, IntPtr Rope2,
-        IntPtr Heads, IntPtr HeadsWarps)
+    private sealed record StoredGainFunctions(bool Loaded, CudaFunction? Rms, CudaFunction? Rms4, CudaFunction? Add, CudaFunction? Add4, CudaFunction? Quant, CudaFunction? Quant2, CudaFunction? Rope, CudaFunction? Rope2,
+        CudaFunction? Heads, CudaFunction? HeadsWarps)
     {
-        public static readonly StoredGainFunctions None = new(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        public static readonly StoredGainFunctions None = new(false, null, null, null, null, null, null, null, null, null, null);
     }
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
         MarkRepeatable([P(y)], [P(gate), P(up)]);
-        Launch1D(K("gated_act_f32"), n, P(gate), P(up), P(y), U(kind), U(n));
+        Launch1D(_k.GatedActF32, n, P(gate), P(up), P(y), U(kind), U(n));
     }
 
     public override void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags) =>
-        Launch1D(K("gated_act_bwd_f32"), n, P(gate), P(up), P(dy), P(dgate), P(dup), U(kind), U(flags), U(n));
+        Launch1D(_k.GatedActBwdF32, n, P(gate), P(up), P(dy), P(dgate), P(dup), U(kind), U(flags), U(n));
 
     // Windows and soft-caps included (attention_flash_f32 and its backward).
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
@@ -508,7 +532,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         int capacity, int dim, float scale, AttentionVariant variant)
     {
         bool fours = dim % 4 == 0 && ((P(q) | P(keys) | P(values)) & 15) == 0;
-        Launch(K(fours ? "attention_flash4_f32" : "attention_flash_f32"), (uint)((rowsPerHead + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
+        Launch((fours ? _k.AttentionFlash4F32 : _k.AttentionFlashF32), (uint)((rowsPerHead + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), P(position), P(y), logSumExp is null ? 0UL : P(logSumExp),
             U(rowsPerHead), U(steps), U(capacity), U(dim), F(scale), U(variant.Window), F(variant.Softcap));
     }
@@ -530,11 +554,11 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         var partials = chunks > 1 ? Allocate(chunks * cols, zeroed: false) : null;
         try
         {
-            Launch(K("sum_cols_strided_f32"), (uint)((cols + _shapes.BlockSize - 1) / _shapes.BlockSize), (uint)chunks, 1, (uint)_shapes.BlockSize, 1,
+            Launch(_k.SumColsStridedF32, (uint)((cols + _shapes.BlockSize - 1) / _shapes.BlockSize), (uint)chunks, 1, (uint)_shapes.BlockSize, 1,
                 P(x) + (ulong)offset * 4, P(y), partials is null ? P(y) : P(partials), U(rows), U(cols), U(ld), U(Chunk));
             if (partials is not null)
             {
-                Launch1D(K("fold_chunks_f32"), cols, P(partials), P(y), U(cols), U(chunks), U(cols));
+                Launch1D(_k.FoldChunksF32, cols, P(partials), P(y), U(cols), U(chunks), U(cols));
             }
         }
         finally
@@ -550,11 +574,11 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         var delta = Allocate(rows, zeroed: false);
         try
         {
-            Launch1D(K("attn_bwd_d_f32"), rows, P(output), P(dOutput), P(delta), U(dim), U(rows));
+            Launch1D(_k.AttnBwdDF32, rows, P(output), P(dOutput), P(delta), U(dim), U(rows));
             ReadOnlySpan<ulong> args = [P(q), P(keys), P(values), P(dOutput), P(logSumExp), P(delta), P(dq), P(dkeys), P(dvalues),
                 U(rowsPerHead), U(steps), U(capacity), U(dim), F(scale), U(variant.Window), F(variant.Softcap)];
-            Launch(K("attn_bwd_kv_f32"), (uint)((capacity + 15) / 16), (uint)heads, 1, 128, 1, args);
-            Launch(K("attn_bwd_q_f32"), (uint)((rowsPerHead + 31) / 32), (uint)heads, 1, 128, 1, args);
+            Launch(_k.AttnBwdKvF32, (uint)((capacity + 15) / 16), (uint)heads, 1, 128, 1, args);
+            Launch(_k.AttnBwdQF32, (uint)((rowsPerHead + 31) / 32), (uint)heads, 1, 128, 1, args);
         }
         finally
         {
@@ -582,7 +606,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     }
 
     public override void SoftmaxCrossEntropyRowsKernel(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale) =>
-        LaunchRows(K("softmax_ce_rows_f32"), rows, PtxKernels.SoftmaxCrossEntropyThreads, P(logits), P(targets), P(weights), P(losses), U(vocabulary), F(scale), U(rows));
+        LaunchRows(_k.SoftmaxCeRowsF32, rows, PtxKernels.SoftmaxCrossEntropyThreads, P(logits), P(targets), P(weights), P(losses), U(vocabulary), F(scale), U(rows));
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
@@ -594,7 +618,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
 
         MarkRepeatable([P(sum), P(y)], [P(a), P(b), P(gain)]);
-        if (stored is { Loaded: false } || !LaunchNorm(stored is { } own ? whole ? own.Add4 : own.Add : K(whole ? "add_rms_norm_affine_f32_v4" : "add_rms_norm_affine_f32"), rows, cols,
+        if (stored is { Loaded: false } || !LaunchNorm(stored is { } own ? whole ? own.Add4 : own.Add : (whole ? _k.AddRmsNormAffineF32V4 : _k.AddRmsNormAffineF32), rows, cols,
             P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
             t_repeatable = false;
@@ -607,7 +631,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // (whole warps of the kernel's 32 lanes): a choice the device's limits give, not a timing (a launch of about a
     // microsecond times as the host's launches do). Its dynamic shared memory holds a chunk's sum of squares a chunk; a row
     // of more chunks than a block may declare goes through the host.
-    private bool LaunchNorm(IntPtr function, int rows, int cols, params ReadOnlySpan<ulong> args)
+    private bool LaunchNorm(CudaFunction? function, int rows, int cols, params ReadOnlySpan<ulong> args)
     {
         const int Lanes = 32;
         long chunks = ((long)cols + PtxKernels.NormChunk - 1) / PtxKernels.NormChunk;
@@ -654,7 +678,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
 
         // A gain kept as stored in a type of its own: the same pass, each gain value read through its type in registers.
-        LaunchRows(stored?.Rope ?? K("rms_norm_rope_f32"), rows, P(x), P(gain), P(cos), P(sin), P(positions), P(y),
+        LaunchRows(stored?.Rope ?? _k.RmsNormRopeF32, rows, P(x), P(gain), P(cos), P(sin), P(positions), P(y),
             U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows));
     }
 
@@ -671,7 +695,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
-        LaunchRows(stored?.Rope2 ?? K("rms_norm_rope2_f32"), rows1 + rows2, P(x), P(gain), P(cos), P(sin), P(positions), P(y), P(x2), P(gain2), P(y2),
+        LaunchRows(stored?.Rope2 ?? _k.RmsNormRope2F32, rows1 + rows2, P(x), P(gain), P(cos), P(sin), P(positions), P(y), P(x2), P(gain2), P(y2),
             U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows1), F(eps2), F(offset2), U(heads2),
             U(rows1 + rows2));
     }
@@ -711,15 +735,18 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         var candidates = NormRopeCandidates();
         if (!TryTuned(key, candidates, formula, out int threads))
         {
-            threads = MeasureRowThreads(key, candidates, formula, rows, args.ToArray(), stored, batch * steps <= PtxKernels.TypedGemvRows[^1]);
+            threads = MeasureRowThreads(key, candidates, RowThreadsAt(formula), rows, args.ToArray(), stored, batch * steps <= PtxKernels.TypedGemvRows[^1]);
         }
 
         LaunchNormRope(threads, rows, args, stored);
         return true;
     }
 
-    // Block sizes a short-row kernel is measured with (each a whole number of warps the reductions take).
+    // Block sizes a short-row kernel is measured with (each a whole number of warps the reductions take): 32 doubled.
     private static readonly int[] RowThreadCounts = [32, 64, 128, 256];
+
+    // The position among RowThreadCounts (NormRopeCandidates' first) of a power-of-two block size RowThreadsFor gives.
+    private static int RowThreadsAt(int threads) => BitOperations.Log2((uint)threads) - 5;
 
     // A warp a row's candidates: WarpRows + the block's warps.
     private const int WarpRows = 1000;
@@ -735,14 +762,14 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     {
         if (choice <= WarpRows)
         {
-            LaunchRows(stored?.Heads ?? K("norm_rope_heads_f32"), rows, choice, args);
+            LaunchRows(stored?.Heads ?? _k.NormRopeHeadsF32, rows, choice, args);
             return;
         }
 
         int warps = choice - WarpRows;
         if (rows > 0)
         {
-            Launch(stored?.HeadsWarps ?? K("norm_rope_heads_warps_f32"), (uint)((rows + warps - 1) / warps), 1, 1, (uint)(32 * warps), 1, args);
+            Launch(stored?.HeadsWarps ?? _k.NormRopeHeadsWarpsF32, (uint)((rows + warps - 1) / warps), 1, 1, (uint)(32 * warps), 1, args);
         }
     }
 
@@ -752,7 +779,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     [MethodImpl(MethodImplOptions.NoInlining)]
     // Replayed (MeasureReplayed), nothing rotated: a row kernel's operands are a pass's activations, which the L2 holds.
     // `step`: a decoding step's (a few tokens' heads), its tie re-timed in the real decoding step; else a prompt's, in the pass.
-    private int MeasureRowThreads(TuneKey key, int[] candidates, int formula, int rows, ulong[] args, StoredGainFunctions? stored = null, bool step = false) =>
-        Tune(key, candidates, formula, choice => LaunchNormRope(choice, rows, args, stored),
+    private int MeasureRowThreads(TuneKey key, int[] candidates, int formulaAt, int rows, ulong[] args, StoredGainFunctions? stored = null, bool step = false) =>
+        Tune(key, candidates, formulaAt, choice => LaunchNormRope(choice, rows, args, stored),
             replay: new Replayed([], (choice, _, _) => LaunchNormRope(choice, rows, args, stored)) { Step = step });
 }

@@ -157,7 +157,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
     // An LSTM step from the recurrent product held in `recurrent` [batch, 4H]; `hidden` [batch, H] or null.
     private static void LstmForward(float* projected, float* recurrent, float* cell, float* hidden, float* output, float* gates, float* cells, int step, int steps,
         int batch, int h, RecurrentReads reads = default) =>
-        Rows("LstmCell", new LstmRows(projected, recurrent, cell, hidden, output, gates, cells, step, steps, h, batch, reads), batch, h, CellWork);
+        Rows(CpuLaneSites.LstmCell, new LstmRows(projected, recurrent, cell, hidden, output, gates, cells, step, steps, h, batch, reads), batch, h, CellWork);
 
     // The step kernel: the previous step's hidden rows (output[n, previous]) through U [H, 4H] into `recurrent` [batch,
     // 4H], then the cell (no product at the first step: the zero initial state). U kept as stored in a type read a value at
@@ -189,7 +189,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
     // The gradient of an LSTM step with dh read from `dHidden` (`hiddenStride` floats a row); dStep may be null.
     private static void LstmBackward(float* gates, float* cells, float* dOutput, float* dHidden, long hiddenStride, float* dCell, float* dGates, float* dStep, int step,
         int previous, int steps, int batch, int h) =>
-        Rows("LstmCellBackward", new LstmBackRows(gates, cells, dOutput, dHidden, hiddenStride, dCell, dGates, dStep, step, previous, steps, h, batch), batch, h, CellWork);
+        Rows(CpuLaneSites.LstmCellBackward, new LstmBackRows(gates, cells, dOutput, dHidden, hiddenStride, dCell, dGates, dStep, step, previous, steps, h, batch), batch, h, CellWork);
 
     // The step's gradient: dh = dGates[n, next] · Uᵀ into `dHidden` [batch, H] (0 for the last step taken), then the
     // cell's gradient.
@@ -483,7 +483,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
     // floats a row; null: 0), the new one written to `hiddenOut` [batch, H] (or null) and output[n, step].
     private static void GruForward<TB>(float* projected, float* recurrent, TB bias, bool biased, float* hiddenIn, long stride, float* hiddenOut, float* output,
         float* gates, int step, int steps, int batch, int h, RecurrentReads reads = default) where TB : struct, IVectorRead =>
-        Rows("GruCell", new GruRows<TB>(projected, recurrent, bias, biased, hiddenIn, stride, hiddenOut, output, gates, step, steps, h, batch, reads), batch, h, CellWork);
+        Rows(CpuLaneSites.GruCell, new GruRows<TB>(projected, recurrent, bias, biased, hiddenIn, stride, hiddenOut, output, gates, step, steps, h, batch, reads), batch, h, CellWork);
 
     // The step kernel: the previous step's rows (output[n, previous]) through U [H, 3H] into `recurrent` [batch, 3H], then
     // the cell reading them as the previous state (none at the first step). U kept as stored in a type read a value at a
@@ -575,7 +575,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
 
     private static void GruBackward(float* gates, float* output, float* dOutput, float* dHidden, float* dGates, float* dRecurrent, float* dStep, int step, int previous,
         int steps, int batch, int h) =>
-        Rows("GruCellBackward", new GruBackRows(gates, output, dOutput, dHidden, dGates, dRecurrent, dStep, step, previous, steps, h, batch), batch, h, CellWork);
+        Rows(CpuLaneSites.GruCellBackward, new GruBackRows(gates, output, dOutput, dHidden, dGates, dRecurrent, dStep, step, previous, steps, h, batch), batch, h, CellWork);
 
     // The step's gradient: dHidden += dRecurrent[n, next] · Uᵀ (each sum from dHidden, the terms fused in order; none for
     // the last step taken), then the cell's gradient, which overwrites dHidden with the direct part dh · u.

@@ -160,7 +160,7 @@ internal sealed unsafe partial class CudaBackend
         int count = GroupCandidates(products, m, k, candidates);
         var key = GroupKey(description, m, k, products);
         using var from = TunedKnown(key) ? default : MeasuredFrom();      // the group's neighbour, before its reference is measured
-        int reference = GroupReference(x, m, k, products, candidates[..count]);
+        int referenceAt = GroupReference(x, m, k, products, count), reference = candidates[referenceAt];
         if (!TryTuned(key, candidates[..count], reference, out int lane))
         {
             var array = products.ToArray();                                // measured once a shape
@@ -168,12 +168,11 @@ internal sealed unsafe partial class CudaBackend
             var list = candidates[..count].ToArray();
             SettleLanes(x, m, k, products);
             var pre = written ?? WriterRounding(x, m, k, products);
-            lane = Tune(key, list, list.Contains(reference) ? reference : list[0], c => GroupLane(c, x, m, k, array, sized: true, pre), cold: true, before: spacer,
+            lane = Tune(key, list, referenceAt, c => GroupLane(c, x, m, k, array, sized: true, pre), cold: true, before: spacer,
                 replay: ProductReplay(Weights(array), (c, w) => GroupLane(c, x, m, k, WithWeights(array, w), sized: true, pre), spacer));
         }
 
-        if (Kept(CudaTypePlan.Of(description)).FirstSaid(1, m, k, products[0].Columns, products.Length > 1 ? products[1].Columns : 0,
-            products.Length > 2 ? products[2].Columns : 0))
+        if (FirstSaid(products[0].Values, 1, m))
         {
             SayStored(description, m, products[0].Columns, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane switch
             {
@@ -243,7 +242,7 @@ internal sealed unsafe partial class CudaBackend
             layout = own;
         }
 
-        IntPtr quant = functions.Quant != IntPtr.Zero ? functions.Quant : generation.Quant;
+        CudaFunction? quant = functions.Quant != null ? functions.Quant : generation.Quant;
         if (layout is not { } chosen || !WriterTakes(chosen) || quant == IntPtr.Zero)
         {
             return null;
@@ -301,24 +300,24 @@ internal sealed unsafe partial class CudaBackend
         return count;
     }
 
-    // The group's reference: the one launch of the first product's own lane (RoutedLane) where the group has it, else the
-    // split launches.
-    private int GroupReference(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, ReadOnlySpan<int> candidates)
+    // The group's reference, as its position among the `count` candidates GroupCandidates placed (0; the fused lane at
+    // splits 3 to 0 from 1; the fused direct lane so from 5): the one launch of the first product's own lane (RoutedLane)
+    // where the group has it, else the split launches (0).
+    private int GroupReference(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, int count)
     {
-        if (candidates.Length == 1)
+        if (count == 1)
         {
             return 0;
         }
 
         var first = products[0];
         int own = RoutedLane(x, first.Values, first.Output, m, first.Columns, k) ?? -1;
-        int grouped = own switch
+        return own switch
         {
-            >= DescribedRowsLane and < DescribedRowsLane + 4 => DescribedFusedLane + own - DescribedRowsLane,
-            >= DescribedDirectLane and < DescribedDirectLane + 4 => DescribedFusedDirectLane + own - DescribedDirectLane,
+            >= DescribedRowsLane and < DescribedRowsLane + 4 when count >= 5 => 1 + 3 - (own - DescribedRowsLane),
+            >= DescribedDirectLane and < DescribedDirectLane + 4 when count >= 9 => 5 + 3 - (own - DescribedDirectLane),
             _ => 0,
         };
-        return candidates.Contains(grouped) ? grouped : 0;
     }
 
     // One lane of a group: 0 each product by its own measured lane, DescribedFusedLane + split the described rows product's
@@ -344,7 +343,7 @@ internal sealed unsafe partial class CudaBackend
         bool direct = lane >= DescribedFusedDirectLane;
         int split = lane - (direct ? DescribedFusedDirectLane : DescribedFusedLane), rows = DescribedRowsOf(m);
         var key = GroupKey(description, m, k, products);
-        string kind = direct ? "_many_direct" : "_many";
+        var kind = direct ? PtxKernels.RowsKind.ManyDirect : PtxKernels.RowsKind.Many;
         if (RowsSizesFor(key, lane, plan, align, k % 2 == 0, rows, kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var sizes))
         {
             return sizes;
@@ -384,7 +383,7 @@ internal sealed unsafe partial class CudaBackend
     {
         Span<int> candidates = stackalloc int[GroupLanes];
         int count = GroupCandidates(products, m, k, candidates);
-        int reference = GroupReference(x, m, k, products, candidates[..count]);
+        int reference = candidates[GroupReference(x, m, k, products, count)];
         return products[0].Values.Description is { } description && TryTuned(GroupKey(description, m, k, products), candidates[..count], reference, out int lane) ? lane : null;
     }
 
@@ -441,9 +440,9 @@ internal sealed unsafe partial class CudaBackend
             lanes[i] = lane;
         }
 
-        IntPtr quant = functions.Quant != IntPtr.Zero ? functions.Quant : generation.Quant;
+        CudaFunction? quant = functions.Quant != null ? functions.Quant : generation.Quant;
         var rounded = WrittenFor(written, lanes[0], plan, m, k);
-        if (quant == IntPtr.Zero && rounded is null)
+        if (quant == null && rounded is null)
         {
             return false;
         }
@@ -559,7 +558,7 @@ internal sealed unsafe partial class CudaBackend
                 replay: ProductReplay(Weights(array), (c, w) => GatedLane(c, activation, x, m, k, WithWeights(array, w), hidden, sized: true, pre), spacer));
         }
 
-        SayEpilogue(key, 0, description, m, n, k, lane, count);
+        SayEpilogue(products[0].Values, 0, description, m, n, k, lane, count);
         int carveout = NoCarveout;
         if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
         {
@@ -573,11 +572,11 @@ internal sealed unsafe partial class CudaBackend
         return WithLaneCarveout(carveout, () => GatedLane(lane, activation, x, m, k, array, hidden, sized: true));
     }
 
-    // Each epilogue shape is recorded once (ProductRoutes.Chose), measured here or read from the tuning cache: what the
-    // type's CUDA plan keeps for this device (CudaTypePlan.OnDevice.FirstSaid), as the products' and the groups' shapes.
-    private void SayEpilogue(TuneKey key, int kind, TypeDescription description, int m, int n, int k, int lane, int count)
+    // Each epilogue shape is recorded once a weight (ProductRoutes.Chose), measured here or read from the tuning cache
+    // (FirstSaid: the weight's own bits), as the products' and the groups' shapes.
+    private void SayEpilogue(Storage weight, int kind, TypeDescription description, int m, int n, int k, int lane, int count)
     {
-        if (Kept(CudaTypePlan.Of(description)).FirstSaid(2 + kind, key.D, m, n, k, 0))
+        if (FirstSaid(weight, 2 + kind, m))
         {
             string what = lane == 0 ? "the products, then the pass of its own" : $"described lane's fused pass ({1 << (lane - DescribedFusedLane)} warps a group of 8 rows)";
             SayStored(description, m, n, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{what} (of {count} lanes)"),
@@ -640,7 +639,7 @@ internal sealed unsafe partial class CudaBackend
             if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out _, out int align))
             {
                 RowsSizesFor(EpilogueKey(0, activation, description, m, products[0].Columns, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
-                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), PtxKernels.Epilogue.Gated, false, (x, m, k), (Backend: this, activation, x, m, k, products, hidden, split: lane - DescribedFusedLane),
+                    PtxKernels.RowsKind.Gated, PtxKernels.Epilogue.Gated, false, (x, m, k), (Backend: this, activation, x, m, k, products, hidden, split: lane - DescribedFusedLane),
                     static (st, z, w) => st.Backend.RunDescribedGated(st.activation, st.x, st.m, st.k, WithWeights(st.products, w), st.hidden, st.split, z), out var measured,
                     Weights(products));
                 sizes = measured;
@@ -689,7 +688,7 @@ internal sealed unsafe partial class CudaBackend
                 before: spacer, replay: ProductReplay([weight], (c, w) => AddNormLane(c, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), spacer));
         }
 
-        SayEpilogue(key, 1, description, m, n, k, lane, count);
+        SayEpilogue(weight, 1, description, m, n, k, lane, count);
         int carveout = NoCarveout;
         if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
         {
@@ -715,7 +714,7 @@ internal sealed unsafe partial class CudaBackend
             if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out _, out int align))
             {
                 RowsSizesFor(EpilogueKey(1, 0, description, m, n, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
-                    PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), PtxKernels.Epilogue.AddNorm, false, (x, m, k),
+                    PtxKernels.RowsKind.AddNorm, PtxKernels.Epilogue.AddNorm, false, (x, m, k),
                     (Backend: this, x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, split: lane - DescribedFusedLane),
                     static (st, z, w) => st.Backend.RunDescribedAddNorm(st.x, w?[0] ?? st.weight, st.m, st.n, st.k, st.residual, st.sum, st.gain, st.normalized, st.eps, st.offset,
                         st.split, z), out var measured, [weight]);

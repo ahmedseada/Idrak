@@ -449,7 +449,7 @@ internal abstract partial class Tests
                     var third = VulkanBackend.CreateSeparate(ordinal, preferMapped: true);
                     try
                     {
-                        var built = VulkanKernels.Get("fill", third.Width);
+                        var built = VulkanKernels.FillKernel.Built(third.Width, 0);
                         var sized = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { RequiredSubgroupSize = sizes[^1] };
                         var y = third.Allocate(1000, zeroed: true);
                         int before = third.PipelineAttempts;

@@ -17,7 +17,7 @@ internal sealed partial class VulkanBackend
 
         var (negative, atZero) = PowParts(exponent);
         Span<byte> b = stackalloc byte[16];
-        Grid("pow", n, [x, y], new Push(b).I(n).F(exponent).F(negative).F(atZero).Bytes);
+        Grid(VulkanKernels.PowKernel, n, [x, y], new Push(b).I(n).F(exponent).F(negative).F(atZero).Bytes);
     }
 
     public override void PowBackwardKernel(Storage x, Storage dy, Storage dx, int n, float exponent)
@@ -35,7 +35,7 @@ internal sealed partial class VulkanBackend
 
         var (negative, atZero) = PowParts(exponent - 1f);
         Span<byte> b = stackalloc byte[16];
-        Grid("pow_backward", n, [x, dy, dx], new Push(b).I(n).F(exponent - 1f).F(negative).F(atZero).Bytes);
+        Grid(VulkanKernels.PowBackwardKernel, n, [x, dy, dx], new Push(b).I(n).F(exponent - 1f).F(negative).F(atZero).Bytes);
     }
 
     // What the pow kernel multiplies |x|^p by for negative x, and its value at zero (as MathF.Pow gives them).
@@ -55,7 +55,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[12];
-        Grid("clamp", n, [x, y], new Push(b).I(n).F(min).F(max).Bytes);
+        Grid(VulkanKernels.ClampKernel, n, [x, y], new Push(b).I(n).F(min).F(max).Bytes);
     }
 
     public override void ClampBackwardKernel(Storage x, Storage dy, Storage dx, int n, float min, float max)
@@ -67,7 +67,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[12];
-        Grid("clamp_backward", n, [x, dy, dx], new Push(b).I(n).F(min).F(max).Bytes);
+        Grid(VulkanKernels.ClampBackwardKernel, n, [x, dy, dx], new Push(b).I(n).F(min).F(max).Bytes);
     }
 
     public override void LeakyReluKernel(Storage x, Storage y, int n, float slope)
@@ -79,7 +79,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("leaky_relu", n, [x, y], new Push(b).I(n).F(slope).Bytes);
+        Grid(VulkanKernels.LeakyReluKernel, n, [x, y], new Push(b).I(n).F(slope).Bytes);
     }
 
     public override void LeakyReluBackwardKernel(Storage x, Storage dy, Storage dx, int n, float slope)
@@ -91,7 +91,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("leaky_relu_backward", n, [x, dy, dx], new Push(b).I(n).F(slope).Bytes);
+        Grid(VulkanKernels.LeakyReluBackwardKernel, n, [x, dy, dx], new Push(b).I(n).F(slope).Bytes);
     }
 
     public override void WhereKernel(Storage condition, Storage a, Storage b, Storage y, int n)
@@ -103,7 +103,7 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> p = stackalloc byte[4];
-        Grid("where", n, [condition, a, b, y], new Push(p).I(n).Bytes);
+        Grid(VulkanKernels.WhereKernel, n, [condition, a, b, y], new Push(p).I(n).Bytes);
     }
 
     public override void WhereBackwardKernel(Storage condition, Storage dy, Storage? da, Storage? db, int n)
@@ -116,7 +116,7 @@ internal sealed partial class VulkanBackend
 
         int flags = (da is null ? 0 : 1) | (db is null ? 0 : 2);
         Span<byte> p = stackalloc byte[8];
-        Grid("where_backward", n, [condition, dy, da ?? dy, db ?? dy], new Push(p).I(n).I(flags).Bytes);
+        Grid(VulkanKernels.WhereBackwardKernel, n, [condition, dy, da ?? dy, db ?? dy], new Push(p).I(n).I(flags).Bytes);
     }
 
     public override void ExtremumBackwardKernel(BinaryOp op, Storage a, Storage b, Storage dy, Storage? da, Storage? db, int n)
@@ -129,6 +129,6 @@ internal sealed partial class VulkanBackend
 
         int flags = (da is null ? 0 : 1) | (db is null ? 0 : 2) | (op == BinaryOp.Minimum ? 4 : 0);
         Span<byte> p = stackalloc byte[8];
-        Grid("extremum_backward", n, [a, b, dy, da ?? dy, db ?? dy], new Push(p).I(n).I(flags).Bytes);
+        Grid(VulkanKernels.ExtremumBackwardKernel, n, [a, b, dy, da ?? dy, db ?? dy], new Push(p).I(n).I(flags).Bytes);
     }
 }

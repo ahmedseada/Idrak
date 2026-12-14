@@ -25,15 +25,15 @@ internal static partial class PtxKernels
     /// bit, <c>p_tzero</c> and <c>p_tzneg</c> a zero's). Plain PTX (6.0, sm_50): it loads everywhere.
     /// </summary>
     internal static string ConvertValues() => $$"""
-        .version 6.0
-        .target sm_50
+        .version {{PtxVersion("6.0")}}
+        .target {{PtxTarget("sm_50")}}
         .address_size 64
         .visible .entry {{ConvertValuesName}}(
             .param .u64 p_x, .param .u64 p_y, .param .u32 p_n, .param .u32 p_from, .param .s32 p_fbias, .param .u32 p_to, .param .s32 p_tbias,
             .param .u64 p_tlargest, .param .f64 p_tover, .param .u64 p_tinf, .param .u64 p_tnan, .param .u64 p_tsign, .param .u64 p_tzero,
             .param .u64 p_tzneg
         )
-        {
+        {{EntryOpen()}}
             .reg .pred %p<24>;
             .reg .b32 %r<48>;
             .reg .b64 %rd<48>;

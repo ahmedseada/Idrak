@@ -166,7 +166,7 @@ internal sealed unsafe partial class CudaBackend
     internal TuningIdentity TuningIdentity => new(
         $"{_deviceName}; compute {_computeMajor}.{_computeMinor}; {_multiprocessors} SMs; {_totalMemory >> 20} MiB; power {PowerSource.Current}",
         $"CUDA {_driverVersion}; PTX {CudaDeviceLimits.Dotted(_limits.DriverPtxVersion)}; {TuningCache.DriverRelease()}",
-        $"{TuningCache.LibraryBuild(PtxKernels.SourceFor(_shapes))}; PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target}; {CudaDeviceLimits.NamesOf(_limits.Features & ~(CudaFeatures.GraphLoop | CudaFeatures.XWriters))}");
+        $"{_kernelsBuild}; PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} sm_{_limits.Target}; {CudaDeviceLimits.NamesOf(_limits.Features & ~(CudaFeatures.GraphLoop | CudaFeatures.XWriters))}");
 
     /// <summary>The library build and its kernels' hash, as the tuning file's identity names them: a proof made with other kernels is not read.</summary>
     public override string KernelsIdentity => TuningIdentity.Library;
@@ -227,68 +227,73 @@ internal sealed unsafe partial class CudaBackend
 
     // The choice from the nearest measured (or stored) class of the same shape, the data-sized fields apart, within
     // ComputeResources.TuningNeighbourOctaves of its positions; false when none is, the distance is 0, or the key has no
-    // data-sized fields.
+    // data-sized fields. The neighbours are the keys made from the size classes within reach of each data-sized class
+    // (TuneSizes.ClassesWithin: a float32 product's n and k stay its own), each read from the record by its key, the
+    // nearest kept (the first met where two are as near).
     private bool NearestTunedLocked(TuneKey key, ReadOnlySpan<int> candidates, out int value)
     {
         value = 0;
         double reach = ComputeResources.TuningNeighbourOctaves;
-        Span<long> extents = stackalloc long[4], others = stackalloc long[4];
-        if (reach <= 0 || !DataSized(key, extents, out var shape))
+        if (reach <= 0 || key.Op is not (TuneOp.Convolution or TuneOp.FloatTile or TuneOp.AttentionPath))
         {
             return false;
         }
 
-        double best = double.MaxValue;
-        foreach (var table in (Dictionary<TuneKey, int>[])[_tuned, _persisted ?? []])
+        // The two class fields each op's extent follows: a convolution's images and its height and width (packed in D),
+        // a float32 product's rows and count, attention's rows and key rows.
+        var (first, second) = key.Op switch
         {
-            foreach (var (known, stored) in table)
+            TuneOp.Convolution => (key.A, key.D),
+            TuneOp.FloatTile => (key.A, key.D),
+            _ => (key.B, key.C),
+        };
+        List<int> firsts = [], heights = [], seconds = [];
+        TuneSizes.ClassesWithin(first, reach, firsts);
+        if (key.Op == TuneOp.Convolution)
+        {
+            TuneSizes.ClassesWithin(second >>> 16, reach, heights);
+            TuneSizes.ClassesWithin(second & 0xFFFF, reach, seconds);
+        }
+        else
+        {
+            heights.Add(1);
+            TuneSizes.ClassesWithin(second, reach, seconds);
+        }
+
+        long extent = Extent(key.Op, first, second);
+        double best = double.MaxValue;
+        foreach (int f in firsts)
+        {
+            foreach (int h in heights)
             {
-                int choice = RecordValue(stored);                          // a tie the pass re-times: its value now
-                if (known.Op != key.Op || !DataSized(known, others, out var otherShape) || otherShape != shape || !candidates.Contains(choice))
+                foreach (int w in seconds)
                 {
-                    continue;
-                }
+                    int packed = key.Op == TuneOp.Convolution ? h << 16 | w : w;
+                    var near = key.Op switch
+                    {
+                        TuneOp.Convolution => key with { A = f, D = packed },
+                        TuneOp.FloatTile => key with { A = f, D = packed },
+                        _ => key with { B = f, C = packed },
+                    };
+                    double distance = ConvolutionShapes.Octaves(extent, Extent(key.Op, f, packed));
+                    if (near == key || distance > reach || distance >= best
+                        || !(_tuned.TryGetValue(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false)))
+                    {
+                        continue;
+                    }
 
-                double distance = 0;                                           // the farthest of the extents, in octaves
-                for (int i = 0; i < extents.Length; i++)
-                {
-                    distance = Math.Max(distance, ConvolutionShapes.Octaves(extents[i], others[i]));
-                }
-
-                if (distance <= reach && distance < best)
-                {
-                    (best, value) = (distance, choice);
+                    int choice = RecordValue(stored);                      // a tie the pass re-times: its value now
+                    if (candidates.Contains(choice))                       // the record's read: still one of the candidates
+                    {
+                        (best, value) = (distance, choice);
+                    }
                 }
             }
         }
 
         return best <= reach;
-    }
 
-    // The fields of a key that may follow the data, as extents (a batch's positions, rows, a product's n and k: a product
-    // of attention scores has a sequence length in n or k, exact in the key), and the key with them cleared (the shape
-    // apart from them), for the choices a neighbouring shape may lend: convolutions, float32 products, attention. Extents left unused are 1. False for a key whose fields are all the model's.
-    private static bool DataSized(in TuneKey key, Span<long> extents, out TuneKey shape)
-    {
-        extents.Fill(1);
-        switch (key.Op)
-        {
-            case TuneOp.Convolution:                                           // images class; height and width classes
-                extents[0] = ConvolutionShapes.Positions(key.A, key.D);
-                shape = key with { A = 0, D = 0 };
-                return true;
-            case TuneOp.FloatTile:                                             // rows class × batch count class; n; k
-                (extents[0], extents[1], extents[2]) = ((long)key.A * key.D, key.B, key.C);
-                shape = key with { A = 0, B = 0, C = 0, D = 0 };
-                return true;
-            case TuneOp.AttentionPath:                                         // rows class × key rows class
-                extents[0] = (long)key.B * key.C;
-                shape = key with { B = 0, C = 0 };
-                return true;
-            default:
-                shape = default;
-                return false;
-        }
+        static long Extent(TuneOp op, int first, int second) => op == TuneOp.Convolution ? ConvolutionShapes.Positions(first, second) : (long)first * second;
     }
 
     // Whether `key` was measured already, or has a lent choice (callers skip preparing candidates then).
@@ -341,8 +346,9 @@ internal sealed unsafe partial class CudaBackend
     internal static int TimingRepeats(float onceMs, bool cold) =>
         Math.Clamp((int)MathF.Ceiling(0.2f / Math.Max(onceMs, 1e-3f)), 1, cold ? 4 : 16);
 
-    // The fastest of `candidates` for `key`, measured once (or read from the cache file); `fallback` (the formula's
-    // choice) while it cannot be measured. `run(candidate)` runs the operation with that choice; it must leave nothing the
+    // The fastest of `candidates` for `key`, measured once (or read from the cache file); the formula's choice (at
+    // `formula` among the candidates as their maker placed it; −1 where it is none of them: the first) while it cannot be
+    // measured. `run(candidate)` runs the operation with that choice; it must leave nothing the
     // caller relies on changed (it writes the output the caller writes again, or scratch memory). `cold`: each timed run
     // starts with an L2 cache holding none of its operands (decoding-sized products; see L2FlushFloats).
     // `part` and `parts`: the operation is timed as `parts` separate runs (`part(candidate, i)`, which `run` runs all of),
@@ -357,11 +363,14 @@ internal sealed unsafe partial class CudaBackend
     // A replayed measurement's tie is re-timed in the real decoding step (Replayed.Step: StepRetimes) or pass.
     // `tied`, where given, receives the measurement's tie (its values, the head to head's winner first) where no later
     // re-time takes it (empty otherwise, or where nothing was measured): a caller measuring a choice in parts settles it.
-    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0,
+    // The formula's choice among `candidates` (at `formula`; −1: the first).
+    private static int FallbackOf(ReadOnlySpan<int> candidates, int formula) => candidates.IsEmpty ? 0 : candidates[Math.Max(formula, 0)];
+
+    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0,
         Replayed? replay = null, Action? before = null, bool inPass = false, List<int>? tied = null)
     {
         tied?.Clear();
-        return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts, replay, before, inPass, tied);
+        return TryTuned(key, candidates, FallbackOf(candidates, formula), out int settled) ? settled : TuneMeasured(key, candidates, formula, run, cold, part, parts, replay, before, inPass, tied);
     }
 
     /// <summary>
@@ -404,7 +413,7 @@ internal sealed unsafe partial class CudaBackend
     private Lock _measuring = new();
 
     // Tune's measuring part (its closure is created here, not on every call).
-    private int TuneMeasured(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
+    private int TuneMeasured(TuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, bool cold, Action<int, int>? part, int parts,
         Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         // Inside an operation before the lock (the move guard): a thread holding it is never one a move keeps waiting while
@@ -413,17 +422,17 @@ internal sealed unsafe partial class CudaBackend
         lock (_measuring)
         {
             // Another thread may have measured it while this one waited.
-            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts, replay, before, inPass, tied);
+            return TryTuned(key, candidates, FallbackOf(candidates, formula), out int settled) ? settled : TuneMeasuredLocked(key, candidates, formula, run, cold, part, parts, replay, before, inPass, tied);
         }
     }
 
-    private int TuneMeasuredLocked(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
+    private int TuneMeasuredLocked(TuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, bool cold, Action<int, int>? part, int parts,
         Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         long began = TuningBegan();
         try
         {
-            return TuneMeasuredTimed(key, candidates, fallback, run, cold, part, parts, replay, before, inPass, tied);
+            return TuneMeasuredTimed(key, candidates, formula, run, cold, part, parts, replay, before, inPass, tied);
         }
         finally
         {
@@ -431,7 +440,7 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts,
+    private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, bool cold, Action<int, int>? part, int parts,
         Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         MakeCurrent();
@@ -483,14 +492,14 @@ internal sealed unsafe partial class CudaBackend
 
             _candidateLaunches = counts;
             var list = candidates.ToArray();
-            int chosen = fallback;
+            int chosen = list[Math.Max(formula, 0)];
 
             // A choice refused as made on a busy device (IDRAK_TUNE_BUSY) is measured again, so a fill on an idle device saves
             // every choice.
             BusyRetried(key, () =>
             {
                 CalibrateBefore();
-                chosen = MeasureOnce(key, list, fallback, run, record, cold, part, parts, replay, before, inPass, tied);
+                chosen = MeasureOnce(key, list, formula, run, record, cold, part, parts, replay, before, inPass, tied);
             });
             return chosen;
         }
@@ -509,10 +518,10 @@ internal sealed unsafe partial class CudaBackend
 
     // One measurement of `list` (TuneMeasuredTimed's, after the candidates' first runs): replayed where it records, else
     // cold or warm timings.
-    private int MeasureOnce(TuneKey key, int[] list, int fallback, Action<int> run, bool record, bool cold, Action<int, int>? part, int parts, Replayed? replay,
+    private int MeasureOnce(TuneKey key, int[] list, int formula, Action<int> run, bool record, bool cold, Action<int, int>? part, int parts, Replayed? replay,
         Action? before, bool inPass, List<int>? tied)
     {
-        if (record && MeasureReplayed(key, list, fallback, replay!, tied) is int replayed)
+        if (record && MeasureReplayed(key, list, formula, replay!, tied) is int replayed)
         {
             return replayed;
         }
@@ -522,14 +531,14 @@ internal sealed unsafe partial class CudaBackend
         long flushFloats = cold ? L2FlushFloats(_limits.L2Bytes) : 0;
         if (flushFloats > 0 && flushFloats < int.MaxValue)
         {
-            int chosenCold = fallback;
-            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, list, fallback, run, block, (int)flushFloats, before: before, pass: inPass, tiedOut: tied)))
+            int chosenCold = list[Math.Max(formula, 0)];
+            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, list, formula, run, block, (int)flushFloats, before: before, pass: inPass, tiedOut: tied)))
             {
                 return chosenCold;
             }
         }
 
-        return Measure(key, list, fallback, run, 0, 0, part, parts, tiedOut: tied);
+        return Measure(key, list, formula, run, 0, 0, part, parts, tiedOut: tied);
     }
 
     // Runs `measure` (a measurement of `key` that ends in KeepMeasured) again while its choice is refused as made on a busy
@@ -592,9 +601,9 @@ internal sealed unsafe partial class CudaBackend
     // from memory. The candidates are compared as Measure compares them (TuneTiming.Choose over the time a run, the parts'
     // geometric mean), after the warm-up. Null where a recording fails or there is no room for the copies (Tune's timings
     // then). The caller holds the stream gate for writing.
-    private int? MeasureReplayed(TuneKey key, int[] list, int fallback, Replayed replay, List<int>? tiedOut)
+    private int? MeasureReplayed(TuneKey key, int[] list, int formula, Replayed replay, List<int>? tiedOut)
     {
-        var copies = RotationCopies(replay.Rotated, out ulong block, out int blockCapacity);
+        var copies = RotationCopies(replay.Rotated, out CudaBlock? block);
         if (copies is null)
         {
             return null;
@@ -686,7 +695,7 @@ internal sealed unsafe partial class CudaBackend
 
             // A tie (whatever its lanes' launches) re-timed head to head here, in the step's replay (the decoding step's own
             // structure).
-            chosen = list[TuneTiming.Choose(list, fallback, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation, tied: tied)];
+            chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation, tied: tied)];
             if (LogTuning)
             {
                 Console.Error.WriteLine("idrak tune times (us a run): " + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -707,16 +716,16 @@ internal sealed unsafe partial class CudaBackend
                 }
             }
 
-            if (block != 0)
+            if (block is not null)
             {
                 lock (_pool)
                 {
-                    ReturnDeviceBlockLocked(block, blockCapacity);
+                    ReturnDeviceBlockLocked(block);
                 }
             }
         }
 
-        KeepMeasured(key, list, fallback, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        KeepMeasured(key, list, formula, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}"),
             tied, inPass: !replay.Step && !_limits.ReplayTiesAlone, step: replay.Step, tiedOut: tiedOut);
         return chosen;
@@ -739,7 +748,7 @@ internal sealed unsafe partial class CudaBackend
     // holds the measuring lock and the stream gate for writing.
     private float ReplayTime(Storage[] rotated, Action<Storage[]> run, Action? before)
     {
-        var copies = RotationCopies(rotated, out ulong block, out int capacity);
+        var copies = RotationCopies(rotated, out CudaBlock? block);
         if (copies is null)
         {
             return float.NaN;
@@ -801,11 +810,11 @@ internal sealed unsafe partial class CudaBackend
                 done.Owned.ForEach(o => o.Release());
             }
 
-            if (block != 0)
+            if (block is not null)
             {
                 lock (_pool)
                 {
-                    ReturnDeviceBlockLocked(block, capacity);
+                    ReturnDeviceBlockLocked(block);
                 }
             }
         }
@@ -860,17 +869,17 @@ internal sealed unsafe partial class CudaBackend
         }
 
         var scratch = _spacer.Get(this, m * k);
-        return () => LaunchNorm(K("rms_norm_affine_f32"), m, k, P(x), P(x), P(scratch), U(k), F(1e-6f), F(0f), U(m));
+        return () => LaunchNorm(_k.RmsNormAffineF32, m, k, P(x), P(x), P(scratch), U(k), F(1e-6f), F(0f), U(m));
     }
 
     // The rotated operands and their copies ([copy][operand], copy 0 the operands themselves), as many sets as pass twice
     // the L2 the device reports with the operands (at most ReplayMaxCopies; one where the operands pass it alone, there
     // are none, or the device reports no L2): each copy its operand's words as stored, nothing widened, in one device block
-    // (`block`, 0 where none; returned by the caller). Null where there is no room for the copies on the device (never
-    // system memory, where the runs' times would mislead).
-    private Storage[][]? RotationCopies(Storage[] operands, out ulong block, out int capacity)
+    // (`block`, null where none; returned by the caller; the copies are views of it, never released). Null where there is
+    // no room for the copies on the device (never system memory, where the runs' times would mislead).
+    private Storage[][]? RotationCopies(Storage[] operands, out CudaBlock? block)
     {
-        (block, capacity) = (0, 0);
+        block = null;
         long words = 0;
         foreach (var o in operands)
         {
@@ -887,13 +896,12 @@ internal sealed unsafe partial class CudaBackend
         }
 
         long total = words * (count - 1);
-        if (total > int.MaxValue || (block = TryDeviceBlock((int)total, 0, useCache: true, out capacity)) == 0)
+        if (total > int.MaxValue || (block = TryDeviceBlock((int)total, 0, useCache: true)) is null)
         {
-            block = 0;
             return null;
         }
 
-        ulong at = block;
+        ulong at = block.Pointer;
         for (int c = 1; c < count; c++)
         {
             copies[c] = new Storage[operands.Length];
@@ -927,7 +935,7 @@ internal sealed unsafe partial class CudaBackend
                 return null;
             }
 
-            _captureFree = [];
+            _captureFree = new Stack<CudaBlock>?[SizeClasses.Count];
             _captureThread = Environment.CurrentManagedThreadId;
         }
 
@@ -1037,7 +1045,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Times `list` (after the warm-up) and keeps the choice. `flush`: the address of `flushFloats` floats (and one more for
     // the sum) read before each timed run, or 0 for warm timings.
-    private int Measure(TuneKey key, int[] list, int fallback, Action<int> run, ulong flush, int flushFloats, Action<int, int>? part = null, int parts = 0,
+    private int Measure(TuneKey key, int[] list, int formula, Action<int> run, ulong flush, int flushFloats, Action<int, int>? part = null, int parts = 0,
         Action? before = null, bool pass = false, List<int>? tiedOut = null)
     {
         // Each candidate is timed as it runs in practice, several launches back to back (as many as take about 0.2 ms,
@@ -1097,7 +1105,7 @@ internal sealed unsafe partial class CudaBackend
                     return (float)Math.Exp(logs / parts);
                 }
 
-                chosen = list[TuneTiming.Choose(list, fallback, Geometric, medians: medians, confirmation: confirmation, tied: tied)];
+                chosen = list[TuneTiming.Choose(list, formula, Geometric, medians: medians, confirmation: confirmation, tied: tied)];
             }
             else
             {
@@ -1106,7 +1114,7 @@ internal sealed unsafe partial class CudaBackend
                     repeats[c] = TimingRepeats(TimeRuns(list[c], 1, run, flush, flushFloats, before), flush != 0);
                 }
 
-                chosen = list[TuneTiming.Choose(list, fallback, c => TimeRuns(list[c], repeats[c], run, flush, flushFloats, before) / repeats[c], medians: medians,
+                chosen = list[TuneTiming.Choose(list, formula, c => TimeRuns(list[c], repeats[c], run, flush, flushFloats, before) / repeats[c], medians: medians,
                     confirmation: confirmation, tied: tied)];
             }
         }
@@ -1115,7 +1123,7 @@ internal sealed unsafe partial class CudaBackend
             t_timing = false;
         }
 
-        KeepMeasured(key, list, fallback, chosen, medians, confirmation,
+        KeepMeasured(key, list, formula, chosen, medians, confirmation,
             $"{(flush != 0 ? "cold L2" : "warm")}{(flush != 0 && before is not null ? ", each run after a norm" : "")}{(parts > 0 ? $", geometric mean of {parts} parts" : "")}",
             tied, inPass, tiedOut: tiedOut);
         return chosen;
@@ -1127,7 +1135,7 @@ internal sealed unsafe partial class CudaBackend
     // the set's code until the pass decides; `chosen` runs and is saved until then, and stands where the pass cannot).
     // With IDRAK_TUNE_BUSY, a measurement made while the device was busy is refused: its choice used in this process only
     // (lent: never saved), and BusyRetried measures it again.
-    private void KeepMeasured(TuneKey key, int[] list, int fallback, int chosen, float[]? medians, float[]? confirmation, string how, List<int>? tied = null,
+    private void KeepMeasured(TuneKey key, int[] list, int formula, int chosen, float[]? medians, float[]? confirmation, string how, List<int>? tied = null,
         bool inPass = false, bool step = false, List<int>? tiedOut = null)
     {
         string? busy = CalibrateAfter();
@@ -1175,7 +1183,7 @@ internal sealed unsafe partial class CudaBackend
             string where = !retimed ? inPass || step ? " (no place to re-time it in the pass or step)" : ""
                 : step && !_limits.ReplayTiesAlone ? ", then in the decoding step" : wholePasses ? ", then over whole prompt passes" : ", then in the pass";
             Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): " +
-                string.Join(", ", list.Select((c, i) => $"{c}={medians[i]:F3}")) + $" (time / formula {fallback}'s)" +
+                string.Join(", ", list.Select((c, i) => $"{c}={medians[i]:F3}")) + $" (time / formula {(formula >= 0 ? list[formula] : list[0])}'s)" +
                 (float.IsNaN(confirmation![0]) ? "" : $", timed again {confirmation[0]:F3}") + (launches is null ? "" : ", launches " + string.Join(" ", launches)) +
                 (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => list[i]))} re-timed head to head{where}") +
                 $" -> {chosen}");
@@ -1382,21 +1390,20 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        ulong block = TryDeviceBlock((int)floats, 0, useCache: true, out int capacity);
-        if (block == 0)
+        if (TryDeviceBlock((int)floats, 0, useCache: true) is not { } block)
         {
             return false;
         }
 
         try
         {
-            body(block);
+            body(block.Pointer);
         }
         finally
         {
             lock (_pool)
             {
-                ReturnDeviceBlockLocked(block, capacity);
+                ReturnDeviceBlockLocked(block);
             }
         }
 

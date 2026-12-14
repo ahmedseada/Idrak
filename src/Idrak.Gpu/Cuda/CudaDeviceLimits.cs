@@ -638,19 +638,12 @@ internal sealed record KernelShapes
             SamplerThreads = threads,
             MaxWarpsPerBlock = threads / limits.WarpSize,
         };
-        shapes = shapes == Default ? Default : shapes;
-        if (PtxKernels.Fits(PtxKernels.SourceFor(shapes), limits) is { } reason)
-        {
-            unsupported = reason;
-            return null;
-        }
-
-        return shapes;
+        return shapes == Default ? Default : shapes;               // the main module's shared memory: CudaBackend (PtxKernels.Fits)
     }
 
     /// <summary>
     /// The shapes on every CUDA GPU so far (1024 threads per block, 32-lane warps): what every card measured so far (and
-    /// compute 5.0 to 12.x as documented) derives. <see cref="PtxKernels.Source"/> is built for these.
+    /// compute 5.0 to 12.x as documented) derives. <see cref="PtxKernels.Source"/> is generated for these.
     /// </summary>
     public static KernelShapes Default { get; } = new() { BlockSize = 256, SamplerThreads = 1024, MaxWarpsPerBlock = 32 };
 
@@ -663,13 +656,13 @@ internal static partial class PtxKernels
     public const int LargestFixedBlock = GemvThreads;
 
     /// <summary>
-    /// Static shared memory (bytes) of each kernel in <paramref name="ptx"/>, summed over its <c>.shared</c> arrays
+    /// Static shared memory (bytes) of each kernel in <paramref name="ptx"/> in the order declared, summed over its <c>.shared</c> arrays
     /// (".shared", an optional ".align n", ".type", the name and "[count]"; a dynamic array, "[]", counts nothing). The
     /// module text is read this way on every load: span searches, no regular expressions.
     /// </summary>
-    public static IReadOnlyDictionary<string, int> StaticSharedBytes(string ptx)
+    public static List<(string Name, int Bytes)> StaticSharedBytes(string ptx)
     {
-        var result = new Dictionary<string, int>();
+        var result = new List<(string Name, int Bytes)>();
         var entries = Entries(ptx);
         for (int i = 0; i < entries.Count; i++)
         {
@@ -688,7 +681,7 @@ internal static partial class PtxKernels
                 }
             }
 
-            result[entries[i].Name] = bytes;
+            result.Add((entries[i].Name, bytes));
         }
 
         return result;

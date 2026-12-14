@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
@@ -18,8 +17,26 @@ internal sealed unsafe partial class CpuBackend
     // A choice of how a native kind's values are read: by the kind's size class and the vector paths setting.
     private readonly record struct ReadKey(NativeKind Kind, int Size, CpuVectorPaths Vectors);
 
-    // (1: the kind's lane, 0: the type's read, or an open tie's code while the pass re-times it: CpuRetimes.)
-    private static readonly ConcurrentDictionary<ReadKey, int> s_readChosen = new();
+    // The kinds and vector paths settings a read's choice is kept for (declared before the slots: static fields are made
+    // in their order here).
+    private static readonly int ReadKinds = (int)Enum.GetValues<NativeKind>().Max() + 1, ReadVectors = (int)Enum.GetValues<CpuVectorPaths>().Max() + 1;
+
+    // (1: the kind's lane, 0: the type's read, or an open tie's code while the pass re-times it: CpuRetimes; Unchosen: not
+    // chosen yet), at the key's place (ReadSlot): one slot for every kind, size class and vector paths setting, made up front.
+    private static readonly int[] s_readChosen = NewReadChoices();
+
+    // A slot no choice was made for.
+    private const int Unchosen = int.MinValue;
+
+    private static int[] NewReadChoices()
+    {
+        var slots = new int[ReadKinds * 64 * ReadVectors];
+        Array.Fill(slots, Unchosen);
+        return slots;
+    }
+
+    // The place of a read's choice: its kind, its size class (0 to 63) and the vector paths setting.
+    private static int ReadSlot(in ReadKey key) => ((int)key.Kind * 64 + key.Size) * ReadVectors + (int)key.Vectors;
 
     /// <summary>Whether typed reads take the native kind's lane (true), the type's read (false), or the measured choice (null). For tests.</summary>
     internal static bool? ForcedNativeRead;
@@ -33,7 +50,8 @@ internal sealed unsafe partial class CpuBackend
         }
 
         var key = new ReadKey(kind, SizeClass(count), ComputeResources.CpuVectors);
-        return s_readChosen.TryGetValue(key, out int native) && (native >= 0 || (native = CpuRetimes.Use(native)) >= 0)
+        int native = Volatile.Read(ref s_readChosen[ReadSlot(key)]);
+        return native != Unchosen && (native >= 0 || (native = CpuRetimes.Use(native)) >= 0)
             ? native == 1                                                  // a tie re-timed in the pass: its turn's
             : MeasureRead(key, type, stored, count);
     }
@@ -68,17 +86,17 @@ internal sealed unsafe partial class CpuBackend
             if (tie.Count > 1)
             {
                 // The tie re-timed again inside the real pass (CpuRetimes): kept as its code until the pass decides.
-                s_readChosen[key] = CpuRetimes.Open([tie[0], tie[1]], (lane, how) =>
+                Volatile.Write(ref s_readChosen[ReadSlot(key)], CpuRetimes.Open([tie[0], tie[1]], (lane, how) =>
                 {
-                    s_readChosen[key] = lane;
+                    Volatile.Write(ref s_readChosen[ReadSlot(key)], lane);
                     CpuChoices.Keep(fileKey, variant, lane == 1 ? "kind" : "type");
                     ProductRoutes.Chose("cpu", shape, $"{(lane == 1 ? "the kind's lane" : "the type's read")} (a tie re-timed in the pass: {how})");
-                });
+                }));
                 return native;
             }
         }
 
-        s_readChosen[key] = native ? 1 : 0;
+        Volatile.Write(ref s_readChosen[ReadSlot(key)], native ? 1 : 0);
         return native;
     }
 

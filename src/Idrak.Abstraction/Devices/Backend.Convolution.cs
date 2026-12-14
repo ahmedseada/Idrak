@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Operations;
+
 namespace Idrak.Abstraction.Devices;
 
 // The composed convolution (the default of ConvolutionKernel and its two gradients): the patches unfolded by Im2Col, one
@@ -143,7 +145,7 @@ public abstract partial class Backend
     {
         if (weight.Typed && weight.Type.Native != NativeKind.Float32)
         {
-            using var h = new HostCall(this, nameof(BatchedMatMul));
+            using var h = new HostCall(this, Ops.BatchedMatMul);
             Cpu.CpuBackend.Instance.HostFilterProducts(h[a], h[weight], h[c], groups, m, n, k, transposed);
             return;
         }

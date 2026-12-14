@@ -94,7 +94,7 @@ internal static partial class PtxKernels
         try
         {
             var sb = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
-                $".version {version}\n.target {target}\n.address_size 64\n\n.extern .shared .align 16 .b8 float4_smem[];\n.extern .shared .align 4 .b8 norm_chunks[];\n\n"));
+                $".version {PtxVersion(version)}\n.target {PtxTarget(target)}\n.address_size 64\n\n.extern .shared .align 16 .b8 float4_smem[];\n.extern .shared .align 4 .b8 norm_chunks[];\n\n"));
             var kernels = new List<DescribedKernel>();
             int start = sb.Length;
             DescribedFloat4Quant(sb, p);
@@ -165,7 +165,7 @@ internal static partial class PtxKernels
             e.L($"mov.u32 %s_kind, {values[2]};");
         }
 
-        e.L($"{WaitMark}");
+        e.Wait();
         string xRow = e.W(), wide = e.W();
         e.L($"mul.wide.u32 {xRow}, {row}, {k};");
         e.L($"shl.b64 {xRow}, {xRow}, 2;");
@@ -365,7 +365,7 @@ internal static partial class PtxKernels
                 {{parameters}}
             )
             .maxntid 256, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
                 .shared .align 16 .b8 float4_most[32];
             """);
         sb.Append(e.Declarations());
@@ -841,7 +841,7 @@ internal static partial class PtxKernels
         e.L($"@{none} bra {noFirst};");
         IssueW(i0, so);
         e.Mark(noFirst);
-        e.L($"{WaitMark}");
+        e.Wait();
         e.L($"@{none} bra {noFirstX};");
         IssueX(i0, so);
         e.Mark(noFirstX);
@@ -1039,7 +1039,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_rb, .param .u32 p_per, .param .u32 p_base, .param .u32 p_f
             )
             .maxntid {{threads}}, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             {{head}}
             """);
         sb.Append(e.Declarations());

@@ -15,24 +15,14 @@ namespace Idrak.Gpu.Vulkan;
 // operation without a kernel does.
 internal sealed partial class VulkanBackend : IKernelAvailability
 {
-    // One VulkanKernel per generated kernel and workgroup width for the process (two devices of one width share them;
-    // pipelines are cached per backend by kernel identity), and this backend's by name.
-    private static readonly ConcurrentDictionary<(string Name, int Width, int Butterfly), VulkanKernel> Kernels = new();
-    private readonly ConcurrentDictionary<string, VulkanKernel> _kernels = new();
+    // The kernel `spec` built for this device: its width, and reductions finished in subgroups where the device reports
+    // subgroup shuffles for compute shaders (one VulkanKernel a width for the process: devices of one width share it).
+    private VulkanKernel Kernel(VulkanKernelSpec spec) => KernelAt(spec, Width, Limits.SubgroupReductions);
 
-    // The kernel `name` built for this device: its width, and reductions finished in subgroups where the device reports
-    // subgroup shuffles for compute shaders.
-    private VulkanKernel Kernel(string name) => _kernels.TryGetValue(name, out var known) ? known
-        : _kernels.GetOrAdd(name, n => KernelAt(n, Width, Limits.SubgroupReductions));
-
-    // The kernel `name` built for workgroups of `width`, its reductions finished in subgroups or not (the tuned operations
+    // The kernel `spec` built for workgroups of `width`, its reductions finished in subgroups or not (the tuned operations
     // try narrower widths than the device's, and both reductions: the same bits, measured for speed).
-    private VulkanKernel KernelAt(string name, int width, bool subgroups) =>
-        Kernels.GetOrAdd((name, width, subgroups && Limits.SubgroupReductions ? Math.Min(width, Limits.Butterfly) : 0), static key =>
-        {
-            var k = VulkanKernels.Get(key.Name, key.Width, key.Butterfly);
-            return new VulkanKernel(k.Words, k.Bindings, k.PushBytes, k.Name, k.Writes);
-        });
+    private VulkanKernel KernelAt(VulkanKernelSpec spec, int width, bool subgroups) =>
+        spec.KernelAt(width, subgroups && Limits.SubgroupReductions ? Math.Min(width, Limits.Butterfly) : 0);
 
     // Workgroup widths a tuned operation tries: the device's, half and twice it, within MinWidth (and whole subgroups),
     // MaxWidth and the device's limits.
@@ -129,18 +119,13 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         public Push B(bool value) => I(value ? 1 : 0);
     }
 
-    // Kernel names by operation, and the narrow variants by base name: looked up without building strings.
-    private static readonly string[] UnaryNames = [.. Enum.GetValues<UnaryOp>().Select(op => "unary_" + op.ToString().ToLowerInvariant())];
-    private static readonly string[] UnaryBackwardNames = [.. Enum.GetValues<UnaryOp>().Select(op => "unary_backward_" + op.ToString().ToLowerInvariant())];
-    private static readonly string[] BinaryNames = [.. Enum.GetValues<BinaryOp>().Select(op => "binary_" + op.ToString().ToLowerInvariant())];
-    private readonly ConcurrentDictionary<string, string> _narrowNames = new();
 
-    // Dispatches a generated kernel by name.
-    private void Run(string kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push) =>
+    // Dispatches a generated kernel.
+    private void Run(VulkanKernelSpec kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push) =>
         DispatchKernel(Kernel(kernel), groupsX, groupsY, groupsZ, storages, push);
 
     // Dispatches a generated kernel built for workgroups of `width`, with subgroup reductions or not.
-    private void RunAt(string kernel, int width, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push,
+    private void RunAt(VulkanKernelSpec kernel, int width, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push,
         bool? subgroups = null)
     {
         bool sub = subgroups ?? Limits.SubgroupReductions;
@@ -148,7 +133,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     }
 
     // Dispatches an element-wise kernel over n elements.
-    private void Grid(string kernel, long n, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    private void Grid(VulkanKernelSpec kernel, long n, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
     {
         if (n > 0)
         {
@@ -156,17 +141,19 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
     }
 
-    // Dispatches a row kernel: a workgroup per row, or its "_narrow" variant (an invocation per row). Which is faster for
-    // a shape is measured (VulkanTuneOp.Rows); before that, and with IDRAK_AUTOTUNE=0, rows of at most a quarter of the
-    // workgroup width go narrow (a workgroup per row would leave three quarters of it idle).
-    private void Rows(string kernel, int rows, int cols, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    // Dispatches a row kernel (`kernels`: it and its narrow twin, VulkanKernels.Row(RowsSoftmax) ...): a workgroup per row,
+    // or its narrow twin (an invocation per row). Which is faster for a shape is measured (VulkanTuneOp.Rows); before that,
+    // and with IDRAK_AUTOTUNE=0, rows of at most a quarter of the workgroup width go narrow (a workgroup per row would leave
+    // three quarters of it idle).
+    private void Rows((VulkanKernelSpec Wide, VulkanKernelSpec Narrow) kernels, int rows, int cols, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
     {
         if (rows <= 0)
         {
             return;
         }
 
-        var (narrowName, id) = _rowKernels.GetOrAdd(kernel, static n => (n + "_narrow", StableId(n)));
+        var (kernel, narrowName) = kernels;
+        int id = kernel.StableId;
         int fallback = cols <= Width / 4 ? RowsNarrow : 0;
         var key = new VulkanTuneKey(VulkanTuneOp.Rows, id, rows, cols, 0);
         if (!TryTuned(key, out int choice) || (choice & Plain) != 0 && !Limits.SubgroupReductions)
@@ -183,17 +170,18 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // Measures a row kernel's candidates: an invocation per row, a workgroup per row (with subgroup reductions where
     // reported, and through workgroup memory alone). Kept apart from Rows so its usual calls make no closure.
-    private int MeasureRows(VulkanTuneKey key, string kernel, string narrowName, int fallback, int rows, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    private int MeasureRows(VulkanTuneKey key, VulkanKernelSpec kernel, VulkanKernelSpec narrowName, int fallback, int rows, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
     {
         var saved = storages.ToArray();
         var pushed = push.ToArray();
-        return TuneWithScratch(key, [RowsNarrow, .. ReductionFlags], fallback, saved, VulkanKernels.Get(kernel, Width).Writes | VulkanKernels.Get(narrowName, Width).Writes,
+        return TuneWithScratch(key, [RowsNarrow, .. ReductionFlags], fallback == RowsNarrow ? 0 : 1, saved,          // RowsNarrow at 0, 0 at 1
+            Kernel(kernel).Writes | Kernel(narrowName).Writes,
             (candidate, bound) => RunRows(kernel, narrowName, candidate, rows, bound, pushed));
     }
 
     private const int RowsNarrow = 1;
 
-    private void RunRows(string kernel, string narrowName, int choice, int rows, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
+    private void RunRows(VulkanKernelSpec kernel, VulkanKernelSpec narrowName, int choice, int rows, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
     {
         if (choice == RowsNarrow)
         {
@@ -205,20 +193,8 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
     }
 
-    // Row kernels' narrow names and stable ids (for the stored choices), by name.
-    private readonly ConcurrentDictionary<string, (string Narrow, int Id)> _rowKernels = new();
-
-    // A number for a kernel name that is the same in every process (FNV-1a).
-    private static int StableId(string name)
-    {
-        uint hash = 2166136261;
-        foreach (char c in name)
-        {
-            hash = (hash ^ c) * 16777619;
-        }
-
-        return (int)(hash & 0x7FFFFFFF);
-    }
+    // A number for a kernel name that is the same in every process (FNV-1a: VulkanKernelSpec.StableIdOf).
+    private static int StableId(string name) => VulkanKernelSpec.StableIdOf(name);
 
     // Tune with the storages a candidate writes (bit i of `writes`: storage i) replaced by scratch storages of their
     // lengths, so measuring leaves the caller's storages as they were (an in-place kernel reads its input and writes the
@@ -228,12 +204,12 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // written ones). `inPass`: a choice its caller asks once a use (a stored product's lane at its dispatch), a tie of its
     // cold timing re-timed inside the real pass (Tune's inPass). `partsOf`: how the candidates run on a part of the
     // operation's rows, over the bound storages (VulkanParts: the clearly slower ones are left out on parts).
-    private int TuneWithScratch(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Storage[] storages, ulong writes,
+    private int TuneWithScratch(VulkanTuneKey key, ReadOnlySpan<int> candidates, int formula, Storage[] storages, ulong writes,
         Action<int, Storage[]> run, ulong rotated = 0, bool inPass = false, Func<Storage[], VulkanReplay>? replayOf = null,
         Func<Storage[], VulkanParts>? partsOf = null)
     {
         int[] candidateList = candidates.ToArray();
-        int chosen = fallback;
+        int chosen = candidateList.Length > 0 ? candidateList[Math.Max(formula, 0)] : 0;   // the formula's (at `formula`; −1: the first)
         var lengths = new int[storages.Length];
         for (int i = 0; i < storages.Length; i++)
         {
@@ -265,7 +241,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 });
             }
 
-            chosen = Tune(key, candidateList, fallback, c => run(c, bound), replay, inPass, partsOf?.Invoke(bound));
+            chosen = Tune(key, candidateList, formula, c => run(c, bound), replay, inPass, partsOf?.Invoke(bound));
         });
         return chosen;
     }
@@ -281,7 +257,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("fill", n, [y], new Push(b).I(n).F(value).Bytes);
+        Grid(VulkanKernels.FillKernel, n, [y], new Push(b).I(n).F(value).Bytes);
     }
 
     public override void Copy(Storage x, Storage y, int n)
@@ -303,7 +279,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
         int words = checked((int)(bytes / sizeof(float)));
         Span<byte> b = stackalloc byte[4];
-        Grid("copy", words, [x, y], new Push(b).I(words).Bytes);
+        Grid(VulkanKernels.CopyKernel, words, [x, y], new Push(b).I(words).Bytes);
     }
 
     public override void UnaryKernel(UnaryOp op, Storage x, Storage y, int n)
@@ -315,7 +291,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[4];
-        Grid(UnaryNames[(int)op], n, [x, y], new Push(b).I(n).Bytes);
+        Grid(VulkanKernels.UnaryKernels[(int)op], n, [x, y], new Push(b).I(n).Bytes);
     }
 
     public override void UnaryBackwardKernel(UnaryOp op, Storage x, Storage y, Storage dy, Storage dx, int n)
@@ -327,7 +303,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[4];
-        Grid(UnaryBackwardNames[(int)op], n, [x, y, dy, dx], new Push(b).I(n).Bytes);
+        Grid(VulkanKernels.UnaryBackwardKernels[(int)op], n, [x, y, dy, dx], new Push(b).I(n).Bytes);
     }
 
     public override void BinaryKernel(BinaryOp op, Storage a, Storage b, Storage c, int n)
@@ -339,7 +315,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> p = stackalloc byte[4];
-        Grid(BinaryNames[(int)op], n, [a, b, c], new Push(p).I(n).Bytes);
+        Grid(VulkanKernels.BinaryKernels[(int)op], n, [a, b, c], new Push(p).I(n).Bytes);
     }
 
     public override void AffineKernel(Storage x, Storage y, int n, float alpha, float beta)
@@ -351,7 +327,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Grid("affine", n, [x, y], new Push(b).I(n).F(alpha).F(beta).Bytes);
+        Grid(VulkanKernels.AffineKernel, n, [x, y], new Push(b).I(n).F(alpha).F(beta).Bytes);
     }
 
     public override void AxpyKernel(Storage x, Storage y, int n, float alpha)
@@ -363,7 +339,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("axpy", n, [x, y], new Push(b).I(n).F(alpha).Bytes);
+        Grid(VulkanKernels.AxpyKernel, n, [x, y], new Push(b).I(n).F(alpha).Bytes);
     }
 
     public override void MulAddKernel(Storage a, Storage b, Storage c, int n)
@@ -375,7 +351,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> p = stackalloc byte[4];
-        Grid("mul_add", n, [a, b, c], new Push(p).I(n).Bytes);
+        Grid(VulkanKernels.MulAddKernel, n, [a, b, c], new Push(p).I(n).Bytes);
     }
 
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
@@ -392,7 +368,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("add_row_vector", (long)rows * cols, [a, v, c], new Push(b).I(rows * cols).I(cols).Bytes);
+        Grid(VulkanKernels.AddRowVectorKernel, (long)rows * cols, [a, v, c], new Push(b).I(rows * cols).I(cols).Bytes);
     }
 
     public override void SumRowsKernel(Storage x, Storage y, int rows, int cols)
@@ -404,7 +380,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("sum_rows", cols, [x, y], new Push(b).I(rows).I(cols).Bytes);
+        Grid(VulkanKernels.SumRowsKernel, cols, [x, y], new Push(b).I(rows).I(cols).Bytes);
     }
 
     public override void SumKernel(Storage x, Storage result, int n, float scale)
@@ -419,13 +395,13 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         if (groups == 1)
         {
             Span<byte> b = stackalloc byte[8];
-            Run("sum", 1, 1, 1, [x, result], new Push(b).I(n).F(scale).Bytes);
+            Run(VulkanKernels.SumKernel, 1, 1, 1, [x, result], new Push(b).I(n).F(scale).Bytes);
             return;
         }
 
         var part = _sumPartials.Get(this, MostSumGroups);
         Span<byte> first = stackalloc byte[4];
-        Run("sum_partials", (uint)groups, 1, 1, [x, part], new Push(first).I(n).Bytes);
+        Run(VulkanKernels.SumPartialsKernel, (uint)groups, 1, 1, [x, part], new Push(first).I(n).Bytes);
         FinishSum(part, result, groups, scale, accumulate: false);
     }
 
@@ -441,13 +417,13 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         if (groups == 1)
         {
             Span<byte> b = stackalloc byte[4];
-            Run("sum_squares", 1, 1, 1, [x, total], new Push(b).I(n).Bytes);
+            Run(VulkanKernels.SumSquaresKernel, 1, 1, 1, [x, total], new Push(b).I(n).Bytes);
             return;
         }
 
         var part = _sumPartials.Get(this, MostSumGroups);
         Span<byte> first = stackalloc byte[8];
-        Run("sum_squares_partials", (uint)groups, 1, 1, [x, part], new Push(first).I(n).I(0).Bytes);
+        Run(VulkanKernels.SumSquaresPartialsKernel, (uint)groups, 1, 1, [x, part], new Push(first).I(n).I(0).Bytes);
         FinishSum(part, total, groups, 1f, accumulate: true);
     }
 
@@ -463,7 +439,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     private void FinishSum(Storage part, Storage output, int groups, float scale, bool accumulate)
     {
         Span<byte> b = stackalloc byte[12];
-        Run("sum_partials_finish", 1, 1, 1, [part, output], new Push(b).I(groups).F(scale).I(accumulate ? 1 : 0).Bytes);
+        Run(VulkanKernels.SumPartialsFinishKernel, 1, 1, 1, [part, output], new Push(b).I(groups).F(scale).I(accumulate ? 1 : 0).Bytes);
     }
 
     // The partial sums of whole sums (SumKernel, SumSquaresKernel), kept between calls and reused in queue order.
@@ -478,7 +454,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Run("axpy_at", 1, 1, 1, [x, y], new Push(b).I(offset).F(alpha).Bytes);
+        Run(VulkanKernels.AxpyAtKernel, 1, 1, 1, [x, y], new Push(b).I(offset).F(alpha).Bytes);
     }
 
     public override void AddBroadcastScalarKernel(Storage s, Storage y, int n, float scale)
@@ -490,7 +466,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("add_broadcast_scalar", n, [s, y], new Push(b).I(n).F(scale).Bytes);
+        Grid(VulkanKernels.AddBroadcastScalarKernel, n, [s, y], new Push(b).I(n).F(scale).Bytes);
     }
 
     public override void InvSqrtKernel(Storage x, Storage y, int n, float eps)
@@ -502,7 +478,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("inv_sqrt", n, [x, y], new Push(b).I(n).F(eps).Bytes);
+        Grid(VulkanKernels.InvSqrtKernel, n, [x, y], new Push(b).I(n).F(eps).Bytes);
     }
 
     public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
@@ -519,7 +495,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("bias_gelu", n, [x, bias, y], new Push(b).I(n).I(cols).Bytes);
+        Grid(VulkanKernels.BiasGeluKernel, n, [x, bias, y], new Push(b).I(n).I(cols).Bytes);
     }
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
@@ -531,7 +507,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("gated_activation", n, [gate, up, y], new Push(b).I(n).I(kind).Bytes);
+        Grid(VulkanKernels.GatedActivationKernel, n, [gate, up, y], new Push(b).I(n).I(kind).Bytes);
     }
 
     public override void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags)
@@ -543,7 +519,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Grid("gated_activation_backward", n, [gate, up, dy, dgate, dup], new Push(b).I(n).I(kind).I(flags).Bytes);
+        Grid(VulkanKernels.GatedActivationBackwardKernel, n, [gate, up, dy, dgate, dup], new Push(b).I(n).I(kind).I(flags).Bytes);
     }
 
     public override void SgdStepKernel(Storage p, Storage g, Storage? v, int n, float lr, float momentum)
@@ -561,7 +537,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Grid("sgd_momentum", n, [p, g, v], new Push(b).I(n).F(lr).F(momentum).Bytes);
+        Grid(VulkanKernels.SgdMomentumKernel, n, [p, g, v], new Push(b).I(n).F(lr).F(momentum).Bytes);
     }
 
     public override void AdamStepKernel(Storage p, Storage g, Storage m, Storage v, int n, float lr, float beta1, float beta2, float eps)
@@ -573,7 +549,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[20];
-        Grid("adam", n, [p, g, m, v], new Push(b).I(n).F(lr).F(beta1).F(beta2).F(eps).Bytes);
+        Grid(VulkanKernels.AdamKernel, n, [p, g, m, v], new Push(b).I(n).F(lr).F(beta1).F(beta2).F(eps).Bytes);
     }
 
     public override void DropoutKernel(Storage x, Storage y, int n, float p, uint seed)
@@ -585,7 +561,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[16];
-        Grid("dropout", n, [x, y], new Push(b).I(n).F(p).F(1f / (1f - p)).U(seed).Bytes);
+        Grid(VulkanKernels.DropoutKernel, n, [x, y], new Push(b).I(n).F(p).F(1f / (1f - p)).U(seed).Bytes);
     }
 
     public override void DropoutBackwardKernel(Storage dy, Storage dx, int n, float p, uint seed)
@@ -597,7 +573,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[16];
-        Grid("dropout_backward", n, [dy, dx], new Push(b).I(n).F(p).F(1f / (1f - p)).U(seed).Bytes);
+        Grid(VulkanKernels.DropoutBackwardKernel, n, [dy, dx], new Push(b).I(n).F(p).F(1f / (1f - p)).U(seed).Bytes);
     }
 
     public override void ClipFactorKernel(Storage sumSquares, Storage factor, float maxNorm)
@@ -609,7 +585,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[4];
-        Run("clip_factor", 1, 1, 1, [sumSquares, factor], new Push(b).F(maxNorm).Bytes);
+        Run(VulkanKernels.ClipFactorKernel, 1, 1, 1, [sumSquares, factor], new Push(b).F(maxNorm).Bytes);
     }
 
     // ------------------------------------------------------------------ rows
@@ -623,7 +599,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Rows("softmax", rows, cols, [x, y], new Push(b).I(rows).I(cols).B(log).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsSoftmax), rows, cols, [x, y], new Push(b).I(rows).I(cols).B(log).Bytes);
     }
 
     public override void SoftmaxBackwardKernel(Storage y, Storage dy, Storage dx, int rows, int cols, bool log)
@@ -635,7 +611,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Rows("softmax_backward", rows, cols, [y, dy, dx], new Push(b).I(rows).I(cols).B(log).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsSoftmaxBackward), rows, cols, [y, dy, dx], new Push(b).I(rows).I(cols).B(log).Bytes);
     }
 
     public override void ScaleMaskSoftmaxKernel(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale)
@@ -647,7 +623,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[20];
-        Rows("scale_mask_softmax", rows, cols, [x, mask ?? x, y], new Push(b).I(rows).I(cols).I(maskRows).F(scale).B(mask is not null).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsScaleMaskSoftmax), rows, cols, [x, mask ?? x, y], new Push(b).I(rows).I(cols).I(maskRows).F(scale).B(mask is not null).Bytes);
     }
 
     public override void RmsNormKernel(Storage x, Storage y, Storage inv, int rows, int cols, float eps)
@@ -659,7 +635,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Rows("rms_norm", rows, cols, [x, y, inv], new Push(b).I(rows).I(cols).F(eps).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsRmsNorm), rows, cols, [x, y, inv], new Push(b).I(rows).I(cols).F(eps).Bytes);
     }
 
     public override void RmsNormBackwardKernel(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols)
@@ -671,7 +647,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Rows("rms_norm_backward", rows, cols, [dy, y, inv, dx], new Push(b).I(rows).I(cols).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsRmsNormBackward), rows, cols, [dy, y, inv, dx], new Push(b).I(rows).I(cols).Bytes);
     }
 
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
@@ -687,7 +663,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
         if (!StoredOperand(gain))
         {
-            Rows("rms_norm_affine", rows, cols, [x, gain, y], push);
+            Rows(VulkanKernels.Row(VulkanKernels.RowsRmsNormAffine), rows, cols, [x, gain, y], push);
         }
     }
 
@@ -703,7 +679,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
         if (!StoredOperand(gain))
         {
-            Rows("add_rms_norm_affine", rows, cols, [a, b, sum, gain, y], push);
+            Rows(VulkanKernels.Row(VulkanKernels.RowsAddRmsNormAffine), rows, cols, [a, b, sum, gain, y], push);
         }
     }
 
@@ -732,7 +708,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             return;
         }
 
-        Rows("layer_norm", rows, cols, [x, gamma, beta, y], push);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsLayerNorm), rows, cols, [x, gamma, beta, y], push);
     }
 
     public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
@@ -744,7 +720,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Rows("layer_norm_train", rows, cols, [x, gamma, beta, y, stats], new Push(b).I(rows).I(cols).F(eps).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsLayerNormTrain), rows, cols, [x, gamma, beta, y, stats], new Push(b).I(rows).I(cols).F(eps).Bytes);
     }
 
     public override void ArgMaxKernel(Storage x, Storage y, int rows, int cols)
@@ -756,7 +732,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Rows("arg_max", rows, cols, [x, y], new Push(b).I(rows).I(cols).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsArgMax), rows, cols, [x, y], new Push(b).I(rows).I(cols).Bytes);
     }
 
     public override void SoftmaxCrossEntropyRowsKernel(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale)
@@ -768,7 +744,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Rows("softmax_cross_entropy_rows", rows, vocabulary, [logits, targets, weights, losses], new Push(b).I(rows).I(vocabulary).F(scale).Bytes);
+        Rows(VulkanKernels.Row(VulkanKernels.RowsSoftmaxCrossEntropyRows), rows, vocabulary, [logits, targets, weights, losses], new Push(b).I(rows).I(vocabulary).F(scale).Bytes);
     }
 
     // ------------------------------------------------------------------ shapes
@@ -782,7 +758,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[28];
-        Grid("copy_2d", (long)rows * cols, [src, dst],
+        Grid(VulkanKernels.Copy2dKernel, (long)rows * cols, [src, dst],
             new Push(b).I(srcOffset).I(srcStride).I(dstOffset).I(dstStride).I(rows).I(cols).B(accumulate).Bytes);
     }
 
@@ -812,7 +788,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             push = push.I(d < pad ? 0 : inStrides[d - pad]);
         }
 
-        Grid("permute", total, [x, y], push.B(accumulate).Bytes);
+        Grid(VulkanKernels.PermuteKernel, total, [x, y], push.B(accumulate).Bytes);
     }
 
     public override void SumAxisKernel(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
@@ -828,12 +804,12 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             // The summed axis is the last: a row kernel (a workgroup a row, coalesced, or an invocation a row for short
             // rows, whichever measures faster) instead of one invocation walking a whole row alone.
             Span<byte> rowPush = stackalloc byte[16];
-            Rows("sum_axis_rows", outer, dim, [x, y], new Push(rowPush).I(outer).I(dim).F(scale).B(accumulate).Bytes);
+            Rows(VulkanKernels.Row(VulkanKernels.RowsSumAxisRows), outer, dim, [x, y], new Push(rowPush).I(outer).I(dim).F(scale).B(accumulate).Bytes);
             return;
         }
 
         Span<byte> b = stackalloc byte[20];
-        Grid("sum_axis", (long)outer * inner, [x, y], new Push(b).I(outer).I(dim).I(inner).F(scale).B(accumulate).Bytes);
+        Grid(VulkanKernels.SumAxisKernel, (long)outer * inner, [x, y], new Push(b).I(outer).I(dim).I(inner).F(scale).B(accumulate).Bytes);
     }
 
     public override void BroadcastAxisKernel(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
@@ -845,7 +821,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[16];
-        Grid("broadcast_axis", (long)outer * dim * inner, [dy, dx], new Push(b).I(outer).I(dim).I(inner).F(scale).Bytes);
+        Grid(VulkanKernels.BroadcastAxisKernel, (long)outer * dim * inner, [dy, dx], new Push(b).I(outer).I(dim).I(inner).F(scale).Bytes);
     }
 
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
@@ -857,7 +833,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("one_hot", (long)count * classes, [indices, y], new Push(b).I(count).I(classes).Bytes);
+        Grid(VulkanKernels.OneHotKernel, (long)count * classes, [indices, y], new Push(b).I(count).I(classes).Bytes);
     }
 
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
@@ -869,7 +845,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[12];
-        Grid("scatter_add", dim, [dy, indices, dtable], new Push(b).I(count).I(dim).I(vocabulary).Bytes);
+        Grid(VulkanKernels.ScatterAddKernel, dim, [dy, indices, dtable], new Push(b).I(count).I(dim).I(vocabulary).Bytes);
     }
 
     // ------------------------------------------------------------------ products
@@ -916,7 +892,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             if (_matRows[at] is null)
             {
                 var built = VulkanKernels.MatMulRows(width, columns, loads, transB, vector);
-                Volatile.Write(ref _matRows[at], new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true });
+                Volatile.Write(ref _matRows[at], new VulkanKernel(built) { DefaultSubgroupSize = true });
             }
 
             return _matRows[at];
@@ -977,7 +953,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         ReadOnlySpan<byte> push)
     {
         var pushed = push.ToArray();
-        return TuneWithScratch(key, MatCandidates(batch, m, n, k, transA, transB), fallback, [a, b, c], 1UL << 2,
+        return TuneWithScratch(key, MatCandidates(batch, m, n, k, transA, transB, fallback, out int fallbackAt), fallbackAt, [a, b, c], 1UL << 2,
             (choice, s) => RunMatMul(choice, s[0], s[1], s[2], batch, m, n, k, transA, transB, beta, pushed), rotated: m <= DecodeRows ? 1UL << 1 : 0,
             partsOf: s => new VulkanParts(m, (choice, rows) => MatValid(choice, batch, rows, n, k, transA, transB), (choice, rows) =>
             {
@@ -992,8 +968,9 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // workgroup) where this backend runs it (VulkanBackend.Matrix.cs), and that lane staged ahead at each of its tiles
     // (VulkanKernels.Coop2Staged.cs: IDRAK_VULKAN_HIDE coop2staged takes it away), whose bits are that lane's. Every one
     // but the cooperative_matrix2 lanes adds each output's terms in the same order (theirs is the matrix units').
-    private int[] MatCandidates(int batch, int m, int n, int k, bool transA, bool transB)
+    private int[] MatCandidates(int batch, int m, int n, int k, bool transA, bool transB, int formula, out int formulaAt)
     {
+        formulaAt = -1;                                                        // the formula's position, noted as it is placed
         var candidates = new List<int>((3 + VulkanKernels.MatRowsColumns.Length * VulkanKernels.MatRowsLoads.Length) * CandidateWidths.Length + 1
             + VulkanKernels.Coop2StagedTiles.Length);
         foreach (int width in CandidateWidths)
@@ -1002,6 +979,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             {
                 if (MatValid(WithWidth(width, variant), batch, m, n, k, transA, transB))
                 {
+                    formulaAt = WithWidth(width, variant) == formula ? candidates.Count : formulaAt;
                     candidates.Add(WithWidth(width, variant));
                 }
             }
@@ -1079,7 +1057,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         if (variant == MatSmall)
         {
             long total = (long)batch * m * n;
-            RunAt("batched_matmul_small", width, (uint)Math.Clamp((total + width - 1) / width, 1, Limits.MaxGroupsX), 1, 1, [a, b, c], push);
+            RunAt(VulkanKernels.BatchedMatmulSmallKernel, width, (uint)Math.Clamp((total + width - 1) / width, 1, Limits.MaxGroupsX), 1, 1, [a, b, c], push);
             return;
         }
 
@@ -1106,7 +1084,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         int edge = VulkanKernels.MatSide(width) * (variant == MatBlocked ? VulkanKernels.MatPer : 1);
-        RunAt(variant == MatBlocked ? "batched_matmul" : "batched_matmul_tile", width, (uint)((n + edge - 1) / edge), (uint)((m + edge - 1) / edge), gz, [a, b, c], push);
+        RunAt(variant == MatBlocked ? VulkanKernels.BatchedMatmulKernel : VulkanKernels.BatchedMatmulTileKernel, width, (uint)((n + edge - 1) / edge), (uint)((m + edge - 1) / edge), gz, [a, b, c], push);
     }
 
     // ------------------------------------------------------------------ language models
@@ -1120,7 +1098,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[28];
-        Grid("rope", (long)rows * half, [x, y, cos, sin, positions],
+        Grid(VulkanKernels.RopeKernel, (long)rows * half, [x, y, cos, sin, positions],
             new Push(b).I(rows).I(heads).I(steps).I(dim).I(half).B(interleaved).F(sign).Bytes);
     }
 
@@ -1143,7 +1121,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
         if (!Fit(table, indices, y))
         {
-            if (!GatherWindows("gather", table, indices, y, count, dim, vocabulary, dim))
+            if (!GatherWindows(VulkanKernels.GatherKernel, table, indices, y, count, dim, vocabulary, dim))
             {
                 base.GatherKernel(table, indices, y, count, dim, vocabulary);
             }
@@ -1152,7 +1130,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[20];
-        Grid("gather", (long)count * dim, [table, indices, y], new Push(b).I(count).I(dim).I(vocabulary).I(0).I(vocabulary).Bytes);
+        Grid(VulkanKernels.GatherKernel, (long)count * dim, [table, indices, y], new Push(b).I(count).I(dim).I(vocabulary).I(0).I(vocabulary).Bytes);
     }
 
     public override void KeyValueWriteKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
@@ -1164,7 +1142,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[16];
-        Grid("key_value_write", (long)heads * steps * dim, [source, cache, position], new Push(b).I(heads).I(steps).I(capacity).I(dim).Bytes);
+        Grid(VulkanKernels.KeyValueWriteKernel, (long)heads * steps * dim, [source, cache, position], new Push(b).I(heads).I(steps).I(capacity).I(dim).Bytes);
     }
 
     public override void DecoderMaskKernel(Storage position, Storage mask, int rows, int capacity)
@@ -1176,7 +1154,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         Span<byte> b = stackalloc byte[8];
-        Grid("decoder_mask", (long)rows * capacity, [position, mask], new Push(b).I(rows).I(capacity).Bytes);
+        Grid(VulkanKernels.DecoderMaskKernel, (long)rows * capacity, [position, mask], new Push(b).I(rows).I(capacity).Bytes);
     }
 
     public override void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
@@ -1191,7 +1169,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         Span<Storage> storages = [q, keys, values, position, y];
         if (!DecodeFloatByBlocks(storages, heads, rowsPerHead, steps, capacity, dim, scale, variant))   // the block lane where measured faster
         {
-            Attend("attention_decode", 0, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            Attend(VulkanKernels.AttentionDecodeKernel, 0, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
     }
 
@@ -1243,7 +1221,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                     choice = MeasureAttention(key, kernel, fallback, storages, rows, span, heads, rowsPerHead, steps, capacity, dim, scale, variant, headsPerRow);
                 }
             }
-            else if (Array.IndexOf(CandidateWidths, WidthOf(choice)) < 0 || (choice & Rest) > AttentionMaxSplits(WidthOf(choice), rows, span, dim)
+            else if (!CandidateWidth(WidthOf(choice)) || (choice & Rest) > AttentionMaxSplits(WidthOf(choice), rows, span, dim)
                      || (choice & Plain) != 0 && !Limits.SubgroupReductions)
             {
                 choice = fallback;
@@ -1267,7 +1245,9 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         {
             Fill(full, 1, capacity - 1);
             saved[^2] = full;
-            return TuneWithScratch(key, candidates, fallback, saved, 1UL << (saved.Length - 1),
+            // The formula's: the module's width (CandidateWidths' first where it is a candidate), its splits, no flag.
+            int fallbackAt = CandidateWidths[0] == Width ? BitOperations.Log2((uint)(fallback & Rest)) * ReductionFlags.Length : -1;
+            return TuneWithScratch(key, candidates, fallbackAt, saved, 1UL << (saved.Length - 1),
                 (c, bound) => RunAttention(kernel, bound, rows, c, heads, rowsPerHead, steps, capacity, dim, scale, variant, headsPerRow));
         }
         finally
@@ -1327,7 +1307,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             storages[^1] = part;
             RunAt(kernel, width, RowGroups(rows), (uint)splits, 1, storages, push, subgroups);
             Span<byte> c = stackalloc byte[12];
-            Grid("attention_combine", (long)rows * dim, [part, y], new Push(c).I(rows).I(splits).I(dim).Bytes);
+            Grid(VulkanKernels.AttentionCombineKernel, (long)rows * dim, [part, y], new Push(c).I(rows).I(splits).I(dim).Bytes);
         }
         finally
         {

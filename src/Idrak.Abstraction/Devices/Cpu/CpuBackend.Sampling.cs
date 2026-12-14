@@ -25,7 +25,6 @@ internal sealed unsafe partial class CpuBackend
             float[] e = ArrayPool<float>.Shared.Rent(Math.Max(1, vocabulary));
             float[] top = ArrayPool<float>.Shared.Rent(Math.Max(1, Math.Min(Math.Max(topK, 1), vocabulary)));
             float[]? candidateScores = null, candidateWeights = null;
-            Span<int> taken = stackalloc int[5];
             try
             {
                 for (int r = 0; r < rows; r++)
@@ -81,18 +80,22 @@ internal sealed unsafe partial class CpuBackend
                     sv[o] = chosen;
                     sv[o + 1] = weights[chosen] / sum;
                     sv[o + 2] = entropy;
+                    // The five likeliest by weight, then by index (the earlier first): each the first after the one
+                    // before in that order.
+                    int previous = -1;
                     for (int a = 0; a < 5; a++)
                     {
                         int best = -1;
-                        for (int j = 0; j < vocabulary; j++)
+                        for (int j = 0; j < vocabulary && (a == 0 || previous >= 0); j++)
                         {
-                            if (weights[j] > 0f && (best < 0 || weights[j] > weights[best]) && taken[..a].IndexOf(j) < 0)
+                            if (weights[j] > 0f && (best < 0 || weights[j] > weights[best])
+                                && (a == 0 || weights[j] < weights[previous] || weights[j] == weights[previous] && j > previous))
                             {
                                 best = j;
                             }
                         }
 
-                        taken[a] = best;
+                        previous = best;
                         sv[o + 3 + 2 * a] = best;
                         sv[o + 4 + 2 * a] = best < 0 ? 0f : weights[best] / sum;
                     }
@@ -248,7 +251,7 @@ internal sealed unsafe partial class CpuBackend
             var ids = IndicesOf(targets, pt);
             if (NativeFloats(logits))
             {
-                Rows("SoftmaxCrossEntropyRows", new CrossEntropyRows(wz, ids, pw, pl, vocabulary, scale, rows), rows, vocabulary, 24);
+                Rows(CpuLaneSites.SoftmaxCrossEntropyRows, new CrossEntropyRows(wz, ids, pw, pl, vocabulary, scale, rows), rows, vocabulary, 24);
                 return;
             }
 
@@ -258,7 +261,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 int e = Math.Min(rows, r + step);
                 long at = (long)r * vocabulary, count = (long)(e - r) * vocabulary;
-                Rows("SoftmaxCrossEntropyRows", new CrossEntropyRows(tz.Range(at, count), ids, pw, pl, vocabulary, scale, rows, r, e), e, vocabulary, 24, r);
+                Rows(CpuLaneSites.SoftmaxCrossEntropyRows, new CrossEntropyRows(tz.Range(at, count), ids, pw, pl, vocabulary, scale, rows, r, e), e, vocabulary, 24, r);
                 tz.Store(at, count);
             }
         }

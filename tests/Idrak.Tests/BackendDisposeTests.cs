@@ -63,15 +63,17 @@ internal abstract partial class DesktopTests : Tests
         var backend = Device.Cpu.CreateSeparateBackend(new SeparateBackendOptions("pool test", 16L << 20));
         try
         {
+            // (Each block its size class's: 200 floats take 208, 100 take 104, 150 take 160.)
+            static long Floats(int length) => Idrak.Abstraction.Devices.SizeClasses.Rounded(length);
             var old = backend.Allocate(200, zeroed: false);
             var recent = backend.Allocate(100, zeroed: false);
             backend.Return(old);
             backend.Return(recent);
             var before = backend.GetMemoryUsage();
-            Check(before.Cached == 300 * sizeof(float), $"both blocks cached: {before}");
+            Check(before.Cached == (Floats(200) + Floats(100)) * sizeof(float), $"both blocks cached: {before}");
             var missed = backend.Allocate(150, zeroed: false);
             var after = backend.GetMemoryUsage();
-            Check(after.Cached == 100 * sizeof(float), $"the miss freed the least recently used size only (the 100-float block stays cached): {after}");
+            Check(after.Cached == Floats(100) * sizeof(float), $"the miss freed the least recently used size only (the 100-float block stays cached): {after}");
             Check(after.InUse + after.Cached <= before.InUse + before.Cached, $"in use plus cached did not grow: before {before}, after {after}");
             var again = backend.Allocate(100, zeroed: false);
             Check(backend.GetMemoryUsage().Cached == 0, $"the size still in use is a hit: {backend.GetMemoryUsage()}");

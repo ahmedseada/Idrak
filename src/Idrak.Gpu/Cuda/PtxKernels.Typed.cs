@@ -18,12 +18,12 @@ internal static partial class PtxKernels
     private static string R(string prefix, int number) => string.Create(CultureInfo.InvariantCulture, $"{prefix}{number}");
 
     /// <summary>y[e] = part[0, e] + part[1, e] + ... in split order: a product's k splits ([splits, count]) added once.</summary>
-    internal static (string Name, string Source) SplitSum() => ("split_sum_parts", ".version 6.0\n.target sm_50\n.address_size 64\n" + """
+    internal static (string Name, string Source) SplitSum() => ("split_sum_parts", $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n" + $$"""
         .visible .entry split_sum_parts(
             .param .u64 p_part, .param .u64 p_y, .param .u32 p_count, .param .u32 p_splits
         )
         .maxntid 256, 1, 1
-        {
+        {{EntryOpen()}}
             .reg .pred %p<4>;
             .reg .b32 %r<8>;
             .reg .f32 %f<4>;
@@ -298,7 +298,6 @@ internal sealed partial class DescribedPlan
 
         var slots = new Slot[steps * 4];
         var groups = new List<Piece[][]>();
-        var groupOf = new Dictionary<string, int>(StringComparer.Ordinal);
         // A codebook's values: each entry's index's fields (entry v / Width), the value's place in its entry (v mod Width) and
         // in each vector factor's (v mod its Values), each thread's place a fixed offset from thread 0's.
         var scalesAll = (d.Scales ?? []).Concat(d.Mins ?? []).ToList();
@@ -310,7 +309,6 @@ internal sealed partial class DescribedPlan
             for (int i = 0; i < 4; i++)
             {
                 Field[] fields = [];
-                Piece[][] pieces = [];
                 string key = "";
                 int within0 = 0;
                 int[] factorWithin0 = new int[scalesAll.Count];
@@ -351,7 +349,7 @@ internal sealed partial class DescribedPlan
                     string ownKey = GroupKey(ownPieces);
                     if (t == 0)
                     {
-                        (fields, pieces, key) = (own, ownPieces, ownKey);
+                        (fields, key) = (own, ownKey);
                         continue;
                     }
 
@@ -376,14 +374,16 @@ internal sealed partial class DescribedPlan
                     }
                 }
 
-                if (!groupOf.TryGetValue(key, out int group))
-                {
-                    group = groups.Count;
-                    groups.Add(pieces);
-                    groupOf[key] = group;
-                }
+                slots[s * 4 + i] = new Slot(fields, -1, within0, factorWithin0);                     // its group below
+            }
+        }
 
-                slots[s * 4 + i] = new Slot(fields, group, within0, factorWithin0);
+        var valueGroups = FactorGroups(d, patternValues, steps, groups);
+        for (int s = 0; s < steps; s++)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                slots[s * 4 + i] = slots[s * 4 + i] with { Group = valueGroups[16 * s + Columns[i]] };
             }
         }
 
@@ -393,7 +393,7 @@ internal sealed partial class DescribedPlan
         plan.MakeHeld();
         plan.MakeExact();
         plan.MakePermute();
-        plan.NarrowReason = plan.Narrow(groupOf);
+        plan.NarrowReason = plan.Narrow(valueGroups);
         plan.Float4Reason = plan.Float4();
         if (digits)
         {
@@ -415,6 +415,51 @@ internal sealed partial class DescribedPlan
     public string? RowsReason { get; private set; }
 
     // A value's factor pieces as a key (the groups' identity).
+    // Each of the `values` values' factor group (its scales' and minimums' pieces, GroupKey), the groups numbered in the
+    // order the slots first read them (slot s · 4 + i: its first thread's value 16s + Columns[i]) and their pieces added
+    // to `groups` in that order; −1 for a value whose group no slot reads. Values of equal keys lie side by side once
+    // sorted (each run a class), so nothing is looked up.
+    private static int[] FactorGroups(TypeDescription d, int values, int steps, List<Piece[][]> groups)
+    {
+        var keys = new string[values];
+        var order = new int[values];
+        for (int u = 0; u < values; u++)
+        {
+            (keys[u], order[u]) = (GroupKey(FactorPieces(d, u)), u);
+        }
+
+        Array.Sort(order, (a, b) => string.CompareOrdinal(keys[a], keys[b]) is int c and not 0 ? c : a.CompareTo(b));
+        var classOf = new int[values];
+        int classes = 0;
+        for (int i = 0; i < values; i++)
+        {
+            classOf[order[i]] = i > 0 && keys[order[i]] == keys[order[i - 1]] ? classOf[order[i - 1]] : classes++;
+        }
+
+        var idOf = new int[classes];
+        Array.Fill(idOf, -1);
+        for (int s = 0; s < steps; s++)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                int u = 16 * s + Columns[i];
+                if (idOf[classOf[u]] < 0)
+                {
+                    idOf[classOf[u]] = groups.Count;
+                    groups.Add(FactorPieces(d, u));
+                }
+            }
+        }
+
+        var valueGroups = new int[values];
+        for (int u = 0; u < values; u++)
+        {
+            valueGroups[u] = idOf[classOf[u]];
+        }
+
+        return valueGroups;
+    }
+
     private static string GroupKey(Piece[][] pieces) => string.Join(";", pieces.Select(f => string.Join(",", f.Select(x => x.ToString()))));
 
     /// <summary>
@@ -471,7 +516,7 @@ internal sealed partial class DescribedPlan
     public int[][] NarrowGroups { get; private set; } = [];
 
     // The integer lane's reading of the plan (NarrowChunk and the rest), or why it does not read it.
-    private string? Narrow(Dictionary<string, int> groupOf)
+    private string? Narrow(int[] valueGroups)
     {
         var d = Description;
         int width = d.Code.Width;
@@ -643,7 +688,7 @@ internal sealed partial class DescribedPlan
         }
 
         // Each chunk's values share one factor group: of 32 where every step's do, else of 16.
-        int GroupOf(int u) => groupOf.TryGetValue(GroupKey(FactorPieces(d, u)), out int g) ? g : -1;
+        int GroupOf(int u) => u < valueGroups.Length ? valueGroups[u] : -1;
         bool Shares(int from, int length) => Enumerable.Range(from, length).All(u => GroupOf(u) == GroupOf(from) && GroupOf(u) >= 0);
         int chunk = Enumerable.Range(0, steps).All(s => Shares(32 * s, 32)) ? 32 : Enumerable.Range(0, 2 * steps).All(h => Shares(16 * h, 16)) ? 16 : 0;
         if (chunk == 0)
@@ -1033,6 +1078,13 @@ internal static partial class PtxKernels
         /// <summary>The sizes of the module's own kernels, used before (or without) a measurement: two stages, a span of about 128 bytes a row, two pattern blocks a turn and ahead, four lanes a row, 8 warps a block.</summary>
         public static RowsSizes First(DescribedPlan p) => new(2, DescribedSpan(p), 2, 2);
 
+        /// <summary>
+        /// The largest of each size a measurement offers (CudaBackend.SizeCandidates: stages 1 to 4, the span halved or
+        /// doubled from the module's, at most 128, turn 1 to 4, ahead 0 to 4, lanes and warps 4 to 32; the module's own
+        /// within them): the bounds of a loaded variant's place (CudaTypePlan.VariantAt).
+        /// </summary>
+        public const int MostStages = 4, MostSpan = 2 * 128, MostTurn = 4, MostAhead = 4, MostLanes = 32, MostWarps = 32;
+
         /// <summary>The weight rows a warp takes (its groups of four lanes a row: <see cref="Lanes"/> / 4 of them).</summary>
         public int Rows => 32 / Lanes;
 
@@ -1064,15 +1116,40 @@ internal static partial class PtxKernels
         Float, Decode, Dot,
     }
 
+    /// <summary>The kinds of a rows product kernel in sizes of its own (its name's part, RowsKindSuffix): the plain and direct
+    /// rows, a group's many and many direct, the two epilogues, and the generation forms plain and direct.</summary>
+    internal enum RowsKind : byte
+    {
+        Plain, Direct, Many, ManyDirect, Gated, AddNorm, Decode, DecodeDirect, Dot, DotDirect,
+    }
+
+    /// <summary>The kinds RowsKind has.</summary>
+    internal const int RowsKinds = 10;
+
+    /// <summary>A rows kind's part of the kernel's name.</summary>
+    internal static string RowsKindSuffix(RowsKind kind) => kind switch
+    {
+        RowsKind.Direct => "_direct", RowsKind.Many => "_many", RowsKind.ManyDirect => "_many_direct", RowsKind.Gated => "_gated", RowsKind.AddNorm => "_addnorm",
+        RowsKind.Decode => "_decode", RowsKind.DecodeDirect => "_decode_direct", RowsKind.Dot => "_dot", RowsKind.DotDirect => "_dot_direct", _ => "",
+    };
+
+    /// <summary>The rows kind of a generation form, direct or not.</summary>
+    internal static RowsKind FormKind(RowsForm form, bool direct) => form switch
+    {
+        RowsForm.Decode => direct ? RowsKind.DecodeDirect : RowsKind.Decode,
+        RowsForm.Dot => direct ? RowsKind.DotDirect : RowsKind.Dot,
+        _ => direct ? RowsKind.Direct : RowsKind.Plain,
+    };
+
     /// <summary>The kernel names' part of a rows form ("" for the default's).</summary>
     internal static string FormSuffix(RowsForm form) => form switch { RowsForm.Dot => "_dot", RowsForm.Decode => "_decode", _ => "" };
 
     // A generation module's head: the arch-specific target where it converts float4 pairs (ConvertFloat4: PTX 9.2), sm_80
     // where it copies by cp.async, sm_61 where it has dp4a, else sm_50.
     private static string GenerationHeader(bool dot, bool convert, string? specific) =>
-        convert && specific is not null ? $".version 9.2\n.target {specific}\n.address_size 64\n"
-        : t_asyncCopy ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n"
-        : dot ? ".version 6.0\n.target sm_61\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n";
+        convert && specific is not null ? $".version {PtxVersion("9.2")}\n.target {PtxTarget(specific)}\n.address_size 64\n"
+        : t_asyncCopy ? $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n"
+        : dot ? $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_61")}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n";
 
     /// <summary>Whether the plan's generation decode converts e2m1 pairs (ConvertFloat4 here, an arch-specific target that loads).</summary>
     internal static bool DecodeConverts(DescribedPlan p, CudaFeatures features, string? specific) =>
@@ -1187,7 +1264,7 @@ internal static partial class PtxKernels
             .param .u64 p_x, .param .u64 p_px, .param .u64 p_xs, .param .u32 p_m, .param .u32 p_k, .param .u32 p_kp
         )
         .maxntid 256, 1, 1
-        {
+        {{EntryOpen()}}
             .reg .pred %p<6>;
             .reg .b32 %r<16>;
             .reg .f32 %f<12>;
@@ -1312,7 +1389,7 @@ internal static partial class PtxKernels
             .param .u64 p_x, .param .u64 p_px, .param .u32 p_m, .param .u32 p_k, .param .u32 p_kp
         )
         .maxntid 256, 1, 1
-        {
+        {{EntryOpen()}}
             .reg .pred %p<4>;
             .reg .b32 %r<12>;
             .reg .f32 %f<4>;
@@ -1406,7 +1483,7 @@ internal static partial class PtxKernels
             var form = kind.StartsWith(FormSuffix(RowsForm.Dot), StringComparison.Ordinal) ? RowsForm.Dot
                 : kind.StartsWith(FormSuffix(RowsForm.Decode), StringComparison.Ordinal) ? RowsForm.Decode : RowsForm.Float;
             bool convert = form == RowsForm.Decode && DecodeConverts(p, features, specific);
-            var sb = new StringBuilder(form == RowsForm.Float ? (t_asyncCopy ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n")
+            var sb = new StringBuilder(form == RowsForm.Float ? (t_asyncCopy ? $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n")
                 : GenerationHeader(form == RowsForm.Dot, convert, specific));
             int words = DescribedModuleTables(sb, p);
             bool direct = kind.EndsWith("_direct", StringComparison.Ordinal), many = kind.StartsWith("_many", StringComparison.Ordinal);
@@ -1520,7 +1597,7 @@ internal static partial class PtxKernels
         // The least ISA and target the module's instructions need (the loader raises both to the driver's and the device's):
         // PTX 9.3 where a kernel carries the mma_throughput pragma.
         bool newer = t_asyncCopy || mma || whole || narrow;
-        var sb = new StringBuilder(newer ? $".version {(throughput ? "9.3" : "7.0")}\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
+        var sb = new StringBuilder(newer ? $".version {PtxVersion(throughput ? "9.3" : "7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n");
         int tableWords = DescribedModuleTables(sb, p);
         var words = new int[tableWords];
         var kernels = new List<DescribedKernel>();
@@ -1709,6 +1786,16 @@ internal static partial class PtxKernels
 
         public void L(FormattableString line) => _s.Append("    ").AppendLine(line.ToString(CultureInfo.InvariantCulture));
 
+        /// <summary>Whether the kernel places its own wait for the kernels before it (<see cref="Wait"/>): it opens with EntryOpen(ownWait: true).</summary>
+        public bool Waits { get; private set; }
+
+        /// <summary>The kernel's wait for the kernels before it, here (WaitPoint: after reads of what no kernel writes).</summary>
+        public void Wait()
+        {
+            Waits = true;
+            _s.Append("    ").AppendLine(WaitPoint);
+        }
+
         public void Mark(string label) => _s.Append(label).AppendLine(":");
 
         // Instructions and labels as their generator wrote them (GatedActivationText with this kernel's registers), as they are.
@@ -1849,8 +1936,9 @@ internal static partial class PtxKernels
         string?[] deltaShift, string? codeTable, string?[] factorTables, int[]? maxShift = null, string? within = null, string?[]? factorWithin = null, string space = "shared")
     {
         private readonly List<(int Which, int Start, int Width, string Reg)> _loads = [];
-        private readonly Dictionary<int, (string? S, string? B)> _groups = [];
-        private readonly Dictionary<int, (string? Scale, string? Min)> _products = [];
+        // Each group's factors and products as first read, at the group's index (the plan's Groups), made then.
+        private readonly (string? S, string? B)?[] _groups = new (string? S, string? B)?[plan.Groups.Length];
+        private readonly (string? Scale, string? Min)?[] _products = new (string? Scale, string? Min)?[plan.Groups.Length];
 
         private int MaxShift(int plane) => maxShift?[plane] ?? plan.MaxDeltaShift(plane);
 
@@ -2040,7 +2128,7 @@ internal static partial class PtxKernels
         // its minimums (null: 0), float32; float64 for a wide plan.
         private (string? S, string? B) Factors(int g)
         {
-            if (_groups.TryGetValue(g, out var known))
+            if (_groups[g] is { } known)
             {
                 return known;
             }
@@ -2102,7 +2190,8 @@ internal static partial class PtxKernels
                 }
             }
 
-            return _groups[g] = (scale, sum);
+            _groups[g] = (scale, sum);
+            return (scale, sum);
         }
 
         /// <summary>
@@ -2195,7 +2284,7 @@ internal static partial class PtxKernels
         /// <summary>Group g's product of its scales (null: none) and of its minimums (null: none), float32, each read from its bits.</summary>
         public (string? Scale, string? Min) ScaleAndMin(int g)
         {
-            if (_products.TryGetValue(g, out var known))
+            if (_products[g] is { } known)
             {
                 return known;
             }
@@ -2224,7 +2313,8 @@ internal static partial class PtxKernels
                 }
             }
 
-            return _products[g] = (scale, min);
+            _products[g] = (scale, min);
+            return (scale, min);
         }
 
         // Factor q's number from its pieces (its bias added): a vector factor's, its entry's value at `place` (thread 0's
@@ -2959,7 +3049,7 @@ internal static partial class PtxKernels
             // the block's end; x and y from its first row; its weights from its slot.
             string j = e.B(), expert = e.B(), firstRow = e.B(), endRow = e.B(), chunk = e.B(), none = e.P();
             string offAt = e.W(), xFrom = e.W(), yFrom = e.W();
-            e.L($"{WaitMark}");
+            e.Wait();
             e.L($"mov.u32 {j}, %ctaid.z;");
             e.L($"add.u32 {expert}, {values[4]}, {j};");
             e.L($"mul.wide.u32 {offAt}, {expert}, 4;");
@@ -3247,7 +3337,7 @@ internal static partial class PtxKernels
                 e.Commit();
             }
 
-            e.L($"{WaitMark}");                                              // x and the outputs after the kernels before
+            e.Wait();                                              // x and the outputs after the kernels before
             e.Mark(loop);
             e.L($"setp.ge.u32 {any}, {i}, {spans};");
             e.L($"@{any} bra {end};");
@@ -3444,7 +3534,7 @@ internal static partial class PtxKernels
                 }
             }
 
-            e.L($"{WaitMark}");
+            e.Wait();
             e.Mark(loop);
             e.L($"mad.lo.u32 {lastOfTurn}, {dwarps}, {sizes.Turn - 1}, {pb};");
             e.L($"setp.ge.u32 {anyBlock}, {lastOfTurn}, {blocks};");
@@ -3935,7 +4025,7 @@ internal static partial class PtxKernels
                 .param .u64 p_x, {{parameters}}
             )
             .maxntid {{threads}}, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             """);
         sb.Append(e.Declarations());
         sb.Append(e.ToString());
@@ -4261,7 +4351,7 @@ internal static partial class PtxKernels
         e.L($"@{any} bra {noFirst};");
         IssueW(i, wso);
         e.Mark(noFirst);
-        e.L($"{WaitMark}");
+        e.Wait();
         e.L($"@{any} bra {noFirstX};");
         e.L($"mul.lo.u32 {kAt}, {i}, {spanValues};");
         IssueX(kAt, xso);
@@ -4316,7 +4406,10 @@ internal static partial class PtxKernels
             string bAt = e.B();
             e.L($"add.u32 {bAt}, {xs}, {xso};");
             e.L($"add.u32 {bAt}, {bAt}, {bOff};");
-            var reads = new Dictionary<(int, int), DescribedBlock>();
+            // Each A row's block of the pattern pb, at [row, pb less the first pattern's] (the four steps' values 0 to 48 past the first: at most 48 / PatternValues + 2 patterns), made
+            // the first time it is read.
+            var reads = new DescribedBlock?[aRows, 48 / p.PatternValues + 2];
+            int pb0 = 64 * sub / p.PatternValues;
             for (int ks = 0; ks < 4; ks++)
             {
                 int u = 64 * sub + 16 * ks, pb = u / p.PatternValues, step = u % p.PatternValues / 16;
@@ -4326,11 +4419,11 @@ internal static partial class PtxKernels
                 var high = new string[aRows];
                 for (int ar = 0; ar < aRows; ar++)
                 {
-                    if (!reads.TryGetValue((ar, pb), out var read))
+                    if (reads[ar, pb - pb0] is not { } read)
                     {
                         read = new DescribedBlock(e, p, planeBases[ar], rowBase[ar], pb * p.PatternBytes, planeAlign, Math.Min(align, 16), deltaShift, codeTable, factorTables,
                             within: within, factorWithin: factorWithin);
-                        reads[(ar, pb)] = read;
+                        reads[ar, pb - pb0] = read;
                     }
 
                     string Pair(int index)
@@ -4437,7 +4530,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_kp, .param .u32 p_rb, .param .u32 p_per
             )
             .maxntid {{threads}}, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             """);
         sb.Append(e.Declarations());
         sb.Append(e.ToString());
@@ -4689,7 +4782,7 @@ internal static partial class PtxKernels
                 .param .u64 p_x, .param .u64 p_q, .param .u64 p_s, .param .u64 p_sums, .param .u32 p_m, .param .u32 p_k, .param .u32 p_kp
             )
             .maxntid 256, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             """);
         sb.Append(e.Declarations());
         sb.Append(e.ToString());
@@ -4974,7 +5067,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_kp, .param .u32 p_rb, .param .u32 p_per
             )
             .maxntid {{DescribedMmaThreads}}, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             """);
         sb.Append(e.Declarations());
         sb.Append(e.ToString());
@@ -5510,7 +5603,7 @@ internal static partial class PtxKernels
                 e.Commit();
             }
 
-            e.L($"{WaitMark}");
+            e.Wait();
             wsoAhead = e.B();
             e.L($"mov.u32 {wsoAhead}, {(wStages - 1) * wStage};");
         }
@@ -5520,7 +5613,7 @@ internal static partial class PtxKernels
             e.L($"@{any} bra {noFirst};");
             IssueW(i, wso);
             e.Mark(noFirst);
-            e.L($"{WaitMark}");
+            e.Wait();
             string noFirstX = e.Label("NO_FIRST_X");
             e.L($"@{any} bra {noFirstX};");
             e.L($"mul.lo.u32 {kAt}, {i}, {spanValues};");
@@ -5725,7 +5818,9 @@ internal static partial class PtxKernels
                 e.L($"add.u32 {colAt}, {stage}, {colOff};");
             }
 
-            var reads = new Dictionary<(int, int), DescribedBlock>();
+            // Each A row's block of the pattern pb, at [row, pb less the first pattern's] (the two steps' values 0 to 32 past the first: at most 32 / PatternValues + 2 patterns).
+            var reads = new DescribedBlock?[aRows, 32 / p.PatternValues + 2];
+            int pb0 = 64 * sub / p.PatternValues;
             for (int ks = 0; ks < 2; ks++)
             {
                 int u = 64 * sub + 32 * ks, pb = u / p.PatternValues, step = u % p.PatternValues / 32;
@@ -5738,10 +5833,10 @@ internal static partial class PtxKernels
                 var minimum = new string?[aRows, parts];
                 for (int ar = 0; ar < aRows; ar++)
                 {
-                    if (!reads.TryGetValue((ar, pb), out var read))
+                    if (reads[ar, pb - pb0] is not { } read)
                     {
                         read = new DescribedBlock(e, p, planeBases[ar], rowBase[ar], pb * p.PatternBytes, planeAlign, Math.Min(align, 16), deltaShift, codeTable, factorTables, maxShift);
-                        reads[(ar, pb)] = read;
+                        reads[ar, pb - pb0] = read;
                     }
 
                     if (radixTable is not null)
@@ -6138,7 +6233,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_kp, .param .u32 p_rb, .param .u32 p_per
             )
             .maxntid {{threads}}, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             {{head}}
             """);
         sb.Append(e.Declarations());
@@ -6267,7 +6362,7 @@ internal static partial class PtxKernels
             .param .u64 p_x, .param .u64 p_y, .param .u32 p_count
         )
         .maxntid 256, 1, 1
-        {
+        {{EntryOpen()}}
             .reg .pred %p<2>;
             .reg .b32 %r<4>;
             .reg .f32 %f<2>;
@@ -6583,7 +6678,7 @@ internal static partial class PtxKernels
 
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
             .maxntid {{DescribedGatherThreads}}, 1, 1
-            {
+            {{EntryOpen(e.Waits)}}
             """);
         sb.Append(e.Declarations());
         sb.Append(e.ToString());

@@ -59,7 +59,7 @@ internal sealed unsafe partial class CudaBackend
             // Filters kept as stored (a transposed convolution's): the stored operands' kernels of their type, else the host's.
             if (!stored.Loaded || !stored.Filters || !ConvFits(in g, filters, groups))
             {
-                using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
+                using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.ConvolutionBackwardInput);
                 Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
                 return;
             }
@@ -118,18 +118,12 @@ internal sealed unsafe partial class CudaBackend
     private int ConvChoice(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation, int outputLength, Action<int, Storage> run, bool writesOutput,
         Storage output, bool stored = false)
     {
-        var candidates = ConvCandidates(pass, in g, filters, groups);
-        if (stored)
+        var candidates = ConvCandidates(pass, in g, filters, groups, composed: !stored, out var at);
+        int fallback = candidates.Length > 0 ? candidates[at.Formula] : ConvComposed;
+        if (ConvolutionPath is not null)
         {
-            candidates = Array.FindAll(candidates, c => (c & 15) != ConvComposed);
-        }
-
-        int fallback = ConvFormula(pass, in g, filters, groups, candidates);
-        if (ConvolutionPath is int forced)
-        {
-            int at = Array.FindIndex(candidates, c => (c & 15) == forced && (ConvolutionSplits is not int s || 1 << ((c >> 4) & 15) == s));
-            at = at >= 0 ? at : Array.FindIndex(candidates, c => (c & 15) == forced);
-            return at >= 0 ? candidates[at] : fallback;
+            int forced = at.Forced >= 0 ? at.Forced : at.ForcedKind;
+            return forced >= 0 ? candidates[forced] : fallback;
         }
 
         if (!ConvolutionShapes.Key(in g, filters, groups, out var shape) || candidates.Length <= 1)
@@ -141,18 +135,18 @@ internal sealed unsafe partial class CudaBackend
             shape.D, shape.E, shape.F);
         if (TunedKnown(key) || !CanMeasure)
         {
-            return Tune(key, candidates, fallback, _ => { });                 // the known (or stored) choice, else the formula
+            return Tune(key, candidates, at.Formula, _ => { });               // the known (or stored) choice, else the formula
         }
 
         if (writesOutput)
         {
-            return Tune(key, candidates, fallback, c => run(c, output));
+            return Tune(key, candidates, at.Formula, c => run(c, output));
         }
 
         var scratch = Allocate(outputLength, zeroed: true);
         try
         {
-            return Tune(key, candidates, fallback, c => run(c, scratch));
+            return Tune(key, candidates, at.Formula, c => run(c, scratch));
         }
         finally
         {
@@ -160,21 +154,34 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    // The candidates of a pass: the composed path where its patches fit (half the memory the device reports free), the
-    // implicit product on both tiles (the weight gradient at each split count whose partial sums fit), the depthwise
-    // kernels where every group reads one channel.
-    private int[] ConvCandidates(int pass, in ConvGeometry g, int filters, int groups)
+    // Positions among a pass's candidates (ConvCandidates), noted as each is placed: the formula's choice (see the file's
+    // comment), and the forced path's (ConvolutionPath, at ConvolutionSplits where given; else its kind's first), −1 none.
+    private readonly record struct ConvPlaces(int Formula, int Forced, int ForcedKind);
+
+    // The candidates of a pass: the composed path where its patches fit (half the memory the device reports free; never
+    // for filters kept as stored: `composed` false), the implicit product on both tiles (the weight gradient at each split
+    // count whose partial sums fit), the depthwise kernels where every group reads one channel. The formula's choice: the
+    // depthwise kernels where offered; the composed path for a product of fewer rows than a quarter of the small tile
+    // (most of every tile's threads idle: a spectrogram's input gradient, one channel, 1,026 filters of 1,024 samples, slow
+    // on the tile; the patches and the measured products fill the device where they fit); else the blocked tile where
+    // rows and columns both reach half its edge, the small tile otherwise, at the formula's splits, then at one split,
+    // then the small tile so, then the composed path; else the first.
+    private int[] ConvCandidates(int pass, in ConvGeometry g, int filters, int groups, bool composed, out ConvPlaces at)
     {
         var candidates = new List<int>();
+        int composedAt = -1, forced = -1, forcedKind = -1;
         long patches = (long)g.Positions * g.PatchSize;
-        if (patches <= int.MaxValue && 4 * patches <= (AvailableMemory() ?? long.MaxValue) / 2)
+        if (composed && patches <= int.MaxValue && 4 * patches <= (AvailableMemory() ?? long.MaxValue) / 2)
         {
-            candidates.Add(ConvComposed);
+            composedAt = Place(ConvComposed, 1);
         }
 
-        int[] splits = pass == ConvolutionShapes.Weight ? ConvWeightSplits(in g, filters, groups) : [1];
-        var (rows, _, _) = ConvProduct(pass, in g, filters, groups);
-        foreach (int variant in new[] { ConvTile, ConvBlocked })
+        int formulaSplits = 1;
+        int[] splits = pass == ConvolutionShapes.Weight ? ConvWeightSplits(in g, filters, groups, out formulaSplits) : [1];
+        var (rows, columns, _) = ConvProduct(pass, in g, filters, groups);
+        int preferred = rows >= PtxKernels.ConvBlockedEdge / 2 && columns >= PtxKernels.ConvBlockedEdge / 2 ? ConvBlocked : ConvTile;
+        Span<int> tileAt = [-1, -1, -1, -1];                                    // [variant at the formula's splits, at one; the small tile so]
+        foreach (int variant in (ReadOnlySpan<int>)[ConvTile, ConvBlocked])
         {
             int edge = variant == ConvBlocked ? PtxKernels.ConvBlockedEdge : PtxKernels.ConvTileEdge;
             if ((rows + edge - 1) / edge > _limits.MaxGridY)
@@ -184,54 +191,45 @@ internal sealed unsafe partial class CudaBackend
 
             foreach (int s in splits)
             {
-                candidates.Add(variant | System.Numerics.BitOperations.Log2((uint)s) << 4);
+                int placed = Place(variant | System.Numerics.BitOperations.Log2((uint)s) << 4, s);
+                int slot = variant == preferred ? 0 : variant == ConvTile ? 2 : -1;
+                if (slot >= 0)
+                {
+                    tileAt[slot] = s == formulaSplits && tileAt[slot] < 0 ? placed : tileAt[slot];
+                    tileAt[slot + 1] = s == 1 && tileAt[slot + 1] < 0 ? placed : tileAt[slot + 1];
+                }
             }
         }
 
-        if (ConvolutionShapes.Depthwise(in g, groups))
-        {
-            candidates.Add(ConvDepthwise);
-        }
-
+        int depthwiseAt = ConvolutionShapes.Depthwise(in g, groups) ? Place(ConvDepthwise, 1) : -1;
+        int formula = depthwiseAt >= 0 ? depthwiseAt
+            : rows * 4 < PtxKernels.ConvTileEdge && composedAt >= 0 ? composedAt
+            : tileAt[0] >= 0 ? tileAt[0] : tileAt[1] >= 0 ? tileAt[1] : tileAt[2] >= 0 ? tileAt[2] : tileAt[3] >= 0 ? tileAt[3]
+            : composedAt >= 0 ? composedAt : 0;
+        at = new ConvPlaces(formula, forced, forcedKind);
         return [.. candidates];
-    }
 
-    // The formula's choice among the candidates (see the file's comment).
-    private static int ConvFormula(int pass, in ConvGeometry g, int filters, int groups, int[] candidates)
-    {
-        if (Array.IndexOf(candidates, ConvDepthwise) >= 0)
+        // A candidate placed, its position noted where it is the forced path's (its kind, and its splits where given).
+        int Place(int candidate, int splitCount)
         {
-            return ConvDepthwise;
-        }
-
-        var (rows, columns, _) = ConvProduct(pass, in g, filters, groups);
-
-        // A product of fewer rows than a quarter of the small tile leaves most of every tile's threads idle (a spectrogram's
-        // input gradient: one channel, 1,026 filters of 1,024 samples, slow on the tile); the patches and the
-        // measured products fill the device where they fit.
-        if (rows * 4 < PtxKernels.ConvTileEdge && Array.IndexOf(candidates, ConvComposed) >= 0)
-        {
-            return ConvComposed;
-        }
-
-        int edge = PtxKernels.ConvBlockedEdge;
-        int splitBits = pass == ConvolutionShapes.Weight ? System.Numerics.BitOperations.Log2((uint)ConvWeightFormulaSplits(in g, filters, groups)) << 4 : 0;
-        int variant = rows >= edge / 2 && columns >= edge / 2 ? ConvBlocked : ConvTile;
-        foreach (int v in new[] { variant | splitBits, variant, ConvTile | splitBits, ConvTile, ConvComposed })
-        {
-            if (Array.IndexOf(candidates, v) >= 0)
+            int position = candidates.Count;
+            candidates.Add(candidate);
+            if (ConvolutionPath is int kind && (candidate & 15) == kind)
             {
-                return v;
+                forcedKind = forcedKind < 0 ? position : forcedKind;
+                forced = forced < 0 && (ConvolutionSplits is not int wanted || wanted == splitCount) ? position : forced;
             }
-        }
 
-        return candidates.Length > 0 ? candidates[0] : ConvComposed;
+            return position;
+        }
     }
 
     // The weight gradient's split counts: ConvolutionShapes.SplitCounts, and WideSplits where each split keeps at least 256
     // positions and the partial sums take no more memory than the input (sizes alone decide: rules 77, 81). A sum over a
     // million positions into a few tiles (a first layer: one input channel, 32 filters) otherwise runs on 64 blocks.
-    private static int[] ConvWeightSplits(in ConvGeometry g, int filters, int groups)
+    // `formula`: the splits while nothing is measured, the most of them that leave each split at least 4,096 positions
+    // (ConvolutionShapes.FormulaSplits over the wider counts).
+    private static int[] ConvWeightSplits(in ConvGeometry g, int filters, int groups, out int formula)
     {
         long positions = (long)g.N * g.OH * g.OW, count = (long)filters * (g.PatchSize / groups), input = (long)g.N * g.C * g.H * g.W;
         var splits = new List<int>(ConvolutionShapes.SplitCounts(positions));
@@ -243,24 +241,16 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        return [.. splits];
-    }
-
-    // The splits while nothing is measured: the most of ConvWeightSplits that leave each split at least 4,096 positions
-    // (ConvolutionShapes.FormulaSplits over the wider counts).
-    private static int ConvWeightFormulaSplits(in ConvGeometry g, int filters, int groups)
-    {
-        long positions = (long)g.N * g.OH * g.OW;
-        int most = 1;
-        foreach (int s in ConvWeightSplits(in g, filters, groups))
+        formula = 1;
+        foreach (int s in splits)
         {
             if (s == 1 || positions / s >= 4096)
             {
-                most = Math.Max(most, s);
+                formula = Math.Max(formula, s);
             }
         }
 
-        return most;
+        return [.. splits];
     }
 
     // The 18 geometry arguments every convolution kernel takes after its pointers.
@@ -274,22 +264,15 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Launches an implicit product: blocks of its tile along x (columns) and y (rows), the batch entries along z (the
-    // kernels loop over those past the grid's z limit).
-    // While profiling, the launch is named with its shape (channels, image, window, stride, dilation, images, groups).
+    // kernels loop over those past the grid's z limit). `blockedKernel` and `tileKernel`: the pass's two kernels of the
+    // main module, the choice's of them launched.
     // `stored`: the filters kept as stored, the stored operands' kernel of their type for the pass `pass`.
-    private void LaunchConvProduct(string kernel, int choice, int rows, int columns, int batch, ReadOnlySpan<ulong> args, in ConvGeometry g, int filters, int groups,
-        StoredOperandFunctions? stored = null, int pass = ConvolutionShapes.Forward)
+    private void LaunchConvProduct(CudaFunction blockedKernel, CudaFunction tileKernel, int choice, int rows, int columns, int batch, ReadOnlySpan<ulong> args,
+        in ConvGeometry g, int filters, int groups, StoredOperandFunctions? stored = null, int pass = ConvolutionShapes.Forward)
     {
         bool blocked = (choice & 15) == ConvBlocked;
         int edge = blocked ? PtxKernels.ConvBlockedEdge : PtxKernels.ConvTileEdge;
-        string name = blocked ? kernel + "_f32" : kernel + "_tile_f32";
-        if (_profile is not null)
-        {
-            _profileLabel = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{name} {g.C}->{filters} {g.H}x{g.W} k{g.KH}x{g.KW} s{g.SH}x{g.SW} d{g.DH}x{g.DW} n{g.N}{(groups > 1 ? $" g{groups}" : "")}");
-        }
-
-        var function = stored is null ? K(name) : stored.Product(pass, blocked);
+        var function = stored is null ? blocked ? blockedKernel : tileKernel : stored.Product(pass, blocked);
         LaunchGrid(function, (uint)((columns + edge - 1) / edge), (uint)((rows + edge - 1) / edge),
             (uint)Math.Clamp(batch, 1, _limits.MaxGridZ), PtxKernels.ConvThreads, 1, 1, args);
     }
@@ -320,12 +303,12 @@ internal sealed unsafe partial class CudaBackend
         {
             int n = g.N * filters * g.OH * g.OW;
             args[22] = (uint)n;
-            Launch1D(stored is null ? K("conv_dw_f32") : stored.Depthwise, n, args);
+            Launch1D(stored is null ? _k.ConvDwF32 : stored.Depthwise, n, args);
             return;
         }
 
         var (rows, columns, batch) = ConvProduct(ConvolutionShapes.Forward, in g, filters, groups);
-        LaunchConvProduct("conv_fwd", choice, rows, columns, batch, args[..22], in g, filters, groups, stored);
+        LaunchConvProduct(_k.ConvFwdF32, _k.ConvFwdTileF32, choice, rows, columns, batch, args[..22], in g, filters, groups, stored);
     }
 
     private void RunConvolutionInput(int choice, Storage dy, Storage weight, Storage dx, ConvGeometry g, int filters, int groups, StoredOperandFunctions? stored = null)
@@ -334,7 +317,7 @@ internal sealed unsafe partial class CudaBackend
         {
             if (stored is not null)
             {
-                using var h = new HostCall(this, nameof(ConvolutionBackwardInput));
+                using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.ConvolutionBackwardInput);
                 Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
                 return;
             }
@@ -352,12 +335,12 @@ internal sealed unsafe partial class CudaBackend
         {
             int n = g.N * g.C * g.H * g.W;
             args[21] = (uint)n;
-            Launch1D(stored is null ? K("conv_dw_bwd_input_f32") : stored.DepthwiseInput, n, args);
+            Launch1D(stored is null ? _k.ConvDwBwdInputF32 : stored.DepthwiseInput, n, args);
             return;
         }
 
         var (rows, columns, batch) = ConvProduct(ConvolutionShapes.Input, in g, filters, groups);
-        LaunchConvProduct("conv_bwd_input", choice, rows, columns, batch, args[..21], in g, filters, groups, stored, ConvolutionShapes.Input);
+        LaunchConvProduct(_k.ConvBwdInputF32, _k.ConvBwdInputTileF32, choice, rows, columns, batch, args[..21], in g, filters, groups, stored, ConvolutionShapes.Input);
     }
 
     // Several splits write their partial sums to a temporary [splits, filters, patch] that conv_split_reduce_f32 adds to
@@ -381,7 +364,7 @@ internal sealed unsafe partial class CudaBackend
             int weights = filters * g.KH * g.KW;
             if (weights > 0)
             {
-                LaunchGrid(K("conv_dw_bwd_weight_f32"), (uint)weights, 1, 1, (uint)_shapes.BlockSize, 1, 1, args[..21]);
+                LaunchGrid(_k.ConvDwBwdWeightF32, (uint)weights, 1, 1, (uint)_shapes.BlockSize, 1, 1, args[..21]);
             }
 
             return;
@@ -394,7 +377,7 @@ internal sealed unsafe partial class CudaBackend
         {
             args[3] = P(dweight);
             ConvArguments(args[4..], g, filters, groups, 0, 1);
-            LaunchConvProduct("conv_bwd_weight", choice, rows, columns, groups, args, in g, filters, groups);
+            LaunchConvProduct(_k.ConvBwdWeightF32, _k.ConvBwdWeightTileF32, choice, rows, columns, groups, args, in g, filters, groups);
             return;
         }
 
@@ -403,8 +386,8 @@ internal sealed unsafe partial class CudaBackend
         {
             args[3] = P(part);
             ConvArguments(args[4..], g, filters, groups, 0, splits);
-            LaunchConvProduct("conv_bwd_weight", choice, rows, columns, groups * splits, args, in g, filters, groups);
-            Launch1D(K("conv_split_reduce_f32"), count, P(part), P(dweight), U(count), U(splits), U(count));
+            LaunchConvProduct(_k.ConvBwdWeightF32, _k.ConvBwdWeightTileF32, choice, rows, columns, groups * splits, args, in g, filters, groups);
+            Launch1D(_k.ConvSplitReduceF32, count, P(part), P(dweight), U(count), U(splits), U(count));
         }
         finally
         {
@@ -455,7 +438,7 @@ internal sealed unsafe partial class CudaBackend
     // The convolution on the host, its operands moved as stored (the CPU reads stored filters in registers).
     private void HostConvolution(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
-        using var h = new HostCall(this, nameof(Convolution));
+        using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.Convolution);
         Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
     }
 
@@ -464,14 +447,14 @@ internal sealed unsafe partial class CudaBackend
     public override void AvgPoolKernel(Storage x, Storage y, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
         int n = g.N * g.C * g.OH * g.OW;
-        Launch1D(K("avgpool_f32"), n, P(x), P(y), U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OH), U(g.OW),
+        Launch1D(_k.AvgpoolF32, n, P(x), P(y), U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OH), U(g.OW),
             U(countIncludePad ? 1 : 0), U(padBottom), U(padRight), U(n));
     }
 
     public override void AvgPoolBackwardKernel(Storage dy, Storage dx, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
         int n = g.N * g.C * g.H * g.W;
-        Launch1D(K("avgpool_bwd_f32"), n, P(dy), P(dx), U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OH), U(g.OW),
+        Launch1D(_k.AvgpoolBwdF32, n, P(dy), P(dx), U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OH), U(g.OW),
             U(countIncludePad ? 1 : 0), U(padBottom), U(padRight), U(n));
     }
 
@@ -485,7 +468,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = planes * outHeight * outWidth;
-        Launch1D(K("resize_normalize_f32"), n, P(x), P(coefficients), P(values), P(y), U(planes), U(Math.Max(channels, 1)), U(height), U(width), U(outHeight),
+        Launch1D(_k.ResizeNormalizeF32, n, P(x), P(coefficients), P(values), P(y), U(planes), U(Math.Max(channels, 1)), U(height), U(width), U(outHeight),
             U(outWidth), U(xTaps), U(yTaps), U(bytes ? 1 : 0), U(n));
     }
 
@@ -495,7 +478,7 @@ internal sealed unsafe partial class CudaBackend
         bool alignCorners, float scaleHeight, float scaleWidth)
     {
         int n = planes * outHeight * outWidth;
-        Launch1D(K("interpolate_f32"), n, P(x), P(y), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(mode == InterpolationMode.Nearest ? 0 : 1),
+        Launch1D(_k.InterpolateF32, n, P(x), P(y), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(mode == InterpolationMode.Nearest ? 0 : 1),
             U(alignCorners ? 1 : 0), F(scaleHeight), F(scaleWidth), U(n));
     }
 
@@ -503,7 +486,7 @@ internal sealed unsafe partial class CudaBackend
         bool alignCorners, float scaleHeight, float scaleWidth)
     {
         int n = planes * height * width;
-        Launch1D(K("interpolate_bwd_f32"), n, P(dy), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(mode == InterpolationMode.Nearest ? 0 : 1),
+        Launch1D(_k.InterpolateBwdF32, n, P(dy), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(mode == InterpolationMode.Nearest ? 0 : 1),
             U(alignCorners ? 1 : 0), F(scaleHeight), F(scaleWidth), U(n));
     }
 
@@ -520,7 +503,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = planes * outHeight * outWidth;
-        Launch1D(K("adaptive_avgpool_f32"), n, P(x), P(y), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
+        Launch1D(_k.AdaptiveAvgpoolF32, n, P(x), P(y), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
     }
 
     public override void AdaptiveAvgPoolBackwardKernel(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
@@ -532,7 +515,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = planes * height * width;
-        Launch1D(K("adaptive_avgpool_bwd_f32"), n, P(dy), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
+        Launch1D(_k.AdaptiveAvgpoolBwdF32, n, P(dy), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
     }
 
     public override void AdaptiveMaxPoolKernel(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
@@ -544,7 +527,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = planes * outHeight * outWidth;
-        Launch1D(K("adaptive_maxpool_f32"), n, P(x), P(y), P(argmax), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
+        Launch1D(_k.AdaptiveMaxpoolF32, n, P(x), P(y), P(argmax), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
     }
 
     public override void AdaptiveMaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
@@ -556,6 +539,6 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int n = planes * height * width;
-        Launch1D(K("adaptive_maxpool_bwd_f32"), n, P(dy), P(argmax), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
+        Launch1D(_k.AdaptiveMaxpoolBwdF32, n, P(dy), P(argmax), P(dx), U(planes), U(height), U(width), U(outHeight), U(outWidth), U(n));
     }
 }

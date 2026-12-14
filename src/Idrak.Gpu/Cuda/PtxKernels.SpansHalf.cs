@@ -63,7 +63,7 @@ internal static partial class PtxKernels
     /// </summary>
     public static (string Name, string Source) SpanHalfGenericModule(int d)
     {
-        var (name, _, source) = Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f16 generic d{d}"), sb =>
+        var (name, _, source) = Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f16 generic d{d}"), [SpanHalfGenericName(d), HalfWriteAnyName], sb =>
         {
             SpanHalfGeneric(sb, d);
             HalfWriteAny(sb);
@@ -81,7 +81,7 @@ internal static partial class PtxKernels
             .visible .entry {{name}}(
                 {{SpanHalfParameters}}
             )
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .b32 %lo<{{r}}>;
                 .reg .b32 %hi<{{r}}>;
@@ -419,7 +419,7 @@ internal static partial class PtxKernels
             .param .u64 p_keys, .param .u64 p_values, .param .u64 p_ckeys, .param .u64 p_cvalues, .param .u64 p_pos,
             .param .u32 p_heads, .param .u32 p_steps, .param .u32 p_cap, .param .u32 p_pairs, .param .u32 p_n
         )
-        {
+        {{EntryOpen()}}
             .reg .pred %p<4>;
             .reg .b32 %r<20>;
             .reg .b64 %rd<8>;

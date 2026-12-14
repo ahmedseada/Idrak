@@ -73,7 +73,7 @@ internal static partial class PtxKernels
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            var sb = new StringBuilder(t_asyncCopy ? $".version 7.0\n.target {TensorCoreTarget}\n.address_size 64\n" : ".version 6.0\n.target sm_50\n.address_size 64\n");
+            var sb = new StringBuilder(t_asyncCopy ? $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n");
             int words = DescribedModuleTables(sb, p);
             var kernels = new List<DescribedKernel>();
             int start = sb.Length;

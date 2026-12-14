@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
 
@@ -11,13 +10,14 @@ namespace Idrak.Abstraction.Devices;
 /// A range of a file mapped into the process copy-on-write (plan 37, W3): the operating system's page cache holds the
 /// file's pages once and the process reads them in place, so weights read from a checkpoint this way are not copied a
 /// second time into memory. A write to the range (nothing in the library writes a mapped weight) makes a private copy of
-/// the pages it touches and never reaches the file. Each file is mapped once per process (by its full path, size and time
-/// of last change) and each range is a view of its own; the file is closed when its last range is disposed.
+/// the pages it touches and never reaches the file. A file is mapped once by its reader (<see cref="Open"/>: a checkpoint's
+/// ranges each a view of it) or once for a range alone (<see cref="Map"/>); each range is a view of its own, and the file is
+/// closed when its reader and its last range are disposed.
 /// </summary>
 public sealed unsafe class FileMapping : IDisposable
 {
-    // The files mapped now, by path, size and time of change, each with the ranges that read it.
-    private static readonly Dictionary<string, SharedFile> s_files = new(StringComparer.Ordinal);
+    // The files mapped now (MappedFiles).
+    private static int s_files;
 
     private readonly SharedFile _file;
     private readonly MemoryMappedViewAccessor _view;
@@ -49,9 +49,19 @@ public sealed unsafe class FileMapping : IDisposable
     /// <exception cref="IOException">The system refused to map it (the message says why).</exception>
     public static FileMapping Map(string path, long offset, long length)
     {
+        using var file = Open(path);
+        return file.Map(offset, length);
+    }
+
+    /// <summary>
+    /// Maps <paramref name="path"/> copy-on-write for its ranges (<see cref="MappedFileReader.Map"/>), its reader's: the file is
+    /// closed when the reader and every range are disposed.
+    /// </summary>
+    /// <exception cref="FileNotFoundException">The file does not exist.</exception>
+    /// <exception cref="IOException">The system refused to map it (the message says why).</exception>
+    public static MappedFileReader Open(string path)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
         string full = System.IO.Path.GetFullPath(path);
         var info = new FileInfo(full);
         if (!info.Exists)
@@ -59,48 +69,31 @@ public sealed unsafe class FileMapping : IDisposable
             throw new FileNotFoundException($"{full} does not exist.", full);
         }
 
-        if (offset > info.Length - length)
+        return new MappedFileReader(SharedFile.Open(full), full, info.Length);
+    }
+
+    /// <summary>The files mapped now (each closed when its reader and its last range are disposed).</summary>
+    public static int MappedFiles => Volatile.Read(ref s_files);
+
+    // A range of `file` (its reference taken here, given back when the range is disposed or at once when this throws).
+    internal static FileMapping MapOf(SharedFile file, string path, long fileLength, long offset, long length)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
+        if (offset > fileLength - length)
         {
-            throw new ArgumentOutOfRangeException(nameof(length), length, $"{length} bytes from {offset} reach past the end of {full} ({info.Length} bytes).");
+            throw new ArgumentOutOfRangeException(nameof(length), length, $"{length} bytes from {offset} reach past the end of {path} ({fileLength} bytes).");
         }
 
-        string key = string.Create(CultureInfo.InvariantCulture, $"{full}|{info.Length}|{info.LastWriteTimeUtc.Ticks}");
-        SharedFile file;
-        lock (s_files)
-        {
-            if (s_files.TryGetValue(key, out var open))
-            {
-                file = open;
-            }
-            else
-            {
-                file = SharedFile.Open(full, key);
-                s_files[key] = file;
-            }
-
-            file.References++;
-        }
-
+        file.Take();
         try
         {
-            return new FileMapping(file, full, offset, length);
+            return new FileMapping(file, path, offset, length);
         }
         catch
         {
             file.Release();
             throw;
-        }
-    }
-
-    /// <summary>The files mapped now (each closed when its last range is disposed).</summary>
-    public static int MappedFiles
-    {
-        get
-        {
-            lock (s_files)
-            {
-                return s_files.Count;
-            }
         }
     }
 
@@ -150,21 +143,26 @@ public sealed unsafe class FileMapping : IDisposable
     /// <inheritdoc />
     public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{Path} [{Offset}, +{Length})");
 
-    // A file mapped once (copy-on-write, opened for reading and shared with other readers), with its ranges counted.
-    private sealed class SharedFile(MemoryMappedFile map, string key)
+    // A file mapped once (copy-on-write, opened for reading and shared with other readers), with its reader and ranges
+    // counted.
+    internal sealed class SharedFile(MemoryMappedFile map)
     {
         public MemoryMappedFile Map => map;
 
-        public int References;
+        private int _references = 1;                                       // its reader's
 
-        public static SharedFile Open(string path, string key)
+        public void Take() => Interlocked.Increment(ref _references);
+
+        public static SharedFile Open(string path)
         {
             // Read access is all a copy-on-write mapping needs; others may read the file (the checkpoint's readers) and
             // delete or replace it (the mapping keeps its pages).
             var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.RandomAccess);
             try
             {
-                return new SharedFile(MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.CopyOnWrite, HandleInheritability.None, leaveOpen: false), key);
+                var file = new SharedFile(MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.CopyOnWrite, HandleInheritability.None, leaveOpen: false));
+                Interlocked.Increment(ref s_files);
+                return file;
             }
             catch
             {
@@ -175,17 +173,49 @@ public sealed unsafe class FileMapping : IDisposable
 
         public void Release()
         {
-            lock (s_files)
+            if (Interlocked.Decrement(ref _references) > 0)
             {
-                if (--References > 0)
-                {
-                    return;
-                }
-
-                s_files.Remove(key);
+                return;
             }
 
+            Interlocked.Decrement(ref s_files);
             map.Dispose();
+        }
+    }
+}
+
+/// <summary>
+/// A file mapped copy-on-write for its ranges (<see cref="FileMapping.Open"/>), held by its reader (a checkpoint's): each
+/// range a view of the one mapping. The file is closed when this and its last range are disposed.
+/// </summary>
+public sealed class MappedFileReader : IDisposable
+{
+    private readonly FileMapping.SharedFile _file;
+    private int _disposed;
+
+    internal MappedFileReader(FileMapping.SharedFile file, string path, long length) => (_file, Path, Length) = (file, path, length);
+
+    /// <summary>The file's full path.</summary>
+    public string Path { get; }
+
+    /// <summary>The file's bytes when it was mapped.</summary>
+    public long Length { get; }
+
+    /// <summary>Maps <paramref name="length"/> bytes from <paramref name="offset"/> copy-on-write.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The range is empty or reaches past the file's end.</exception>
+    /// <exception cref="IOException">The system refused to map it (the message says why).</exception>
+    public FileMapping Map(long offset, long length)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return FileMapping.MapOf(_file, Path, Length, offset, length);
+    }
+
+    /// <summary>Gives the file up: it is closed once its last range is disposed too.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _file.Release();
         }
     }
 }
@@ -218,11 +248,48 @@ public interface IMappedStorageBackend
 public static class MappedWeights
 {
     private static long s_mapped, s_mappedBytes, s_released, s_releasedBytes, s_copies, s_copiedBytes;
-    private static readonly ConcurrentDictionary<string, long> s_copiedFor = new(StringComparer.Ordinal);
+
+    // Every reason a copy is counted for (Reason), in the order made: each counts its own bytes.
+    private static readonly List<CopyReason> s_reasons = [];
 
     /// <summary>The counts so far.</summary>
-    public static MappedWeightCounts Read() => new(Interlocked.Read(ref s_mapped), Interlocked.Read(ref s_mappedBytes), Interlocked.Read(ref s_released),
-        Interlocked.Read(ref s_releasedBytes), Interlocked.Read(ref s_copies), Interlocked.Read(ref s_copiedBytes), new Dictionary<string, long>(s_copiedFor, StringComparer.Ordinal));
+    public static MappedWeightCounts Read()
+    {
+        CopyReason[] reasons;
+        lock (s_reasons)
+        {
+            reasons = [.. s_reasons];
+        }
+
+        var copied = new List<(string Name, long Bytes)>(reasons.Length);
+        foreach (var reason in reasons)
+        {
+            if (Interlocked.Read(ref reason.Bytes) is > 0 and var bytes)
+            {
+                copied.Add((reason.Why, bytes));
+            }
+        }
+
+        return new(Interlocked.Read(ref s_mapped), Interlocked.Read(ref s_mappedBytes), Interlocked.Read(ref s_released),
+            Interlocked.Read(ref s_releasedBytes), Interlocked.Read(ref s_copies), Interlocked.Read(ref s_copiedBytes), MappedWeightCounts.ByName(copied));
+    }
+
+    /// <summary>
+    /// A reason copies are counted for (<see cref="CountCopied"/>), named <paramref name="why"/> in
+    /// <see cref="MappedWeightCounts.CopiedFor"/> (reasons of one name are summed): made once by the code that copies, and
+    /// held by it.
+    /// </summary>
+    public static CopyReason Reason(string why)
+    {
+        ArgumentNullException.ThrowIfNull(why);
+        var reason = new CopyReason(why);
+        lock (s_reasons)
+        {
+            s_reasons.Add(reason);
+        }
+
+        return reason;
+    }
 
     /// <summary>A weight of <paramref name="bytes"/> is now read in place from a file's mapping.</summary>
     public static void CountMapped(long bytes)
@@ -239,13 +306,24 @@ public static class MappedWeights
     }
 
     /// <summary><paramref name="bytes"/> of a weight were copied into memory out of a file's mapping or instead of it, for <paramref name="reason"/>.</summary>
-    public static void CountCopied(long bytes, string reason)
+    public static void CountCopied(long bytes, CopyReason reason)
     {
         ArgumentNullException.ThrowIfNull(reason);
         Interlocked.Increment(ref s_copies);
         Interlocked.Add(ref s_copiedBytes, bytes);
-        s_copiedFor.AddOrUpdate(reason, bytes, (_, n) => n + bytes);
+        Interlocked.Add(ref reason.Bytes, bytes);
     }
+}
+
+/// <summary>A reason <see cref="MappedWeights"/> counts copies for (<see cref="MappedWeights.Reason"/>): why, and the bytes copied for it.</summary>
+public sealed class CopyReason
+{
+    internal long Bytes;
+
+    internal CopyReason(string why) => Why = why;
+
+    /// <summary>Why the copies were taken, as <see cref="MappedWeightCounts.CopiedFor"/> names it.</summary>
+    public string Why { get; }
 }
 
 /// <summary>A snapshot of <see cref="MappedWeights"/>, or the difference of two (<see cref="Since"/>).</summary>
@@ -266,18 +344,47 @@ public sealed record MappedWeightCounts(long Mapped, long MappedBytes, long Rele
     public MappedWeightCounts Since(MappedWeightCounts before)
     {
         ArgumentNullException.ThrowIfNull(before);
-        var copied = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var (reason, bytes) in CopiedFor)
+        // Both snapshots' reasons in name order, walked side by side: each reason's bytes less the earlier's.
+        var now = CopiedFor.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
+        var then = before.CopiedFor.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
+        var differences = new List<(string Name, long Bytes)>();
+        for (int i = 0, j = 0; i < now.Length; i++)
         {
-            long delta = bytes - before.CopiedFor.GetValueOrDefault(reason);
+            while (j < then.Length && string.CompareOrdinal(then[j].Key, now[i].Key) < 0)
+            {
+                j++;
+            }
+
+            long delta = now[i].Value - (j < then.Length && then[j].Key == now[i].Key ? then[j].Value : 0);
             if (delta > 0)
             {
-                copied[reason] = delta;
+                differences.Add((now[i].Key, delta));
             }
         }
 
         return new MappedWeightCounts(Mapped - before.Mapped, MappedBytes - before.MappedBytes, Released - before.Released, ReleasedBytes - before.ReleasedBytes,
-            Copies - before.Copies, CopiedBytes - before.CopiedBytes, copied);
+            Copies - before.Copies, CopiedBytes - before.CopiedBytes, ByName(differences));
+    }
+
+    // Bytes by reason, as CopiedFor holds them: the names in order, equal names' bytes summed.
+    internal static Dictionary<string, long> ByName(List<(string Name, long Bytes)> counted)
+    {
+        counted.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+        var copied = new Dictionary<string, long>(StringComparer.Ordinal);
+        for (int i = 0; i < counted.Count;)
+        {
+            long bytes = 0;
+            int j = i;
+            for (; j < counted.Count && counted[j].Name == counted[i].Name; j++)
+            {
+                bytes += counted[j].Bytes;
+            }
+
+            copied.Add(counted[i].Name, bytes);
+            i = j;
+        }
+
+        return copied;
     }
 
     /// <summary>"weights mapped: 14 read in place from the file (1.2 MB); 2 copies (0.1 MB: rows put back in order 0.1 MB)".</summary>

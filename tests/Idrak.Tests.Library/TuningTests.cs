@@ -15,7 +15,7 @@ internal abstract partial class Tests
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one ties (re-timed head to head); a single winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
         ("tuning: every candidate within 3% of the fastest is a tie, whatever its launches, re-timed head to head (A B B A) and the faster wins, neither the formula's choice, the earliest nor the fewest launches; a single pick that comes within 3% of the formula's choice when timed again ties with it, re-timed so too; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
-        ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner", CpuTiesInPass),
+        ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
@@ -26,7 +26,56 @@ internal abstract partial class Tests
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
         ("tuning: a convolution or a float32 product at a size class none measured takes the choice of the nearest measured class of its shape within ComputeResources.TuningNeighbourOctaves (IDRAK_TUNE_NEIGHBOUR_OCTAVES) instead of measuring, a class farther away is measured, 0 measures every class, and the lent choice gives the CPU's result; each measured tuning is a TuningCompleted telemetry event", ConvNeighbourClasses),
         ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept", TuneBudgetPrunes),
+        ("tuning: what is kept by size is at places its numbers compute (no table): a size's class holds it within an eighth of its power of two (a pool's blocks reused within their class); a lane site's widths and a weight's lanes are settled at their classes under one setting and generation, a class past the arrays answered by the record; TuneSizes' class places are one a class, in order", ComputedPlaces),
     ];
+
+    // SizeClasses, a lane site's and a weight's settled lanes, TuneSizes.ClassIndex (no device).
+    internal static void ComputedPlaces(Device device)
+    {
+        _ = device;
+        // Size classes: up to 15 exact, then 8 a doubling, a size rounded up by at most 12.5 %, every class's size its own.
+        bool classes = true;
+        int previous = -1;
+        for (long size = 0; size < 1 << 17; size++)
+        {
+            int cls = Idrak.Abstraction.Devices.SizeClasses.Of(size);
+            long rounded = Idrak.Abstraction.Devices.SizeClasses.Size(cls);
+            classes &= rounded >= size && (size <= 15 || rounded * 8 <= size * 9) && cls >= previous && Idrak.Abstraction.Devices.SizeClasses.Of(rounded) == cls
+                && Idrak.Abstraction.Devices.SizeClasses.Below(rounded) == cls && (rounded == size || Idrak.Abstraction.Devices.SizeClasses.Below(size) == cls - 1);
+            previous = cls;
+        }
+
+        Check(classes, "a size's class holds it within an eighth of its power of two, the classes in order, a block pooled at the largest class it holds");
+        Check(Idrak.Abstraction.Devices.SizeClasses.Of((1L << 43) - 1) < Idrak.Abstraction.Devices.SizeClasses.Count
+            && Idrak.Abstraction.Devices.SizeClasses.Of(int.MaxValue) < Idrak.Abstraction.Devices.SizeClasses.Count, "every size up to 2^43 has a place");
+
+        // A lane site's widths: settled at the shape's classes under one setting and generation; another asks the record.
+        var site = new Idrak.Abstraction.Devices.Cpu.CpuLaneSite("test", seconds: 4096);
+        var vectors = ComputeResources.CpuVectors;
+        Check(!site.TryGet(12, 4095, vectors, 4, 0, out _), "nothing settled yet");
+        site.Keep(12, 4095, vectors, 4, 0, -7);
+        Check(site.TryGet(12, 4095, vectors, 4, 0, out int kept) && kept == -7 && !site.TryGet(12, 4095, vectors, 4, 1, out _)
+            && !site.TryGet(12, 4095, vectors, 8, 0, out _) && !site.TryGet(12, 4094, vectors, 4, 0, out _), "a width (a tie's code) for its classes, threads and generation only");
+        site.Keep(64, 0, vectors, 4, 0, 1);
+        Check(!site.TryGet(64, 0, vectors, 4, 0, out _), "a class past the arrays is not settled: the record answers");
+
+        // A weight's lanes: at the rows' class; a lane goes with a decided tie (read again), a tie's code stays.
+        var lanes = new Idrak.Abstraction.Devices.Cpu.ProductLanes();
+        lanes.Keep(3, 0, 0, 5);
+        Check(lanes.TryGet(3, 0, 0, out int lane) && lane == 5 && !lanes.TryGet(3, 0, 1, out _) && !lanes.TryGet(4, 0, 0, out _), "a lane at its rows' class until a tie decides");
+
+        // TuneSizes' class places: exact up to 32, then four a doubling, in order.
+        bool places = true;
+        int last = -1;
+        for (int size = 0; size < 1 << 16; size++)
+        {
+            int place = TuneSizes.ClassIndex(size);
+            places &= place >= last && place < TuneSizes.ClassPlaces && (place == last) == (size > 0 && TuneSizes.Class(size) == TuneSizes.Class(size - 1));
+            last = place;
+        }
+
+        Check(places && TuneSizes.ClassIndex(int.MaxValue) < TuneSizes.ClassPlaces, "a size class's place: one a class, in order");
+    }
 
     // TuneTiming.Survivors: the budget prunes only clearly slower candidates (no device).
     internal static void TuneBudgetPrunes(Device device)
@@ -137,10 +186,13 @@ internal abstract partial class Tests
 
                     Scores(device, 1000);
                     tiles = tunings.Count("FloatTile");
-                    var lentScores = Scores(device, 1300);                       // n a third longer: lent
-                    Check(tunings.Count("FloatTile") == tiles, $"a product whose n follows the data borrows the tile within an octave: {tunings.Count("FloatTile") - tiles} measured");
+                    // A float32 product's n and k are its own: the lending reaches its rows and count classes alone, so a
+                    // product whose n follows the data (attention scores) is measured at each n.
+                    var ownScores = Scores(device, 1300);                        // n a third longer: measured
+                    Check(tunings.Count("FloatTile") > tiles, $"a product whose n follows the data is measured at its own n: {tunings.Count("FloatTile") - tiles} measured");
                     var cpuScores = Scores(Device.Cpu, 1300);
-                    AssertClose(lentScores, cpuScores, 1e-3f * Math.Max(1f, cpuScores.Max(Math.Abs)), "the lent tile of the scores against the CPU");
+                    AssertClose(ownScores, cpuScores, 1e-3f * Math.Max(1f, cpuScores.Max(Math.Abs)), "the measured tile of the scores against the CPU");
+                    tiles = tunings.Count("FloatTile");
                     Scores(device, 3000);                                        // n three times longer: measured
                     Check(tunings.Count("FloatTile") > tiles, "a product whose n is farther than the reach is measured");
                 }
@@ -275,7 +327,7 @@ internal abstract partial class Tests
             return outliers.TryGetValue((c, timed[c]++), out float t) ? t : steady[c];
         }
 
-        int chosen = TuneTiming.Choose(candidates, 8, Time);
+        int chosen = TuneTiming.Choose(candidates, 3, Time);
         Check(candidates[chosen] == 16, $"the median picks 16 splits (picked {candidates[chosen]})");
         Check(timed.Select((n, c) => c switch { 3 => n == TuneTiming.Rounds * 5, 4 => n == TuneTiming.Rounds * 2, _ => n == TuneTiming.Rounds }).All(x => x),
             $"every candidate timed once per round, the formula's choice once with each, the winner again in as many new pairs ({string.Join(",", timed)})");
@@ -283,23 +335,23 @@ internal abstract partial class Tests
             "in pairs with the formula's choice: first, forwards, then second, backwards");
 
         // Within the margin of the formula's choice: a tie, re-timed head to head; the faster wins.
-        int close = TuneTiming.Choose([8, 16], 8, c => c == 0 ? 7.7f : 7.6f);
+        int close = TuneTiming.Choose([8, 16], 0, c => c == 0 ? 7.7f : 7.6f);
         Check(close == 1, "a candidate less than 3% faster ties with the formula's choice: re-timed head to head, the faster wins");
-        int clear = TuneTiming.Choose([8, 16], 8, c => c == 0 ? 7.7f : 6.6f);
+        int clear = TuneTiming.Choose([8, 16], 0, c => c == 0 ? 7.7f : 6.6f);
         Check(clear == 1, "a clearly faster candidate replaces it");
-        int noFormula = TuneTiming.Choose([2, 4], 3, c => c == 0 ? 5f : 4.9f);
+        int noFormula = TuneTiming.Choose([2, 4], -1, c => c == 0 ? 5f : 4.9f);
         Check(noFormula == 1, "a tie without the formula's choice among the candidates: re-timed, the faster (not the earliest)");
-        int noFormulaClear = TuneTiming.Choose([2, 4], 3, c => c == 0 ? 5f : 4.5f);
+        int noFormulaClear = TuneTiming.Choose([2, 4], -1, c => c == 0 ? 5f : 4.5f);
         Check(noFormulaClear == 1, "the fastest median wins when nothing is within 3% of it and the formula's choice is not a candidate");
 
         Check(TuneTiming.Median([3f, 1f, 2f]) == 2f && TuneTiming.Median([4f, 1f, 3f, 2f]) == 2.5f, "median of odd and even counts");
         var medians = new float[candidates.Length];
-        TuneTiming.Choose(candidates, 8, c => steady[c], medians: medians);
+        TuneTiming.Choose(candidates, 3, c => steady[c], medians: medians);
         Check(MathF.Abs(medians[4] - 6.6f / 7.7f) < 1e-5f && medians[3] == 1f, "the medians reported for the log: time over the formula's choice's");
         var confirmation = new float[1];
-        TuneTiming.Choose(candidates, 8, c => steady[c], confirmation: confirmation);
+        TuneTiming.Choose(candidates, 3, c => steady[c], confirmation: confirmation);
         Check(MathF.Abs(confirmation[0] - 6.6f / 7.7f) < 1e-5f, "the winner's median when timed again, for the log");
-        TuneTiming.Choose([8, 16], 8, c => c == 0 ? 7.7f : 7.6f, confirmation: confirmation);
+        TuneTiming.Choose([8, 16], 0, c => c == 0 ? 7.7f : 7.6f, confirmation: confirmation);
         Check(float.IsNaN(confirmation[0]), "nothing timed again against the formula's choice for a tie (re-timed head to head instead)");
 
         // Noisy timings, shaped like the prompt splits --bench-gemv logged (180 rows, 1024 -> 1024, 64-row tiles,
@@ -315,7 +367,7 @@ internal abstract partial class Tests
             foreach (bool confirm in new[] { false, true })
             {
                 var noise = new Random(seed);
-                int pick = TuneTiming.Choose(prompt, 4, c => truth[c] * (0.8f + 0.4f * noise.NextSingle()), confirm: confirm);
+                int pick = TuneTiming.Choose(prompt, 3, c => truth[c] * (0.8f + 0.4f * noise.NextSingle()), confirm: confirm);
                 bool slower = truth[pick] > 1f, gain = truth[pick] < 1f;
                 (slowerOnce, slowerConfirmed) = confirm ? (slowerOnce, slowerConfirmed + (slower ? 1 : 0)) : (slowerOnce + (slower ? 1 : 0), slowerConfirmed);
                 (gainOnce, gainConfirmed) = confirm ? (gainOnce, gainConfirmed + (gain ? 1 : 0)) : (gainOnce + (gain ? 1 : 0), gainConfirmed);
@@ -340,9 +392,9 @@ internal abstract partial class Tests
         // the tied lanes are re-timed head to head and the faster wins (the owner's tie rule, 2026-12-07, extended
         // 2026-12-11): neither the formula's choice, the earliest nor the fewest launches settles a tie.
         float[] set = [1f, 0.90f, 0.885f, 0.88f];
-        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false) == 3, "0.90, 0.885 and 0.88 tie: re-timed head to head, the fastest wins (not the earliest)");
+        Check(TuneTiming.Choose([1, 2, 3, 4], 0, c => set[c], confirm: false) == 3, "0.90, 0.885 and 0.88 tie: re-timed head to head, the fastest wins (not the earliest)");
         float[] near = [1f, 0.98f, 0.975f];
-        Check(TuneTiming.Choose([1, 2, 3], 1, c => near[c]) == 2, "the formula's choice in the tie set does not stay for being the formula's: re-timed, the faster wins");
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => near[c]) == 2, "the formula's choice in the tie set does not stay for being the formula's: re-timed, the faster wins");
         var into = new int[3];
         Check(TuneTiming.TieSet([1f, 0.9f, 0.89f], 0.97f, into) == 2 && into[0] == 2 && into[1] == 1, "the tie set, the fastest median first");
         Check(TuneTiming.TieSet([1f, 0.99f, 0.98f], 0.97f, into) == 3 && into[0] == 2 && into[1] == 1 && into[2] == 0,
@@ -353,9 +405,9 @@ internal abstract partial class Tests
         int timings = 0;
         float Turned(int c) => timings++ < 2 * 3 * TuneTiming.Rounds ? set[c] : c == 2 ? 0.87f : set[c];
         var tiedOut = new List<int>();
-        Check(TuneTiming.Choose([1, 2, 3, 4], 1, Turned, confirm: false, tied: tiedOut) == 2 && tiedOut.SequenceEqual([2, 3, 1]),
+        Check(TuneTiming.Choose([1, 2, 3, 4], 0, Turned, confirm: false, tied: tiedOut) == 2 && tiedOut.SequenceEqual([2, 3, 1]),
             $"the head to head decides, not the median: its winner first in the set handed back for the real pass ({string.Join(" ", tiedOut)})");
-        Check(TuneTiming.Choose([1, 2, 3, 4], 1, c => set[c], confirm: false, tied: tiedOut) == 3 && tiedOut.SequenceEqual([3, 2, 1]),
+        Check(TuneTiming.Choose([1, 2, 3, 4], 0, c => set[c], confirm: false, tied: tiedOut) == 3 && tiedOut.SequenceEqual([3, 2, 1]),
             "a tie a step re-times again in the real pass: the head to head's winner until it decides, the set handed back winner first");
 
         // A single pick (more than 3% faster than all in the first timing) timed again against the formula's choice: kept
@@ -366,7 +418,7 @@ internal abstract partial class Tests
         int Pick(float again, float formulaRuns)
         {
             int n = 0;
-            return TuneTiming.Choose([1, 2], 1, c => n++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? again : formulaRuns);
+            return TuneTiming.Choose([1, 2], 0, c => n++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? again : formulaRuns);
         }
 
         Check(Pick(0.90f, 1f) == 1 && Pick(1.10f, 1f) == 0, "confirmed 3% faster: the pick; 3% slower: the formula's choice");
@@ -374,13 +426,13 @@ internal abstract partial class Tests
         var pair = new List<int>();
         var timedAgain = new float[1];
         int m = 0;
-        Check(TuneTiming.Choose([1, 2], 1, c => m++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? 1.005f : 1f, confirmation: timedAgain, tied: pair) == 0
+        Check(TuneTiming.Choose([1, 2], 0, c => m++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? 1.005f : 1f, confirmation: timedAgain, tied: pair) == 0
               && pair.SequenceEqual([0, 1]) && MathF.Abs(timedAgain[0] - 1.005f) < 1e-5f,
             $"the pick and the formula's choice handed back as a tie, its winner first ({string.Join(" ", pair)}; timed again {timedAgain[0]:F3})");
         float[] lead = [1f, 0.85f, 0.70f];
-        Check(TuneTiming.Choose([10, 20, 30], 10, c => lead[c], tied: tiedOut) == 2 && tiedOut.Count == 0, "a clear lead keeps the fastest; no tie set");
+        Check(TuneTiming.Choose([10, 20, 30], 0, c => lead[c], tied: tiedOut) == 2 && tiedOut.Count == 0, "a clear lead keeps the fastest; no tie set");
         int calls = 0;
-        TuneTiming.Choose([1, 2, 3], 1, _ => { calls++; return 1f; });
+        TuneTiming.Choose([1, 2, 3], 0, _ => { calls++; return 1f; });
         Check(calls == 2 * 2 * TuneTiming.Rounds + 3 * TuneTiming.Rounds && TuneTiming.Rounds == 24, $"24 rounds of pairs, then the three-way tie 24 rounds head to head ({calls} timings)");
 
         // Head to head: every tied lane once a round, forwards then backwards (A B B A), the least total wins by any amount,
@@ -488,6 +540,64 @@ internal abstract partial class Tests
 
             Check(decidedX == 7 && decidedY == 2 && ran7 && ran9 && !CpuRetimes.Pending,
                 $"the lane faster in the pass wins ({decidedX}, {decidedY} after {uses} uses, {upset} segment upset: x {howX}; y {howY})");
+
+            // Two weights of one shape: the tie's code kept in this process's record (TieEntry, KeepHere) as the measurement
+            // that opened it keeps it; each weight's use reads it there (then from its own settled slot) and takes the set's
+            // turn, so the samples cover both places; once decided, both read the decision from the record. The machine's file
+            // (here a folder of the test's own) gets the decision alone, never a tie's code.
+            string? cache = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");
+            _ = Idrak.Abstraction.Devices.Cpu.CpuChoices.TryGet("test", "load", out _);   // the machine's file read as it is set
+            string folder = Path.Combine(Path.GetTempPath(), "idrak-cpu-tie-" + Guid.NewGuid().ToString("N"));
+            Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", folder);
+            static bool CodeSaved() => Idrak.Abstraction.Devices.Cpu.CpuChoices.FilePath is { } file && File.Exists(file)
+                && File.ReadAllLines(file).Any(line => line.Contains("\tretime ", StringComparison.Ordinal));
+            try
+            {
+                for (int round = 0; round < 2; round++)
+                {
+                    CpuRetimes.Forget();
+                    string group = "test tie of two weights", variant = "c-test";
+                    int decided = -1;
+                    int code = CpuRetimes.Open([7, 9], (lane, _) =>
+                    {
+                        Idrak.Abstraction.Devices.Cpu.CpuChoices.Keep(group, variant, lane.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        decided = lane;
+                    });
+                    Idrak.Abstraction.Devices.Cpu.CpuChoices.KeepHere(group, variant, Idrak.Abstraction.Devices.Cpu.CpuBackend.TieEntry(code));
+                    bool savedOpen = CodeSaved();
+                    var weights = new[] { new Idrak.Abstraction.Devices.Cpu.ProductLanes(), new Idrak.Abstraction.Devices.Cpu.ProductLanes() };
+                    var ran = new bool[2, 10];
+                    int turns = 0;
+                    for (; turns < 4000 && decided < 0; turns++)
+                    {
+                        for (int w = 0; w < 2; w++)
+                        {
+                            int lane = Idrak.Abstraction.Devices.Cpu.CpuBackend.WeightTurn(weights[w], 1, group, variant, [7, 9]) ?? -1;
+                            ran[w, Math.Max(0, lane)] = true;
+                            Spin(lane == 9 ? 120 : 90);
+                        }
+                    }
+
+                    int after0 = Idrak.Abstraction.Devices.Cpu.CpuBackend.WeightTurn(weights[0], 1, group, variant, [7, 9]) ?? -1;
+                    int after1 = Idrak.Abstraction.Devices.Cpu.CpuBackend.WeightTurn(weights[1], 1, group, variant, [7, 9]) ?? -1;
+                    bool savedDecided = Idrak.Abstraction.Devices.Cpu.CpuChoices.FilePath is { } saved && File.Exists(saved)
+                        && File.ReadAllLines(saved).Any(line => line.StartsWith(group + " " + variant + "\t7\t", StringComparison.Ordinal));
+                    Check(!savedOpen && !CodeSaved() && savedDecided, $"the machine's file gets the decision alone, never the open tie's code (open: {savedOpen}, decided saved: {savedDecided})");
+                    if (round == 1)
+                    {
+                        Check(decided == 7 && ran[0, 7] && ran[0, 9] && ran[1, 7] && ran[1, 9] && after0 == 7 && after1 == 7,
+                            $"two weights of one shape both take the tie's turns from the record and read its decision ({decided} after {turns} uses; after: {after0}, {after1})");
+                    }
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", cache);
+                if (Directory.Exists(folder))
+                {
+                    Directory.Delete(folder, recursive: true);
+                }
+            }
 
             // On another thread (a parallel loop's worker) while the sets are timed: the standing lane, untimed.
             CpuRetimes.Forget();
@@ -824,7 +934,7 @@ internal abstract partial class Tests
         {
             float clock = 1f;
             float Timer(int c) => head[list[c]] * (clock *= drift);
-            int pick = list[TuneTiming.Choose(list, formula, Timer)];
+            int pick = list[TuneTiming.Choose(list, Array.IndexOf(list, formula), Timer)];
             Check(pick == 1, $"clock x{drift} per timing: 1 split kept (chose {pick})");
             clock = 1f;
             int before = list[Before(list, formula, Timer)];
@@ -837,7 +947,7 @@ internal abstract partial class Tests
         // And a candidate clearly faster still wins under the drift.
         var faster = new Dictionary<int, float>(head) { [3] = 600f };
         float rising = 1f;
-        Check(list[TuneTiming.Choose(list, formula, c => faster[list[c]] * (rising *= 0.99f))] == 3, "a candidate 9% faster wins under a rising clock");
+        Check(list[TuneTiming.Choose(list, Array.IndexOf(list, formula), c => faster[list[c]] * (rising *= 0.99f))] == 3, "a candidate 9% faster wins under a rising clock");
 
         // Cold timings (decoding-sized products): the L2 read before each run is twice the size the device reports, and
         // the runs per timing are fewer, since each then costs that read as well.
@@ -879,7 +989,7 @@ internal abstract partial class Tests
                 return t;
             }
 
-            int pick = list[TuneTiming.Choose(list, 8, Timer)];
+            int pick = list[TuneTiming.Choose(list, Array.IndexOf(list, 8), Timer)];
             Check(pick == 6, $"clock step after {step} of {total} timings: 6 chosen (chose {pick})");
             var raw = Enumerable.Range(0, list.Length).Select(c => TuneTiming.Median([.. times.Where(x => x.C == c).Select(x => x.T)])).ToArray();
             int fastest = Array.IndexOf(raw, raw.Min()), formula = Array.IndexOf(list, 8);

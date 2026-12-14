@@ -24,7 +24,7 @@ internal sealed unsafe partial class CpuBackend
         {
             var kernel = new ResizeRows(px, pc, pv, py, Math.Max(1, channels), height, width, outHeight, outWidth, xTaps, yTaps, bytes, planes,
                 new TypedRanges(x, 0, "ResizeNormalize"));
-            Rows(bytes ? "ResizeNormalize bytes" : "ResizeNormalize", kernel, planes, outHeight * outWidth, Math.Max(1, xTaps + yTaps));
+            Rows(bytes ? CpuLaneSites.ResizeNormalizeBytes : CpuLaneSites.ResizeNormalize, kernel, planes, outHeight * outWidth, Math.Max(1, xTaps + yTaps));
         }
     }
 

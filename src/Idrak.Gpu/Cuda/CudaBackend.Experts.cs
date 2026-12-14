@@ -22,13 +22,13 @@ internal sealed unsafe partial class CudaBackend
 {
     // The experts' module's kernels of a plan for rows of one alignment, by the few rows' counts (zero where it has none):
     // the plain product staged and reading the weights where they lie, and the gate/up pair.
-    internal sealed class ExpertFunctions(IntPtr[] rows, IntPtr[] rowsDirect, IntPtr[] gated)
+    internal sealed class ExpertFunctions(CudaFunction?[] rows, CudaFunction?[] rowsDirect, CudaFunction?[] gated)
     {
-        public IntPtr[] Rows { get; } = rows;
+        public CudaFunction?[] Rows { get; } = rows;
 
-        public IntPtr[] RowsDirect { get; } = rowsDirect;
+        public CudaFunction?[] RowsDirect { get; } = rowsDirect;
 
-        public IntPtr[] Gated { get; } = gated;
+        public CudaFunction?[] Gated { get; } = gated;
     }
 
     // A lane of the experts' rows product: its rows count's index (DescribedRowCounts), staged or direct, its split.
@@ -60,19 +60,19 @@ internal sealed unsafe partial class CudaBackend
             string? reason = null;
             foreach (var tried in (ReadOnlySpan<CudaFeatures>)[_limits.Features, CudaFeatures.None])
             {
-                var (kernels, source) = PtxKernels.ExpertRowsModule(plan, align, pairs, _limits.SharedPerBlockOptin, tried);
+                var ((kernels, _), text) = Ptx(() => PtxKernels.ExpertRowsModule(plan, align, pairs, _limits.SharedPerBlockOptin, tried), made => made.Source);
                 if (kernels.Length == 0)
                 {
                     continue;
                 }
 
-                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below)
+                if (BelowTarget(text.Target) is { } below)
                 {
                     reason = below;
                     continue;
                 }
 
-                if (LoadModuleText(name, source, out reason) is { } module)
+                if (LoadModuleText(name, text, out reason) is { } module)
                 {
                     using var quiet = DeviceException.Handled();
                     try
@@ -83,7 +83,7 @@ internal sealed unsafe partial class CudaBackend
                             few += count <= PtxKernels.TypedGemvRows[^1] ? 1 : 0;
                         }
 
-                        var (made, direct, gated) = (new IntPtr[few], new IntPtr[few], new IntPtr[few]);
+                        var (made, direct, gated) = (new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few]);
                         int carveout = Carveout(plan);
                         foreach (var kernel in kernels)
                         {
@@ -96,7 +96,6 @@ internal sealed unsafe partial class CudaBackend
                             slots[kernel.Index] = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
                         }
 
-                        module.Publish();
                         loaded = new ExpertFunctions(made, direct, gated);
                     }
                     catch (CudaException e)
@@ -264,13 +263,13 @@ internal sealed unsafe partial class CudaBackend
                 var list = candidates[..count].ToArray();
                 Storage[] all = ups is null ? weights : [.. weights, .. ups];
                 var spacer = Spacer(x, rows, k);
-                lane = Tune(key, list, list[0], c => ExpertWay(c, plan, x, offsets, weights, ups, y, rows, most, k, n, activation), cold: true, before: spacer,
+                lane = Tune(key, list, 0, c => ExpertWay(c, plan, x, offsets, weights, ups, y, rows, most, k, n, activation), cold: true, before: spacer,
                     replay: few ? ProductReplay(all, (c, w) => ExpertWay(c, plan, x, offsets, w[..experts], ups is null ? null : w[experts..], y, rows, most, k, n, activation),
                         spacer, most) : null);
             }
         }
 
-        if (Kept(plan.Owner!).FirstSaid(4 + (ups is null ? 0 : 1), most, n, k, experts, count))
+        if (FirstSaid(weights[0], 4 + (ups is null ? 0 : 1), most))
         {
             SayStored(description, most, n, k, $"{ExpertWayName(lane)}{(count > 1 ? $" (of {count} ways)" : " (the only way)")}",
                 string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{experts} experts' {(ups is null ? "products" : "gate/up pairs, act(gate) · up")}, at most {most} rows an expert"));
@@ -300,7 +299,7 @@ internal sealed unsafe partial class CudaBackend
             foreach (bool direct in (ReadOnlySpan<bool>)[false, true])
             {
                 var kernels = gated ? (direct ? null : expertFunctions.Gated) : direct ? expertFunctions.RowsDirect : expertFunctions.Rows;
-                if (kernels is null || kernels[v] == IntPtr.Zero || direct && k % plan.PatternValues != 0)
+                if (kernels is null || kernels[v] == null || direct && k % plan.PatternValues != 0)
                 {
                     continue;
                 }
@@ -344,7 +343,7 @@ internal sealed unsafe partial class CudaBackend
         var kernels = gated ? expertFunctions.Gated : direct ? expertFunctions.RowsDirect : expertFunctions.Rows;
         int blockRows = PtxKernels.DescribedRowCounts[variant];
         var sizes = PtxKernels.RowsSizes.First(plan);
-        if (variant >= kernels.Length || kernels[variant] == IntPtr.Zero || !sizes.Holds(split) || direct && (gated || k % plan.PatternValues != 0))
+        if (variant >= kernels.Length || kernels[variant] == null || !sizes.Holds(split) || direct && (gated || k % plan.PatternValues != 0))
         {
             return false;
         }

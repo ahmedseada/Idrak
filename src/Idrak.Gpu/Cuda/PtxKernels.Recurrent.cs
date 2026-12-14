@@ -184,7 +184,7 @@ internal static partial class PtxKernels
         // flags: 1 = save the gates, 2 = save the cells, 4 = a previous step (the product; else the zero initial state).
         StepAndSequence(sb, "lstm_step_f32", "lstm_seq_f32", ["projected", "weights", "cell", "output", "gates", "cells"], false, 4, 4,
             ("%b_output", "%s_previous", "%s_h", "%r4", "%b_weights"),
-            $"""
+            exit => $"""
             mul.wide.u32 %rd1, %r5, 4;
             add.u64 %rd1, %b_projected, %rd1;
             {ProjectedPlus("%f1", 0, "%f30")}
@@ -211,7 +211,7 @@ internal static partial class PtxKernels
             @%p1 st.global.f32 [%rd5], %f10;
             and.b32 %r10, %s_flags, 1;
             setp.eq.u32 %p1, %r10, 0;
-            @%p1 bra DONE;
+            @%p1 bra {exit};
             {StoreGates("%b_gates", "%r5", ["%f5", "%f6", "%f7", "%f8"])}
             """);
 
@@ -219,7 +219,7 @@ internal static partial class PtxKernels
         // recurrent part is 0).
         StepAndSequence(sb, "lstm_step_bwd_f32", "lstm_seq_bwd_f32", ["gates", "cells", "doutput", "weightst", "dcell", "dgates"], true, 4, 1,
             ("%b_dgates", "%s_next", "%r4", "%s_h", "%b_weightst"),
-            $"""
+            exit => $"""
             mul.wide.u32 %rd1, %r5, 4;
             add.u64 %rd1, %b_gates, %rd1;
             ld.global.f32 %f1, [%rd1];
@@ -265,7 +265,7 @@ internal static partial class PtxKernels
         // flags: 1 = the candidate bias given, 2 = save the gates, 4 = a previous step.
         StepAndSequence(sb, "gru_step_f32", "gru_seq_f32", ["projected", "weights", "hbias", "output", "gates"], false, 3, 3,
             ("%b_output", "%s_previous", "%s_h", "%r4", "%b_weights"),
-            $"""
+            exit => $"""
             mul.wide.u32 %rd1, %r5, 4;
             add.u64 %rd1, %b_projected, %rd1;
             {ProjectedPlus("%f1", 0, "%f30")}
@@ -295,7 +295,7 @@ internal static partial class PtxKernels
             st.global.f32 [%rd5], %f12;
             and.b32 %r10, %s_flags, 2;
             setp.eq.u32 %p1, %r10, 0;
-            @%p1 bra DONE;
+            @%p1 bra {exit};
             {GateIndex(4, "%r8")}
             {StoreGates("%b_gates", "%r8", ["%f5", "%f6", "%f7", "%f4"])}
             """);
@@ -303,7 +303,7 @@ internal static partial class PtxKernels
         // flags: 1 = dOutput given, 2 = a previous step, 4 = a later step (the product of its recurrent gradient).
         StepAndSequence(sb, "gru_step_bwd_f32", "gru_seq_bwd_f32", ["gates", "output", "doutput", "weightst", "dhidden", "dgates", "drecurrent"], true, 3, 1,
             ("%b_drecurrent", "%s_next", "%r4", "%s_h", "%b_weightst"),
-            $"""
+            exit => $"""
             {GateIndex(4, "%r8")}
             mul.wide.u32 %rd1, %r8, 4;
             add.u64 %rd1, %b_gates, %rd1;
@@ -363,7 +363,7 @@ internal static partial class PtxKernels
         sb.Append(invariant, $$"""
             )
             .maxntid {{32 * MaxStepSlices}}, 1, 1
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .f32 %f<48>;
                 .reg .b32 %r<32>;
@@ -422,14 +422,16 @@ internal static partial class PtxKernels
     }
 
     // A step kernel and its sequence kernel: the same product (`product`: source, row, width, weights' width, weights; see
-    // StepProduct) and `body`, one step a launch and every step in one launch.
+    // StepProduct) and `body` (its text for the label a thread done with the item goes to: the step kernel's DONE, the
+    // sequence kernel's ITEM_END), one step a launch and every step in one launch.
     private static void StepAndSequence(StringBuilder sb, string name, string sequence, string[] pointers, bool backward, int gates, int terms,
-        (string Source, string Row, string Width, string WeightsWidth, string Weights) product, string body)
+        (string Source, string Row, string Width, string WeightsWidth, string Weights) product, Func<string, string> body)
     {
         RecurrentStep(sb, name, pointers, backward ? StepBackwardScalars : StepScalars, gates, terms,
-            StepProduct(name, terms, product.Source, product.Row, 4, product.Width, product.WeightsWidth, product.Weights, "ld.global.f32"), body);
+            StepProduct(name, terms, product.Source, product.Row, 4, product.Width, product.WeightsWidth, product.Weights, "ld.global.f32", "DONE"), body("DONE"));
         RecurrentSequence(sb, sequence, pointers, backward, gates, terms,
-            StepProduct(sequence, terms, product.Source, product.Row, 4, product.Width, product.WeightsWidth, product.Weights, "ld.global.cg.f32"), body);
+            StepProduct(sequence, terms, product.Source, product.Row, 4, product.Width, product.WeightsWidth, product.Weights, "ld.global.cg.f32", "ITEM_END"),
+            body("ITEM_END"));
     }
 
     // A sequence kernel (Backend.LstmSequence, GruSequence and their gradients): the step kernel's work for every step in
@@ -457,7 +459,7 @@ internal static partial class PtxKernels
                 .param .u32 p_batch
             )
             .maxntid {{32 * MaxStepSlices}}, 1, 1
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .f32 %f<48>;
                 .reg .b32 %r<32>;
@@ -555,8 +557,8 @@ internal static partial class PtxKernels
         }
 
         AppendIndented(sb, RecurrentRowIndices(gates));
-        AppendIndented(sb, product.Replace("bra DONE;", "bra ITEM_END;", StringComparison.Ordinal));
-        AppendIndented(sb, body.Replace("bra DONE;", "bra ITEM_END;", StringComparison.Ordinal));
+        AppendIndented(sb, product);
+        AppendIndented(sb, body);
 
         // The next item; after the last step's, the end. Between steps the grid barrier: the block's threads meet, its
         // first thread makes the block's writes visible to the device and arrives (the last to arrive clears the count and
@@ -614,11 +616,11 @@ internal static partial class PtxKernels
     // `row` of sequence n, `width` floats wide; the weights `weightsWidth` floats a row; nothing without the flag bit
     // `flag`, every sum 0). Slice s of S (%slices) takes m = s, s + S, …, two m a pass (every value in a register of its
     // own), each term's sum in m order; the slices' sums meet in shared memory and warp g adds term g's in slice order. Then
-    // the first warp's valid threads hold term g in %f{30 + g} (the others go to DONE). `load` reads the source (ld.global.cg
+    // the first warp's valid threads hold term g in %f{30 + g} (the others go to `exit`). `load` reads the source (ld.global.cg
     // where other blocks of the same launch wrote it: past the multiprocessor's own cache). Uses %r20 … %r27, %rd16 …
     // %rd25, %f30 … %f47, %p8 … %p11; %rd3 (H·4: a term's stride in the weights) from RecurrentRowIndices.
     private static string StepProduct(string name, int terms, string source, string row, int flag, string width, string weightsWidth, string weights,
-        string load)
+        string load, string exit)
     {
         var invariant = CultureInfo.InvariantCulture;
         var s = new StringBuilder();
@@ -671,18 +673,18 @@ internal static partial class PtxKernels
             s.Append(invariant, $"fma.rn.f32 %f{30 + g}, %f38, %f{34 + g}, %f{30 + g};\nfma.rn.f32 %f{30 + g}, %f39, %f{40 + g}, %f{30 + g};\n");
         }
 
-        s.Append("""
+        s.Append(invariant, $"""
             add.u64 %rd16, %rd25, %rd24;
             add.u64 %rd17, %rd19, %rd18;
             add.u32 %r23, %r24, %slices;
             bra PRODUCT2;
             PRODUCT1:
-            setp.ge.u32 %p9, %r23, %s_width_placeholder;
+            setp.ge.u32 %p9, %r23, {width};
             @%p9 bra PRODUCT_END;
-            %load_placeholder %f38, [%rd16];
+            {load} %f38, [%rd16];
             mov.u64 %rd20, %rd17;
 
-            """.Replace("%s_width_placeholder", width, StringComparison.Ordinal).Replace("%load_placeholder", load, StringComparison.Ordinal));
+            """);
         for (int g = 0; g < terms; g++)
         {
             if (g > 0)
@@ -736,8 +738,8 @@ internal static partial class PtxKernels
             REDUCE_END:
             bar.sync 0;
             setp.ne.u32 %p10, %slice, 0;
-            @%p10 bra DONE;
-            @!%p8 bra DONE;
+            @%p10 bra {exit};
+            @!%p8 bra {exit};
             mov.u64 %rd22, {name}_sum;
             mul.wide.u32 %rd23, %lane, 4;
             add.u64 %rd23, %rd22, %rd23;

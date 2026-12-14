@@ -438,7 +438,7 @@ internal sealed unsafe partial class CpuBackend
 
     // y = f(x[, b, c, d]) over [0, n) in float64, a chunk at a time (an input that is the output itself read before it is
     // written), the result written in y's type.
-    private static void Elements64(string operation, Map64 kind, int op, Storage x, Storage? b, Storage y, long n, double alpha = 0, double beta = 0,
+    private static void Elements64(CpuLaneSite operation, Map64 kind, int op, Storage x, Storage? b, Storage y, long n, double alpha = 0, double beta = 0,
         Storage? c = null, Storage? d = null)
     {
         fixed (float* wx = D(x), wb = b is null ? null : D(b), wc = c is null ? null : D(c), wd = d is null ? null : D(d), wy = D(y))
@@ -465,7 +465,7 @@ internal sealed unsafe partial class CpuBackend
                 }
 
                 var run = new Map64Run(kind, op, pa, pb, py, count, alpha, beta, pc, pd);
-                run.Run(ChosenLanes(operation + " float64", SizeClass(count), 0, ref run));
+                run.Run(ChosenLanes(operation, SizeClass(count), 0, ref run));                 // operation: its float64 site
                 WriteDoubles(y, wy, i, count, py);
             }
         }
@@ -528,7 +528,7 @@ internal sealed unsafe partial class CpuBackend
                 double* pa = DoubleBuffer(0, count);
                 ReadDoubles(x, wx, i, count, pa);
                 var run = new Sum64Run(pa, count, squares);
-                run.Run(ChosenLanes(squares ? "SumSquares float64" : "Sum float64", SizeClass(count), 0, ref run));
+                run.Run(ChosenLanes(squares ? CpuLaneSites.SumSquaresFloat64 : CpuLaneSites.SumFloat64, SizeClass(count), 0, ref run));
                 total += run.Result;
             }
         }
@@ -672,7 +672,7 @@ internal sealed unsafe partial class CpuBackend
                             }
 
                             var run = new RowProduct64(aRow, bBlock, acc + (long)r * n, n, kc);
-                            run.Run(ChosenLanes("MatMul float64", SizeClass(n), SizeClass(kc), ref run));
+                            run.Run(ChosenLanes(CpuLaneSites.MatMulFloat64, SizeClass(n), SizeClass(kc), ref run));
                         }
                     }
 

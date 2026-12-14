@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
@@ -28,10 +27,10 @@ namespace Idrak.Abstraction.Devices.Cpu;
 /// </summary>
 internal static partial class CpuCode
 {
-    // A walk's fingerprint for each set of roots, made in this process.
-    private static readonly ConcurrentDictionary<string, string> s_made = new(StringComparer.Ordinal);
-
-    /// <summary>The fingerprint of the code reachable from <paramref name="roots"/> (16 hex digits).</summary>
+    /// <summary>
+    /// The fingerprint of the code reachable from <paramref name="roots"/> (16 hex digits), made by each call: its callers
+    /// ask it where a choice is measured or read from the machine's file, once a choice.
+    /// </summary>
     public static string Of(params Type[] roots)
     {
         var names = new StringBuilder();
@@ -40,8 +39,7 @@ internal static partial class CpuCode
             names.Append(root).Append(';');                    // a closed generic with its arguments
         }
 
-        string name = names.ToString();
-        return s_made.TryGetValue(name, out var made) ? made : s_made.GetOrAdd(name, Make(name, roots));
+        return Make(names.ToString(), roots);
     }
 
     /// <summary>The methods the walk from <paramref name="roots"/> hashes, by name (tests).</summary>
@@ -76,7 +74,7 @@ internal static partial class CpuCode
     // The builds (module version ids) of the roots' modules and their generic arguments', in order.
     private static string Builds(Type[] roots)
     {
-        var modules = new SortedSet<string>(StringComparer.Ordinal);
+        var modules = new List<string>();
         void Add(Type t)
         {
             if (t.HasElementType)
@@ -110,7 +108,18 @@ internal static partial class CpuCode
             Add(root);
         }
 
-        return string.Join(";", modules);
+        // In order, each once (equal ones side by side once sorted).
+        modules.Sort(StringComparer.Ordinal);
+        var builds = new StringBuilder();
+        for (int i = 0; i < modules.Count; i++)
+        {
+            if (i == 0 || modules[i] != modules[i - 1])
+            {
+                builds.Append(builds.Length > 0 ? ";" : "").Append(modules[i]);
+            }
+        }
+
+        return builds.ToString();
     }
 
     private static string Hex(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
@@ -162,22 +171,21 @@ internal static partial class CpuCode
     {
         private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
-        private readonly HashSet<(Assembly, string?)> _scope = [];
-        private readonly HashSet<MethodBase> _seen = [];
-        private readonly HashSet<Type> _types = [];
+        // The roots' code: each root's assembly and namespace, and the methods and types of each walked so far, a flag at
+        // each one's row of its module's table (its metadata token's), the flags grown as rows appear.
+        private readonly (Assembly Assembly, string? Namespace)[] _scope;
+        private readonly bool[][] _seen, _types;
         private readonly Queue<MethodBase> _queue = new();
         private readonly List<(string Key, string Text)> _texts = [];
 
         public Walker(Type[] roots)
         {
+            _scope = [.. roots.Select(root => (root.Assembly, root.Namespace))];
+            _seen = [.. roots.Select(_ => Array.Empty<bool>())];
+            _types = [.. roots.Select(_ => Array.Empty<bool>())];
             foreach (var root in roots)
             {
-                _scope.Add((root.Assembly, root.Namespace));
-            }
-
-            foreach (var root in roots)
-            {
-                AddType(root, root: true);
+                AddType(root);
             }
         }
 
@@ -209,11 +217,44 @@ internal static partial class CpuCode
             return _texts;
         }
 
-        private bool InScope(Type t) => _scope.Contains((t.Assembly, t.Namespace));
+        private bool InScope(Type t) => ScopeOf(t) >= 0;
 
+        // The first root whose assembly and namespace are `t`'s, or −1: the roots walked in order.
+        private int ScopeOf(Type t)
+        {
+            for (int i = 0; i < _scope.Length; i++)
+            {
+                if (_scope[i].Assembly == t.Assembly && _scope[i].Namespace == t.Namespace)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        // Flags the definition of `token` (a row of its module's table) in `seen`; false where it was flagged already.
+        private static bool Mark(ref bool[] seen, int token)
+        {
+            int row = token & 0xFFFFFF;
+            if (row >= seen.Length)
+            {
+                Array.Resize(ref seen, Math.Max(row + 1, 2 * seen.Length));
+            }
+
+            if (seen[row])
+            {
+                return false;
+            }
+
+            seen[row] = true;
+            return true;
+        }
+
+        // A method of the roots' code (a definition: its declaring type in their scope), walked once.
         private void Enqueue(MethodBase method)
         {
-            if (_seen.Add(method))
+            if (method.DeclaringType is { } owner && ScopeOf(owner) is >= 0 and var scope && Mark(ref _seen[scope], method.MetadataToken))
             {
                 _queue.Enqueue(method);
             }
@@ -235,7 +276,7 @@ internal static partial class CpuCode
         }
 
         // A type named: its generic arguments, and (the roots' code) every method of its definition, its fields and layout.
-        private void AddType(Type t, bool root = false)
+        private void AddType(Type t)
         {
             if (t.IsGenericParameter)
             {
@@ -269,7 +310,8 @@ internal static partial class CpuCode
                 t = t.GetGenericTypeDefinition();
             }
 
-            if (!(root || InScope(t)) || !_types.Add(t))
+            // (A root is in its own scope.)
+            if (ScopeOf(t) is var scope && (scope < 0 || !Mark(ref _types[scope], t.MetadataToken)))
             {
                 return;
             }

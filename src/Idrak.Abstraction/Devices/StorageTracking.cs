@@ -3,7 +3,6 @@
 
 using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Idrak.Abstraction.Devices;
@@ -25,7 +24,9 @@ public readonly record struct LiveStorage(long Bytes, string Owner, Storage Stor
 /// </summary>
 public static class StorageTracking
 {
-    private static readonly ConditionalWeakTable<Storage, Entry> Entries = new();
+    // The storages made while tracking was on, in the order made (each holds its own entry: Storage.Tracked), weakly: a
+    // storage dropped is collected as any other (its reference pruned at the next listing). Guarded by itself.
+    private static readonly List<WeakReference<Storage>> Tracked = [];
     private static readonly bool FromEnvironment = Environment.GetEnvironmentVariable("IDRAK_TRACK_STORAGES") is "1" or "true";
     private static int _scopes;
 
@@ -47,7 +48,7 @@ public static class StorageTracking
     public static void Name(Storage storage, string owner)
     {
         ArgumentNullException.ThrowIfNull(storage);
-        if (On && Entries.TryGetValue(storage, out var entry))
+        if (On && storage.Tracked is Entry entry)
         {
             entry.Name = owner;
         }
@@ -67,11 +68,16 @@ public static class StorageTracking
         GC.WaitForPendingFinalizers();
         GC.Collect();
         var live = new List<LiveStorage>();
-        foreach (var (storage, entry) in Entries)
+        lock (Tracked)
         {
-            if (ReferenceEquals(storage.Backend, backend) && storage.Alive && !storage.Evicted && !entry.Moved)
+            Tracked.RemoveAll(static reference => !reference.TryGetTarget(out _));      // the collected ones
+            foreach (var reference in Tracked)
             {
-                live.Add(new LiveStorage((long)storage.Length * sizeof(float), name?.Invoke(storage) ?? entry.Name ?? entry.Site ?? "unknown", storage));
+                if (reference.TryGetTarget(out var storage) && storage.Tracked is Entry entry && ReferenceEquals(storage.Backend, backend)
+                    && storage.Alive && !storage.Evicted && !entry.Moved)
+                {
+                    live.Add(new LiveStorage((long)storage.Length * sizeof(float), name?.Invoke(storage) ?? entry.Name ?? entry.Site ?? "unknown", storage));
+                }
             }
         }
 
@@ -88,8 +94,22 @@ public static class StorageTracking
         ArgumentNullException.ThrowIfNull(storages);
         var text = new StringBuilder();
         text.Append(CultureInfo.InvariantCulture, $"{storages.Count} storage(s), {storages.Sum(s => s.Bytes):N0} B");
-        var groups = storages.GroupBy(s => (s.Owner, s.Bytes)).Select(g => (g.Key.Owner, g.Key.Bytes, Count: g.Count()))
-            .OrderByDescending(g => g.Bytes * g.Count).ThenBy(g => g.Owner, StringComparer.Ordinal).ToList();
+        // Storages of one owner and size counted together: sorted by both, each run of equal neighbours one group.
+        var sorted = storages.OrderBy(s => s.Owner, StringComparer.Ordinal).ThenBy(s => s.Bytes).ToList();
+        var groups = new List<(string Owner, long Bytes, int Count)>();
+        foreach (var s in sorted)
+        {
+            if (groups.Count > 0 && groups[^1].Owner == s.Owner && groups[^1].Bytes == s.Bytes)
+            {
+                groups[^1] = (s.Owner, s.Bytes, groups[^1].Count + 1);
+            }
+            else
+            {
+                groups.Add((s.Owner, s.Bytes, 1));
+            }
+        }
+
+        groups = [.. groups.OrderByDescending(g => g.Bytes * g.Count).ThenBy(g => g.Owner, StringComparer.Ordinal)];
         foreach (var (owner, bytes, count) in groups.Take(top))
         {
             text.Append(CultureInfo.InvariantCulture, $"; {(count > 1 ? $"{count} x " : "")}{bytes:N0} B {owner}");
@@ -104,12 +124,19 @@ public static class StorageTracking
     }
 
     // A storage was made: its allocating method recorded.
-    internal static void Created(Storage storage) => Entries.AddOrUpdate(storage, new Entry(Site()));
+    internal static void Created(Storage storage)
+    {
+        storage.Tracked = new Entry(Site());
+        lock (Tracked)
+        {
+            Tracked.Add(new WeakReference<Storage>(storage));
+        }
+    }
 
     // A storage object whose memory another took over (Backend.Restore's fresh block): not listed on its own.
     internal static void Moved(Storage storage)
     {
-        if (Entries.TryGetValue(storage, out var entry))
+        if (storage.Tracked is Entry entry)
         {
             entry.Moved = true;
         }
@@ -144,7 +171,7 @@ public static class StorageTracking
         || type.StartsWith("Idrak.Abstraction.Tensor", StringComparison.Ordinal) || type.Contains("Kernels", StringComparison.Ordinal)
         || type == "Idrak.Abstraction.Module";
 
-    private sealed class Entry(string? site)
+    internal sealed class Entry(string? site)
     {
         public string? Site { get; } = site;
 

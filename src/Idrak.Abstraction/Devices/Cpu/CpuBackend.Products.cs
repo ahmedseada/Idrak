@@ -109,7 +109,7 @@ internal sealed unsafe partial class CpuBackend
         var shape = new ProductShape(a, b, bias, c, batch, m, n, k, transA, transB, beta, lda > 0 ? lda : transA ? m : k, bType, bBase,
             aStride >= 0 ? aStride : (long)m * k, bStride >= 0 ? bStride : (long)k * n, ldb > 0 ? ldb : transB ? k : n);
         var run = new ProductRun(shape);
-        run.Run(ChosenLanes(bType is null ? "MatMul" : "MatMul typed B", SizeClass((long)batch * m), SizeClass(n) << 6 | SizeClass(k), ref run));
+        run.Run(ChosenLanes(bType is null ? CpuLaneSites.MatMul : CpuLaneSites.MatMulTypedB, SizeClass((long)batch * m), SizeClass(n) << 6 | SizeClass(k), ref run));
     }
 
     private readonly struct ProductShape(float* a, float* b, float* bias, float* c, int batch, int m, int n, int k, bool transA, bool transB, float beta, long lda,

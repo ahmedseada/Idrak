@@ -93,7 +93,7 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows(log ? "LogSoftmax" : "Softmax", new SoftmaxRows(tx.Range((long)r * cols, (long)(e - r) * cols), py, cols, log, rows), e, cols, 24, r);
+                Rows(log ? CpuLaneSites.LogSoftmax : CpuLaneSites.Softmax, new SoftmaxRows(tx.Range((long)r * cols, (long)(e - r) * cols), py, cols, log, rows), e, cols, 24, r);
             }
         }
     }
@@ -120,7 +120,7 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows("ScaleMaskSoftmax", new ScaleMaskSoftmaxRows(tx.Range((long)r * cols, (long)(e - r) * cols), pm, py, cols, masks, scale, rows), e, cols, 24, r);
+                Rows(CpuLaneSites.ScaleMaskSoftmax, new ScaleMaskSoftmaxRows(tx.Range((long)r * cols, (long)(e - r) * cols), pm, py, cols, masks, scale, rows), e, cols, 24, r);
             }
         }
     }
@@ -152,7 +152,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 int e = Math.Min(rows, r + step);
                 long at = (long)r * cols, count = (long)(e - r) * cols;
-                Rows(log ? "LogSoftmaxBackward" : "SoftmaxBackward", new SoftmaxBackRows(ty.Range(at, count), tdy.Range(at, count), pdx, cols, log, rows), e, cols, 24, r);
+                Rows(log ? CpuLaneSites.LogSoftmaxBackward : CpuLaneSites.SoftmaxBackward, new SoftmaxBackRows(ty.Range(at, count), tdy.Range(at, count), pdx, cols, log, rows), e, cols, 24, r);
             }
         }
     }
@@ -235,14 +235,14 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows("RmsNorm", new RmsRows(tx.Range((long)r * cols, (long)(e - r) * cols), null, null, null, py, pi, cols, eps, 0f, rows), e, cols, 4, r);
+                Rows(CpuLaneSites.RmsNorm, new RmsRows(tx.Range((long)r * cols, (long)(e - r) * cols), null, null, null, py, pi, cols, eps, 0f, rows), e, cols, 4, r);
             }
         }
     }
 
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (StoredGainNorm("RmsNormAffine", x, null, null, gain, y, rows, cols, eps, offset))
+        if (StoredGainNorm(CpuLaneSites.RmsNormAffine, x, null, null, gain, y, rows, cols, eps, offset))
         {
             return;
         }
@@ -255,14 +255,14 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows("RmsNormAffine", new RmsRows(tx.Range((long)r * cols, (long)(e - r) * cols), null, null, pg, py, null, cols, eps, offset, rows), e, cols, 4, r);
+                Rows(CpuLaneSites.RmsNormAffine, new RmsRows(tx.Range((long)r * cols, (long)(e - r) * cols), null, null, pg, py, null, cols, eps, offset, rows), e, cols, 4, r);
             }
         }
     }
 
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (StoredGainNorm("AddRmsNormAffine", a, b, sum, gain, y, rows, cols, eps, offset))
+        if (StoredGainNorm(CpuLaneSites.AddRmsNormAffine, a, b, sum, gain, y, rows, cols, eps, offset))
         {
             return;
         }
@@ -277,7 +277,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 int e = Math.Min(rows, r + step);
                 long at = (long)r * cols, count = (long)(e - r) * cols;
-                Rows("AddRmsNormAffine", new RmsRows(ta.Range(at, count), tb.Range(at, count), ps, pg, py, null, cols, eps, offset, rows), e, cols, 4, r);
+                Rows(CpuLaneSites.AddRmsNormAffine, new RmsRows(ta.Range(at, count), tb.Range(at, count), ps, pg, py, null, cols, eps, offset, rows), e, cols, 4, r);
             }
         }
     }
@@ -287,7 +287,7 @@ internal sealed unsafe partial class CpuBackend
     // value made float32 in registers where the norm uses it (VectorGainMap), never read into a buffer, by the same
     // operations as on its float32 values (the same bits). False for a float32 gain or any other type (read through
     // TypedInput then).
-    private static bool StoredGainNorm(string operation, Storage a, Storage? b, Storage? sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
+    private static bool StoredGainNorm(CpuLaneSite operation, Storage a, Storage? b, Storage? sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
         if (NativeFloats(gain))
         {
@@ -302,14 +302,14 @@ internal sealed unsafe partial class CpuBackend
     }
 
     // A stored gain's norm's operands, run by the gain's read (TG).
-    private readonly struct GainNorm(string operation, Storage a, Storage? b, Storage? sum, Storage y, int rows, int cols, float eps, float offset) : IVectorUser
+    private readonly struct GainNorm(CpuLaneSite operation, Storage a, Storage? b, Storage? sum, Storage y, int rows, int cols, float eps, float offset) : IVectorUser
     {
         public bool Run<TG>(TG gain) where TG : struct, IVectorRead
         {
             fixed (float* wa = D(a), wb = b is null ? null : D(b), ps = sum is null ? null : V(sum), py = V(y))
             {
                 int step = RowStep(rows, cols, !NativeFloats(a) || b is not null && !NativeFloats(b));
-                TypedInput ta = new(a, wa, 0, (long)step * cols, operation), tb = b is null ? default : new(b, wb, 1, (long)step * cols, operation);
+                TypedInput ta = new(a, wa, 0, (long)step * cols, operation.Name), tb = b is null ? default : new(b, wb, 1, (long)step * cols, operation.Name);
                 for (int r = 0; r < rows; r += step)
                 {
                     int e = Math.Min(rows, r + step);
@@ -418,7 +418,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 int e = Math.Min(rows, r + step);
                 long at = (long)r * cols, count = (long)(e - r) * cols;
-                Rows("RmsNormBackward", new RmsBackRows(tdy.Range(at, count), ty.Range(at, count), pi, pdx, cols, rows), e, cols, 4, r);
+                Rows(CpuLaneSites.RmsNormBackward, new RmsBackRows(tdy.Range(at, count), ty.Range(at, count), pi, pdx, cols, rows), e, cols, 4, r);
             }
         }
     }
@@ -471,7 +471,7 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows("LayerNorm", new LayerRows(tx.Range((long)r * cols, (long)(e - r) * cols), pg, pb, py, ps, cols, eps, rows), e, cols, 4, r);
+                Rows(CpuLaneSites.LayerNorm, new LayerRows(tx.Range((long)r * cols, (long)(e - r) * cols), pg, pb, py, ps, cols, eps, rows), e, cols, 4, r);
             }
         }
     }
@@ -510,7 +510,7 @@ internal sealed unsafe partial class CpuBackend
                 for (int r = 0; r < rows; r += step)
                 {
                     int e = Math.Min(rows, r + step);
-                    Rows("LayerNorm", new StoredLayerRows<TG, TB>(tx.Range((long)r * cols, (long)(e - r) * cols), gamma, beta, py, ps, cols, eps, rows), e, cols, 4, r);
+                    Rows(CpuLaneSites.LayerNorm, new StoredLayerRows<TG, TB>(tx.Range((long)r * cols, (long)(e - r) * cols), gamma, beta, py, ps, cols, eps, rows), e, cols, 4, r);
                 }
             }
 
@@ -621,7 +621,7 @@ internal sealed unsafe partial class CpuBackend
                 {
                     int e = Math.Min(rows, r + step);
                     long at = (long)r * cols, count = (long)(e - r) * cols;
-                    Rows("LayerNormBackward", new LayerBackRows(tx.Range(at, count), pg, tdy.Range(at, count), ps, pdx, cols, rows), e, cols, 8, r);
+                    Rows(CpuLaneSites.LayerNormBackward, new LayerBackRows(tx.Range(at, count), pg, tdy.Range(at, count), ps, pdx, cols, rows), e, cols, 8, r);
                 }
             }
 
@@ -632,7 +632,7 @@ internal sealed unsafe partial class CpuBackend
 
             if (!typed)
             {
-                Elements("LayerNormBackward columns", new LayerColumns(wx, wdy, ps, pdg, pdb, rows, cols, 0, rows, null, null), cols, rows * 2);
+                Elements(CpuLaneSites.LayerNormBackwardColumns, new LayerColumns(wx, wdy, ps, pdg, pdb, rows, cols, 0, rows, null, null), cols, rows * 2);
                 return;
             }
 
@@ -645,7 +645,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 int e = Math.Min(rows, r + step);
                 long at = (long)r * cols, count = (long)(e - r) * cols;
-                Elements("LayerNormBackward columns", new LayerColumns(tx.Range(at, count), tdy.Range(at, count), ps, pdg, pdb, rows, cols, r, e, sumG, sumB), cols,
+                Elements(CpuLaneSites.LayerNormBackwardColumns, new LayerColumns(tx.Range(at, count), tdy.Range(at, count), ps, pdg, pdb, rows, cols, r, e, sumG, sumB), cols,
                     (e - r) * 2);
             }
 
@@ -778,7 +778,7 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows("Rope", new RopeRows<FloatVector>(tx.Range((long)r * dim, (long)(e - r) * dim), py, pc, ps, ids, default, false, heads, steps, dim, dim, half,
+                Rows(CpuLaneSites.Rope, new RopeRows<FloatVector>(tx.Range((long)r * dim, (long)(e - r) * dim), py, pc, ps, ids, default, false, heads, steps, dim, dim, half,
                     interleaved, sign, 0f, 0f, rows, tc, ts), e, 2 * half, 4, r);
             }
         }
@@ -823,7 +823,7 @@ internal sealed unsafe partial class CpuBackend
                 for (int r = 0; r < rows; r += step)
                 {
                     int e = Math.Min(rows, r + step);
-                    Rows("RmsNormRope", new RopeRows<TG>(tx.Range((long)r * cols, (long)(e - r) * cols), py, pc, ps, ids, gain, true, heads, steps, cols, cols, half,
+                    Rows(CpuLaneSites.RmsNormRope, new RopeRows<TG>(tx.Range((long)r * cols, (long)(e - r) * cols), py, pc, ps, ids, gain, true, heads, steps, cols, cols, half,
                         interleaved, 1f, eps, offset, rows, tc, ts), e, cols, 4, r);
                 }
             }
@@ -937,7 +937,7 @@ internal sealed unsafe partial class CpuBackend
         {
             var kernel = new HeadRows<TGQ, TGK>(q, k, v, gainQ, gainK, norm, epsQ, offsetQ, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, start,
                 batch, steps, heads, kvHeads, cols, capacity, stride, reads);
-            CpuBackend.Rows("NormRopeHeads", kernel, batch * steps * (heads + 2 * kvHeads), cols);
+            CpuBackend.Rows(CpuLaneSites.NormRopeHeads, kernel, batch * steps * (heads + 2 * kvHeads), cols);
         }
     }
 
@@ -1089,14 +1089,15 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wa = D(a), wv = D(v), pc = V(c))
         {
-            string name = gelu ? "BiasGelu" : "AddRowVector";
+            var site = gelu ? CpuLaneSites.BiasGelu : CpuLaneSites.AddRowVector;
+            string name = site.Name;
             int step = RowStep(rows, cols, !NativeFloats(a));
             TypedInput ta = new(a, wa, 0, (long)step * cols, name), tv = new(v, wv, 1, cols, name);
             float* pv = tv.Range(0, cols);
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
-                Rows(name, new RowVectorRows(ta.Range((long)r * cols, (long)(e - r) * cols), pv, pc, cols, rows, gelu), e, cols, gelu ? 24 : 1, r);
+                Rows(site, new RowVectorRows(ta.Range((long)r * cols, (long)(e - r) * cols), pv, pc, cols, rows, gelu), e, cols, gelu ? 24 : 1, r);
             }
         }
     }
@@ -1119,13 +1120,14 @@ internal sealed unsafe partial class CpuBackend
         {
             fixed (float* wa = D(a), pc = V(c))
             {
-                string name = gelu ? "BiasGelu" : "AddRowVector";
+                var site = gelu ? CpuLaneSites.BiasGelu : CpuLaneSites.AddRowVector;
+                string name = site.Name;
                 int step = RowStep(rows, cols, !NativeFloats(a));
                 var ta = new TypedInput(a, wa, 0, (long)step * cols, name);
                 for (int r = 0; r < rows; r += step)
                 {
                     int e = Math.Min(rows, r + step);
-                    Rows(name, new StoredVectorRows<TG>(ta.Range((long)r * cols, (long)(e - r) * cols), v, pc, cols, rows, gelu), e, cols, gelu ? 24 : 1, r);
+                    Rows(site, new StoredVectorRows<TG>(ta.Range((long)r * cols, (long)(e - r) * cols), v, pc, cols, rows, gelu), e, cols, gelu ? 24 : 1, r);
                 }
             }
 
@@ -1185,13 +1187,13 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
-    public override void SumRowsKernel(Storage x, Storage y, int rows, int cols) => ColumnSumsOf(x, 0, cols, y, rows, cols, "SumRows");
+    public override void SumRowsKernel(Storage x, Storage y, int rows, int cols) => ColumnSumsOf(x, 0, cols, y, rows, cols, CpuLaneSites.SumRows);
 
-    public override void SumColumnsKernel(Storage x, long offset, int ld, Storage y, int rows, int cols) => ColumnSumsOf(x, offset, ld, y, rows, cols, "SumColumns");
+    public override void SumColumnsKernel(Storage x, long offset, int ld, Storage y, int rows, int cols) => ColumnSumsOf(x, offset, ld, y, rows, cols, CpuLaneSites.SumColumns);
 
     // y[j] += Σ_r x[offset + r · ld + j]: float32's own x in one run; a typed x a chunk of rows at a time, each column's
     // sum carried in the thread's working row from one chunk to the next (the same terms in the same order), then added.
-    private static void ColumnSumsOf(Storage x, long offset, int ld, Storage y, int rows, int cols, string name)
+    private static void ColumnSumsOf(Storage x, long offset, int ld, Storage y, int rows, int cols, CpuLaneSite site)
     {
         if (Wide(x, y))
         {
@@ -1203,7 +1205,7 @@ internal sealed unsafe partial class CpuBackend
         {
             if (NativeFloats(x))
             {
-                Elements(name, new ColumnSums(wx, offset, ld, py, 0, rows, cols, null), cols, Math.Max(1, rows));
+                Elements(site, new ColumnSums(wx, offset, ld, py, 0, rows, cols, null), cols, Math.Max(1, rows));
                 return;
             }
 
@@ -1213,14 +1215,14 @@ internal sealed unsafe partial class CpuBackend
             }
 
             int step = Math.Max(1, ChunkValues / Math.Max(1, ld));
-            var tx = new TypedInput(x, wx, 0, (long)(Math.Min(step, rows) - 1) * ld + cols, name);
+            var tx = new TypedInput(x, wx, 0, (long)(Math.Min(step, rows) - 1) * ld + cols, site.Name);
             float* sums = WorkRow(0, cols);
             new Span<float>(sums, cols).Clear();
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
                 long at = offset + (long)r * ld;
-                Elements(name, new ColumnSums(tx.Range(at, (long)(e - r - 1) * ld + cols), offset, ld, py, r, e, cols, sums), cols, e - r);
+                Elements(site, new ColumnSums(tx.Range(at, (long)(e - r - 1) * ld + cols), offset, ld, py, r, e, cols, sums), cols, e - r);
             }
 
             for (int j = 0; j < cols; j++)
@@ -1283,7 +1285,7 @@ internal sealed unsafe partial class CpuBackend
         {
             if (NativeFloats(src))
             {
-                Rows("Copy2D", new CopyRows(ws + srcOffset, srcStride, pd + dstOffset, dstStride, cols, accumulate, rows), rows, cols, 1);
+                Rows(CpuLaneSites.Copy2D, new CopyRows(ws + srcOffset, srcStride, pd + dstOffset, dstStride, cols, accumulate, rows), rows, cols, 1);
                 return;
             }
 
@@ -1292,7 +1294,7 @@ internal sealed unsafe partial class CpuBackend
             for (int r = 0; r < rows; r++)
             {
                 float* row = ts.Range(srcOffset + (long)r * srcStride, cols) + srcOffset + (long)r * srcStride;
-                Rows("Copy2D", new CopyRows(row, 0, pd + dstOffset + (long)r * dstStride, 0, cols, accumulate, 1), 1, cols, 1);
+                Rows(CpuLaneSites.Copy2D, new CopyRows(row, 0, pd + dstOffset + (long)r * dstStride, 0, cols, accumulate, 1), 1, cols, 1);
             }
         }
     }
@@ -1416,7 +1418,7 @@ internal sealed unsafe partial class CpuBackend
             var ids = IndicesOf(indices, pi);
             if (NativeFloats(table))
             {
-                Rows("Gather", new GatherRows(pt, ids, py, dim, vocabulary, count), count, dim, 1);
+                Rows(CpuLaneSites.Gather, new GatherRows(pt, ids, py, dim, vocabulary, count), count, dim, 1);
                 return;
             }
 
@@ -1499,7 +1501,7 @@ internal sealed unsafe partial class CpuBackend
             for (int i = 0; i < count; i += step)
             {
                 int e = Math.Min(count, i + step);
-                Elements("ScatterAdd", new ScatterColumns(tdy.Range((long)i * dim, (long)(e - i) * dim), ids, pt, i, e, dim, vocabulary), dim, Math.Max(1, e - i));
+                Elements(CpuLaneSites.ScatterAdd, new ScatterColumns(tdy.Range((long)i * dim, (long)(e - i) * dim), ids, pt, i, e, dim, vocabulary), dim, Math.Max(1, e - i));
             }
         }
     }

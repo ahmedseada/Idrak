@@ -77,7 +77,7 @@ internal sealed partial class VulkanBackend : ISegmentedAttentionBackend
         var spanEnds = Allocate(count, zeroed: false);
         var origins = Allocate(count, zeroed: false);
         Span<byte> b = stackalloc byte[16];
-        Grid("segment_spans", count, [starts, spanStarts, spanEnds, origins], new Push(b).I(tables).I(rows).I(steps).I(Math.Max(window, 0)).Bytes);
+        Grid(VulkanKernels.SegmentSpansKernel, count, [starts, spanStarts, spanEnds, origins], new Push(b).I(tables).I(rows).I(steps).I(Math.Max(window, 0)).Bytes);
         return (spanStarts, spanEnds, origins);
     }
 }

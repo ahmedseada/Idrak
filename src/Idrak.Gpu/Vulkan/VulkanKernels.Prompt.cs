@@ -7,14 +7,15 @@ namespace Idrak.Gpu.Vulkan;
 // log-sum-exp.
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> PromptKernels()
-    {
-        yield return ("attention_tiled", () => TiledAttention("attention_tiled", logSumExp: false));
-        yield return ("attention_tiled_lse", () => TiledAttention("attention_tiled_lse", logSumExp: true));
+    internal static readonly VulkanKernelSpec AttentionTiledKernel = new("attention_tiled", () => TiledAttention("attention_tiled", logSumExp: false));
 
-        // attention_tiled for rows of different lengths (Backend.AttentionRows): each row from its own start.
-        yield return ("attention_tiled_rows_f32", () => TiledAttention("attention_tiled_rows_f32", logSumExp: false, rowStarts: true));
-    }
+    internal static readonly VulkanKernelSpec AttentionTiledLseKernel = new("attention_tiled_lse", () => TiledAttention("attention_tiled_lse", logSumExp: true));
+
+    // attention_tiled for rows of different lengths (Backend.AttentionRows): each row from its own start.
+    internal static readonly VulkanKernelSpec AttentionTiledRowsF32Kernel = new("attention_tiled_rows_f32", () => TiledAttention("attention_tiled_rows_f32", logSumExp: false, rowStarts: true));
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] PromptKernels() => [AttentionTiledKernel, AttentionTiledLseKernel, AttentionTiledRowsF32Kernel];
 
     /// <summary>Query rows one workgroup of the tiled attention takes at a width (the side of batched_matmul's square).</summary>
     public static int TiledAttentionRows(int width) => MatSide(width);

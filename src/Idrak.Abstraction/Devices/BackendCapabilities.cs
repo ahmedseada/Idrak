@@ -43,5 +43,5 @@ public sealed record BackendCapabilities
     /// attention reads q, keys and values (heads split and permuted) where they are, forward and backward. Default: none
     /// (every tensor a copy, as before views).
     /// </summary>
-    public IReadOnlySet<Operations.Operation> StridedInputs { get; init; } = new HashSet<Operations.Operation>();
+    public IReadOnlySet<Operations.Operation> StridedInputs { get; init; } = OperationSet.Empty;
 }

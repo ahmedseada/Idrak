@@ -244,7 +244,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* py = V(y))
         {
-            Elements("Fill", new FillMap(py, value, n), n);
+            Elements(CpuLaneSites.Fill, new FillMap(py, value, n), n);
         }
     }
 
@@ -265,7 +265,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide(x, y))
         {
-            Elements64("Unary " + op, Map64.Unary, (int)op, x, null, y, n);
+            Elements64(CpuLaneSites.UnaryFloat64[(int)op], Map64.Unary, (int)op, x, null, y, n);
             return;
         }
 
@@ -288,20 +288,20 @@ internal sealed unsafe partial class CpuBackend
         int work = UnaryWork(op);
         switch (op)
         {
-            case UnaryOp.Sigmoid: Elements("Unary Sigmoid", new Map1<SigmoidFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Tanh: Elements("Unary Tanh", new Map1<TanhFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Relu: Elements("Unary Relu", new Map1<ReluFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Square: Elements("Unary Square", new Map1<SquareFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Abs: Elements("Unary Abs", new Map1<AbsFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Exp: Elements("Unary Exp", new Map1<ExpFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Log: Elements("Unary Log", new Map1<LogFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Gelu: Elements("Unary Gelu", new Map1<GeluFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Sqrt: Elements("Unary Sqrt", new Map1<SqrtFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Sin: Elements("Unary Sin", new Map1<SinFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Cos: Elements("Unary Cos", new Map1<CosFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Silu: Elements("Unary Silu", new Map1<SiluFn>(px, py, n), last, work, first); break;
-            case UnaryOp.Sign: Elements("Unary Sign", new Map1<SignFn>(px, py, n), last, work, first); break;
-            case UnaryOp.GeluErf: Elements("Unary GeluErf", new Map1<GeluErfFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Sigmoid: Elements(CpuLaneSites.UnarySigmoid, new Map1<SigmoidFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Tanh: Elements(CpuLaneSites.UnaryTanh, new Map1<TanhFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Relu: Elements(CpuLaneSites.UnaryRelu, new Map1<ReluFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Square: Elements(CpuLaneSites.UnarySquare, new Map1<SquareFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Abs: Elements(CpuLaneSites.UnaryAbs, new Map1<AbsFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Exp: Elements(CpuLaneSites.UnaryExp, new Map1<ExpFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Log: Elements(CpuLaneSites.UnaryLog, new Map1<LogFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Gelu: Elements(CpuLaneSites.UnaryGelu, new Map1<GeluFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Sqrt: Elements(CpuLaneSites.UnarySqrt, new Map1<SqrtFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Sin: Elements(CpuLaneSites.UnarySin, new Map1<SinFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Cos: Elements(CpuLaneSites.UnaryCos, new Map1<CosFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Silu: Elements(CpuLaneSites.UnarySilu, new Map1<SiluFn>(px, py, n), last, work, first); break;
+            case UnaryOp.Sign: Elements(CpuLaneSites.UnarySign, new Map1<SignFn>(px, py, n), last, work, first); break;
+            case UnaryOp.GeluErf: Elements(CpuLaneSites.UnaryGeluErf, new Map1<GeluErfFn>(px, py, n), last, work, first); break;
             default: throw new ArgumentOutOfRangeException(nameof(op), op, "Not a unary function.");
         }
     }
@@ -311,7 +311,7 @@ internal sealed unsafe partial class CpuBackend
         if (Wide64(x, y, dy, dx))
         {
             // In float64 (an input or the gradient needing it), written in dx's type: dx += dy · f'(x, y).
-            Elements64("UnaryBackward " + op, Map64.UnaryBack, (int)op, x, y, dx, n, c: dy, d: dx);
+            Elements64(CpuLaneSites.UnaryBackwardFloat64[(int)op], Map64.UnaryBack, (int)op, x, y, dx, n, c: dy, d: dx);
             return;
         }
 
@@ -331,20 +331,20 @@ internal sealed unsafe partial class CpuBackend
         int work = UnaryWork(op) + 2;
         switch (op)
         {
-            case UnaryOp.Sigmoid: Elements("UnaryBackward Sigmoid", new MapBack<SigmoidFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Tanh: Elements("UnaryBackward Tanh", new MapBack<TanhFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Relu: Elements("UnaryBackward Relu", new MapBack<ReluFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Square: Elements("UnaryBackward Square", new MapBack<SquareFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Abs: Elements("UnaryBackward Abs", new MapBack<AbsFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Exp: Elements("UnaryBackward Exp", new MapBack<ExpFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Log: Elements("UnaryBackward Log", new MapBack<LogFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Gelu: Elements("UnaryBackward Gelu", new MapBack<GeluFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Sqrt: Elements("UnaryBackward Sqrt", new MapBack<SqrtFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Sin: Elements("UnaryBackward Sin", new MapBack<SinFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Cos: Elements("UnaryBackward Cos", new MapBack<CosFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Silu: Elements("UnaryBackward Silu", new MapBack<SiluFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.Sign: Elements("UnaryBackward Sign", new MapBack<SignFn>(px, py, pdy, pdx, n), last, work, first); break;
-            case UnaryOp.GeluErf: Elements("UnaryBackward GeluErf", new MapBack<GeluErfFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Sigmoid: Elements(CpuLaneSites.UnaryBackwardSigmoid, new MapBack<SigmoidFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Tanh: Elements(CpuLaneSites.UnaryBackwardTanh, new MapBack<TanhFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Relu: Elements(CpuLaneSites.UnaryBackwardRelu, new MapBack<ReluFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Square: Elements(CpuLaneSites.UnaryBackwardSquare, new MapBack<SquareFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Abs: Elements(CpuLaneSites.UnaryBackwardAbs, new MapBack<AbsFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Exp: Elements(CpuLaneSites.UnaryBackwardExp, new MapBack<ExpFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Log: Elements(CpuLaneSites.UnaryBackwardLog, new MapBack<LogFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Gelu: Elements(CpuLaneSites.UnaryBackwardGelu, new MapBack<GeluFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Sqrt: Elements(CpuLaneSites.UnaryBackwardSqrt, new MapBack<SqrtFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Sin: Elements(CpuLaneSites.UnaryBackwardSin, new MapBack<SinFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Cos: Elements(CpuLaneSites.UnaryBackwardCos, new MapBack<CosFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Silu: Elements(CpuLaneSites.UnaryBackwardSilu, new MapBack<SiluFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.Sign: Elements(CpuLaneSites.UnaryBackwardSign, new MapBack<SignFn>(px, py, pdy, pdx, n), last, work, first); break;
+            case UnaryOp.GeluErf: Elements(CpuLaneSites.UnaryBackwardGeluErf, new MapBack<GeluErfFn>(px, py, pdy, pdx, n), last, work, first); break;
             default: throw new ArgumentOutOfRangeException(nameof(op), op, "Not a unary function.");
         }
     }
@@ -353,7 +353,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide64(a, b, c))
         {
-            Elements64("Binary " + op, Map64.Binary, (int)op, a, b, c, n);
+            Elements64(CpuLaneSites.BinaryFloat64[(int)op], Map64.Binary, (int)op, a, b, c, n);
             return;
         }
 
@@ -367,11 +367,11 @@ internal sealed unsafe partial class CpuBackend
                 float* pa = ta.Range(i, e - i), pb = tb.Range(i, e - i), pc = tc.Into(i);
                 switch (op)
                 {
-                    case BinaryOp.Add: Elements("Binary Add", new Map2<AddFn>(pa, pb, pc, n), e, 1, i); break;
-                    case BinaryOp.Sub: Elements("Binary Sub", new Map2<SubFn>(pa, pb, pc, n), e, 1, i); break;
-                    case BinaryOp.Mul: Elements("Binary Mul", new Map2<MulFn>(pa, pb, pc, n), e, 1, i); break;
-                    case BinaryOp.Maximum: Elements("Binary Maximum", new Map2<MaxFn>(pa, pb, pc, n), e, 1, i); break;
-                    case BinaryOp.Minimum: Elements("Binary Minimum", new Map2<MinFn>(pa, pb, pc, n), e, 1, i); break;
+                    case BinaryOp.Add: Elements(CpuLaneSites.BinaryAdd, new Map2<AddFn>(pa, pb, pc, n), e, 1, i); break;
+                    case BinaryOp.Sub: Elements(CpuLaneSites.BinarySub, new Map2<SubFn>(pa, pb, pc, n), e, 1, i); break;
+                    case BinaryOp.Mul: Elements(CpuLaneSites.BinaryMul, new Map2<MulFn>(pa, pb, pc, n), e, 1, i); break;
+                    case BinaryOp.Maximum: Elements(CpuLaneSites.BinaryMaximum, new Map2<MaxFn>(pa, pb, pc, n), e, 1, i); break;
+                    case BinaryOp.Minimum: Elements(CpuLaneSites.BinaryMinimum, new Map2<MinFn>(pa, pb, pc, n), e, 1, i); break;
                     default: throw new ArgumentOutOfRangeException(nameof(op), op, "Not a binary function.");
                 }
 
@@ -388,7 +388,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, ta.Typed || tb.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("ExtremumBackward", new ExtremumMap(op == BinaryOp.Maximum, ta.Range(i, e - i), tb.Range(i, e - i), tdy.Range(i, e - i), pda, pdb, n), e, 2, i);
+                Elements(CpuLaneSites.ExtremumBackward, new ExtremumMap(op == BinaryOp.Maximum, ta.Range(i, e - i), tb.Range(i, e - i), tdy.Range(i, e - i), pda, pdb, n), e, 2, i);
             }
         }
     }
@@ -425,7 +425,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide(x, y))
         {
-            Elements64("Pow", Map64.Pow, 0, x, null, y, n, exponent);
+            Elements64(CpuLaneSites.PowFloat64, Map64.Pow, 0, x, null, y, n, exponent);
             return;
         }
 
@@ -435,7 +435,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("Pow", new PowMap(tx.Range(i, e - i), py, exponent, n), e, 64, i);
+                Elements(CpuLaneSites.Pow, new PowMap(tx.Range(i, e - i), py, exponent, n), e, 64, i);
             }
         }
     }
@@ -461,7 +461,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide64(x, dy, dx))
         {
-            Elements64("PowBackward", Map64.PowBack, 0, x, dy, dx, n, exponent, c: dx);
+            Elements64(CpuLaneSites.PowBackwardFloat64, Map64.PowBack, 0, x, dy, dx, n, exponent, c: dx);
             return;
         }
 
@@ -471,7 +471,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("PowBackward", new PowBackMap(tx.Range(i, e - i), tdy.Range(i, e - i), pdx, exponent, n), e, 64, i);
+                Elements(CpuLaneSites.PowBackward, new PowBackMap(tx.Range(i, e - i), tdy.Range(i, e - i), pdx, exponent, n), e, 64, i);
             }
         }
     }
@@ -498,7 +498,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide(x, y))
         {
-            Elements64("Clamp", Map64.Clamp, 0, x, null, y, n, min, max);
+            Elements64(CpuLaneSites.ClampFloat64, Map64.Clamp, 0, x, null, y, n, min, max);
             return;
         }
 
@@ -508,7 +508,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("Clamp", new ClampMap(tx.Range(i, e - i), py, min, max, n), e, 1, i);
+                Elements(CpuLaneSites.Clamp, new ClampMap(tx.Range(i, e - i), py, min, max, n), e, 1, i);
             }
         }
     }
@@ -528,7 +528,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide64(x, dy, dx))
         {
-            Elements64("ClampBackward", Map64.ClampBack, 0, x, dy, dx, n, min, max, c: dx);
+            Elements64(CpuLaneSites.ClampBackwardFloat64, Map64.ClampBack, 0, x, dy, dx, n, min, max, c: dx);
             return;
         }
 
@@ -538,7 +538,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("ClampBackward", new ClampBackMap(tx.Range(i, e - i), tdy.Range(i, e - i), pdx, min, max, n), e, 1, i);
+                Elements(CpuLaneSites.ClampBackward, new ClampBackMap(tx.Range(i, e - i), tdy.Range(i, e - i), pdx, min, max, n), e, 1, i);
             }
         }
     }
@@ -563,7 +563,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide(x, y))
         {
-            Elements64("LeakyRelu", Map64.Leaky, 0, x, null, y, n, slope);
+            Elements64(CpuLaneSites.LeakyReluFloat64, Map64.Leaky, 0, x, null, y, n, slope);
             return;
         }
 
@@ -573,7 +573,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("LeakyRelu", new LeakyMap(tx.Range(i, e - i), py, slope, n), e, 1, i);
+                Elements(CpuLaneSites.LeakyRelu, new LeakyMap(tx.Range(i, e - i), py, slope, n), e, 1, i);
             }
         }
     }
@@ -596,7 +596,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide64(x, dy, dx))
         {
-            Elements64("LeakyReluBackward", Map64.LeakyBack, 0, x, dy, dx, n, slope, c: dx);
+            Elements64(CpuLaneSites.LeakyReluBackwardFloat64, Map64.LeakyBack, 0, x, dy, dx, n, slope, c: dx);
             return;
         }
 
@@ -606,7 +606,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("LeakyReluBackward", new LeakyBackMap(tx.Range(i, e - i), tdy.Range(i, e - i), pdx, slope, n), e, 1, i);
+                Elements(CpuLaneSites.LeakyReluBackward, new LeakyBackMap(tx.Range(i, e - i), tdy.Range(i, e - i), pdx, slope, n), e, 1, i);
             }
         }
     }
@@ -630,7 +630,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide64(condition, a, b, y))
         {
-            Elements64("Where", Map64.Where, 0, condition, a, y, n, c: b);
+            Elements64(CpuLaneSites.WhereFloat64, Map64.Where, 0, condition, a, y, n, c: b);
             return;
         }
 
@@ -640,7 +640,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tc.Typed || ta.Typed || tb.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("Where", new WhereMap(tc.Range(i, e - i), ta.Range(i, e - i), tb.Range(i, e - i), py, n), e, 1, i);
+                Elements(CpuLaneSites.Where, new WhereMap(tc.Range(i, e - i), ta.Range(i, e - i), tb.Range(i, e - i), py, n), e, 1, i);
             }
         }
     }
@@ -664,7 +664,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tc.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("WhereBackward", new WhereBackMap(tc.Range(i, e - i), tdy.Range(i, e - i), pda, pdb, n), e, 1, i);
+                Elements(CpuLaneSites.WhereBackward, new WhereBackMap(tc.Range(i, e - i), tdy.Range(i, e - i), pda, pdb, n), e, 1, i);
             }
         }
     }
@@ -700,7 +700,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide(x, y))
         {
-            Elements64("Affine", Map64.Affine, 0, x, null, y, n, alpha, beta);
+            Elements64(CpuLaneSites.AffineFloat64, Map64.Affine, 0, x, null, y, n, alpha, beta);
             return;
         }
 
@@ -711,7 +711,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = tx.Typed || ty.Typed ? ty.Piece(ChunkValues) : Math.Max(1, n); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("Affine", new AffineMap(tx.Range(i, e - i), ty.Into(i), alpha, beta, n), e, 1, i);
+                Elements(CpuLaneSites.Affine, new AffineMap(tx.Range(i, e - i), ty.Into(i), alpha, beta, n), e, 1, i);
                 ty.Store(i, e - i);
             }
         }
@@ -733,7 +733,7 @@ internal sealed unsafe partial class CpuBackend
         if (Wide(x, y))
         {
             // y (its own values read in float64) += alpha · x, written in y's type.
-            Elements64("Axpy", Map64.Axpy, 0, x, y, y, n, alpha);
+            Elements64(CpuLaneSites.AxpyFloat64, Map64.Axpy, 0, x, y, y, n, alpha);
             return;
         }
 
@@ -743,7 +743,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("Axpy", new AxpyMap(tx.Range(i, e - i), py, alpha, n), e, 1, i);
+                Elements(CpuLaneSites.Axpy, new AxpyMap(tx.Range(i, e - i), py, alpha, n), e, 1, i);
             }
         }
     }
@@ -763,7 +763,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide64(a, b, c))
         {
-            Elements64("MulAdd", Map64.MulAdd, 0, a, b, c, n, c: c);
+            Elements64(CpuLaneSites.MulAddFloat64, Map64.MulAdd, 0, a, b, c, n, c: c);
             return;
         }
 
@@ -773,7 +773,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, ta.Typed || tb.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("MulAdd", new MulAddMap(ta.Range(i, e - i), tb.Range(i, e - i), pc, n), e, 1, i);
+                Elements(CpuLaneSites.MulAdd, new MulAddMap(ta.Range(i, e - i), tb.Range(i, e - i), pc, n), e, 1, i);
             }
         }
     }
@@ -799,14 +799,14 @@ internal sealed unsafe partial class CpuBackend
                 ReadDoubles(s, ws, 0, 1, &value);
             }
 
-            Elements64("AddBroadcastScalar", Map64.AddScalar, 0, y, null, y, n, scale, value);
+            Elements64(CpuLaneSites.AddBroadcastScalarFloat64, Map64.AddScalar, 0, y, null, y, n, scale, value);
             return;
         }
 
         fixed (float* ws = D(s), py = V(y))
         {
             var ts = new TypedInput(s, ws, 0, 1, "AddBroadcastScalar");
-            Elements("AddBroadcastScalar", new AxpyScalarMap(py, scale, *ts.Range(0, 1), n), n);
+            Elements(CpuLaneSites.AddBroadcastScalar, new AxpyScalarMap(py, scale, *ts.Range(0, 1), n), n);
         }
     }
 
@@ -835,7 +835,7 @@ internal sealed unsafe partial class CpuBackend
     {
         if (Wide(x, y))
         {
-            Elements64("InvSqrt", Map64.InvSqrt, 0, x, null, y, n, eps);
+            Elements64(CpuLaneSites.InvSqrtFloat64, Map64.InvSqrt, 0, x, null, y, n, eps);
             return;
         }
 
@@ -845,7 +845,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("InvSqrt", new InvSqrtMap(tx.Range(i, e - i), py, eps, n), e, 4, i);
+                Elements(CpuLaneSites.InvSqrt, new InvSqrtMap(tx.Range(i, e - i), py, eps, n), e, 4, i);
             }
         }
     }
@@ -883,10 +883,10 @@ internal sealed unsafe partial class CpuBackend
         last = last < 0 ? n : last;
         switch (kind)
         {
-            case 0: Elements("GatedActivation SiLU", new Map2<GatedSilu>(pg, pu, py, n), last, 24, first); break;
-            case 1: Elements("GatedActivation GELU", new Map2<GatedGelu>(pg, pu, py, n), last, 24, first); break;
-            case 2: Elements("GatedActivation ReLU", new Map2<GatedRelu>(pg, pu, py, n), last, 1, first); break;
-            case 3: Elements("GatedActivation tanh-sigmoid", new Map2<GatedTanhSigmoid>(pg, pu, py, n), last, 48, first); break;
+            case 0: Elements(CpuLaneSites.GatedActivationSiLU, new Map2<GatedSilu>(pg, pu, py, n), last, 24, first); break;
+            case 1: Elements(CpuLaneSites.GatedActivationGELU, new Map2<GatedGelu>(pg, pu, py, n), last, 24, first); break;
+            case 2: Elements(CpuLaneSites.GatedActivationReLU, new Map2<GatedRelu>(pg, pu, py, n), last, 1, first); break;
+            case 3: Elements(CpuLaneSites.GatedActivationTanhSigmoid, new Map2<GatedTanhSigmoid>(pg, pu, py, n), last, 48, first); break;
             default: throw new ArgumentOutOfRangeException(nameof(kind), kind, "A gated activation is 0 (SiLU), 1 (GELU), 2 (ReLU) or 3 (tanh · sigmoid).");
         }
     }
@@ -925,7 +925,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tg.Typed || tu.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("GatedActivationBackward", new GatedBackMap(kind, flags, tg.Range(i, e - i), tu.Range(i, e - i), tdy.Range(i, e - i), pdg, pdu, n), e, 48, i);
+                Elements(CpuLaneSites.GatedActivationBackward, new GatedBackMap(kind, flags, tg.Range(i, e - i), tu.Range(i, e - i), tdy.Range(i, e - i), pdg, pdu, n), e, 48, i);
             }
         }
     }
@@ -1006,7 +1006,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("Dropout", new DropoutMap(tx.Range(i, e - i), py, null, p, seed, n, accumulate: false), e, 8, i);
+                Elements(CpuLaneSites.Dropout, new DropoutMap(tx.Range(i, e - i), py, null, p, seed, n, accumulate: false), e, 8, i);
             }
         }
     }
@@ -1019,7 +1019,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("DropoutBackward", new DropoutMap(tdy.Range(i, e - i), pdx, null, p, seed, n, accumulate: true), e, 8, i);
+                Elements(CpuLaneSites.DropoutBackward, new DropoutMap(tdy.Range(i, e - i), pdx, null, p, seed, n, accumulate: true), e, 8, i);
             }
         }
     }
@@ -1032,7 +1032,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0, step = Step(n, tr.Typed || tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("AddDropout", new DropoutMap(tx.Range(i, e - i), py, tr.Range(i, e - i), p, seed, n, accumulate: false), e, 8, i);
+                Elements(CpuLaneSites.AddDropout, new DropoutMap(tx.Range(i, e - i), py, tr.Range(i, e - i), p, seed, n, accumulate: false), e, 8, i);
             }
         }
     }
@@ -1077,7 +1077,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 long e = Math.Min(n, i + step);
                 float* pp = tp.Range(i, e - i), pv = v is null ? null : tv.Range(i, e - i);
-                Elements("SgdStep", new SgdMap(pp, tg.Range(i, e - i), pv, lr, momentum, n), e, 2, i);
+                Elements(CpuLaneSites.SgdStep, new SgdMap(pp, tg.Range(i, e - i), pv, lr, momentum, n), e, 2, i);
                 tp.Store(i, e - i);
                 tv.Store(i, e - i);
             }
@@ -1121,7 +1121,7 @@ internal sealed unsafe partial class CpuBackend
             for (long i = 0; i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
-                Elements("AdamStep", new AdamMap(tp.Range(i, e - i), tg.Range(i, e - i), tm.Range(i, e - i), tv.Range(i, e - i), lr, beta1, beta2, eps, n), e, 8, i);
+                Elements(CpuLaneSites.AdamStep, new AdamMap(tp.Range(i, e - i), tg.Range(i, e - i), tm.Range(i, e - i), tv.Range(i, e - i), lr, beta1, beta2, eps, n), e, 8, i);
                 tp.Store(i, e - i);
                 tm.Store(i, e - i);
                 tv.Store(i, e - i);
@@ -1230,7 +1230,7 @@ internal sealed unsafe partial class CpuBackend
                 int end = Math.Min(chunks, c + step);
                 long at = (long)c * SumChunk;
                 float* px = x.Range(at, Math.Min(n, (long)end * SumChunk) - at);
-                Rows(squares ? "SumSquares" : "Sum", new ChunkSums(px, ps, n, squares), end, SumChunk, 1, c);
+                Rows(squares ? CpuLaneSites.SumSquares : CpuLaneSites.Sum, new ChunkSums(px, ps, n, squares), end, SumChunk, 1, c);
             }
         }
 

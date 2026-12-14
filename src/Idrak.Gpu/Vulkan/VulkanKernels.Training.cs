@@ -11,14 +11,13 @@ internal static partial class VulkanKernels
     /// <summary>Values each partial of the two-pass reductions keeps (count, mean, M2; or two sums and an unused one).</summary>
     public const int PartialStride = 3;
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> TrainingKernels()
-    {
-        // dx += rstd · (g - mean(g) - x̂ · mean(g · x̂)) per row, g = dy · gamma, x̂ = (x - mean) · rstd from the stats the
-        // forward pass kept (stats[r] = mean, stats[rows + r] = rstd); a workgroup per row, or an invocation ("_narrow").
-        foreach (bool narrow in new[] { false, true })
+    // dx += rstd · (g - mean(g) - x̂ · mean(g · x̂)) per row, g = dy · gamma, x̂ = (x - mean) · rstd from the stats the
+    // forward pass kept (stats[r] = mean, stats[rows + r] = rstd); a workgroup per row, or an invocation ("_narrow").
+    // The layer norm's gradient, wide [0] and narrow [1] (by `narrow`).
+    internal static readonly VulkanKernelSpec[] LayerNormBackwardKernels = [.. new[] { false, true }.Select(narrow =>
         {
             string name = narrow ? "layer_norm_backward_narrow" : "layer_norm_backward";
-            yield return (name, () =>
+                return new VulkanKernelSpec(name, () =>
             {
                 var k = new KernelBuilder(name, Block);
                 var (x, gamma, dy, stats, dx) = (k.Buffer("x"), k.Buffer("gamma"), k.Buffer("dy"), k.Buffer("stats"), k.Buffer("dx"));
@@ -47,16 +46,16 @@ internal static partial class VulkanKernels
                 });
                 return k.Build();
             });
-        }
+        })];
 
-        // First pass of the column reductions: one invocation per (split s, column j) takes rows [s·chunk, (s+1)·chunk) of
-        // the block a[offset + r·ld + j] (chunk a power of two of SplitLeaf-row leaves) and writes part[(s·cols + j)·3 …]:
-        //   mode 0: count, mean and Σ(a - mean)² (the moments, for normalization statistics);
-        //   mode 1: Σ a and Σ a·b (b may be a again);
-        //   mode 2: Σ b·x̂ and Σ b with x̂ = (a - stats[r]) · stats[rows + r] (layer-norm gamma and beta gradients).
-        // In the two-pass reductions' one order (VulkanKernels.Order.cs): each leaf's sums in turn from +0 (its moments:
-        // its mean, then the squares about it), the leaves through a PairwiseStack.
-        yield return ("group_partials_columns", () =>
+    // First pass of the column reductions: one invocation per (split s, column j) takes rows [s·chunk, (s+1)·chunk) of
+    // the block a[offset + r·ld + j] (chunk a power of two of SplitLeaf-row leaves) and writes part[(s·cols + j)·3 …]:
+    //   mode 0: count, mean and Σ(a - mean)² (the moments, for normalization statistics);
+    //   mode 1: Σ a and Σ a·b (b may be a again);
+    //   mode 2: Σ b·x̂ and Σ b with x̂ = (a - stats[r]) · stats[rows + r] (layer-norm gamma and beta gradients).
+    // In the two-pass reductions' one order (VulkanKernels.Order.cs): each leaf's sums in turn from +0 (its moments:
+    // its mean, then the squares about it), the leaves through a PairwiseStack.
+    internal static readonly VulkanKernelSpec GroupPartialsColumnsKernel = new("group_partials_columns", () =>
         {
             var k = new KernelBuilder("group_partials_columns", Block);
             var (a, b, stats, part) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("stats"), k.Buffer("part"));
@@ -86,14 +85,14 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // First pass of the group reductions over long contiguous runs: a workgroup per (group g, split s) of the
-        // [outer, groups, inner] view (group g holds M = outer · inner elements, element m at ((m / inner) · groups + g) ·
-        // inner + m % inner) takes elements [s·chunk, (s+1)·chunk) (chunk a power of two of SplitLeaf-element leaves)
-        // and writes part[(g·splits + s)·3 …]: mode 0 the moments (count, mean, M2), mode 1 Σ a and Σ a·b. In the
-        // two-pass reductions' one order: invocation t takes an aligned run of the split's leaves (each leaf's sums in
-        // turn, the leaves through a PairwiseStack), the invocations' results then merged in the pairwise tree of
-        // consecutive invocations (KernelBuilder.ReducePairwise), so any width gives the same bits.
-        yield return ("group_partials_rows", () =>
+    // First pass of the group reductions over long contiguous runs: a workgroup per (group g, split s) of the
+    // [outer, groups, inner] view (group g holds M = outer · inner elements, element m at ((m / inner) · groups + g) ·
+    // inner + m % inner) takes elements [s·chunk, (s+1)·chunk) (chunk a power of two of SplitLeaf-element leaves)
+    // and writes part[(g·splits + s)·3 …]: mode 0 the moments (count, mean, M2), mode 1 Σ a and Σ a·b. In the
+    // two-pass reductions' one order: invocation t takes an aligned run of the split's leaves (each leaf's sums in
+    // turn, the leaves through a PairwiseStack), the invocations' results then merged in the pairwise tree of
+    // consecutive invocations (KernelBuilder.ReducePairwise), so any width gives the same bits.
+    internal static readonly VulkanKernelSpec GroupPartialsRowsKernel = new("group_partials_rows", () =>
         {
             var k = new KernelBuilder("group_partials_rows", Block);
             var (a, b, part) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("part"));
@@ -135,11 +134,11 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Second pass: one invocation per group g merges its partials p = s·strideS + g·strideG + i: for each i < count in
-        // turn its splits s < splits in their pairwise tree (aligned subtrees of the leaves), then the i's from the
-        // first. Mode 0 merges moments (Chan et al., the left part first) into mean (out0), biased variance (out1) and
-        // 1 / sqrt(variance + eps) (out2); mode 1 adds the first sums to out0 (flags bit 0) and the second to out1 (bit 1).
-        yield return ("group_finish", () =>
+    // Second pass: one invocation per group g merges its partials p = s·strideS + g·strideG + i: for each i < count in
+    // turn its splits s < splits in their pairwise tree (aligned subtrees of the leaves), then the i's from the
+    // first. Mode 0 merges moments (Chan et al., the left part first) into mean (out0), biased variance (out1) and
+    // 1 / sqrt(variance + eps) (out2); mode 1 adds the first sums to out0 (flags bit 0) and the second to out1 (bit 1).
+    internal static readonly VulkanKernelSpec GroupFinishKernel = new("group_finish", () =>
         {
             var k = new KernelBuilder("group_finish", Block);
             var (part, out0, out1, out2) = (k.Buffer("part"), k.Buffer("out0"), k.Buffer("out1"), k.Buffer("out2"));
@@ -183,8 +182,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y = (x - mean[g]) · invStd[g] as the CPU computes it (x · invStd + (-mean · invStd)), g = (i / inner) % groups.
-        yield return ("norm_apply", () =>
+    // y = (x - mean[g]) · invStd[g] as the CPU computes it (x · invStd + (-mean · invStd)), g = (i / inner) % groups.
+    internal static readonly VulkanKernelSpec NormApplyKernel = new("norm_apply", () =>
         {
             var k = new KernelBuilder("norm_apply", Block);
             var (x, mean, invStd, y) = (k.Buffer("x"), k.Buffer("mean"), k.Buffer("invStd"), k.Buffer("y"));
@@ -198,8 +197,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dx += dxhat · invStd + (xhat · (-invStd · sum2 / M) - invStd · sum1 / M), the CPU's two passes in one.
-        yield return ("norm_backward", () =>
+    // dx += dxhat · invStd + (xhat · (-invStd · sum2 / M) - invStd · sum1 / M), the CPU's two passes in one.
+    internal static readonly VulkanKernelSpec NormBackwardKernel = new("norm_backward", () =>
         {
             var k = new KernelBuilder("norm_backward", Block);
             var (dxhat, xhat, sum1, sum2, invStd, dx) = (k.Buffer("dxhat"), k.Buffer("xhat"), k.Buffer("sum1"), k.Buffer("sum2"), k.Buffer("invStd"), k.Buffer("dx"));
@@ -214,10 +213,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("group_scale_shift", () => GroupScaleShift("group_scale_shift", null, 0));
+    internal static readonly VulkanKernelSpec GroupScaleShiftKernel = new("group_scale_shift", () => GroupScaleShift("group_scale_shift", null, 0));
 
-        // c[i] = bias[i % cols] (the bias rows a product then adds itself to).
-        yield return ("broadcast_rows", () =>
+    // c[i] = bias[i % cols] (the bias rows a product then adds itself to).
+    internal static readonly VulkanKernelSpec BroadcastRowsKernel = new("broadcast_rows", () =>
         {
             var k = new KernelBuilder("broadcast_rows", Block);
             var (bias, c) = (k.Buffer("bias"), k.Buffer("c"));
@@ -226,9 +225,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // part[offset + group] = Σ x² over the group's elements (i ≡ group · width + lane, step groups · width): the first
-        // pass of the global gradient norm, one dispatch per tensor.
-        yield return ("sum_squares_partials", () =>
+    // part[offset + group] = Σ x² over the group's elements (i ≡ group · width + lane, step groups · width): the first
+    // pass of the global gradient norm, one dispatch per tensor.
+    internal static readonly VulkanKernelSpec SumSquaresPartialsKernel = new("sum_squares_partials", () =>
         {
             var k = new KernelBuilder("sum_squares_partials", Block);
             var (x, part) = (k.Buffer("x"), k.Buffer("part"));
@@ -241,9 +240,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // factor[0] = min(1, maxNorm / √Σ part) (1 when the sum is 0): one workgroup adds the partials, lane-strided and
-        // then through a fixed tree.
-        yield return ("clip_factor_partials", () =>
+    // factor[0] = min(1, maxNorm / √Σ part) (1 when the sum is 0): one workgroup adds the partials, lane-strided and
+    // then through a fixed tree.
+    internal static readonly VulkanKernelSpec ClipFactorPartialsKernel = new("clip_factor_partials", () =>
         {
             var k = new KernelBuilder("clip_factor_partials", Block);
             var (part, factor) = (k.Buffer("part"), k.Buffer("factor"));
@@ -256,9 +255,9 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // AdamW with the gradient scaled by factor[0]: p = p · decay - lr · m / (√v + eps) with m, v updated in place; zero ≠
-        // 0 also clears the gradient.
-        yield return ("fused_adamw", () =>
+    // AdamW with the gradient scaled by factor[0]: p = p · decay - lr · m / (√v + eps) with m, v updated in place; zero ≠
+    // 0 also clears the gradient.
+    internal static readonly VulkanKernelSpec FusedAdamwKernel = new("fused_adamw", () =>
         {
             var k = new KernelBuilder("fused_adamw", Block);
             var (p, g, m, v, factor) = (k.Buffer("p"), k.Buffer("g"), k.Buffer("m"), k.Buffer("v"), k.Buffer("factor"));
@@ -279,9 +278,12 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("attention_backward_dq", AttentionBackwardQueries);
-        yield return ("attention_backward_dkv", AttentionBackwardKeys);
-    }
+    internal static readonly VulkanKernelSpec AttentionBackwardDqKernel = new("attention_backward_dq", AttentionBackwardQueries);
+
+    internal static readonly VulkanKernelSpec AttentionBackwardDkvKernel = new("attention_backward_dkv", AttentionBackwardKeys);
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] TrainingKernels() => [.. LayerNormBackwardKernels, GroupPartialsColumnsKernel, GroupPartialsRowsKernel, GroupFinishKernel, NormApplyKernel, NormBackwardKernel, GroupScaleShiftKernel, BroadcastRowsKernel, SumSquaresPartialsKernel, ClipFactorPartialsKernel, FusedAdamwKernel, AttentionBackwardDqKernel, AttentionBackwardDkvKernel];
 
     // n / d rounded as the CPU divides: the quotient corrected by its residual (the device's division may be a few ulp off).
     private static Val Quotient(KernelBuilder k, Val n, Val d)

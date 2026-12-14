@@ -15,9 +15,7 @@ internal static partial class VulkanKernels
         return k.Select(x.Eq(k.Float(0f)), atZero, k.Select(x < 0f, r * negative, r));
     }
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> PointwiseKernels()
-    {
-        yield return ("pow", () =>
+    internal static readonly VulkanKernelSpec PowKernel = new("pow", () =>
         {
             var k = new KernelBuilder("pow", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -26,8 +24,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // dx += dy · (p + 1) · x^p, with p the exponent less one (and the power's parts for it).
-        yield return ("pow_backward", () =>
+    // dx += dy · (p + 1) · x^p, with p the exponent less one (and the power's parts for it).
+    internal static readonly VulkanKernelSpec PowBackwardKernel = new("pow_backward", () =>
         {
             var k = new KernelBuilder("pow_backward", Block);
             var (x, dy, dx) = (k.Buffer("x"), k.Buffer("dy"), k.Buffer("dx"));
@@ -36,7 +34,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("clamp", () =>
+    internal static readonly VulkanKernelSpec ClampKernel = new("clamp", () =>
         {
             var k = new KernelBuilder("clamp", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -45,7 +43,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("clamp_backward", () =>
+    internal static readonly VulkanKernelSpec ClampBackwardKernel = new("clamp_backward", () =>
         {
             var k = new KernelBuilder("clamp_backward", Block);
             var (x, dy, dx) = (k.Buffer("x"), k.Buffer("dy"), k.Buffer("dx"));
@@ -54,8 +52,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y = x where x > 0, slope · x elsewhere; dx += dy where x > 0, slope · dy elsewhere.
-        yield return ("leaky_relu", () =>
+    // y = x where x > 0, slope · x elsewhere; dx += dy where x > 0, slope · dy elsewhere.
+    internal static readonly VulkanKernelSpec LeakyReluKernel = new("leaky_relu", () =>
         {
             var k = new KernelBuilder("leaky_relu", Block);
             var (x, y) = (k.Buffer("x"), k.Buffer("y"));
@@ -64,7 +62,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("leaky_relu_backward", () =>
+    internal static readonly VulkanKernelSpec LeakyReluBackwardKernel = new("leaky_relu_backward", () =>
         {
             var k = new KernelBuilder("leaky_relu_backward", Block);
             var (x, dy, dx) = (k.Buffer("x"), k.Buffer("dy"), k.Buffer("dx"));
@@ -73,7 +71,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("where", () =>
+    internal static readonly VulkanKernelSpec WhereKernel = new("where", () =>
         {
             var k = new KernelBuilder("where", Block);
             var (condition, a, b, y) = (k.Buffer("condition"), k.Buffer("a"), k.Buffer("b"), k.Buffer("y"));
@@ -82,8 +80,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // da += dy where the condition is non-zero (flags & 1), db += dy elsewhere (flags & 2).
-        yield return ("where_backward", () =>
+    // da += dy where the condition is non-zero (flags & 1), db += dy elsewhere (flags & 2).
+    internal static readonly VulkanKernelSpec WhereBackwardKernel = new("where_backward", () =>
         {
             var k = new KernelBuilder("where_backward", Block);
             var (condition, dy, da, db) = (k.Buffer("condition"), k.Buffer("dy"), k.Buffer("da"), k.Buffer("db"));
@@ -98,8 +96,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // The gradient of max(a, b) (flags & 4 clear) or min(a, b): to a where it won (ties to a), else to b; flags as above.
-        yield return ("extremum_backward", () =>
+    // The gradient of max(a, b) (flags & 4 clear) or min(a, b): to a where it won (ties to a), else to b; flags as above.
+    internal static readonly VulkanKernelSpec ExtremumBackwardKernel = new("extremum_backward", () =>
         {
             var k = new KernelBuilder("extremum_backward", Block);
             var (a, b, dy, da, db) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("dy"), k.Buffer("da"), k.Buffer("db"));
@@ -113,5 +111,7 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] PointwiseKernels() => [PowKernel, PowBackwardKernel, ClampKernel, ClampBackwardKernel, LeakyReluKernel, LeakyReluBackwardKernel, WhereKernel, WhereBackwardKernel, ExtremumBackwardKernel];
 }

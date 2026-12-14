@@ -77,7 +77,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Fill))
         {
-            FellBack(Ops.Fill.Name, refused, "the host");
+            FellBack(Ops.Fill, refused, "the host");
             FillOnHost(y, n, value);
         }
     }
@@ -85,7 +85,7 @@ public abstract partial class Backend
     // The host fallback of Fill (the default body of FillKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void FillOnHost(Storage y, int n, float value)
     {
-        using var h = new HostCall(this, nameof(Fill));
+        using var h = new HostCall(this, Ops.Fill);
         Cpu.CpuBackend.Instance.Fill(h[y], n, value);
     }
 
@@ -139,7 +139,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Unary))
         {
-            FellBack(Ops.Unary.Name, refused, "the host");
+            FellBack(Ops.Unary, refused, "the host");
             UnaryOnHost(op, x, y, n);
         }
     }
@@ -147,7 +147,7 @@ public abstract partial class Backend
     // The host fallback of Unary (the default body of UnaryKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void UnaryOnHost(UnaryOp op, Storage x, Storage y, int n)
     {
-        using var h = new HostCall(this, nameof(Unary));
+        using var h = new HostCall(this, Ops.Unary);
         Cpu.CpuBackend.Instance.Unary(op, h[x], h[y], n);
     }
 
@@ -201,7 +201,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.UnaryBackward))
         {
-            FellBack(Ops.UnaryBackward.Name, refused, "the host");
+            FellBack(Ops.UnaryBackward, refused, "the host");
             UnaryBackwardOnHost(op, x, y, dy, dx, n);
         }
     }
@@ -209,7 +209,7 @@ public abstract partial class Backend
     // The host fallback of UnaryBackward (the default body of UnaryBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void UnaryBackwardOnHost(UnaryOp op, Storage x, Storage y, Storage dy, Storage dx, int n)
     {
-        using var h = new HostCall(this, nameof(UnaryBackward));
+        using var h = new HostCall(this, Ops.UnaryBackward);
         Cpu.CpuBackend.Instance.UnaryBackward(op, h[x], h[y], h[dy], h[dx], n);
     }
 
@@ -263,7 +263,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Binary))
         {
-            FellBack(Ops.Binary.Name, refused, "the host");
+            FellBack(Ops.Binary, refused, "the host");
             BinaryOnHost(op, a, b, c, n);
         }
     }
@@ -271,7 +271,7 @@ public abstract partial class Backend
     // The host fallback of Binary (the default body of BinaryKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void BinaryOnHost(BinaryOp op, Storage a, Storage b, Storage c, int n)
     {
-        using var h = new HostCall(this, nameof(Binary));
+        using var h = new HostCall(this, Ops.Binary);
         Cpu.CpuBackend.Instance.Binary(op, h[a], h[b], h[c], n);
     }
 
@@ -328,7 +328,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExtremumBackward))
         {
-            FellBack(Ops.ExtremumBackward.Name, refused, "the host");
+            FellBack(Ops.ExtremumBackward, refused, "the host");
             ExtremumBackwardOnHost(op, a, b, dy, da, db, n);
         }
     }
@@ -336,7 +336,7 @@ public abstract partial class Backend
     // The host fallback of ExtremumBackward (the default body of ExtremumBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ExtremumBackwardOnHost(BinaryOp op, Storage a, Storage b, Storage dy, Storage? da, Storage? db, int n)
     {
-        using var h = new HostCall(this, nameof(ExtremumBackward));
+        using var h = new HostCall(this, Ops.ExtremumBackward);
         Cpu.CpuBackend.Instance.ExtremumBackward(op, h[a], h[b], h[dy], h.Maybe(da), h.Maybe(db), n);
     }
 
@@ -390,7 +390,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Pow))
         {
-            FellBack(Ops.Pow.Name, refused, "the host");
+            FellBack(Ops.Pow, refused, "the host");
             PowOnHost(x, y, n, exponent);
         }
     }
@@ -398,7 +398,7 @@ public abstract partial class Backend
     // The host fallback of Pow (the default body of PowKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void PowOnHost(Storage x, Storage y, int n, float exponent)
     {
-        using var h = new HostCall(this, nameof(Pow));
+        using var h = new HostCall(this, Ops.Pow);
         Cpu.CpuBackend.Instance.Pow(h[x], h[y], n, exponent);
     }
 
@@ -452,7 +452,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.PowBackward))
         {
-            FellBack(Ops.PowBackward.Name, refused, "the host");
+            FellBack(Ops.PowBackward, refused, "the host");
             PowBackwardOnHost(x, dy, dx, n, exponent);
         }
     }
@@ -460,7 +460,7 @@ public abstract partial class Backend
     // The host fallback of PowBackward (the default body of PowBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void PowBackwardOnHost(Storage x, Storage dy, Storage dx, int n, float exponent)
     {
-        using var h = new HostCall(this, nameof(PowBackward));
+        using var h = new HostCall(this, Ops.PowBackward);
         Cpu.CpuBackend.Instance.PowBackward(h[x], h[dy], h[dx], n, exponent);
     }
 
@@ -514,7 +514,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Clamp))
         {
-            FellBack(Ops.Clamp.Name, refused, "the host");
+            FellBack(Ops.Clamp, refused, "the host");
             ClampOnHost(x, y, n, min, max);
         }
     }
@@ -522,7 +522,7 @@ public abstract partial class Backend
     // The host fallback of Clamp (the default body of ClampKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ClampOnHost(Storage x, Storage y, int n, float min, float max)
     {
-        using var h = new HostCall(this, nameof(Clamp));
+        using var h = new HostCall(this, Ops.Clamp);
         Cpu.CpuBackend.Instance.Clamp(h[x], h[y], n, min, max);
     }
 
@@ -576,7 +576,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ClampBackward))
         {
-            FellBack(Ops.ClampBackward.Name, refused, "the host");
+            FellBack(Ops.ClampBackward, refused, "the host");
             ClampBackwardOnHost(x, dy, dx, n, min, max);
         }
     }
@@ -584,7 +584,7 @@ public abstract partial class Backend
     // The host fallback of ClampBackward (the default body of ClampBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ClampBackwardOnHost(Storage x, Storage dy, Storage dx, int n, float min, float max)
     {
-        using var h = new HostCall(this, nameof(ClampBackward));
+        using var h = new HostCall(this, Ops.ClampBackward);
         Cpu.CpuBackend.Instance.ClampBackward(h[x], h[dy], h[dx], n, min, max);
     }
 
@@ -638,7 +638,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LeakyRelu))
         {
-            FellBack(Ops.LeakyRelu.Name, refused, "the host");
+            FellBack(Ops.LeakyRelu, refused, "the host");
             LeakyReluOnHost(x, y, n, slope);
         }
     }
@@ -646,7 +646,7 @@ public abstract partial class Backend
     // The host fallback of LeakyRelu (the default body of LeakyReluKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void LeakyReluOnHost(Storage x, Storage y, int n, float slope)
     {
-        using var h = new HostCall(this, nameof(LeakyRelu));
+        using var h = new HostCall(this, Ops.LeakyRelu);
         Cpu.CpuBackend.Instance.LeakyRelu(h[x], h[y], n, slope);
     }
 
@@ -700,7 +700,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LeakyReluBackward))
         {
-            FellBack(Ops.LeakyReluBackward.Name, refused, "the host");
+            FellBack(Ops.LeakyReluBackward, refused, "the host");
             LeakyReluBackwardOnHost(x, dy, dx, n, slope);
         }
     }
@@ -708,7 +708,7 @@ public abstract partial class Backend
     // The host fallback of LeakyReluBackward (the default body of LeakyReluBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void LeakyReluBackwardOnHost(Storage x, Storage dy, Storage dx, int n, float slope)
     {
-        using var h = new HostCall(this, nameof(LeakyReluBackward));
+        using var h = new HostCall(this, Ops.LeakyReluBackward);
         Cpu.CpuBackend.Instance.LeakyReluBackward(h[x], h[dy], h[dx], n, slope);
     }
 
@@ -762,7 +762,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Where))
         {
-            FellBack(Ops.Where.Name, refused, "the host");
+            FellBack(Ops.Where, refused, "the host");
             WhereOnHost(condition, a, b, y, n);
         }
     }
@@ -770,7 +770,7 @@ public abstract partial class Backend
     // The host fallback of Where (the default body of WhereKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void WhereOnHost(Storage condition, Storage a, Storage b, Storage y, int n)
     {
-        using var h = new HostCall(this, nameof(Where));
+        using var h = new HostCall(this, Ops.Where);
         Cpu.CpuBackend.Instance.Where(h[condition], h[a], h[b], h[y], n);
     }
 
@@ -824,7 +824,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.WhereBackward))
         {
-            FellBack(Ops.WhereBackward.Name, refused, "the host");
+            FellBack(Ops.WhereBackward, refused, "the host");
             WhereBackwardOnHost(condition, dy, da, db, n);
         }
     }
@@ -832,7 +832,7 @@ public abstract partial class Backend
     // The host fallback of WhereBackward (the default body of WhereBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void WhereBackwardOnHost(Storage condition, Storage dy, Storage? da, Storage? db, int n)
     {
-        using var h = new HostCall(this, nameof(WhereBackward));
+        using var h = new HostCall(this, Ops.WhereBackward);
         Cpu.CpuBackend.Instance.WhereBackward(h[condition], h[dy], h.Maybe(da), h.Maybe(db), n);
     }
 
@@ -886,7 +886,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Affine))
         {
-            FellBack(Ops.Affine.Name, refused, "the host");
+            FellBack(Ops.Affine, refused, "the host");
             AffineOnHost(x, y, n, alpha, beta);
         }
     }
@@ -894,7 +894,7 @@ public abstract partial class Backend
     // The host fallback of Affine (the default body of AffineKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AffineOnHost(Storage x, Storage y, int n, float alpha, float beta)
     {
-        using var h = new HostCall(this, nameof(Affine));
+        using var h = new HostCall(this, Ops.Affine);
         Cpu.CpuBackend.Instance.Affine(h[x], h[y], n, alpha, beta);
     }
 
@@ -948,7 +948,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Axpy))
         {
-            FellBack(Ops.Axpy.Name, refused, "the host");
+            FellBack(Ops.Axpy, refused, "the host");
             AxpyOnHost(x, y, n, alpha);
         }
     }
@@ -956,7 +956,7 @@ public abstract partial class Backend
     // The host fallback of Axpy (the default body of AxpyKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AxpyOnHost(Storage x, Storage y, int n, float alpha)
     {
-        using var h = new HostCall(this, nameof(Axpy));
+        using var h = new HostCall(this, Ops.Axpy);
         Cpu.CpuBackend.Instance.Axpy(h[x], h[y], n, alpha);
     }
 
@@ -1010,7 +1010,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.MulAdd))
         {
-            FellBack(Ops.MulAdd.Name, refused, "the host");
+            FellBack(Ops.MulAdd, refused, "the host");
             MulAddOnHost(a, b, c, n);
         }
     }
@@ -1018,7 +1018,7 @@ public abstract partial class Backend
     // The host fallback of MulAdd (the default body of MulAddKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void MulAddOnHost(Storage a, Storage b, Storage c, int n)
     {
-        using var h = new HostCall(this, nameof(MulAdd));
+        using var h = new HostCall(this, Ops.MulAdd);
         Cpu.CpuBackend.Instance.MulAdd(h[a], h[b], h[c], n);
     }
 
@@ -1072,7 +1072,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AddRowVector))
         {
-            FellBack(Ops.AddRowVector.Name, refused, "the host");
+            FellBack(Ops.AddRowVector, refused, "the host");
             AddRowVectorOnHost(a, v, c, rows, cols);
         }
     }
@@ -1080,7 +1080,7 @@ public abstract partial class Backend
     // The host fallback of AddRowVector (the default body of AddRowVectorKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AddRowVectorOnHost(Storage a, Storage v, Storage c, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(AddRowVector));
+        using var h = new HostCall(this, Ops.AddRowVector);
         Cpu.CpuBackend.Instance.AddRowVector(h[a], h[v], h[c], rows, cols);
     }
 
@@ -1134,7 +1134,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SumRows))
         {
-            FellBack(Ops.SumRows.Name, refused, "the host");
+            FellBack(Ops.SumRows, refused, "the host");
             SumRowsOnHost(x, y, rows, cols);
         }
     }
@@ -1142,7 +1142,7 @@ public abstract partial class Backend
     // The host fallback of SumRows (the default body of SumRowsKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SumRowsOnHost(Storage x, Storage y, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(SumRows));
+        using var h = new HostCall(this, Ops.SumRows);
         Cpu.CpuBackend.Instance.SumRows(h[x], h[y], rows, cols);
     }
 
@@ -1196,7 +1196,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Sum))
         {
-            FellBack(Ops.Sum.Name, refused, "the host");
+            FellBack(Ops.Sum, refused, "the host");
             SumOnHost(x, result, n, scale);
         }
     }
@@ -1204,7 +1204,7 @@ public abstract partial class Backend
     // The host fallback of Sum (the default body of SumKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SumOnHost(Storage x, Storage result, int n, float scale)
     {
-        using var h = new HostCall(this, nameof(Sum));
+        using var h = new HostCall(this, Ops.Sum);
         Cpu.CpuBackend.Instance.Sum(h[x], h[result], n, scale);
     }
 
@@ -1258,7 +1258,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AxpyAt))
         {
-            FellBack(Ops.AxpyAt.Name, refused, "the host");
+            FellBack(Ops.AxpyAt, refused, "the host");
             AxpyAtOnHost(x, y, offset, alpha);
         }
     }
@@ -1266,7 +1266,7 @@ public abstract partial class Backend
     // The host fallback of AxpyAt (the default body of AxpyAtKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AxpyAtOnHost(Storage x, Storage y, int offset, float alpha)
     {
-        using var h = new HostCall(this, nameof(AxpyAt));
+        using var h = new HostCall(this, Ops.AxpyAt);
         Cpu.CpuBackend.Instance.AxpyAt(h[x], h[y], offset, alpha);
     }
 
@@ -1320,7 +1320,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AddBroadcastScalar))
         {
-            FellBack(Ops.AddBroadcastScalar.Name, refused, "the host");
+            FellBack(Ops.AddBroadcastScalar, refused, "the host");
             AddBroadcastScalarOnHost(s, y, n, scale);
         }
     }
@@ -1328,7 +1328,7 @@ public abstract partial class Backend
     // The host fallback of AddBroadcastScalar (the default body of AddBroadcastScalarKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AddBroadcastScalarOnHost(Storage s, Storage y, int n, float scale)
     {
-        using var h = new HostCall(this, nameof(AddBroadcastScalar));
+        using var h = new HostCall(this, Ops.AddBroadcastScalar);
         Cpu.CpuBackend.Instance.AddBroadcastScalar(h[s], h[y], n, scale);
     }
 
@@ -1385,7 +1385,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.MatMulMany))
         {
-            FellBack(Ops.MatMulMany.Name, refused, "its composed path");
+            FellBack(Ops.MatMulMany, refused, "its composed path");
             MatMulManyComposed(a, m, k, products);
         }
     }
@@ -1437,7 +1437,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.MatMulBias))
         {
-            FellBack(Ops.MatMulBias.Name, refused, "the caller's path");
+            FellBack(Ops.MatMulBias, refused, "the caller's path");
             return default;
         }
     }
@@ -1492,7 +1492,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SumColumns))
         {
-            FellBack(Ops.SumColumns.Name, refused, "the host");
+            FellBack(Ops.SumColumns, refused, "the host");
             SumColumnsOnHost(x, offset, ld, y, rows, cols);
         }
     }
@@ -1500,7 +1500,7 @@ public abstract partial class Backend
     // The host fallback of SumColumns (the default body of SumColumnsKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SumColumnsOnHost(Storage x, long offset, int ld, Storage y, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(SumColumns));
+        using var h = new HostCall(this, Ops.SumColumns);
         Cpu.CpuBackend.Instance.SumColumns(h[x], offset, ld, h[y], rows, cols);
     }
 
@@ -1554,7 +1554,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AddDropout))
         {
-            FellBack(Ops.AddDropout.Name, refused, "its composed path");
+            FellBack(Ops.AddDropout, refused, "its composed path");
             AddDropoutComposed(residual, x, output, n, p, seed);
         }
     }
@@ -1616,7 +1616,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.BatchedMatMul))
         {
-            FellBack(Ops.BatchedMatMul.Name, refused, "the host");
+            FellBack(Ops.BatchedMatMul, refused, "the host");
             BatchedMatMulOnHost(a, b, c, batch, m, n, k, transA, transB, beta);
         }
     }
@@ -1624,7 +1624,7 @@ public abstract partial class Backend
     // The host fallback of BatchedMatMul (the default body of BatchedMatMulKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void BatchedMatMulOnHost(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
-        using var h = new HostCall(this, nameof(BatchedMatMul));
+        using var h = new HostCall(this, Ops.BatchedMatMul);
         Cpu.CpuBackend.Instance.BatchedMatMul(h[a], h[b], h[c], batch, m, n, k, transA, transB, beta);
     }
 
@@ -1678,7 +1678,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Softmax))
         {
-            FellBack(Ops.Softmax.Name, refused, "the host");
+            FellBack(Ops.Softmax, refused, "the host");
             SoftmaxOnHost(x, y, rows, cols, log);
         }
     }
@@ -1686,7 +1686,7 @@ public abstract partial class Backend
     // The host fallback of Softmax (the default body of SoftmaxKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SoftmaxOnHost(Storage x, Storage y, int rows, int cols, bool log)
     {
-        using var h = new HostCall(this, nameof(Softmax));
+        using var h = new HostCall(this, Ops.Softmax);
         Cpu.CpuBackend.Instance.Softmax(h[x], h[y], rows, cols, log);
     }
 
@@ -1742,7 +1742,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SoftmaxBackward))
         {
-            FellBack(Ops.SoftmaxBackward.Name, refused, "the host");
+            FellBack(Ops.SoftmaxBackward, refused, "the host");
             SoftmaxBackwardOnHost(y, dy, dx, rows, cols, log);
         }
     }
@@ -1750,7 +1750,7 @@ public abstract partial class Backend
     // The host fallback of SoftmaxBackward (the default body of SoftmaxBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SoftmaxBackwardOnHost(Storage y, Storage dy, Storage dx, int rows, int cols, bool log)
     {
-        using var h = new HostCall(this, nameof(SoftmaxBackward));
+        using var h = new HostCall(this, Ops.SoftmaxBackward);
         Cpu.CpuBackend.Instance.SoftmaxBackward(h[y], h[dy], h[dx], rows, cols, log);
     }
 
@@ -1804,7 +1804,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ArgMax))
         {
-            FellBack(Ops.ArgMax.Name, refused, "the host");
+            FellBack(Ops.ArgMax, refused, "the host");
             ArgMaxOnHost(x, y, rows, cols);
         }
     }
@@ -1812,7 +1812,7 @@ public abstract partial class Backend
     // The host fallback of ArgMax (the default body of ArgMaxKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ArgMaxOnHost(Storage x, Storage y, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(ArgMax));
+        using var h = new HostCall(this, Ops.ArgMax);
         Cpu.CpuBackend.Instance.ArgMax(h[x], h[y], rows, cols);
     }
 
@@ -1874,7 +1874,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LogSoftmaxTopK))
         {
-            FellBack(Ops.LogSoftmaxTopK.Name, refused, "the host");
+            FellBack(Ops.LogSoftmaxTopK, refused, "the host");
             LogSoftmaxTopKOnHost(x, values, indices, rows, cols, k);
         }
     }
@@ -1882,7 +1882,7 @@ public abstract partial class Backend
     // The host fallback of LogSoftmaxTopK (the default body of LogSoftmaxTopKKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void LogSoftmaxTopKOnHost(Storage x, Storage values, Storage indices, int rows, int cols, int k)
     {
-        using var h = new HostCall(this, nameof(LogSoftmaxTopK));
+        using var h = new HostCall(this, Ops.LogSoftmaxTopK);
         Cpu.CpuBackend.Instance.LogSoftmaxTopK(h[x], h[values], h[indices], rows, cols, k);
     }
 
@@ -1939,7 +1939,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ClassMatch))
         {
-            FellBack(Ops.ClassMatch.Name, refused, "the host");
+            FellBack(Ops.ClassMatch, refused, "the host");
             ClassMatchOnHost(predictions, targets, y, rows, cols, threshold);
         }
     }
@@ -1947,7 +1947,7 @@ public abstract partial class Backend
     // The host fallback of ClassMatch (the default body of ClassMatchKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ClassMatchOnHost(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold)
     {
-        using var h = new HostCall(this, nameof(ClassMatch));
+        using var h = new HostCall(this, Ops.ClassMatch);
         Cpu.CpuBackend.Instance.ClassMatch(h[predictions], h[targets], h[y], rows, cols, threshold);
     }
 
@@ -2001,7 +2001,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.NormStats))
         {
-            FellBack(Ops.NormStats.Name, refused, "the host");
+            FellBack(Ops.NormStats, refused, "the host");
             NormStatsOnHost(x, mean, variance, invStd, outer, groups, inner, eps);
         }
     }
@@ -2009,7 +2009,7 @@ public abstract partial class Backend
     // The host fallback of NormStats (the default body of NormStatsKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void NormStatsOnHost(Storage x, Storage mean, Storage variance, Storage invStd, int outer, int groups, int inner, float eps)
     {
-        using var h = new HostCall(this, nameof(NormStats));
+        using var h = new HostCall(this, Ops.NormStats);
         Cpu.CpuBackend.Instance.NormStats(h[x], h[mean], h[variance], h[invStd], outer, groups, inner, eps);
     }
 
@@ -2063,7 +2063,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.NormApply))
         {
-            FellBack(Ops.NormApply.Name, refused, "the host");
+            FellBack(Ops.NormApply, refused, "the host");
             NormApplyOnHost(x, mean, invStd, y, outer, groups, inner);
         }
     }
@@ -2071,7 +2071,7 @@ public abstract partial class Backend
     // The host fallback of NormApply (the default body of NormApplyKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void NormApplyOnHost(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
     {
-        using var h = new HostCall(this, nameof(NormApply));
+        using var h = new HostCall(this, Ops.NormApply);
         Cpu.CpuBackend.Instance.NormApply(h[x], h[mean], h[invStd], h[y], outer, groups, inner);
     }
 
@@ -2125,7 +2125,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.NormBackward))
         {
-            FellBack(Ops.NormBackward.Name, refused, "the host");
+            FellBack(Ops.NormBackward, refused, "the host");
             NormBackwardOnHost(dxhat, xhat, sum1, sum2, invStd, dx, outer, groups, inner);
         }
     }
@@ -2133,7 +2133,7 @@ public abstract partial class Backend
     // The host fallback of NormBackward (the default body of NormBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void NormBackwardOnHost(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
     {
-        using var h = new HostCall(this, nameof(NormBackward));
+        using var h = new HostCall(this, Ops.NormBackward);
         Cpu.CpuBackend.Instance.NormBackward(h[dxhat], h[xhat], h[sum1], h[sum2], h[invStd], h[dx], outer, groups, inner);
     }
 
@@ -2189,7 +2189,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GroupScaleShift))
         {
-            FellBack(Ops.GroupScaleShift.Name, refused, "the host");
+            FellBack(Ops.GroupScaleShift, refused, "the host");
             GroupScaleShiftOnHost(x, scale, shift, y, n, groups, inner, accumulate);
         }
     }
@@ -2197,7 +2197,7 @@ public abstract partial class Backend
     // The host fallback of GroupScaleShift (the default body of GroupScaleShiftKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void GroupScaleShiftOnHost(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
-        using var h = new HostCall(this, nameof(GroupScaleShift));
+        using var h = new HostCall(this, Ops.GroupScaleShift);
         Cpu.CpuBackend.Instance.GroupScaleShift(h[x], h.Maybe(scale), h.Maybe(shift), h[y], n, groups, inner, accumulate);
     }
 
@@ -2251,7 +2251,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GroupReduce))
         {
-            FellBack(Ops.GroupReduce.Name, refused, "the host");
+            FellBack(Ops.GroupReduce, refused, "the host");
             GroupReduceOnHost(a, b, sumA, sumAB, outer, groups, inner);
         }
     }
@@ -2259,7 +2259,7 @@ public abstract partial class Backend
     // The host fallback of GroupReduce (the default body of GroupReduceKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void GroupReduceOnHost(Storage a, Storage? b, Storage sumA, Storage? sumAB, int outer, int groups, int inner)
     {
-        using var h = new HostCall(this, nameof(GroupReduce));
+        using var h = new HostCall(this, Ops.GroupReduce);
         Cpu.CpuBackend.Instance.GroupReduce(h[a], h.Maybe(b), h[sumA], h.Maybe(sumAB), outer, groups, inner);
     }
 
@@ -2316,7 +2316,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.WeightNorm))
         {
-            FellBack(Ops.WeightNorm.Name, refused, "the host");
+            FellBack(Ops.WeightNorm, refused, "the host");
             WeightNormOnHost(gain, direction, weight, rows, columns);
         }
     }
@@ -2324,7 +2324,7 @@ public abstract partial class Backend
     // The host fallback of WeightNorm (the default body of WeightNormKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void WeightNormOnHost(Storage gain, Storage direction, Storage weight, int rows, int columns)
     {
-        using var h = new HostCall(this, nameof(WeightNorm));
+        using var h = new HostCall(this, Ops.WeightNorm);
         Cpu.CpuBackend.Instance.WeightNorm(h[gain], h[direction], h[weight], rows, columns);
     }
 
@@ -2381,7 +2381,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.WeightNormBackward))
         {
-            FellBack(Ops.WeightNormBackward.Name, refused, "the host");
+            FellBack(Ops.WeightNormBackward, refused, "the host");
             WeightNormBackwardOnHost(gain, direction, dweight, dgain, ddirection, rows, columns);
         }
     }
@@ -2389,7 +2389,7 @@ public abstract partial class Backend
     // The host fallback of WeightNormBackward (the default body of WeightNormBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void WeightNormBackwardOnHost(Storage gain, Storage direction, Storage dweight, Storage? dgain, Storage? ddirection, int rows, int columns)
     {
-        using var h = new HostCall(this, nameof(WeightNormBackward));
+        using var h = new HostCall(this, Ops.WeightNormBackward);
         Cpu.CpuBackend.Instance.WeightNormBackward(h[gain], h[direction], h[dweight], h.Maybe(dgain), h.Maybe(ddirection), rows, columns);
     }
 
@@ -2443,7 +2443,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.InvSqrt))
         {
-            FellBack(Ops.InvSqrt.Name, refused, "the host");
+            FellBack(Ops.InvSqrt, refused, "the host");
             InvSqrtOnHost(x, y, n, eps);
         }
     }
@@ -2451,7 +2451,7 @@ public abstract partial class Backend
     // The host fallback of InvSqrt (the default body of InvSqrtKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void InvSqrtOnHost(Storage x, Storage y, int n, float eps)
     {
-        using var h = new HostCall(this, nameof(InvSqrt));
+        using var h = new HostCall(this, Ops.InvSqrt);
         Cpu.CpuBackend.Instance.InvSqrt(h[x], h[y], n, eps);
     }
 
@@ -2505,7 +2505,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Gather))
         {
-            FellBack(Ops.Gather.Name, refused, "the host");
+            FellBack(Ops.Gather, refused, "the host");
             GatherOnHost(table, indices, y, count, dim, vocabulary);
         }
     }
@@ -2513,7 +2513,7 @@ public abstract partial class Backend
     // The host fallback of Gather (the default body of GatherKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void GatherOnHost(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
-        using var h = new HostCall(this, nameof(Gather));
+        using var h = new HostCall(this, Ops.Gather);
         Cpu.CpuBackend.Instance.Gather(h[table], h[indices], h[y], count, dim, vocabulary);
     }
 
@@ -2567,7 +2567,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.OneHot))
         {
-            FellBack(Ops.OneHot.Name, refused, "the host");
+            FellBack(Ops.OneHot, refused, "the host");
             OneHotOnHost(indices, y, count, classes);
         }
     }
@@ -2575,7 +2575,7 @@ public abstract partial class Backend
     // The host fallback of OneHot (the default body of OneHotKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void OneHotOnHost(Storage indices, Storage y, int count, int classes)
     {
-        using var h = new HostCall(this, nameof(OneHot));
+        using var h = new HostCall(this, Ops.OneHot);
         Cpu.CpuBackend.Instance.OneHot(h[indices], h[y], count, classes);
     }
 
@@ -2629,7 +2629,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ScatterAdd))
         {
-            FellBack(Ops.ScatterAdd.Name, refused, "the host");
+            FellBack(Ops.ScatterAdd, refused, "the host");
             ScatterAddOnHost(dy, indices, dtable, count, dim, vocabulary);
         }
     }
@@ -2637,7 +2637,7 @@ public abstract partial class Backend
     // The host fallback of ScatterAdd (the default body of ScatterAddKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ScatterAddOnHost(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
-        using var h = new HostCall(this, nameof(ScatterAdd));
+        using var h = new HostCall(this, Ops.ScatterAdd);
         Cpu.CpuBackend.Instance.ScatterAdd(h[dy], h[indices], h[dtable], count, dim, vocabulary);
     }
 
@@ -2691,7 +2691,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Im2Col))
         {
-            FellBack(Ops.Im2Col.Name, refused, "the host");
+            FellBack(Ops.Im2Col, refused, "the host");
             Im2ColOnHost(x, cols, in g);
         }
     }
@@ -2699,7 +2699,7 @@ public abstract partial class Backend
     // The host fallback of Im2Col (the default body of Im2ColKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void Im2ColOnHost(Storage x, Storage cols, in ConvGeometry g)
     {
-        using var h = new HostCall(this, nameof(Im2Col));
+        using var h = new HostCall(this, Ops.Im2Col);
         Cpu.CpuBackend.Instance.Im2Col(h[x], h[cols], g);
     }
 
@@ -2753,7 +2753,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Col2Im))
         {
-            FellBack(Ops.Col2Im.Name, refused, "the host");
+            FellBack(Ops.Col2Im, refused, "the host");
             Col2ImOnHost(dcols, dx, in g);
         }
     }
@@ -2761,7 +2761,7 @@ public abstract partial class Backend
     // The host fallback of Col2Im (the default body of Col2ImKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void Col2ImOnHost(Storage dcols, Storage dx, in ConvGeometry g)
     {
-        using var h = new HostCall(this, nameof(Col2Im));
+        using var h = new HostCall(this, Ops.Col2Im);
         Cpu.CpuBackend.Instance.Col2Im(h[dcols], h[dx], g);
     }
 
@@ -2815,7 +2815,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.MaxPool))
         {
-            FellBack(Ops.MaxPool.Name, refused, "the host");
+            FellBack(Ops.MaxPool, refused, "the host");
             MaxPoolOnHost(x, y, argmax, in g);
         }
     }
@@ -2823,7 +2823,7 @@ public abstract partial class Backend
     // The host fallback of MaxPool (the default body of MaxPoolKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void MaxPoolOnHost(Storage x, Storage y, Storage argmax, in ConvGeometry g)
     {
-        using var h = new HostCall(this, nameof(MaxPool));
+        using var h = new HostCall(this, Ops.MaxPool);
         Cpu.CpuBackend.Instance.MaxPool(h[x], h[y], h[argmax], g);
     }
 
@@ -2877,7 +2877,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.MaxPoolBackward))
         {
-            FellBack(Ops.MaxPoolBackward.Name, refused, "the host");
+            FellBack(Ops.MaxPoolBackward, refused, "the host");
             MaxPoolBackwardOnHost(dy, argmax, dx, count);
         }
     }
@@ -2885,7 +2885,7 @@ public abstract partial class Backend
     // The host fallback of MaxPoolBackward (the default body of MaxPoolBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void MaxPoolBackwardOnHost(Storage dy, Storage argmax, Storage dx, int count)
     {
-        using var h = new HostCall(this, nameof(MaxPoolBackward));
+        using var h = new HostCall(this, Ops.MaxPoolBackward);
         Cpu.CpuBackend.Instance.MaxPoolBackward(h[dy], h[argmax], h[dx], count);
     }
 
@@ -2942,7 +2942,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.MaxPoolBackward2))
         {
-            FellBack(Ops.MaxPoolBackward2.Name, refused, "its composed path");
+            FellBack(Ops.MaxPoolBackward2, refused, "its composed path");
             MaxPoolBackward2Composed(dy, argmax, dx, in g);
         }
     }
@@ -3008,7 +3008,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Convolution))
         {
-            FellBack(Ops.Convolution.Name, refused, "its composed path");
+            FellBack(Ops.Convolution, refused, "its composed path");
             ConvolutionComposed(x, weight, bias, y, in g, filters, groups, activation);
         }
     }
@@ -3072,7 +3072,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ConvolutionBackwardInput))
         {
-            FellBack(Ops.ConvolutionBackwardInput.Name, refused, "its composed path");
+            FellBack(Ops.ConvolutionBackwardInput, refused, "its composed path");
             ConvolutionBackwardInputComposed(dy, weight, dx, in g, filters, groups);
         }
     }
@@ -3135,7 +3135,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ConvolutionBackwardWeight))
         {
-            FellBack(Ops.ConvolutionBackwardWeight.Name, refused, "its composed path");
+            FellBack(Ops.ConvolutionBackwardWeight, refused, "its composed path");
             ConvolutionBackwardWeightComposed(x, dy, dweight, in g, filters, groups);
         }
     }
@@ -3201,7 +3201,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AvgPool))
         {
-            FellBack(Ops.AvgPool.Name, refused, "the host");
+            FellBack(Ops.AvgPool, refused, "the host");
             AvgPoolOnHost(x, y, in g, countIncludePad, padBottom, padRight);
         }
     }
@@ -3209,7 +3209,7 @@ public abstract partial class Backend
     // The host fallback of AvgPool (the default body of AvgPoolKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AvgPoolOnHost(Storage x, Storage y, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
-        using var h = new HostCall(this, nameof(AvgPool));
+        using var h = new HostCall(this, Ops.AvgPool);
         Cpu.CpuBackend.Instance.AvgPool(h[x], h[y], g, countIncludePad, padBottom, padRight);
     }
 
@@ -3266,7 +3266,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AvgPoolBackward))
         {
-            FellBack(Ops.AvgPoolBackward.Name, refused, "the host");
+            FellBack(Ops.AvgPoolBackward, refused, "the host");
             AvgPoolBackwardOnHost(dy, dx, in g, countIncludePad, padBottom, padRight);
         }
     }
@@ -3274,7 +3274,7 @@ public abstract partial class Backend
     // The host fallback of AvgPoolBackward (the default body of AvgPoolBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AvgPoolBackwardOnHost(Storage dy, Storage dx, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
-        using var h = new HostCall(this, nameof(AvgPoolBackward));
+        using var h = new HostCall(this, Ops.AvgPoolBackward);
         Cpu.CpuBackend.Instance.AvgPoolBackward(h[dy], h[dx], g, countIncludePad, padBottom, padRight);
     }
 
@@ -3339,7 +3339,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ResizeNormalize))
         {
-            FellBack(Ops.ResizeNormalize.Name, refused, "the host");
+            FellBack(Ops.ResizeNormalize, refused, "the host");
             ResizeNormalizeOnHost(x, coefficients, values, y, planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
         }
     }
@@ -3347,7 +3347,7 @@ public abstract partial class Backend
     // The host fallback of ResizeNormalize (the default body of ResizeNormalizeKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ResizeNormalizeOnHost(Storage x, Storage coefficients, Storage values, Storage y, int planes, int channels, int height, int width, int outHeight, int outWidth, int xTaps, int yTaps, bool bytes)
     {
-        using var h = new HostCall(this, nameof(ResizeNormalize));
+        using var h = new HostCall(this, Ops.ResizeNormalize);
         Cpu.CpuBackend.Instance.ResizeNormalize(h[x], h[coefficients], h[values], h[y], planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
     }
 
@@ -3407,7 +3407,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Interpolate2d))
         {
-            FellBack(Ops.Interpolate2d.Name, refused, "the host");
+            FellBack(Ops.Interpolate2d, refused, "the host");
             Interpolate2dOnHost(x, y, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
         }
     }
@@ -3415,7 +3415,7 @@ public abstract partial class Backend
     // The host fallback of Interpolate2d (the default body of Interpolate2dKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void Interpolate2dOnHost(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
     {
-        using var h = new HostCall(this, nameof(Interpolate2d));
+        using var h = new HostCall(this, Ops.Interpolate2d);
         Cpu.CpuBackend.Instance.Interpolate2d(h[x], h[y], planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
     }
 
@@ -3469,7 +3469,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Interpolate2dBackward))
         {
-            FellBack(Ops.Interpolate2dBackward.Name, refused, "the host");
+            FellBack(Ops.Interpolate2dBackward, refused, "the host");
             Interpolate2dBackwardOnHost(dy, dx, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
         }
     }
@@ -3477,7 +3477,7 @@ public abstract partial class Backend
     // The host fallback of Interpolate2dBackward (the default body of Interpolate2dBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void Interpolate2dBackwardOnHost(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
     {
-        using var h = new HostCall(this, nameof(Interpolate2dBackward));
+        using var h = new HostCall(this, Ops.Interpolate2dBackward);
         Cpu.CpuBackend.Instance.Interpolate2dBackward(h[dy], h[dx], planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
     }
 
@@ -3535,7 +3535,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AdaptiveAvgPool))
         {
-            FellBack(Ops.AdaptiveAvgPool.Name, refused, "the host");
+            FellBack(Ops.AdaptiveAvgPool, refused, "the host");
             AdaptiveAvgPoolOnHost(x, y, planes, height, width, outHeight, outWidth);
         }
     }
@@ -3543,7 +3543,7 @@ public abstract partial class Backend
     // The host fallback of AdaptiveAvgPool (the default body of AdaptiveAvgPoolKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AdaptiveAvgPoolOnHost(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth)
     {
-        using var h = new HostCall(this, nameof(AdaptiveAvgPool));
+        using var h = new HostCall(this, Ops.AdaptiveAvgPool);
         Cpu.CpuBackend.Instance.AdaptiveAvgPool(h[x], h[y], planes, height, width, outHeight, outWidth);
     }
 
@@ -3597,7 +3597,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AdaptiveAvgPoolBackward))
         {
-            FellBack(Ops.AdaptiveAvgPoolBackward.Name, refused, "the host");
+            FellBack(Ops.AdaptiveAvgPoolBackward, refused, "the host");
             AdaptiveAvgPoolBackwardOnHost(dy, dx, planes, height, width, outHeight, outWidth);
         }
     }
@@ -3605,7 +3605,7 @@ public abstract partial class Backend
     // The host fallback of AdaptiveAvgPoolBackward (the default body of AdaptiveAvgPoolBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AdaptiveAvgPoolBackwardOnHost(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
     {
-        using var h = new HostCall(this, nameof(AdaptiveAvgPoolBackward));
+        using var h = new HostCall(this, Ops.AdaptiveAvgPoolBackward);
         Cpu.CpuBackend.Instance.AdaptiveAvgPoolBackward(h[dy], h[dx], planes, height, width, outHeight, outWidth);
     }
 
@@ -3662,7 +3662,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AdaptiveMaxPool))
         {
-            FellBack(Ops.AdaptiveMaxPool.Name, refused, "the host");
+            FellBack(Ops.AdaptiveMaxPool, refused, "the host");
             AdaptiveMaxPoolOnHost(x, y, argmax, planes, height, width, outHeight, outWidth);
         }
     }
@@ -3670,7 +3670,7 @@ public abstract partial class Backend
     // The host fallback of AdaptiveMaxPool (the default body of AdaptiveMaxPoolKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AdaptiveMaxPoolOnHost(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
     {
-        using var h = new HostCall(this, nameof(AdaptiveMaxPool));
+        using var h = new HostCall(this, Ops.AdaptiveMaxPool);
         Cpu.CpuBackend.Instance.AdaptiveMaxPool(h[x], h[y], h[argmax], planes, height, width, outHeight, outWidth);
     }
 
@@ -3728,7 +3728,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AdaptiveMaxPoolBackward))
         {
-            FellBack(Ops.AdaptiveMaxPoolBackward.Name, refused, "its composed path");
+            FellBack(Ops.AdaptiveMaxPoolBackward, refused, "its composed path");
             AdaptiveMaxPoolBackwardComposed(dy, argmax, dx, planes, height, width, outHeight, outWidth);
         }
     }
@@ -3795,7 +3795,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.CtcLoss))
         {
-            FellBack(Ops.CtcLoss.Name, refused, "the host");
+            FellBack(Ops.CtcLoss, refused, "the host");
             CtcLossOnHost(logProbs, targets, losses, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
         }
     }
@@ -3803,7 +3803,7 @@ public abstract partial class Backend
     // The host fallback of CtcLoss (the default body of CtcLossKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void CtcLossOnHost(Storage logProbs, Storage targets, Storage losses, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
     {
-        using var h = new HostCall(this, nameof(CtcLoss));
+        using var h = new HostCall(this, Ops.CtcLoss);
         Cpu.CpuBackend.Instance.CtcLoss(h[logProbs], h[targets], h[losses], inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
     }
 
@@ -3861,7 +3861,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.CtcLossBackward))
         {
-            FellBack(Ops.CtcLossBackward.Name, refused, "the host");
+            FellBack(Ops.CtcLossBackward, refused, "the host");
             CtcLossBackwardOnHost(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
         }
     }
@@ -3869,7 +3869,7 @@ public abstract partial class Backend
     // The host fallback of CtcLossBackward (the default body of CtcLossBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void CtcLossBackwardOnHost(Storage logProbs, Storage targets, Storage lossGrads, Storage dLogProbs, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
     {
-        using var h = new HostCall(this, nameof(CtcLossBackward));
+        using var h = new HostCall(this, Ops.CtcLossBackward);
         Cpu.CpuBackend.Instance.CtcLossBackward(h[logProbs], h[targets], h[lossGrads], h[dLogProbs], inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
     }
 
@@ -3915,7 +3915,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LstmCell))
         {
-            FellBack(Ops.LstmCell.Name, refused, "the caller's path");
+            FellBack(Ops.LstmCell, refused, "the caller's path");
             return default;
         }
     }
@@ -3960,7 +3960,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LstmCellBackward))
         {
-            FellBack(Ops.LstmCellBackward.Name, refused, "the caller's path");
+            FellBack(Ops.LstmCellBackward, refused, "the caller's path");
             return default;
         }
     }
@@ -4005,7 +4005,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GruCell))
         {
-            FellBack(Ops.GruCell.Name, refused, "the caller's path");
+            FellBack(Ops.GruCell, refused, "the caller's path");
             return default;
         }
     }
@@ -4050,7 +4050,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GruCellBackward))
         {
-            FellBack(Ops.GruCellBackward.Name, refused, "the caller's path");
+            FellBack(Ops.GruCellBackward, refused, "the caller's path");
             return default;
         }
     }
@@ -4095,7 +4095,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LstmStep))
         {
-            FellBack(Ops.LstmStep.Name, refused, "the caller's path");
+            FellBack(Ops.LstmStep, refused, "the caller's path");
             return default;
         }
     }
@@ -4138,7 +4138,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LstmStepBackward))
         {
-            FellBack(Ops.LstmStepBackward.Name, refused, "the caller's path");
+            FellBack(Ops.LstmStepBackward, refused, "the caller's path");
             return default;
         }
     }
@@ -4179,7 +4179,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GruStep))
         {
-            FellBack(Ops.GruStep.Name, refused, "the caller's path");
+            FellBack(Ops.GruStep, refused, "the caller's path");
             return default;
         }
     }
@@ -4222,7 +4222,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GruStepBackward))
         {
-            FellBack(Ops.GruStepBackward.Name, refused, "the caller's path");
+            FellBack(Ops.GruStepBackward, refused, "the caller's path");
             return default;
         }
     }
@@ -4264,7 +4264,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LstmSequence))
         {
-            FellBack(Ops.LstmSequence.Name, refused, "the caller's path");
+            FellBack(Ops.LstmSequence, refused, "the caller's path");
             return default;
         }
     }
@@ -4306,7 +4306,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LstmSequenceBackward))
         {
-            FellBack(Ops.LstmSequenceBackward.Name, refused, "the caller's path");
+            FellBack(Ops.LstmSequenceBackward, refused, "the caller's path");
             return default;
         }
     }
@@ -4346,7 +4346,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GruSequence))
         {
-            FellBack(Ops.GruSequence.Name, refused, "the caller's path");
+            FellBack(Ops.GruSequence, refused, "the caller's path");
             return default;
         }
     }
@@ -4387,7 +4387,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GruSequenceBackward))
         {
-            FellBack(Ops.GruSequenceBackward.Name, refused, "the caller's path");
+            FellBack(Ops.GruSequenceBackward, refused, "the caller's path");
             return default;
         }
     }
@@ -4448,7 +4448,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.BoxIouLoss))
         {
-            FellBack(Ops.BoxIouLoss.Name, refused, "the host");
+            FellBack(Ops.BoxIouLoss, refused, "the host");
             BoxIouLossOnHost(predicted, target, losses, count, overlap, eps);
         }
     }
@@ -4456,7 +4456,7 @@ public abstract partial class Backend
     // The host fallback of BoxIouLoss (the default body of BoxIouLossKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void BoxIouLossOnHost(Storage predicted, Storage target, Storage losses, int count, BoxOverlap overlap, float eps)
     {
-        using var h = new HostCall(this, nameof(BoxIouLoss));
+        using var h = new HostCall(this, Ops.BoxIouLoss);
         Cpu.CpuBackend.Instance.BoxIouLoss(h[predicted], h[target], h[losses], count, overlap, eps);
     }
 
@@ -4514,7 +4514,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.BoxIouLossBackward))
         {
-            FellBack(Ops.BoxIouLossBackward.Name, refused, "the host");
+            FellBack(Ops.BoxIouLossBackward, refused, "the host");
             BoxIouLossBackwardOnHost(predicted, target, lossGrads, dPredicted, count, overlap, eps);
         }
     }
@@ -4522,7 +4522,7 @@ public abstract partial class Backend
     // The host fallback of BoxIouLossBackward (the default body of BoxIouLossBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void BoxIouLossBackwardOnHost(Storage predicted, Storage target, Storage lossGrads, Storage dPredicted, int count, BoxOverlap overlap, float eps)
     {
-        using var h = new HostCall(this, nameof(BoxIouLossBackward));
+        using var h = new HostCall(this, Ops.BoxIouLossBackward);
         Cpu.CpuBackend.Instance.BoxIouLossBackward(h[predicted], h[target], h[lossGrads], h[dPredicted], count, overlap, eps);
     }
 
@@ -4580,7 +4580,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SigmoidFocalLoss))
         {
-            FellBack(Ops.SigmoidFocalLoss.Name, refused, "the host");
+            FellBack(Ops.SigmoidFocalLoss, refused, "the host");
             SigmoidFocalLossOnHost(logits, targets, losses, count, alpha, gamma);
         }
     }
@@ -4588,7 +4588,7 @@ public abstract partial class Backend
     // The host fallback of SigmoidFocalLoss (the default body of SigmoidFocalLossKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SigmoidFocalLossOnHost(Storage logits, Storage targets, Storage losses, int count, float alpha, float gamma)
     {
-        using var h = new HostCall(this, nameof(SigmoidFocalLoss));
+        using var h = new HostCall(this, Ops.SigmoidFocalLoss);
         Cpu.CpuBackend.Instance.SigmoidFocalLoss(h[logits], h[targets], h[losses], count, alpha, gamma);
     }
 
@@ -4642,7 +4642,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SigmoidFocalLossBackward))
         {
-            FellBack(Ops.SigmoidFocalLossBackward.Name, refused, "the host");
+            FellBack(Ops.SigmoidFocalLossBackward, refused, "the host");
             SigmoidFocalLossBackwardOnHost(logits, targets, lossGrads, dLogits, count, alpha, gamma);
         }
     }
@@ -4650,7 +4650,7 @@ public abstract partial class Backend
     // The host fallback of SigmoidFocalLossBackward (the default body of SigmoidFocalLossBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SigmoidFocalLossBackwardOnHost(Storage logits, Storage targets, Storage lossGrads, Storage dLogits, int count, float alpha, float gamma)
     {
-        using var h = new HostCall(this, nameof(SigmoidFocalLossBackward));
+        using var h = new HostCall(this, Ops.SigmoidFocalLossBackward);
         Cpu.CpuBackend.Instance.SigmoidFocalLossBackward(h[logits], h[targets], h[lossGrads], h[dLogits], count, alpha, gamma);
     }
 
@@ -4707,7 +4707,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Permute))
         {
-            FellBack(Ops.Permute.Name, refused, "the host");
+            FellBack(Ops.Permute, refused, "the host");
             PermuteOnHost(x, y, outShape, inStrides, accumulate);
         }
     }
@@ -4715,7 +4715,7 @@ public abstract partial class Backend
     // The host fallback of Permute (the default body of PermuteKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void PermuteOnHost(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
-        using var h = new HostCall(this, nameof(Permute));
+        using var h = new HostCall(this, Ops.Permute);
         Cpu.CpuBackend.Instance.Permute(h[x], h[y], outShape, inStrides, accumulate);
     }
 
@@ -4769,7 +4769,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SumAxis))
         {
-            FellBack(Ops.SumAxis.Name, refused, "the host");
+            FellBack(Ops.SumAxis, refused, "the host");
             SumAxisOnHost(x, y, outer, dim, inner, scale, accumulate);
         }
     }
@@ -4777,7 +4777,7 @@ public abstract partial class Backend
     // The host fallback of SumAxis (the default body of SumAxisKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SumAxisOnHost(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
     {
-        using var h = new HostCall(this, nameof(SumAxis));
+        using var h = new HostCall(this, Ops.SumAxis);
         Cpu.CpuBackend.Instance.SumAxis(h[x], h[y], outer, dim, inner, scale, accumulate);
     }
 
@@ -4831,7 +4831,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.BroadcastAxis))
         {
-            FellBack(Ops.BroadcastAxis.Name, refused, "the host");
+            FellBack(Ops.BroadcastAxis, refused, "the host");
             BroadcastAxisOnHost(dy, dx, outer, dim, inner, scale);
         }
     }
@@ -4839,7 +4839,7 @@ public abstract partial class Backend
     // The host fallback of BroadcastAxis (the default body of BroadcastAxisKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void BroadcastAxisOnHost(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
     {
-        using var h = new HostCall(this, nameof(BroadcastAxis));
+        using var h = new HostCall(this, Ops.BroadcastAxis);
         Cpu.CpuBackend.Instance.BroadcastAxis(h[dy], h[dx], outer, dim, inner, scale);
     }
 
@@ -4893,7 +4893,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SgdStep))
         {
-            FellBack(Ops.SgdStep.Name, refused, "the host");
+            FellBack(Ops.SgdStep, refused, "the host");
             SgdStepOnHost(p, g, v, n, lr, momentum);
         }
     }
@@ -4901,7 +4901,7 @@ public abstract partial class Backend
     // The host fallback of SgdStep (the default body of SgdStepKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SgdStepOnHost(Storage p, Storage g, Storage? v, int n, float lr, float momentum)
     {
-        using var h = new HostCall(this, nameof(SgdStep));
+        using var h = new HostCall(this, Ops.SgdStep);
         Cpu.CpuBackend.Instance.SgdStep(h[p], h[g], h.Maybe(v), n, lr, momentum);
     }
 
@@ -4955,7 +4955,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AdamStep))
         {
-            FellBack(Ops.AdamStep.Name, refused, "the host");
+            FellBack(Ops.AdamStep, refused, "the host");
             AdamStepOnHost(p, g, m, v, n, lr, beta1, beta2, eps);
         }
     }
@@ -4963,7 +4963,7 @@ public abstract partial class Backend
     // The host fallback of AdamStep (the default body of AdamStepKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AdamStepOnHost(Storage p, Storage g, Storage m, Storage v, int n, float lr, float beta1, float beta2, float eps)
     {
-        using var h = new HostCall(this, nameof(AdamStep));
+        using var h = new HostCall(this, Ops.AdamStep);
         Cpu.CpuBackend.Instance.AdamStep(h[p], h[g], h[m], h[v], n, lr, beta1, beta2, eps);
     }
 
@@ -5017,7 +5017,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SumSquares))
         {
-            FellBack(Ops.SumSquares.Name, refused, "the host");
+            FellBack(Ops.SumSquares, refused, "the host");
             SumSquaresOnHost(x, total, n);
         }
     }
@@ -5025,7 +5025,7 @@ public abstract partial class Backend
     // The host fallback of SumSquares (the default body of SumSquaresKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SumSquaresOnHost(Storage x, Storage total, int n)
     {
-        using var h = new HostCall(this, nameof(SumSquares));
+        using var h = new HostCall(this, Ops.SumSquares);
         Cpu.CpuBackend.Instance.SumSquares(h[x], h[total], n);
     }
 
@@ -5066,7 +5066,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.FusedAdamW))
         {
-            FellBack(Ops.FusedAdamW.Name, refused, "the caller's path");
+            FellBack(Ops.FusedAdamW, refused, "the caller's path");
             return default;
         }
     }
@@ -5124,7 +5124,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ClipFactor))
         {
-            FellBack(Ops.ClipFactor.Name, refused, "the host");
+            FellBack(Ops.ClipFactor, refused, "the host");
             ClipFactorOnHost(sumSquares, factor, maxNorm);
         }
     }
@@ -5132,7 +5132,7 @@ public abstract partial class Backend
     // The host fallback of ClipFactor (the default body of ClipFactorKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ClipFactorOnHost(Storage sumSquares, Storage factor, float maxNorm)
     {
-        using var h = new HostCall(this, nameof(ClipFactor));
+        using var h = new HostCall(this, Ops.ClipFactor);
         Cpu.CpuBackend.Instance.ClipFactor(h[sumSquares], h[factor], maxNorm);
     }
 
@@ -5186,7 +5186,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Dropout))
         {
-            FellBack(Ops.Dropout.Name, refused, "the host");
+            FellBack(Ops.Dropout, refused, "the host");
             DropoutOnHost(x, y, n, p, seed);
         }
     }
@@ -5194,7 +5194,7 @@ public abstract partial class Backend
     // The host fallback of Dropout (the default body of DropoutKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void DropoutOnHost(Storage x, Storage y, int n, float p, uint seed)
     {
-        using var h = new HostCall(this, nameof(Dropout));
+        using var h = new HostCall(this, Ops.Dropout);
         Cpu.CpuBackend.Instance.Dropout(h[x], h[y], n, p, seed);
     }
 
@@ -5248,7 +5248,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.DropoutBackward))
         {
-            FellBack(Ops.DropoutBackward.Name, refused, "the host");
+            FellBack(Ops.DropoutBackward, refused, "the host");
             DropoutBackwardOnHost(dy, dx, n, p, seed);
         }
     }
@@ -5256,7 +5256,7 @@ public abstract partial class Backend
     // The host fallback of DropoutBackward (the default body of DropoutBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void DropoutBackwardOnHost(Storage dy, Storage dx, int n, float p, uint seed)
     {
-        using var h = new HostCall(this, nameof(DropoutBackward));
+        using var h = new HostCall(this, Ops.DropoutBackward);
         Cpu.CpuBackend.Instance.DropoutBackward(h[dy], h[dx], n, p, seed);
     }
 
@@ -5310,7 +5310,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ScaleMaskSoftmax))
         {
-            FellBack(Ops.ScaleMaskSoftmax.Name, refused, "the host");
+            FellBack(Ops.ScaleMaskSoftmax, refused, "the host");
             ScaleMaskSoftmaxOnHost(x, mask, y, rows, cols, maskRows, scale);
         }
     }
@@ -5318,7 +5318,7 @@ public abstract partial class Backend
     // The host fallback of ScaleMaskSoftmax (the default body of ScaleMaskSoftmaxKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ScaleMaskSoftmaxOnHost(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale)
     {
-        using var h = new HostCall(this, nameof(ScaleMaskSoftmax));
+        using var h = new HostCall(this, Ops.ScaleMaskSoftmax);
         Cpu.CpuBackend.Instance.ScaleMaskSoftmax(h[x], h.Maybe(mask), h[y], rows, cols, maskRows, scale);
     }
 
@@ -5372,7 +5372,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LayerNormFused))
         {
-            FellBack(Ops.LayerNormFused.Name, refused, "the host");
+            FellBack(Ops.LayerNormFused, refused, "the host");
             LayerNormFusedOnHost(x, gamma, beta, y, rows, cols, eps);
         }
     }
@@ -5380,7 +5380,7 @@ public abstract partial class Backend
     // The host fallback of LayerNormFused (the default body of LayerNormFusedKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void LayerNormFusedOnHost(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
-        using var h = new HostCall(this, nameof(LayerNormFused));
+        using var h = new HostCall(this, Ops.LayerNormFused);
         Cpu.CpuBackend.Instance.LayerNormFused(h[x], h[gamma], h[beta], h[y], rows, cols, eps);
     }
 
@@ -5434,7 +5434,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LayerNormTrain))
         {
-            FellBack(Ops.LayerNormTrain.Name, refused, "the host");
+            FellBack(Ops.LayerNormTrain, refused, "the host");
             LayerNormTrainOnHost(x, gamma, beta, y, stats, rows, cols, eps);
         }
     }
@@ -5442,7 +5442,7 @@ public abstract partial class Backend
     // The host fallback of LayerNormTrain (the default body of LayerNormTrainKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void LayerNormTrainOnHost(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
     {
-        using var h = new HostCall(this, nameof(LayerNormTrain));
+        using var h = new HostCall(this, Ops.LayerNormTrain);
         Cpu.CpuBackend.Instance.LayerNormTrain(h[x], h[gamma], h[beta], h[y], h[stats], rows, cols, eps);
     }
 
@@ -5498,7 +5498,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LayerNormBackward))
         {
-            FellBack(Ops.LayerNormBackward.Name, refused, "the host");
+            FellBack(Ops.LayerNormBackward, refused, "the host");
             LayerNormBackwardOnHost(x, gamma, dy, stats, dx, dgamma, dbeta, rows, cols);
         }
     }
@@ -5506,7 +5506,7 @@ public abstract partial class Backend
     // The host fallback of LayerNormBackward (the default body of LayerNormBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void LayerNormBackwardOnHost(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(LayerNormBackward));
+        using var h = new HostCall(this, Ops.LayerNormBackward);
         Cpu.CpuBackend.Instance.LayerNormBackward(h[x], h[gamma], h[dy], h[stats], h.Maybe(dx), h.Maybe(dgamma), h.Maybe(dbeta), rows, cols);
     }
 
@@ -5560,7 +5560,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.BiasGelu))
         {
-            FellBack(Ops.BiasGelu.Name, refused, "the host");
+            FellBack(Ops.BiasGelu, refused, "the host");
             BiasGeluOnHost(x, bias, y, n, cols);
         }
     }
@@ -5568,7 +5568,7 @@ public abstract partial class Backend
     // The host fallback of BiasGelu (the default body of BiasGeluKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void BiasGeluOnHost(Storage x, Storage bias, Storage y, int n, int cols)
     {
-        using var h = new HostCall(this, nameof(BiasGelu));
+        using var h = new HostCall(this, Ops.BiasGelu);
         Cpu.CpuBackend.Instance.BiasGelu(h[x], h[bias], h[y], n, cols);
     }
 
@@ -5622,7 +5622,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.RmsNorm))
         {
-            FellBack(Ops.RmsNorm.Name, refused, "the host");
+            FellBack(Ops.RmsNorm, refused, "the host");
             RmsNormOnHost(x, y, inv, rows, cols, eps);
         }
     }
@@ -5630,7 +5630,7 @@ public abstract partial class Backend
     // The host fallback of RmsNorm (the default body of RmsNormKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void RmsNormOnHost(Storage x, Storage y, Storage inv, int rows, int cols, float eps)
     {
-        using var h = new HostCall(this, nameof(RmsNorm));
+        using var h = new HostCall(this, Ops.RmsNorm);
         Cpu.CpuBackend.Instance.RmsNorm(h[x], h[y], h[inv], rows, cols, eps);
     }
 
@@ -5684,7 +5684,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.RmsNormBackward))
         {
-            FellBack(Ops.RmsNormBackward.Name, refused, "the host");
+            FellBack(Ops.RmsNormBackward, refused, "the host");
             RmsNormBackwardOnHost(dy, y, inv, dx, rows, cols);
         }
     }
@@ -5692,7 +5692,7 @@ public abstract partial class Backend
     // The host fallback of RmsNormBackward (the default body of RmsNormBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void RmsNormBackwardOnHost(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols)
     {
-        using var h = new HostCall(this, nameof(RmsNormBackward));
+        using var h = new HostCall(this, Ops.RmsNormBackward);
         Cpu.CpuBackend.Instance.RmsNormBackward(h[dy], h[y], h[inv], h[dx], rows, cols);
     }
 
@@ -5750,7 +5750,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.Rope))
         {
-            FellBack(Ops.Rope.Name, refused, "the host");
+            FellBack(Ops.Rope, refused, "the host");
             RopeOnHost(x, y, cos, sin, positions, rows, heads, steps, dim, half, interleaved, sign);
         }
     }
@@ -5758,7 +5758,7 @@ public abstract partial class Backend
     // The host fallback of Rope (the default body of RopeKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void RopeOnHost(Storage x, Storage y, Storage cos, Storage sin, Storage positions, int rows, int heads, int steps, int dim, int half, bool interleaved, float sign)
     {
-        using var h = new HostCall(this, nameof(Rope));
+        using var h = new HostCall(this, Ops.Rope);
         Cpu.CpuBackend.Instance.Rope(h[x], h[y], h[cos], h[sin], h[positions], rows, heads, steps, dim, half, interleaved, sign);
     }
 
@@ -5812,7 +5812,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.RmsNormAffine))
         {
-            FellBack(Ops.RmsNormAffine.Name, refused, "the host");
+            FellBack(Ops.RmsNormAffine, refused, "the host");
             RmsNormAffineOnHost(x, gain, y, rows, cols, eps, offset);
         }
     }
@@ -5820,7 +5820,7 @@ public abstract partial class Backend
     // The host fallback of RmsNormAffine (the default body of RmsNormAffineKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void RmsNormAffineOnHost(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        using var h = new HostCall(this, nameof(RmsNormAffine));
+        using var h = new HostCall(this, Ops.RmsNormAffine);
         Cpu.CpuBackend.Instance.RmsNormAffine(h[x], h[gain], h[y], rows, cols, eps, offset);
     }
 
@@ -5874,7 +5874,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AddRmsNormAffine))
         {
-            FellBack(Ops.AddRmsNormAffine.Name, refused, "the host");
+            FellBack(Ops.AddRmsNormAffine, refused, "the host");
             AddRmsNormAffineOnHost(a, b, sum, gain, y, rows, cols, eps, offset);
         }
     }
@@ -5882,7 +5882,7 @@ public abstract partial class Backend
     // The host fallback of AddRmsNormAffine (the default body of AddRmsNormAffineKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AddRmsNormAffineOnHost(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        using var h = new HostCall(this, nameof(AddRmsNormAffine));
+        using var h = new HostCall(this, Ops.AddRmsNormAffine);
         Cpu.CpuBackend.Instance.AddRmsNormAffine(h[a], h[b], h[sum], h[gain], h[y], rows, cols, eps, offset);
     }
 
@@ -5939,7 +5939,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.RmsNormRope))
         {
-            FellBack(Ops.RmsNormRope.Name, refused, "the host");
+            FellBack(Ops.RmsNormRope, refused, "the host");
             RmsNormRopeOnHost(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
         }
     }
@@ -5947,7 +5947,7 @@ public abstract partial class Backend
     // The host fallback of RmsNormRope (the default body of RmsNormRopeKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void RmsNormRopeOnHost(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols, float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
-        using var h = new HostCall(this, nameof(RmsNormRope));
+        using var h = new HostCall(this, Ops.RmsNormRope);
         Cpu.CpuBackend.Instance.RmsNormRope(h[x], h[gain], h[cos], h[sin], h[positions], h[y], rows, cols, eps, offset, heads, steps, half, interleaved);
     }
 
@@ -6004,7 +6004,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.RmsNormRopePair))
         {
-            FellBack(Ops.RmsNormRopePair.Name, refused, "its composed path");
+            FellBack(Ops.RmsNormRopePair, refused, "its composed path");
             RmsNormRopePairComposed(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
         }
     }
@@ -6054,7 +6054,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.NormRopeHeads))
         {
-            FellBack(Ops.NormRopeHeads.Name, refused, "the caller's path");
+            FellBack(Ops.NormRopeHeads, refused, "the caller's path");
             return default;
         }
     }
@@ -6113,7 +6113,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SoftmaxCrossEntropyRows))
         {
-            FellBack(Ops.SoftmaxCrossEntropyRows.Name, refused, "the host");
+            FellBack(Ops.SoftmaxCrossEntropyRows, refused, "the host");
             SoftmaxCrossEntropyRowsOnHost(logits, targets, weights, losses, rows, vocabulary, scale);
         }
     }
@@ -6121,7 +6121,7 @@ public abstract partial class Backend
     // The host fallback of SoftmaxCrossEntropyRows (the default body of SoftmaxCrossEntropyRowsKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SoftmaxCrossEntropyRowsOnHost(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale)
     {
-        using var h = new HostCall(this, nameof(SoftmaxCrossEntropyRows));
+        using var h = new HostCall(this, Ops.SoftmaxCrossEntropyRows);
         Cpu.CpuBackend.Instance.SoftmaxCrossEntropyRows(h[logits], h[targets], h[weights], h[losses], rows, vocabulary, scale);
     }
 
@@ -6175,7 +6175,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GatedActivation))
         {
-            FellBack(Ops.GatedActivation.Name, refused, "the host");
+            FellBack(Ops.GatedActivation, refused, "the host");
             GatedActivationOnHost(gate, up, y, n, kind);
         }
     }
@@ -6183,7 +6183,7 @@ public abstract partial class Backend
     // The host fallback of GatedActivation (the default body of GatedActivationKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void GatedActivationOnHost(Storage gate, Storage up, Storage y, int n, int kind)
     {
-        using var h = new HostCall(this, nameof(GatedActivation));
+        using var h = new HostCall(this, Ops.GatedActivation);
         Cpu.CpuBackend.Instance.GatedActivation(h[gate], h[up], h[y], n, kind);
     }
 
@@ -6237,7 +6237,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GatedActivationBackward))
         {
-            FellBack(Ops.GatedActivationBackward.Name, refused, "the host");
+            FellBack(Ops.GatedActivationBackward, refused, "the host");
             GatedActivationBackwardOnHost(gate, up, dy, dgate, dup, n, kind, flags);
         }
     }
@@ -6245,7 +6245,7 @@ public abstract partial class Backend
     // The host fallback of GatedActivationBackward (the default body of GatedActivationBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void GatedActivationBackwardOnHost(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags)
     {
-        using var h = new HostCall(this, nameof(GatedActivationBackward));
+        using var h = new HostCall(this, Ops.GatedActivationBackward);
         Cpu.CpuBackend.Instance.GatedActivationBackward(h[gate], h[up], h[dy], h[dgate], h[dup], n, kind, flags);
     }
 
@@ -6306,7 +6306,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionDecode))
         {
-            FellBack(Ops.AttentionDecode.Name, refused, "the host");
+            FellBack(Ops.AttentionDecode, refused, "the host");
             AttentionDecodeOnHost(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
     }
@@ -6314,7 +6314,7 @@ public abstract partial class Backend
     // The host fallback of AttentionDecode (the default body of AttentionDecodeKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AttentionDecodeOnHost(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        using var h = new HostCall(this, nameof(AttentionDecode));
+        using var h = new HostCall(this, Ops.AttentionDecode);
         Cpu.CpuBackend.Instance.AttentionDecode(h[q], h[keys], h[values], h[position], h[y], heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -6372,7 +6372,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionTiledBackward))
         {
-            FellBack(Ops.AttentionTiledBackward.Name, refused, "the host");
+            FellBack(Ops.AttentionTiledBackward, refused, "the host");
             AttentionTiledBackwardOnHost(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
     }
@@ -6380,7 +6380,7 @@ public abstract partial class Backend
     // The host fallback of AttentionTiledBackward (the default body of AttentionTiledBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AttentionTiledBackwardOnHost(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        using var h = new HostCall(this, nameof(AttentionTiledBackward));
+        using var h = new HostCall(this, Ops.AttentionTiledBackward);
         Cpu.CpuBackend.Instance.AttentionTiledBackward(h[q], h[keys], h[values], h[output], h[logSumExp], h[dOutput], h[dq], h[dkeys], h[dvalues], heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -6421,7 +6421,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionSegmented))
         {
-            FellBack(Ops.AttentionSegmented.Name, refused, "the caller's path");
+            FellBack(Ops.AttentionSegmented, refused, "the caller's path");
             return default;
         }
     }
@@ -6461,7 +6461,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionRows))
         {
-            FellBack(Ops.AttentionRows.Name, refused, "the caller's path");
+            FellBack(Ops.AttentionRows, refused, "the caller's path");
             return default;
         }
     }
@@ -6497,7 +6497,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionSegmentedBackward))
         {
-            FellBack(Ops.AttentionSegmentedBackward.Name, refused, "the caller's path");
+            FellBack(Ops.AttentionSegmentedBackward, refused, "the caller's path");
             return default;
         }
     }
@@ -6557,7 +6557,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionTiled))
         {
-            FellBack(Ops.AttentionTiled.Name, refused, "its composed path");
+            FellBack(Ops.AttentionTiled, refused, "its composed path");
             AttentionTiledComposed(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
     }
@@ -6636,7 +6636,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionSpans))
         {
-            FellBack(Ops.AttentionSpans.Name, refused, "the host");
+            FellBack(Ops.AttentionSpans, refused, "the host");
             AttentionSpansOnHost(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
         }
     }
@@ -6644,7 +6644,7 @@ public abstract partial class Backend
     // The host fallback of AttentionSpans (the default body of AttentionSpansKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AttentionSpansOnHost(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant)
     {
-        using var h = new HostCall(this, nameof(AttentionSpans));
+        using var h = new HostCall(this, Ops.AttentionSpans);
         Cpu.CpuBackend.Instance.AttentionSpans(h[q], h[keys], h[values], h[starts], h[ends], h[y], h.Maybe(logSumExp), heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
     }
 
@@ -6707,7 +6707,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionSpansStrided))
         {
-            FellBack(Ops.AttentionSpansStrided.Name, refused, "its composed path");
+            FellBack(Ops.AttentionSpansStrided, refused, "its composed path");
             AttentionSpansStridedComposed(q, qOffset, k, kOffset, v, vOffset, qRow, kRow, starts, ends, y, batch, heads, kvHeads, headsPerTable, rows, dim, scale);
         }
     }
@@ -6818,7 +6818,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionSpansBackward))
         {
-            FellBack(Ops.AttentionSpansBackward.Name, refused, "the host");
+            FellBack(Ops.AttentionSpansBackward, refused, "the host");
             AttentionSpansBackwardOnHost(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
         }
     }
@@ -6826,7 +6826,7 @@ public abstract partial class Backend
     // The host fallback of AttentionSpansBackward (the default body of AttentionSpansBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AttentionSpansBackwardOnHost(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant)
     {
-        using var h = new HostCall(this, nameof(AttentionSpansBackward));
+        using var h = new HostCall(this, Ops.AttentionSpansBackward);
         Cpu.CpuBackend.Instance.AttentionSpansBackward(h[q], h[keys], h[values], h[starts], h[ends], h[output], h[logSumExp], h[dOutput], h[dq], h[dkeys], h[dvalues], heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
     }
 
@@ -6880,7 +6880,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.DecoderMask))
         {
-            FellBack(Ops.DecoderMask.Name, refused, "the host");
+            FellBack(Ops.DecoderMask, refused, "the host");
             DecoderMaskOnHost(position, mask, rows, capacity);
         }
     }
@@ -6888,7 +6888,7 @@ public abstract partial class Backend
     // The host fallback of DecoderMask (the default body of DecoderMaskKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void DecoderMaskOnHost(Storage position, Storage mask, int rows, int capacity)
     {
-        using var h = new HostCall(this, nameof(DecoderMask));
+        using var h = new HostCall(this, Ops.DecoderMask);
         Cpu.CpuBackend.Instance.DecoderMask(h[position], h[mask], rows, capacity);
     }
 
@@ -6942,7 +6942,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.KeyValueWrite))
         {
-            FellBack(Ops.KeyValueWrite.Name, refused, "the host");
+            FellBack(Ops.KeyValueWrite, refused, "the host");
             KeyValueWriteOnHost(source, cache, position, heads, steps, capacity, dim);
         }
     }
@@ -6950,7 +6950,7 @@ public abstract partial class Backend
     // The host fallback of KeyValueWrite (the default body of KeyValueWriteKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void KeyValueWriteOnHost(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
-        using var h = new HostCall(this, nameof(KeyValueWrite));
+        using var h = new HostCall(this, Ops.KeyValueWrite);
         Cpu.CpuBackend.Instance.KeyValueWrite(h[source], h[cache], h[position], heads, steps, capacity, dim);
     }
 
@@ -7018,7 +7018,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.SampleRows))
         {
-            FellBack(Ops.SampleRows.Name, refused, "the host");
+            FellBack(Ops.SampleRows, refused, "the host");
             SampleRowsOnHost(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
         }
     }
@@ -7026,7 +7026,7 @@ public abstract partial class Backend
     // The host fallback of SampleRows (the default body of SampleRowsKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void SampleRowsOnHost(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
-        using var h = new HostCall(this, nameof(SampleRows));
+        using var h = new HostCall(this, Ops.SampleRows);
         Cpu.CpuBackend.Instance.SampleRows(h[logits], h[ids], h[stats], h[step], rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
     }
 
@@ -7085,7 +7085,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.PenalizeRows))
         {
-            FellBack(Ops.PenalizeRows.Name, refused, "the host");
+            FellBack(Ops.PenalizeRows, refused, "the host");
             PenalizeRowsOnHost(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
         }
     }
@@ -7093,7 +7093,7 @@ public abstract partial class Backend
     // The host fallback of PenalizeRows (the default body of PenalizeRowsKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void PenalizeRowsOnHost(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary, int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
-        using var h = new HostCall(this, nameof(PenalizeRows));
+        using var h = new HostCall(this, Ops.PenalizeRows);
         Cpu.CpuBackend.Instance.PenalizeRows(h[logits], h[work], h[history], h[length], rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
     }
 
@@ -7147,7 +7147,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.HistoryPush))
         {
-            FellBack(Ops.HistoryPush.Name, refused, "the host");
+            FellBack(Ops.HistoryPush, refused, "the host");
             HistoryPushOnHost(ids, history, length, rows, capacity);
         }
     }
@@ -7155,7 +7155,7 @@ public abstract partial class Backend
     // The host fallback of HistoryPush (the default body of HistoryPushKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void HistoryPushOnHost(Storage ids, Storage history, Storage length, int rows, int capacity)
     {
-        using var h = new HostCall(this, nameof(HistoryPush));
+        using var h = new HostCall(this, Ops.HistoryPush);
         Cpu.CpuBackend.Instance.HistoryPush(h[ids], h[history], h[length], rows, capacity);
     }
 
@@ -7218,7 +7218,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.RouteTopK))
         {
-            FellBack(Ops.RouteTopK.Name, refused, "the host");
+            FellBack(Ops.RouteTopK, refused, "the host");
             RouteTopKOnHost(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
         }
     }
@@ -7226,7 +7226,7 @@ public abstract partial class Backend
     // The host fallback of RouteTopK (the default body of RouteTopKKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void RouteTopKOnHost(Storage probabilities, Storage weights, Storage offsets, Storage tokenOfRow, Storage slotRow, int tokens, int experts, int k, bool normalize)
     {
-        using var h = new HostCall(this, nameof(RouteTopK));
+        using var h = new HostCall(this, Ops.RouteTopK);
         Cpu.CpuBackend.Instance.RouteTopK(h[probabilities], h[weights], h[offsets], h[tokenOfRow], h[slotRow], tokens, experts, k, normalize);
     }
 
@@ -7287,7 +7287,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExpertGatedPair))
         {
-            FellBack(Ops.ExpertGatedPair.Name, refused, "the host");
+            FellBack(Ops.ExpertGatedPair, refused, "the host");
             ExpertGatedPairOnHost(x, offsets, experts, hidden, rows, k, n, activation);
         }
     }
@@ -7295,7 +7295,7 @@ public abstract partial class Backend
     // The host fallback of ExpertGatedPair (the default body of ExpertGatedPairKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ExpertGatedPairOnHost(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden, int rows, int k, int n, int activation)
     {
-        using var h = new HostCall(this, nameof(ExpertGatedPair));
+        using var h = new HostCall(this, Ops.ExpertGatedPair);
         var onExperts = new (Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {
@@ -7360,7 +7360,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExpertMatMul))
         {
-            FellBack(Ops.ExpertMatMul.Name, refused, "the host");
+            FellBack(Ops.ExpertMatMul, refused, "the host");
             ExpertMatMulOnHost(x, offsets, experts, y, rows, k, n);
         }
     }
@@ -7368,7 +7368,7 @@ public abstract partial class Backend
     // The host fallback of ExpertMatMul (the default body of ExpertMatMulKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ExpertMatMulOnHost(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
     {
-        using var h = new HostCall(this, nameof(ExpertMatMul));
+        using var h = new HostCall(this, Ops.ExpertMatMul);
         var onExperts = new (Storage Weight, Storage? Bias)[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {
@@ -7432,7 +7432,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StridedCopy))
         {
-            FellBack(Ops.StridedCopy.Name, refused, "the host");
+            FellBack(Ops.StridedCopy, refused, "the host");
             StridedCopyOnHost(x, offset, shape, strides, y);
         }
     }
@@ -7440,7 +7440,7 @@ public abstract partial class Backend
     // The host fallback of StridedCopy (the default body of StridedCopyKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void StridedCopyOnHost(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
     {
-        using var h = new HostCall(this, nameof(StridedCopy));
+        using var h = new HostCall(this, Ops.StridedCopy);
         Cpu.CpuBackend.Instance.StridedCopy(h[x], offset, shape, strides, h[y]);
     }
 
@@ -7501,7 +7501,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.BatchedMatMulStrided))
         {
-            FellBack(Ops.BatchedMatMulStrided.Name, refused, "the host");
+            FellBack(Ops.BatchedMatMulStrided, refused, "the host");
             BatchedMatMulStridedOnHost(a, aLayout, b, bLayout, c, batch, m, n, k, transA, transB, beta);
         }
     }
@@ -7509,7 +7509,7 @@ public abstract partial class Backend
     // The host fallback of BatchedMatMulStrided (the default body of BatchedMatMulStridedKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void BatchedMatMulStridedOnHost(Storage a, TensorLayout aLayout, Storage b, TensorLayout bLayout, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
-        using var h = new HostCall(this, nameof(BatchedMatMulStrided));
+        using var h = new HostCall(this, Ops.BatchedMatMulStrided);
         Cpu.CpuBackend.Instance.BatchedMatMulStrided(h[a], aLayout, h[b], bLayout, h[c], batch, m, n, k, transA, transB, beta);
     }
 
@@ -7569,7 +7569,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionTiledStrided))
         {
-            FellBack(Ops.AttentionTiledStrided.Name, refused, "the host");
+            FellBack(Ops.AttentionTiledStrided, refused, "the host");
             AttentionTiledStridedOnHost(q, qLayout, keys, keysLayout, values, valuesLayout, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
     }
@@ -7577,7 +7577,7 @@ public abstract partial class Backend
     // The host fallback of AttentionTiledStrided (the default body of AttentionTiledStridedKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AttentionTiledStridedOnHost(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        using var h = new HostCall(this, nameof(AttentionTiledStrided));
+        using var h = new HostCall(this, Ops.AttentionTiledStrided);
         Cpu.CpuBackend.Instance.AttentionTiledStrided(h[q], qLayout, h[keys], keysLayout, h[values], valuesLayout, h[position], h[y], h.Maybe(logSumExp), heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -7635,7 +7635,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionTiledStridedBackward))
         {
-            FellBack(Ops.AttentionTiledStridedBackward.Name, refused, "the host");
+            FellBack(Ops.AttentionTiledStridedBackward, refused, "the host");
             AttentionTiledStridedBackwardOnHost(q, qLayout, keys, keysLayout, values, valuesLayout, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
     }
@@ -7643,7 +7643,7 @@ public abstract partial class Backend
     // The host fallback of AttentionTiledStridedBackward (the default body of AttentionTiledStridedBackwardKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void AttentionTiledStridedBackwardOnHost(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        using var h = new HostCall(this, nameof(AttentionTiledStridedBackward));
+        using var h = new HostCall(this, Ops.AttentionTiledStridedBackward);
         Cpu.CpuBackend.Instance.AttentionTiledStridedBackward(h[q], qLayout, h[keys], keysLayout, h[values], valuesLayout, h[output], h[logSumExp], h[dOutput], h[dq], h[dkeys], h[dvalues], heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -7700,7 +7700,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredMatMul))
         {
-            FellBack(Ops.StoredMatMul.Name, refused, "the host");
+            FellBack(Ops.StoredMatMul, refused, "the host");
             StoredMatMulOnHost(x, weight, y, m, n, k);
         }
     }
@@ -7708,7 +7708,7 @@ public abstract partial class Backend
     // The host fallback of StoredMatMul (the default body of StoredMatMulKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void StoredMatMulOnHost(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
-        using var h = new HostCall(this, nameof(StoredMatMul));
+        using var h = new HostCall(this, Ops.StoredMatMul);
         Cpu.CpuBackend.Instance.StoredMatMul(h[x], h[weight], h[y], m, n, k);
     }
 
@@ -7769,7 +7769,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.KeyValueWriteStrided))
         {
-            FellBack(Ops.KeyValueWriteStrided.Name, refused, "the host");
+            FellBack(Ops.KeyValueWriteStrided, refused, "the host");
             KeyValueWriteStridedOnHost(source, sourceLayout, cache, position, heads, steps, capacity, dim);
         }
     }
@@ -7777,7 +7777,7 @@ public abstract partial class Backend
     // The host fallback of KeyValueWriteStrided (the default body of KeyValueWriteStridedKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void KeyValueWriteStridedOnHost(Storage source, TensorLayout sourceLayout, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
-        using var h = new HostCall(this, nameof(KeyValueWriteStrided));
+        using var h = new HostCall(this, Ops.KeyValueWriteStrided);
         Cpu.CpuBackend.Instance.KeyValueWriteStrided(h[source], sourceLayout, h[cache], h[position], heads, steps, capacity, dim);
     }
 
@@ -7820,7 +7820,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredMatMulMany))
         {
-            FellBack(Ops.StoredMatMulMany.Name, refused, "the caller's path");
+            FellBack(Ops.StoredMatMulMany, refused, "the caller's path");
             return default;
         }
     }
@@ -7865,7 +7865,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredMatMulGatedPair))
         {
-            FellBack(Ops.StoredMatMulGatedPair.Name, refused, "the caller's path");
+            FellBack(Ops.StoredMatMulGatedPair, refused, "the caller's path");
             return default;
         }
     }
@@ -7917,7 +7917,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredMatMulAddRmsNorm))
         {
-            FellBack(Ops.StoredMatMulAddRmsNorm.Name, refused, "the caller's path");
+            FellBack(Ops.StoredMatMulAddRmsNorm, refused, "the caller's path");
             return default;
         }
     }
@@ -7980,7 +7980,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExpertStoredGatedPair))
         {
-            FellBack(Ops.ExpertStoredGatedPair.Name, refused, "the host");
+            FellBack(Ops.ExpertStoredGatedPair, refused, "the host");
             ExpertStoredGatedPairOnHost(x, offsets, experts, hidden, rows, most, k, n, activation);
         }
     }
@@ -7988,7 +7988,7 @@ public abstract partial class Backend
     // The host fallback of ExpertStoredGatedPair (the default body of ExpertStoredGatedPairKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ExpertStoredGatedPairOnHost(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation)
     {
-        using var h = new HostCall(this, nameof(ExpertStoredGatedPair));
+        using var h = new HostCall(this, Ops.ExpertStoredGatedPair);
         var onExperts = new (Storage Gate, Storage Up)[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {
@@ -8054,7 +8054,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExpertStoredMatMul))
         {
-            FellBack(Ops.ExpertStoredMatMul.Name, refused, "the host");
+            FellBack(Ops.ExpertStoredMatMul, refused, "the host");
             ExpertStoredMatMulOnHost(x, offsets, experts, y, rows, most, k, n);
         }
     }
@@ -8062,7 +8062,7 @@ public abstract partial class Backend
     // The host fallback of ExpertStoredMatMul (the default body of ExpertStoredMatMulKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void ExpertStoredMatMulOnHost(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
     {
-        using var h = new HostCall(this, nameof(ExpertStoredMatMul));
+        using var h = new HostCall(this, Ops.ExpertStoredMatMul);
         var onExperts = new Storage[experts.Length];
         for (int i = 0; i < experts.Length; i++)
         {
@@ -8107,7 +8107,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AddRmsNormAffineDigits))
         {
-            FellBack(Ops.AddRmsNormAffineDigits.Name, refused, "its composed path");
+            FellBack(Ops.AddRmsNormAffineDigits, refused, "its composed path");
             return AddRmsNormAffineDigitsComposed(a, b, sum, gain, y, rows, cols, eps, offset, layout);
         }
     }
@@ -8151,7 +8151,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.GatedActivationDigits))
         {
-            FellBack(Ops.GatedActivationDigits.Name, refused, "its composed path");
+            FellBack(Ops.GatedActivationDigits, refused, "its composed path");
             return GatedActivationDigitsComposed(gate, up, y, n, kind, layout);
         }
     }
@@ -8202,7 +8202,7 @@ public abstract partial class Backend
         }
         catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredMatMulOnDigits))
         {
-            FellBack(Ops.StoredMatMulOnDigits.Name, refused, "the caller's path");
+            FellBack(Ops.StoredMatMulOnDigits, refused, "the caller's path");
             return default;
         }
     }
@@ -8211,7 +8211,7 @@ public abstract partial class Backend
 
     private delegate void MaxPoolBackward2Own(Storage dy, Storage argmax, Storage dx, in ConvGeometry g);
 
-    // Which operations `b` has a kernel of its own for, by operation index (Kernels.OwnKernels keeps it per device type).
+    // Which operations `b` has a kernel of its own for, by operation index (Backend.OwnKernels keeps it on the device).
     internal static bool[] OwnKernelsOf(Backend b)
     {
         var own = new bool[OperationIndex.Count];

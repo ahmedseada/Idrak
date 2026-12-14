@@ -70,7 +70,7 @@ internal static partial class PtxKernels
 
         p.AppendLine();
         p.AppendLine(")");
-        p.AppendLine("{");
+        p.AppendLine(EntryOpen());
         p.AppendLine("    .reg .pred %p<20>;");
         p.AppendLine("    .reg .f32 %f<48>;");
         p.AppendLine("    .reg .f64 %d<8>;");

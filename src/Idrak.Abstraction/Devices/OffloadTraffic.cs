@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json.Nodes;
 
@@ -18,12 +17,49 @@ namespace Idrak.Abstraction.Devices;
 public static class OffloadTraffic
 {
     private static long s_staged, s_prefetched, s_mapped, s_layersStaged, s_layersMapped, s_boundary, s_crossings, s_moved, s_layersMoved;
-    private static readonly ConcurrentDictionary<string, long> s_mappedLayers = new(StringComparer.Ordinal);
+
+    // Every layer counted (Layer), in the order made: each counts its own passes.
+    private static readonly List<OffloadedLayer> s_layers = [];
 
     /// <summary>The counts so far.</summary>
-    public static OffloadTrafficCounts Read() => new(Interlocked.Read(ref s_staged), Interlocked.Read(ref s_prefetched), Interlocked.Read(ref s_mapped),
-        Interlocked.Read(ref s_layersStaged), Interlocked.Read(ref s_layersMapped), Interlocked.Read(ref s_boundary), Interlocked.Read(ref s_crossings),
-        new Dictionary<string, long>(s_mappedLayers, StringComparer.Ordinal)) { MovedBytes = Interlocked.Read(ref s_moved), LayersMoved = Interlocked.Read(ref s_layersMoved) };
+    public static OffloadTrafficCounts Read()
+    {
+        OffloadedLayer[] layers;
+        lock (s_layers)
+        {
+            layers = [.. s_layers];
+        }
+
+        var counted = new List<(string Name, long Passes)>(layers.Length);
+        foreach (var layer in layers)
+        {
+            if (Interlocked.Read(ref layer.Mapped) is > 0 and var passes)
+            {
+                counted.Add((layer.Name, passes));
+            }
+        }
+
+        return new(Interlocked.Read(ref s_staged), Interlocked.Read(ref s_prefetched), Interlocked.Read(ref s_mapped),
+            Interlocked.Read(ref s_layersStaged), Interlocked.Read(ref s_layersMapped), Interlocked.Read(ref s_boundary), Interlocked.Read(ref s_crossings),
+            OffloadTrafficCounts.ByName(counted)) { MovedBytes = Interlocked.Read(ref s_moved), LayersMoved = Interlocked.Read(ref s_layersMoved) };
+    }
+
+    /// <summary>
+    /// A layer whose passes are counted (<see cref="CountLayer"/>), named <paramref name="name"/> in
+    /// <see cref="OffloadTrafficCounts.MappedLayers"/> (layers of one name are summed): made once by the layer's owner and
+    /// held by it.
+    /// </summary>
+    public static OffloadedLayer Layer(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        var layer = new OffloadedLayer(name);
+        lock (s_layers)
+        {
+            s_layers.Add(layer);
+        }
+
+        return layer;
+    }
 
     /// <summary>The bytes read in place so far (<see cref="OffloadTrafficCounts.MappedBytes"/>), without a snapshot: a caller tells whether a call read any.</summary>
     public static long MappedBytes => Interlocked.Read(ref s_mapped);
@@ -39,10 +75,10 @@ public static class OffloadTraffic
 
     /// <summary>
     /// A layer computed with offloaded weights: <paramref name="staged"/> when some were copied in (now or in the
-    /// background), <paramref name="mapped"/> when some were read in place; <paramref name="layer"/> names it in
-    /// <see cref="OffloadTrafficCounts.MappedLayers"/>.
+    /// background), <paramref name="mapped"/> when some were read in place; <paramref name="layer"/> (its own, from
+    /// <see cref="Layer"/>) counts its passes in <see cref="OffloadTrafficCounts.MappedLayers"/> (none: not counted by name).
     /// </summary>
-    public static void CountLayer(string layer, bool staged, bool mapped)
+    public static void CountLayer(OffloadedLayer? layer, bool staged, bool mapped)
     {
         if (staged)
         {
@@ -52,7 +88,10 @@ public static class OffloadTraffic
         if (mapped)
         {
             Interlocked.Increment(ref s_layersMapped);
-            s_mappedLayers.AddOrUpdate(layer, 1, static (_, n) => n + 1);
+            if (layer is not null)
+            {
+                Interlocked.Increment(ref layer.Mapped);
+            }
         }
     }
 
@@ -72,6 +111,17 @@ public static class OffloadTraffic
         Interlocked.Add(ref s_boundary, bytes);
         Interlocked.Increment(ref s_crossings);
     }
+}
+
+/// <summary>A layer <see cref="OffloadTraffic"/> counts (<see cref="OffloadTraffic.Layer"/>): its name and its passes that read offloaded weights in place.</summary>
+public sealed class OffloadedLayer
+{
+    internal long Mapped;
+
+    internal OffloadedLayer(string name) => Name = name;
+
+    /// <summary>Its name in <see cref="OffloadTrafficCounts.MappedLayers"/>.</summary>
+    public string Name { get; }
 }
 
 /// <summary>A snapshot of <see cref="OffloadTraffic"/>, or the difference of two (<see cref="Since"/>).</summary>
@@ -102,22 +152,52 @@ public sealed record OffloadTrafficCounts(long StagedBytes, long PrefetchedBytes
     public OffloadTrafficCounts Since(OffloadTrafficCounts before)
     {
         ArgumentNullException.ThrowIfNull(before);
-        var layers = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var (name, count) in MappedLayers)
+        // Both snapshots' layers in name order, walked side by side: each name's passes less the earlier's.
+        var now = MappedLayers.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
+        var then = before.MappedLayers.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
+        var differences = new List<(string Name, long Passes)>();
+        for (int i = 0, j = 0; i < now.Length; i++)
         {
-            long delta = count - before.MappedLayers.GetValueOrDefault(name);
+            while (j < then.Length && string.CompareOrdinal(then[j].Key, now[i].Key) < 0)
+            {
+                j++;
+            }
+
+            long delta = now[i].Value - (j < then.Length && then[j].Key == now[i].Key ? then[j].Value : 0);
             if (delta > 0)
             {
-                layers[name] = delta;
+                differences.Add((now[i].Key, delta));
             }
         }
 
+        var layers = ByName(differences);
         return new OffloadTrafficCounts(StagedBytes - before.StagedBytes, PrefetchedBytes - before.PrefetchedBytes, MappedBytes - before.MappedBytes,
             LayersStaged - before.LayersStaged, LayersMapped - before.LayersMapped, BoundaryBytes - before.BoundaryBytes, BoundaryCrossings - before.BoundaryCrossings, layers)
         {
             MovedBytes = MovedBytes - before.MovedBytes,
             LayersMoved = LayersMoved - before.LayersMoved,
         };
+    }
+
+    // Passes by name, as MappedLayers holds them: the names in order, equal names' passes summed.
+    internal static Dictionary<string, long> ByName(List<(string Name, long Passes)> counted)
+    {
+        counted.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+        var layers = new Dictionary<string, long>(StringComparer.Ordinal);
+        for (int i = 0; i < counted.Count;)
+        {
+            long passes = 0;
+            int j = i;
+            for (; j < counted.Count && counted[j].Name == counted[i].Name; j++)
+            {
+                passes += counted[j].Passes;
+            }
+
+            layers.Add(counted[i].Name, passes);
+            i = j;
+        }
+
+        return layers;
     }
 
     /// <summary>

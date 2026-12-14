@@ -42,9 +42,13 @@ internal sealed partial class CpuBackend : IMappedStorageBackend
         }
     }
 
+    // Why the CPU copies a mapped weight (MappedWeights' reasons).
+    private static readonly CopyReason s_downloaded = MappedWeights.Reason("downloaded (read whole, moved to another device)"),
+        s_cloned = MappedWeights.Reason("copied (cloned)"), s_writtenInPlace = MappedWeights.Reason("written in place (its pages made private)");
+
     // Words [offset, offset + destination.Length) of a mapped storage copied out of its mapping (the bytes past the
     // mapping's end, in its last word, read as zero), counted as a copy for `reason`.
-    private static void CopyOutOfMapping(MappedStorage source, int offset, Span<float> destination, string reason)
+    private static void CopyOutOfMapping(MappedStorage source, int offset, Span<float> destination, CopyReason reason)
     {
         var target = MemoryMarshal.AsBytes(destination);
         long start = (long)offset * sizeof(float);
@@ -62,7 +66,7 @@ internal sealed partial class CpuBackend : IMappedStorageBackend
         long start = (long)offset * sizeof(float);
         int fits = (int)Math.Clamp(destination.Mapping.Length - start, 0, bytes.Length);
         bytes[..fits].CopyTo(destination.Mapping.WritableBytes(start, fits));
-        MappedWeights.CountCopied(fits, "written in place (its pages made private)");
+        MappedWeights.CountCopied(fits, s_writtenInPlace);
     }
 
     // Closes a mapped storage's mapping when it is released for good (it holds none of the CPU's memory).

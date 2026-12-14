@@ -83,12 +83,12 @@ public sealed class CudaKernel : IDeviceKernel
         cuda.Launch(this, gridX, gridY, gridZ, blockX, blockY, blockZ, arguments, sharedBytes);
     }
 
-    /// <summary>The function loaded for it on the device that launched it last (looked up without a dictionary; one
-    /// reference, so a thread never reads one device's owner with another's function).</summary>
-    internal LoadedFunction? LastFunction;
+    /// <summary>Its function on each device by the device's ordinal, made on the kernel's first launch there (one reference a
+    /// slot, so a thread never reads one device's owner with another's function); null until its first launch.</summary>
+    internal LoadedFunction?[]? Loaded;
 
     /// <summary>A function of this kernel loaded on a device.</summary>
-    internal sealed record LoadedFunction(CudaBackend Owner, IntPtr Function);
+    internal sealed record LoadedFunction(CudaBackend Owner, CudaFunction Function);
 
     // The letters of the parameters of .entry `entry`, or null when the text declares none of that name: the first
     // ".entry", white space, `entry`, white space, "(" … ")" in the text, read with span searches (no regular expressions).

@@ -43,6 +43,19 @@ internal sealed unsafe partial class VulkanBackend
     /// <summary>A memory storages could live in: how the host reaches it, and the memory type.</summary>
     internal readonly record struct StorageCandidate(StorageMemory Kind, int Type);
 
+    // The candidates by their kind's place in StorageMemory (each list holds a kind once: the first of it kept), placed in
+    // one walk.
+    internal static StorageCandidate?[] CandidatesByKind(IReadOnlyList<StorageCandidate> candidates)
+    {
+        var byKind = new StorageCandidate?[Enum.GetValues<StorageMemory>().Length];
+        foreach (var candidate in candidates)
+        {
+            byKind[(int)candidate.Kind] ??= candidate;
+        }
+
+        return byKind;
+    }
+
     /// <summary>
     /// What one candidate measured: the device's element-wise bandwidth and the host's upload and download bandwidth (GB/s),
     /// and a step's cost (µs: its inputs' upload, the device's reads and its output's download, timed together), the
@@ -103,10 +116,12 @@ internal sealed unsafe partial class VulkanBackend
     internal static List<StorageCandidate> StorageCandidates(VkPhysicalDeviceMemoryProperties memory, uint typeBits, uint deviceType)
     {
         var candidates = new List<StorageCandidate>();
+        ulong mappedTypes = 0;                                                 // the memory types a mapped candidate took, one bit each
         void Add(StorageMemory kind, int type)
         {
-            if (type >= 0 && (kind == StorageMemory.Staging || !candidates.Any(c => c.Kind != StorageMemory.Staging && c.Type == type)))
+            if (type >= 0 && (kind == StorageMemory.Staging || (mappedTypes & (1UL << type)) == 0))
             {
+                mappedTypes |= kind == StorageMemory.Staging ? 0 : 1UL << type;
                 candidates.Add(new StorageCandidate(kind, type));
             }
         }
@@ -250,10 +265,11 @@ internal sealed unsafe partial class VulkanBackend
     /// candidate; null kind when it must be measured. Cached timings come back too.
     /// </summary>
     internal static (StorageMemory? Kind, string How, List<StorageTiming> Timings) DecideStorage(IReadOnlyList<StorageCandidate> candidates,
-        StorageMemory? forced, string? setting, IReadOnlyDictionary<string, string> cached)
+        StorageMemory? forced, string? setting, (string? Storage, string? Timings) cached)
     {
-        bool Has(StorageMemory kind) => candidates.Any(c => c.Kind == kind);
-        var timings = ParseTimings(cached.GetValueOrDefault(StorageTimingsKey));
+        var byKind = CandidatesByKind(candidates);
+        bool Has(StorageMemory kind) => byKind[(int)kind] is not null;
+        var timings = ParseTimings(cached.Timings);
         if (forced is StorageMemory f && Has(f))
         {
             return (f, "override", timings);
@@ -264,7 +280,7 @@ internal sealed unsafe partial class VulkanBackend
             return (s, "override", timings);
         }
 
-        if (ParseStorage(cached.GetValueOrDefault(StorageKey)) is StorageMemory c && Has(c))
+        if (ParseStorage(cached.Storage) is StorageMemory c && Has(c))
         {
             return (c, "cached", timings);
         }
@@ -339,7 +355,9 @@ internal sealed unsafe partial class VulkanBackend
 
         if (chosen >= 0)
         {
-            CacheChoices(new Dictionary<string, string> { [StorageKey] = StorageName(pick), [StorageTimingsKey] = FormatTimings(timings) });
+            var choices = new string?[ChoiceSlots];
+            (choices[StorageSlot], choices[StorageTimingsSlot]) = (StorageName(pick), FormatTimings(timings));
+            CacheChoices(choices);
         }
     }
 

@@ -78,21 +78,36 @@ internal static class Offloading
     [ThreadStatic]
     private static object? t_previous;
 
-    // The layer that ran after each layer last time: its weights are copied while this one computes.
-    private static readonly ConditionalWeakTable<object, object> NextLayer = new();
+    // What the offloading keeps for a layer, held by the layer (a module: Module.OffloadingState; a fused group: its own):
+    // its weights as last found, the layer that ran after it last time (its weights are copied while this one computes),
+    // and (a module) the group of layers it heads.
+    private sealed class LayerState
+    {
+        public LayerWeights? Weights;
+        public object? Next;
+        public LayerGroup? Group;
+    }
+
+    // The state of a layer (a module or a fused group), made the first time.
+    private static LayerState StateOf(object layer) => layer switch
+    {
+        LayerGroup group => group.State,
+        Module module => module.OffloadingState as LayerState ?? (LayerState)(module.OffloadingState = new LayerState()),
+        _ => new LayerState(),
+    };
 
     // Layers one fused pass computes together (q/k/v, gate/up): staged as one unit; one object per set, kept with its
     // first layer, so the order learned and the backward tags see the same unit every pass.
     private sealed class LayerGroup(Module[] layers)
     {
         public readonly Module[] Layers = layers;
+        public readonly LayerState State = new();
     }
-
-    private static readonly ConditionalWeakTable<Module, LayerGroup> Groups = new();
 
     private static LayerGroup GroupOf(IReadOnlyList<Module> layers)
     {
-        if (Groups.TryGetValue(layers[0], out var group) && group.Layers.Length == layers.Count)
+        var state = StateOf(layers[0]);
+        if (state.Group is { } group && group.Layers.Length == layers.Count)
         {
             bool same = true;
             for (int i = 1; i < layers.Count && same; i++)
@@ -107,7 +122,7 @@ internal static class Offloading
         }
 
         group = new LayerGroup([.. layers]);
-        Groups.AddOrUpdate(layers[0], group);
+        state.Group = group;
         return group;
     }
 
@@ -142,7 +157,7 @@ internal static class Offloading
             return default;
         }
 
-        return Enter(module, weights.Storages, offload);
+        return Enter(module, weights, offload);
     }
 
     // Staging off (--bench-offload): the layer's offloaded weights are read over the bus as it computes (W0's telemetry).
@@ -154,7 +169,8 @@ internal static class Offloading
         }
 
         long bytes = 0;
-        foreach (var storage in WeightsOf(module, mark: false).Storages)
+        var weights = WeightsOf(module, mark: false);
+        foreach (var storage in weights.Storages)
         {
             if (offload.IsOffloaded(storage))
             {
@@ -165,7 +181,7 @@ internal static class Offloading
         if (bytes > 0)
         {
             OffloadTraffic.CountMapped(bytes);
-            OffloadTraffic.CountLayer(LayerName(module), staged: false, mapped: true);
+            OffloadTraffic.CountLayer(weights.Traffic ??= OffloadTraffic.Layer(LayerName(module)), staged: false, mapped: true);
         }
     }
 
@@ -204,11 +220,12 @@ internal static class Offloading
         }
 
         var group = GroupOf(layers);
-        return Enter(group, WeightsOf(group, mark: true).Storages, offload);
+        return Enter(group, WeightsOf(group, mark: true), offload);
     }
 
-    private static LayerScope Enter(object layer, Storage[] storages, IMemoryOffload offload)
+    private static LayerScope Enter(object layer, LayerWeights weights, IMemoryOffload offload)
     {
+        var storages = weights.Storages;
         if (storages.Length == 0)
         {
             return default;                                                // no weights (activations, dropout): not a step in the order
@@ -216,10 +233,9 @@ internal static class Offloading
 
         var previous = TensorOffloading.CurrentLayer;
         TensorOffloading.CurrentLayer = layer;
-        if (t_previous is { } before && !ReferenceEquals(before, layer)
-            && (!NextLayer.TryGetValue(before, out var known) || !ReferenceEquals(known, layer)))
+        if (t_previous is { } before && !ReferenceEquals(before, layer) && StateOf(before) is var previousState && !ReferenceEquals(previousState.Next, layer))
         {
-            NextLayer.AddOrUpdate(before, layer);                          // only when the order changed: nothing a pass once warm
+            previousState.Next = layer;                                    // only when the order changed: nothing a pass once warm
         }
 
         t_previous = layer;
@@ -234,10 +250,10 @@ internal static class Offloading
         bool mapped = OffloadTraffic.MappedBytes != mappedBefore;
         if (token is not null || mapped)
         {
-            OffloadTraffic.CountLayer(mapped ? LayerName(layer) : "", token is not null, mapped);
+            OffloadTraffic.CountLayer(mapped ? (weights.Traffic ??= OffloadTraffic.Layer(LayerName(layer))) : null, token is not null, mapped);
         }
 
-        if (NextLayer.TryGetValue(layer, out var next))
+        if (StateOf(layer).Next is { } next)
         {
             offload.Prefetch(WeightsOf(next, mark: false).Storages);
         }
@@ -338,6 +354,10 @@ internal static class Offloading
     private sealed class LayerWeights(Tensor[] tensors, Storage[] storages, bool leaf, bool marked)
     {
         public readonly Tensor[] Tensors = tensors;
+
+        // The layer's count in the bus telemetry (OffloadTraffic.CountLayer), made when a pass first reads its weights in
+        // place and kept by the weights found again.
+        public OffloadedLayer? Traffic;
         public readonly Storage[] Storages = storages;
         public readonly bool Leaf = leaf;
 
@@ -358,20 +378,19 @@ internal static class Offloading
         }
     }
 
-    private static readonly ConditionalWeakTable<object, LayerWeights> Weights = new();
-
     // The layer's read-only storages (cached, see LayerWeights); with `mark`, frozen ones are marked cold when found.
     private static LayerWeights WeightsOf(object layer, bool mark)
     {
-        if (Weights.TryGetValue(layer, out var known) && (known.Marked || !mark) && known.Current())
+        var state = StateOf(layer);
+        if (state.Weights is { } known && (known.Marked || !mark) && known.Current())
         {
             return known;
         }
 
         bool leaf = layer is LayerGroup || !((Module)layer).Children().Any();
         var found = leaf ? ReadOnlyTensors(layer, mark) : new List<(Tensor Tensor, Storage Storage)>();
-        known = new LayerWeights([.. found.Select(t => t.Tensor)], [.. found.Select(t => t.Storage)], leaf, mark || !leaf);
-        Weights.AddOrUpdate(layer, known);
+        known = new LayerWeights([.. found.Select(t => t.Tensor)], [.. found.Select(t => t.Storage)], leaf, mark || !leaf) { Traffic = state.Weights?.Traffic };
+        state.Weights = known;
         return known;
     }
 

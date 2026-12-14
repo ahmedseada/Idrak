@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Operations;
+
 namespace Idrak.Abstraction.Devices;
 
 // Weights stored as their file lays them out: the product of a weight whose values a type description
@@ -14,7 +16,7 @@ public abstract partial class Backend
     /// </summary>
     public virtual void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
-        using var h = new HostCall(this, nameof(StoredMatMul));
+        using var h = new HostCall(this, Ops.StoredMatMul);
         Cpu.CpuBackend.Instance.StoredMatMul(h[x], h[weight], h[y], m, n, k);
     }
 }

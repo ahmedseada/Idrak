@@ -18,10 +18,12 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
     internal static bool? RowsAttentionKernel { get; set; }
 
     // The two kernels.
-    private const string RowsDecodeKernel = "attention_rows_f32", RowsTiledKernel = "attention_tiled_rows_f32";
+    private static VulkanKernelSpec RowsDecodeKernel => VulkanKernels.AttentionRowsF32Kernel;
+
+    private static VulkanKernelSpec RowsTiledKernel => VulkanKernels.AttentionTiledRowsF32Kernel;
 
     // Whether the device binds as many storages per stage as the kernel declares (maxPerStageDescriptorStorageBuffers).
-    private bool Bindable(string kernel) => Kernel(kernel).Bindings <= _physical.Properties.MaxPerStageDescriptorStorageBuffers;
+    private bool Bindable(VulkanKernelSpec kernel) => Kernel(kernel).Bindings <= _physical.Properties.MaxPerStageDescriptorStorageBuffers;
 
     // Whether both kernels bind on this device.
     private bool RowsBindable => Bindable(RowsDecodeKernel) && Bindable(RowsTiledKernel);
@@ -91,7 +93,7 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
     // Whether a choice (a stored one too) can run here: the tiled kernel at a candidate width, or the decoding kernel.
     private bool RowsChoiceValid(int choice) => (choice & Rest) switch
     {
-        TiledKernel => Array.IndexOf(CandidateWidths, WidthOf(choice)) >= 0,
+        TiledKernel => CandidateWidth(WidthOf(choice)),
         TiledDecode => true,
         _ => false,
     };
@@ -120,7 +122,7 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
             }
 
             RunRowsAttention(WithWidth(Width, TiledDecode), bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
-            chosen = Tune(key, candidates, fallback, c => RunRowsAttention(c, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant));
+            chosen = Tune(key, candidates, WidthOf(fallback) == Width && (fallback & Rest) == TiledDecode ? candidates.Length - 1 : CandidateWidths[0] == Width ? 0 : -1, c => RunRowsAttention(c, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant));
         });
         return chosen;
     }

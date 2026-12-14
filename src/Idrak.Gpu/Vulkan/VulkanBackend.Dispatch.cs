@@ -46,12 +46,9 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     // IDRAK_VULKAN_BARRIER_KERNELS=a,b: a barrier before every command of these kernels ("copy" and "fill" for copies
     // and fills); IDRAK_VULKAN_KERNEL_LOG=FILE: the names of the commands recorded, once each (diagnostics: which
     // command needs a dependency the bookkeeping missed).
-    private static readonly HashSet<string>? s_barrierKernels = Environment.GetEnvironmentVariable("IDRAK_VULKAN_BARRIER_KERNELS") is { Length: > 0 } names
-        ? new HashSet<string>(names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal) : null;
 
     private static readonly string? s_kernelLog = Environment.GetEnvironmentVariable("IDRAK_VULKAN_KERNEL_LOG") is { Length: > 0 } log ? log : null;
 
-    private static readonly HashSet<string> s_logged = new(StringComparer.Ordinal);
 
     // IDRAK_VULKAN_CHECK_NAN=1 (diagnostics, slow): after every kernel, wait for it and read back the storages it writes;
     // a NaN or +∞ there is reported on the error output with the kernel, its width and reductions, the storage, the
@@ -108,11 +105,11 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
     }
 
-    private static void LogCommand(string name)
+    private static void LogCommand(VulkanRecordedCommand command)
     {
-        if (s_kernelLog is not null && s_logged.Add(name))
+        if (s_kernelLog is not null && command.FirstLogged())
         {
-            File.AppendAllText(s_kernelLog, name + Environment.NewLine);
+            File.AppendAllText(s_kernelLog, command.Name + Environment.NewLine);
         }
     }
     private int _maxInFlight = 1;
@@ -140,9 +137,12 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     private readonly VkDescriptorBufferInfo[] _descriptorBuffers = new VkDescriptorBufferInfo[VulkanKernel.MaxBindings];
     private readonly VkWriteDescriptorSet[] _descriptorWrites = new VkWriteDescriptorSet[VulkanKernel.MaxBindings];
 
-    private readonly Dictionary<VulkanKernel, Pipeline> _pipelines = [];
-    private readonly Dictionary<(int Bindings, bool Pushed), ulong> _setLayouts = [];
-    private readonly Dictionary<(int Bindings, int PushBytes, bool Pushed), ulong> _pipelineLayouts = [];
+    // The pipelines this device built, in the order built (each kernel holds its own at this device's ordinal:
+    // VulkanKernel.Pipelines); the descriptor set layouts by [pushed][bindings], and the pipeline layouts by
+    // [pushed][bindings][push constant words], each made the first time it is needed (0 until then).
+    private readonly List<Pipeline> _pipelines = [];
+    private readonly ulong[,] _setLayouts = new ulong[2, VulkanKernel.MaxBindings + 1];
+    private readonly ulong[]?[,] _pipelineLayouts = new ulong[]?[2, VulkanKernel.MaxBindings + 1];
 
     /// <summary>Kernels dispatched (for tests and diagnostics).</summary>
     internal long Dispatches;
@@ -154,7 +154,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     internal long Barriers;
 
     /// <summary>When set, counts the dispatches by kernel name (for tests and diagnostics).</summary>
-    internal System.Collections.Concurrent.ConcurrentDictionary<string, long>? DispatchesByKernel;
+    internal Action<string>? DispatchedKernel;
 
     private sealed class Batch
     {
@@ -183,7 +183,11 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         public uint Descriptors = descriptors;
     }
 
-    private sealed record Pipeline(ulong Handle, ulong Layout, VulkanBackend Owner);
+    private sealed record Pipeline(ulong Handle, ulong Layout, VulkanBackend Owner)
+    {
+        /// <summary>Whether it was destroyed before the device (the runtime measurement's, VulkanBackend.Tuning.cs).</summary>
+        public bool Destroyed { get; set; }
+    }
 
     // A plug-in's kernel (VulkanKernel.Dispatch): every storage bound whole.
     void IVulkanKernelDispatcher.Dispatch(VulkanKernel kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages,
@@ -296,7 +300,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
                     };
                 }
 
-                var commands = Record(blocks, kernel.Writes, kernel.Name);
+                var commands = Record(blocks, kernel.Writes, kernel.Command);
                 int profiled = ProfileBefore(commands);                        // IDRAK_VULKAN_PROFILE_COMMANDS: timed alone
                 if (_boundPipeline != pipeline.Handle)
                 {
@@ -348,7 +352,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             }
 
             Dispatches++;
-            DispatchesByKernel?.AddOrUpdate(kernel.Name, 1, static (_, n) => n + 1);
+            DispatchedKernel?.Invoke(kernel.Name);
             Recorded();
             if (CheckNan)
             {
@@ -384,25 +388,37 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
 
         _free.Clear();
         vkDestroyCommandPool(_device, _commandPool, null);                    // frees the command buffers
-        foreach (var pipeline in _pipelines.Values)
+        foreach (var pipeline in _pipelines)
         {
-            vkDestroyPipeline(_device, pipeline.Handle, null);
+            if (!pipeline.Destroyed)
+            {
+                vkDestroyPipeline(_device, pipeline.Handle, null);
+            }
         }
 
-        foreach (var layout in _pipelineLayouts.Values)
+        foreach (var layouts in _pipelineLayouts)
         {
-            vkDestroyPipelineLayout(_device, layout, null);
+            foreach (ulong layout in layouts ?? [])
+            {
+                if (layout != 0)
+                {
+                    vkDestroyPipelineLayout(_device, layout, null);
+                }
+            }
         }
 
-        foreach (var layout in _setLayouts.Values)
+        foreach (ulong layout in _setLayouts)
         {
-            vkDestroyDescriptorSetLayout(_device, layout, null);
+            if (layout != 0)
+            {
+                vkDestroyDescriptorSetLayout(_device, layout, null);
+            }
         }
 
         vkDestroyPipelineCache(_device, _pipelineCache, null);
         _pipelines.Clear();
-        _pipelineLayouts.Clear();
-        _setLayouts.Clear();
+        Array.Clear(_pipelineLayouts);
+        Array.Clear(_setLayouts);
     }
 
     private Batch NewBatch()
@@ -453,7 +469,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     // The current batch's command buffer, begun if needed, for a command that uses `blocks` (bit i of `writes` set when
     // it writes blocks[i]): a barrier first when it depends on a command of the current span (the barrier then waits
     // for every earlier command, in this batch or an earlier one, and makes its writes visible); the blocks are marked.
-    private IntPtr Record(ReadOnlySpan<VulkanBlock> blocks, ulong writes, string name = "", bool forceBarrier = false)
+    private IntPtr Record(ReadOnlySpan<VulkanBlock> blocks, ulong writes, VulkanRecordedCommand? command = null, bool forceBarrier = false)
     {
         var batch = _batch;
         if (!batch.Recording)
@@ -476,11 +492,11 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
 
         hazard |= s_barrierEveryCommand && blocks.Length > 0;
-        hazard |= s_barrierKernels is not null && blocks.Length > 0 && s_barrierKernels.Contains(name);
-        if (name.Length > 0)
+        hazard |= command is { Barrier: true } && blocks.Length > 0;
+        if (command is not null)
         {
-            LogCommand(name);
-            batch.Last = name;
+            LogCommand(command);
+            batch.Last = command.Name;
         }
 
         if (hazard)
@@ -537,7 +553,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     {
         _commandBlocks[0] = source;
         _commandBlocks[1] = destination;
-        var commands = Record(_commandBlocks.AsSpan(0, 2), writes: 0b10, "copy");
+        var commands = Record(_commandBlocks.AsSpan(0, 2), writes: 0b10, VulkanRecordedCommand.Copy);
         _commandBlocks.AsSpan(0, 2).Clear();
         int profiled = ProfileBefore(commands);
         var region = new VkBufferCopy { SourceOffset = (ulong)sourceOffset, DestinationOffset = (ulong)destinationOffset, Size = (ulong)bytes };
@@ -553,7 +569,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         // after the commands it knows of, but on one vendor's driver training that zeros recycled
         // blocks went wrong unless a barrier preceded the fill (synchronization validation finds no hazard in the same
         // commands on Mesa's software driver). Fills are rare (a zeroed allocation of a busy block), so it costs little.
-        var commands = Record(new ReadOnlySpan<VulkanBlock>(in block), writes: 1, "fill", forceBarrier: block.LastUse > _completed);
+        var commands = Record(new ReadOnlySpan<VulkanBlock>(in block), writes: 1, VulkanRecordedCommand.Fill, forceBarrier: block.LastUse > _completed);
         int profiled = ProfileBefore(commands);
         vkCmdFillBuffer(commands, block.Buffer, 0, WholeSize, 0);
         ProfileAfter(commands, profiled, "fill", 1, 1, 1);
@@ -716,7 +732,8 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     // The descriptor set layout of `bindings` storage buffers (bindings 0 to bindings - 1), made once per descriptor mode.
     private ulong SetLayout(int bindings)
     {
-        if (_setLayouts.TryGetValue((bindings, _usePush), out ulong layout))
+        ulong layout = _setLayouts[_usePush ? 1 : 0, bindings];
+        if (layout != 0)
         {
             return layout;
         }
@@ -745,22 +762,23 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             Check(vkCreateDescriptorSetLayout(_device, &info, null, out layout), nameof(vkCreateDescriptorSetLayout));
         }
 
-        _setLayouts[(bindings, _usePush)] = layout;
+        _setLayouts[_usePush ? 1 : 0, bindings] = layout;
         return layout;
     }
 
     // The pipeline of `kernel` on this device, built on its first dispatch.
     private Pipeline PipelineOf(VulkanKernel kernel)
     {
-        if (kernel.LastPipeline is Pipeline last && ReferenceEquals(last.Owner, this))
+        if (kernel.LastPipeline is Pipeline last && ReferenceEquals(last.Owner, this) && !last.Destroyed)
         {
             return last;
         }
 
-        if (_pipelines.TryGetValue(kernel, out var pipeline))
+        var slots = Volatile.Read(ref kernel.Pipelines) ?? Interlocked.CompareExchange(ref kernel.Pipelines, new object?[DeviceCount], null) ?? kernel.Pipelines!;
+        if (slots[_ordinal] is Pipeline mine && ReferenceEquals(mine.Owner, this) && !mine.Destroyed)
         {
-            kernel.LastPipeline = pipeline;
-            return pipeline;
+            kernel.LastPipeline = mine;
+            return mine;
         }
 
         ThrowIfRefused(kernel);                                                // asked once per process (VulkanBackend.Refusals.cs)
@@ -775,8 +793,9 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             throw new VulkanException($"Vulkan kernel '{kernel.Name}' takes {kernel.PushConstantBytes} bytes of push constants; {Name} allows {p.MaxPushConstantsSize}.");
         }
 
-        var key = (kernel.Bindings, kernel.PushConstantBytes, _usePush);
-        if (!_pipelineLayouts.TryGetValue(key, out ulong layout))
+        var layouts = _pipelineLayouts[_usePush ? 1 : 0, kernel.Bindings] ??= new ulong[(int)(p.MaxPushConstantsSize / 4) + 1];
+        ulong layout = layouts[kernel.PushConstantBytes / 4];
+        if (layout == 0)
         {
             ulong setLayout = SetLayout(kernel.Bindings);
             var range = new VkPushConstantRange { StageFlags = ShaderStageCompute, Offset = 0, Size = (uint)kernel.PushConstantBytes };
@@ -789,11 +808,12 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
                 PushConstantRanges = &range,
             };
             Check(vkCreatePipelineLayout(_device, &info, null, out layout), nameof(vkCreatePipelineLayout));
-            _pipelineLayouts[key] = layout;
+            layouts[kernel.PushConstantBytes / 4] = layout;
         }
 
         ulong module;
-        uint[] words = Limits.InfNanPreserve ? SpirvModule.WithInfNanPreserved(kernel.Spirv) : kernel.Spirv;
+        // The library's kernels as their builder made them; a plug-in's own SPIR-V with the mode added.
+        uint[] words = !Limits.InfNanPreserve ? kernel.Spirv : kernel.InfNanSpirv ?? SpirvModule.WithInfNanPreserved(kernel.Spirv);
         fixed (uint* code = words)
         {
             var info = new VkShaderModuleCreateInfo { SType = StructureShaderModuleCreateInfo, CodeSize = (nuint)words.Length * sizeof(uint), Code = code };
@@ -807,8 +827,9 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         try
         {
             ulong handle = BuildPipeline(kernel, module, layout);                // the ladder: VulkanBackend.Refusals.cs
-            pipeline = new Pipeline(handle, layout, this);
-            _pipelines[kernel] = pipeline;
+            var pipeline = new Pipeline(handle, layout, this);
+            _pipelines.Add(pipeline);
+            slots[_ordinal] = pipeline;
             kernel.LastPipeline = pipeline;
             return pipeline;
         }

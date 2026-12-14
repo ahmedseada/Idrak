@@ -8,12 +8,10 @@ namespace Idrak.Gpu.Vulkan;
 // indices are int32 (the device's index type, plan 37, T1).
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> DecodingKernels()
-    {
-        // Rotary embedding of x [rows = batch·steps·heads, dim] into y (already holding x): pair p of row r at step
-        // t = r / heads % steps turns by cos/sin[positions[t], p] (sin · sign). Pairs (2p, 2p + 1) when interleaved ≠ 0,
-        // else (p, p + half). One invocation per pair.
-        yield return ("rope", () =>
+    // Rotary embedding of x [rows = batch·steps·heads, dim] into y (already holding x): pair p of row r at step
+    // t = r / heads % steps turns by cos/sin[positions[t], p] (sin · sign). Pairs (2p, 2p + 1) when interleaved ≠ 0,
+    // else (p, p + half). One invocation per pair.
+    internal static readonly VulkanKernelSpec RopeKernel = new("rope", () =>
         {
             var k = new KernelBuilder("rope", Block);
             var (x, y, cos, sin, positions) = (k.Buffer("x"), k.Buffer("y"), k.Buffer("cos"), k.Buffer("sin"), k.Buffer("positions"));
@@ -36,10 +34,10 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[i, :] = table[indices[i], :]; indices outside [0, vocabulary) are clamped into it (the CPU throws). The table's
-        // binding holds rows [first, first + rows) (the whole table, or one window of a table larger than a binding:
-        // VulkanBackend.LargeStorage.cs); outputs whose row is elsewhere are left to the other windows' dispatches.
-        yield return ("gather", () =>
+    // y[i, :] = table[indices[i], :]; indices outside [0, vocabulary) are clamped into it (the CPU throws). The table's
+    // binding holds rows [first, first + rows) (the whole table, or one window of a table larger than a binding:
+    // VulkanBackend.LargeStorage.cs); outputs whose row is elsewhere are left to the other windows' dispatches.
+    internal static readonly VulkanKernelSpec GatherKernel = new("gather", () =>
         {
             var k = new KernelBuilder("gather", Block);
             var (table, indices, y) = (k.Buffer("table"), k.Buffer("indices"), k.Buffer("y"));
@@ -54,8 +52,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // cache[h, position + t, :] = source[h, t, :] for [heads, steps, dim] → [heads, capacity, dim].
-        yield return ("key_value_write", () =>
+    // cache[h, position + t, :] = source[h, t, :] for [heads, steps, dim] → [heads, capacity, dim].
+    internal static readonly VulkanKernelSpec KeyValueWriteKernel = new("key_value_write", () =>
         {
             var k = new KernelBuilder("key_value_write", Block);
             var (source, cache, position) = (k.Buffer("source"), k.Buffer("cache"), k.Buffer("position"));
@@ -70,8 +68,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // mask[i, j] = j ≤ position + i ? 0 : -1e9 for a [rows, capacity] mask.
-        yield return ("decoder_mask", () =>
+    // mask[i, j] = j ≤ position + i ? 0 : -1e9 for a [rows, capacity] mask.
+    internal static readonly VulkanKernelSpec DecoderMaskKernel = new("decoder_mask", () =>
         {
             var k = new KernelBuilder("decoder_mask", Block);
             var (position, mask) = (k.Buffer("position"), k.Buffer("mask"));
@@ -85,18 +83,18 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        yield return ("attention_decode", () => Attention("attention_decode"));
+    internal static readonly VulkanKernelSpec AttentionDecodeKernel = new("attention_decode", () => Attention("attention_decode"));
 
-        // attention_decode for rows of different lengths decoded together (Backend.AttentionRows): each row from its own
-        // start, starts[(h / headsPerRow) · steps + t] (floats); a row that sees nothing (padding) gets zeros.
-        yield return ("attention_rows_f32", () => Attention("attention_rows_f32", rows: true));
+    // attention_decode for rows of different lengths decoded together (Backend.AttentionRows): each row from its own
+    // start, starts[(h / headsPerRow) · steps + t] (floats); a row that sees nothing (padding) gets zeros.
+    internal static readonly VulkanKernelSpec AttentionRowsF32Kernel = new("attention_rows_f32", () => Attention("attention_rows_f32", rows: true));
 
-        // Merges the splits of a split attention dispatch: part [rows, splits, dim + 2] holds each split's state (its
-        // weighted values, then its max and total; total 0: no positions). y[row, d] = weighted values / total of the
-        // splits merged in decoding attention's one order (AttentionMerge): the splits taken in bit-reversed order
-        // through a PairwiseStack, which pairs them as the tree of the blocks' indices does; zeros for a row no split saw
-        // (total 0: padding of attention_rows_*). One invocation per output.
-        yield return ("attention_combine", () =>
+    // Merges the splits of a split attention dispatch: part [rows, splits, dim + 2] holds each split's state (its
+    // weighted values, then its max and total; total 0: no positions). y[row, d] = weighted values / total of the
+    // splits merged in decoding attention's one order (AttentionMerge): the splits taken in bit-reversed order
+    // through a PairwiseStack, which pairs them as the tree of the blocks' indices does; zeros for a row no split saw
+    // (total 0: padding of attention_rows_*). One invocation per output.
+    internal static readonly VulkanKernelSpec AttentionCombineKernel = new("attention_combine", () =>
         {
             var k = new KernelBuilder("attention_combine", Block);
             var (part, y) = (k.Buffer("part"), k.Buffer("y"));
@@ -119,7 +117,9 @@ internal static partial class VulkanKernels
             });
             return k.Build();
         });
-    }
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] DecodingKernels() => [RopeKernel, GatherKernel, KeyValueWriteKernel, DecoderMaskKernel, AttentionDecodeKernel, AttentionRowsF32Kernel, AttentionCombineKernel];
 
     /// <summary>Fewest positions a split of a split attention dispatch takes, per workgroup width (an eighth of a tile;
     /// shorter contexts use fewer splits).</summary>

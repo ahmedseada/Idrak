@@ -20,15 +20,14 @@ namespace Idrak.Gpu.Vulkan;
 // the CPU does.
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> CtcKernels()
-    {
-        foreach (bool shared in new[] { true, false })
-        {
-            string suffix = shared ? "" : "_global";
-            yield return ("ctc_loss" + suffix, () => CtcLoss("ctc_loss" + suffix, shared));
-            yield return ("ctc_loss_backward" + suffix, () => CtcLossBackward("ctc_loss_backward" + suffix, shared));
-        }
-    }
+    // The CTC loss and its gradient, each over workgroup memory (shared) and over global memory (_global).
+    internal static readonly VulkanKernelSpec CtcLossKernel = new("ctc_loss", () => CtcLoss("ctc_loss", true));
+    internal static readonly VulkanKernelSpec CtcLossBackwardKernel = new("ctc_loss_backward", () => CtcLossBackward("ctc_loss_backward", true));
+    internal static readonly VulkanKernelSpec CtcLossGlobalKernel = new("ctc_loss_global", () => CtcLoss("ctc_loss_global", false));
+    internal static readonly VulkanKernelSpec CtcLossBackwardGlobalKernel = new("ctc_loss_backward_global", () => CtcLossBackward("ctc_loss_backward_global", false));
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] CtcKernels() => [CtcLossKernel, CtcLossBackwardKernel, CtcLossGlobalKernel, CtcLossBackwardGlobalKernel];
 
     // The values every CTC kernel reads per sequence.
     private sealed class CtcSequence

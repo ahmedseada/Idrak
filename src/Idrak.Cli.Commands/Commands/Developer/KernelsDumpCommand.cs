@@ -132,10 +132,10 @@ internal sealed class KernelsDumpCommand : Command
         Directory.CreateDirectory(folder);
         var lines = new List<string>();
         var paths = new List<string>();
-        foreach (string name in VulkanKernels.Names.Order(StringComparer.Ordinal))
+        foreach (var spec in VulkanKernels.All.OrderBy(spec => spec.Name, StringComparer.Ordinal))
         {
-            var kernel = VulkanKernels.Get(name);
-            paths.Add(WriteWords(Path.Combine(folder, name + ".spv"), kernel.Words));
+            var kernel = spec.Built(VulkanKernels.MaxWidth, 0);
+            paths.Add(WriteWords(Path.Combine(folder, spec.Name + ".spv"), kernel.Words));
             lines.Add(kernel.ToString());
         }
 

@@ -49,15 +49,15 @@ internal sealed unsafe partial class CudaBackend
     // The float4 lane's kernels of a type on this device: x's digits, the product in each tile shape and pragma
     // ([2 · shape + pragma]; zero where its shared memory passes the device's), and the writers of x that round it to the
     // digits as they write it (the residual and norm, the gated activation; zero where the module has none).
-    private sealed class Float4Functions(IntPtr quant, IntPtr[] mma, IntPtr norm, IntPtr gated)
+    private sealed class Float4Functions(CudaFunction? quant, CudaFunction?[] mma, CudaFunction? norm, CudaFunction? gated)
     {
-        public IntPtr Quant { get; } = quant;
+        public CudaFunction? Quant { get; } = quant;
 
-        public IntPtr[] Mma { get; } = mma;
+        public CudaFunction?[] Mma { get; } = mma;
 
-        public IntPtr Norm { get; } = norm;
+        public CudaFunction? Norm { get; } = norm;
 
-        public IntPtr Gated { get; } = gated;
+        public CudaFunction? Gated { get; } = gated;
     }
 
     // The type's float4 kernels, loaded the first time (null where the device has no float4 kinds or the module does not
@@ -83,18 +83,18 @@ internal sealed unsafe partial class CudaBackend
                 && _limits.SpecificTarget is { } target)
             {
                 string moduleName = PtxKernels.Float4ModuleName(plan);
-                var (kernels, source) = PtxKernels.Float4Module(plan, target, _limits.Features, _limits.SharedPerBlockOptin);
-                if (LoadModuleText(moduleName, source, out string? reason) is { } loaded)
+                var ((kernels, _), text) = Ptx(() => PtxKernels.Float4Module(plan, target, _limits.Features, _limits.SharedPerBlockOptin), made => made.Source);
+                if (LoadModuleText(moduleName, text, out string? reason) is { } loaded)
                 {
                     using var quiet = DeviceException.Handled();
                     try
                     {
-                        IntPtr quant = IntPtr.Zero, norm = IntPtr.Zero, gated = IntPtr.Zero;
-                        var mma = new IntPtr[2 * PtxKernels.Float4Tiles.Length];
+                        CudaFunction? quant = null, norm = null, gated = null;
+                        var mma = new CudaFunction?[2 * PtxKernels.Float4Tiles.Length];
                         int carveout = Carveout(plan);
                         foreach (var kernel in kernels)
                         {
-                            IntPtr function = loaded.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
+                            CudaFunction? function = loaded.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
                             switch (kernel.Role)
                             {
                                 case PtxKernels.DescribedRole.Float4Quant:
@@ -112,7 +112,6 @@ internal sealed unsafe partial class CudaBackend
                             }
                         }
 
-                        loaded.Publish();
                         functions = new Float4Functions(quant, mma, norm, gated);
                     }
                     catch (CudaException e)

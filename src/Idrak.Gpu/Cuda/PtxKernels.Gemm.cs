@@ -27,7 +27,7 @@ internal static partial class PtxKernels
     /// <summary>The module of the register-tiled float32 product's kernels, one a tile shape.</summary>
     internal static (string[] Names, string Source) GemmTiledModule()
     {
-        var sb = new StringBuilder(".version 6.0\n.target sm_50\n.address_size 64\n\n");
+        var sb = new StringBuilder($".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n\n");
         var names = new string[GemmTiles.Length];
         for (int shape = 0; shape < GemmTiles.Length; shape++)
         {
@@ -51,7 +51,7 @@ internal static partial class PtxKernels
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .f32 p_beta, .param .u32 p_per, .param .u64 p_mn
             )
             .maxntid {{Threads}}, 1, 1
-            {
+            {{EntryOpen()}}
                 .reg .pred %p<16>;
                 .reg .f32 %acc<{{tm * tn}}>;
                 .reg .f32 %fa<{{tm}}>;
@@ -138,11 +138,12 @@ internal static partial class PtxKernels
             s.AppendLine(CultureInfo.InvariantCulture, $"    mov.f32 %acc{i}, 0f00000000;");
         }
 
-        // A step's loads at k %r30 (into %la, %lb; zeros outside x, W or the split) and their stores into stage %r31.
+        // A step's loads at k %r30 (into %la, %lb; zeros outside x, W or the split) and their stores into stage %r31. x's
+        // loads are held to the rows of x (%p2) as well as to the loading threads (%p1).
         string Loads() => $$"""
                 add.u32 %r32, %r30, %r16;
                 setp.lt.u32 %p5, %r32, %r12;
-                and.pred %p5, %p5, %p1;
+                and.pred %p5, %p5, %p2;{{"\n"}}    and.pred %p5, %p5, %p1;
                 mul.wide.u32 %rd12, %r32, 4;
                 add.u64 %rd12, %rd12, %rd10;
                 mov.f32 %la0, 0f00000000;
@@ -185,7 +186,7 @@ internal static partial class PtxKernels
                 mov.u32 %r30, %r11;
                 mov.u32 %r31, 0;
             """);
-        s.AppendLine(Loads().Replace("and.pred %p5, %p5, %p1;", "and.pred %p5, %p5, %p2;\n    and.pred %p5, %p5, %p1;", StringComparison.Ordinal));
+        s.AppendLine(Loads());
         s.AppendLine(Stores());
         s.AppendLine("""
                 bar.sync 0;
@@ -194,7 +195,7 @@ internal static partial class PtxKernels
                 @%p10 bra KEND;
                 add.u32 %r30, %r30, 8;
             """);
-        s.AppendLine(Loads().Replace("and.pred %p5, %p5, %p1;", "and.pred %p5, %p5, %p2;\n    and.pred %p5, %p5, %p1;", StringComparison.Ordinal));
+        s.AppendLine(Loads());
         s.AppendLine(CultureInfo.InvariantCulture, $"""
                 mul.lo.u32 %r36, %r31, {K * rows * 4};
                 add.u32 %r36, %r36, %r25;

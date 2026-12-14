@@ -340,8 +340,8 @@ internal abstract partial class Tests
             profiler.StartProfile();
             example.Launch(hip, 1, 1, 1, 256, 1, 1, [dx, dy, 1f, 256]);
             var profile = profiler.StopProfile();
-            Check(hip.ProfileUnavailableReason is not null || (profile.TryGetValue(example.Name, out var entry) && entry.Calls == 1),
-                $"profiled under its name: {string.Join(", ", profile.Keys)}");
+            Check(hip.ProfileUnavailableReason is not null || profile.Any(e => e.Name == example.Name && e.Calls == 1),
+                $"profiled under its name: {string.Join(", ", profile.Select(e => e.Name))}");
 
             // Loaded through a cache of its own: assembled and kept, then read back.
             string folder = Path.Combine(Path.GetTempPath(), $"idrak-gcn-plugin-{Environment.ProcessId}");

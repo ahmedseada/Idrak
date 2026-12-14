@@ -53,10 +53,8 @@ internal static partial class VulkanKernels
     // The statistics stored per sampled token (Backend.SampleRows).
     private const int StatsPerToken = 13;
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> SamplingKernels()
-    {
-        // history[r, length % capacity] = ids[r] (length read from device memory, not advanced). One invocation per row.
-        yield return ("history_push", () =>
+    // history[r, length % capacity] = ids[r] (length read from device memory, not advanced). One invocation per row.
+    internal static readonly VulkanKernelSpec HistoryPushKernel = new("history_push", () =>
         {
             var k = new KernelBuilder("history_push", Block);
             var (ids, history, length) = (k.Buffer("ids"), k.Buffer("history"), k.Buffer("length"));
@@ -66,38 +64,40 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Penalties and the sampler: a workgroup per row, or one invocation per row ("_narrow") for small vocabularies.
-        foreach (bool narrow in new[] { false, true })
-        {
-            string penalize = narrow ? "penalize_rows_narrow" : "penalize_rows";
-            yield return (penalize, () => Penalize(penalize, narrow));
-            string sample = narrow ? "sample_rows_narrow" : "sample_rows";
-            yield return (sample, () => Sampler(sample, candidates: false, narrow));
-        }
+    // Penalties and the sampler: a workgroup per row, or one invocation per row ("_narrow") for small vocabularies.
+    internal static readonly VulkanKernelSpec PenalizeRowsKernel = new("penalize_rows", () => Penalize("penalize_rows", false));
 
-        // The sampler for top-k over the candidates topk_candidates kept (see Sampler): in the least room a pair has, or
-        // ("_deep") top-k past it to each slice's full depth, in room for k a pair; and the whole-row sampler of the rows
-        // it flags (flags[r] > 0), at the device's width.
-        yield return ("sample_rows_candidates", () => Sampler("sample_rows_candidates", candidates: true, narrow: false));
-        yield return ("sample_rows_candidates_deep", () => Sampler("sample_rows_candidates_deep", candidates: true, narrow: false, deep: true));
-        yield return ("sample_rows_flagged", () => Sampler("sample_rows_flagged", candidates: false, narrow: false, flagged: true));
+    internal static readonly VulkanKernelSpec SampleRowsKernel = new("sample_rows", () => Sampler("sample_rows", candidates: false, false));
 
-        // Stage one of top-k sampling over a large vocabulary: one workgroup per (row, slice) pair g = r·blocks + b (pairs
-        // looped with a stride of the group count) takes scores [b·SliceLength, …) of row r, scaled by invT (NaN as -inf,
-        // which no cut-off keeps), into workgroup memory and finds the slice's topK largest distinct scores d0 > d1 > …
-        // (topK at most SliceDepth at this width, `cuts` holding them): pass 0 takes the largest (+∞ too), pass t the
-        // largest below pass t - 1's (workgroup reductions, as the sampler's own top-k), -inf once the slice has no more;
-        // they go to slots[g·C + t], C (`capacity`, max(topK, MinSliceCandidates)) the room of each pair. It keeps every
-        // token at or above the last, d(k-1), in token order: its score and its id (an int32) in values/tokens[g·C + i].
-        // When more than C are (ties), it keeps the tokens at or above the lowest dt whose tokens fit (found by bisection
-        // over t: the count only grows as t does) and leaves out the ones below it, the highest of them being d(t+1); when
-        // not even d0's fit, none. Its summary, info[PairWords·g + …]: how many it keeps, d0, the highest score left out
-        // (-inf: none; +∞: every one), d(k-1), and with `sums` the sum of e^(s - d0) over its finite scores (top-p
-        // without top-k, k then the pre-filter's depth: the row's total). The row's k-th largest distinct score is at
-        // or above every slice's d(k-1), so every token top-k keeps is among the candidates, unless one left out is that
-        // high: the sampler then reads the row whole. Each invocation takes a run of the slice's scores in order, its
-        // first place from the runs' counts before it.
-        yield return ("topk_candidates", () =>
+    internal static readonly VulkanKernelSpec PenalizeRowsNarrowKernel = new("penalize_rows_narrow", () => Penalize("penalize_rows_narrow", true));
+
+    internal static readonly VulkanKernelSpec SampleRowsNarrowKernel = new("sample_rows_narrow", () => Sampler("sample_rows_narrow", candidates: false, true));
+
+    // The sampler for top-k over the candidates topk_candidates kept (see Sampler): in the least room a pair has, or
+    // ("_deep") top-k past it to each slice's full depth, in room for k a pair; and the whole-row sampler of the rows
+    // it flags (flags[r] > 0), at the device's width.
+    internal static readonly VulkanKernelSpec SampleRowsCandidatesKernel = new("sample_rows_candidates", () => Sampler("sample_rows_candidates", candidates: true, narrow: false));
+
+    internal static readonly VulkanKernelSpec SampleRowsCandidatesDeepKernel = new("sample_rows_candidates_deep", () => Sampler("sample_rows_candidates_deep", candidates: true, narrow: false, deep: true));
+
+    internal static readonly VulkanKernelSpec SampleRowsFlaggedKernel = new("sample_rows_flagged", () => Sampler("sample_rows_flagged", candidates: false, narrow: false, flagged: true));
+
+    // Stage one of top-k sampling over a large vocabulary: one workgroup per (row, slice) pair g = r·blocks + b (pairs
+    // looped with a stride of the group count) takes scores [b·SliceLength, …) of row r, scaled by invT (NaN as -inf,
+    // which no cut-off keeps), into workgroup memory and finds the slice's topK largest distinct scores d0 > d1 > …
+    // (topK at most SliceDepth at this width, `cuts` holding them): pass 0 takes the largest (+∞ too), pass t the
+    // largest below pass t - 1's (workgroup reductions, as the sampler's own top-k), -inf once the slice has no more;
+    // they go to slots[g·C + t], C (`capacity`, max(topK, MinSliceCandidates)) the room of each pair. It keeps every
+    // token at or above the last, d(k-1), in token order: its score and its id (an int32) in values/tokens[g·C + i].
+    // When more than C are (ties), it keeps the tokens at or above the lowest dt whose tokens fit (found by bisection
+    // over t: the count only grows as t does) and leaves out the ones below it, the highest of them being d(t+1); when
+    // not even d0's fit, none. Its summary, info[PairWords·g + …]: how many it keeps, d0, the highest score left out
+    // (-inf: none; +∞: every one), d(k-1), and with `sums` the sum of e^(s - d0) over its finite scores (top-p
+    // without top-k, k then the pre-filter's depth: the row's total). The row's k-th largest distinct score is at
+    // or above every slice's d(k-1), so every token top-k keeps is among the candidates, unless one left out is that
+    // high: the sampler then reads the row whole. Each invocation takes a run of the slice's scores in order, its
+    // first place from the runs' counts before it.
+    internal static readonly VulkanKernelSpec TopkCandidatesKernel = new("topk_candidates", () =>
         {
             var k = new KernelBuilder("topk_candidates", Block);
             var (logits, values, tokens, slots, info) = (k.Buffer("logits"), k.Buffer("values"), k.Buffer("tokens"), k.Buffer("slots"), k.Buffer("info"));
@@ -237,14 +237,16 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        foreach (bool narrow in new[] { false, true })
-        {
-            string single = narrow ? "rms_norm_rope_narrow" : "rms_norm_rope";
-            yield return (single, () => NormRope(single, pair: false, narrow));
-            string pair = narrow ? "rms_norm_rope_pair_narrow" : "rms_norm_rope_pair";
-            yield return (pair, () => NormRope(pair, pair: true, narrow));
-        }
-    }
+    internal static readonly VulkanKernelSpec RmsNormRopeKernel = new("rms_norm_rope", () => NormRope("rms_norm_rope", pair: false, false));
+
+    internal static readonly VulkanKernelSpec RmsNormRopePairKernel = new("rms_norm_rope_pair", () => NormRope("rms_norm_rope_pair", pair: true, false));
+
+    internal static readonly VulkanKernelSpec RmsNormRopeNarrowKernel = new("rms_norm_rope_narrow", () => NormRope("rms_norm_rope_narrow", pair: false, true));
+
+    internal static readonly VulkanKernelSpec RmsNormRopePairNarrowKernel = new("rms_norm_rope_pair_narrow", () => NormRope("rms_norm_rope_pair_narrow", pair: true, true));
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] SamplingKernels() => [HistoryPushKernel, PenalizeRowsKernel, SampleRowsKernel, PenalizeRowsNarrowKernel, SampleRowsNarrowKernel, SampleRowsCandidatesKernel, SampleRowsCandidatesDeepKernel, SampleRowsFlaggedKernel, TopkCandidatesKernel, RmsNormRopeKernel, RmsNormRopePairKernel, RmsNormRopeNarrowKernel, RmsNormRopePairNarrowKernel];
 
     // Repetition penalties: the row's logits are copied to work[r, :]; then history entries k (newest first) of the window
     // n = min(length, window) are taken in turn and, at the token's most recent occurrence, penalized once with the token's

@@ -10,20 +10,20 @@ internal static partial class VulkanKernels
     /// <summary>Largest head size of <c>norm_rope_heads</c> (its row is staged in workgroup memory).</summary>
     public const int NormRopeMaxCols = AttentionMaxDim;
 
-    private static IEnumerable<(string, Func<SpirvKernel>)> FusedKernels()
-    {
-        // The attention layer's projections in the layouts attention reads (Backend.NormRopeHeads): rows1 query rows of q,
-        // then rows2 key rows of k and rows2 value rows of v (row = (b · steps + s) · heads + h, heads = kvHeads for keys
-        // and values). A workgroup per row: the row is staged in workgroup memory, query and key rows RMS-normalized with
-        // their gain when flags bit 0 (as rms_norm_rope: x · inv · (gain + offset)) and turned by the rotary tables (pairs
-        // p < half, as rope; half 0: none); values copied. Queries go to yq [batch, heads, steps, cols]; keys and values to
-        // yk / yv [batch, kvHeads, capacity, stride] at row offset + s (offset = position[0] when flags bit 2, else 0).
-        //
-        // Workgroup memory: row[j] is written by invocation j % width while loading (the reduction's barriers follow), then
-        // each element by one invocation while normalizing and turning (pairs (i, j) by the invocation of p, the rest by
-        // the invocation of their index), read for the stores after a barrier; a barrier ends the row.
-        yield return ("norm_rope_heads", () => NormRopeHeads("norm_rope_heads"));
-    }
+    // The attention layer's projections in the layouts attention reads (Backend.NormRopeHeads): rows1 query rows of q,
+    // then rows2 key rows of k and rows2 value rows of v (row = (b · steps + s) · heads + h, heads = kvHeads for keys
+    // and values). A workgroup per row: the row is staged in workgroup memory, query and key rows RMS-normalized with
+    // their gain when flags bit 0 (as rms_norm_rope: x · inv · (gain + offset)) and turned by the rotary tables (pairs
+    // p < half, as rope; half 0: none); values copied. Queries go to yq [batch, heads, steps, cols]; keys and values to
+    // yk / yv [batch, kvHeads, capacity, stride] at row offset + s (offset = position[0] when flags bit 2, else 0).
+    //
+    // Workgroup memory: row[j] is written by invocation j % width while loading (the reduction's barriers follow), then
+    // each element by one invocation while normalizing and turning (pairs (i, j) by the invocation of p, the rest by
+    // the invocation of their index), read for the stores after a barrier; a barrier ends the row.
+    internal static readonly VulkanKernelSpec NormRopeHeadsKernel = new("norm_rope_heads", () => NormRopeHeads("norm_rope_heads"));
+
+    // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
+    private static VulkanKernelSpec[] FusedKernels() => [NormRopeHeadsKernel];
 
     /// <summary>
     /// <c>norm_rope_heads</c> (see FusedKernels): its gains float32 words (<paramref name="reader"/> null: the catalog's

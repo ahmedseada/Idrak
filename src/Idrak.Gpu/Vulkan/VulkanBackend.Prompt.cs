@@ -101,7 +101,7 @@ internal sealed partial class VulkanBackend
     // no log-sum-exp is asked for, or a cooperative lane where the device has it.
     private bool TiledAttentionValid(int choice, bool lse, bool half, int dim) => (choice & Rest) switch
     {
-        TiledKernel => Array.IndexOf(CandidateWidths, WidthOf(choice)) >= 0,
+        TiledKernel => CandidateWidth(WidthOf(choice)),
         TiledDecode => !lse,
         TiledCoop => half && HalfCoopOffers(dim),
         TiledCoop2 => half ? HalfCoop2Offers(dim) : !lse && FloatCoopOffers(dim),
@@ -156,7 +156,7 @@ internal sealed partial class VulkanBackend
                 RunTiledAttention(half, WithWidth(Width, TiledDecode), bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
             }
 
-            chosen = Tune(key, [.. candidates], fallback, c => RunTiledAttention(half, c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
+            chosen = Tune(key, [.. candidates], CandidateWidths[0] == Width ? 0 : -1, c => RunTiledAttention(half, c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
         });
         return chosen;
     }
@@ -194,7 +194,7 @@ internal sealed partial class VulkanBackend
             }
             else
             {
-                Attend("attention_decode", 0, storages[..5], heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                Attend(VulkanKernels.AttentionDecodeKernel, 0, storages[..5], heads, rowsPerHead, steps, capacity, dim, scale, variant);
             }
 
             return;
@@ -211,7 +211,7 @@ internal sealed partial class VulkanBackend
         }
         else
         {
-            RunAt(storages.Length == 6 ? "attention_tiled_lse" : "attention_tiled", width, RowGroups(blocks), 1, 1, storages, push);
+            RunAt(storages.Length == 6 ? VulkanKernels.AttentionTiledLseKernel : VulkanKernels.AttentionTiledKernel, width, RowGroups(blocks), 1, 1, storages, push);
         }
     }
 }

@@ -112,7 +112,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             // A workgroup-scope matrix spans every subgroup: the pipeline keeps the device's default size.
-            var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+            var kernel = new VulkanKernel(built) { DefaultSubgroupSize = true };
             try
             {
                 using var quiet = DeviceException.Handled();
@@ -160,7 +160,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             // A workgroup-scope matrix spans every subgroup: the pipeline keeps the device's default size.
-            var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
+            var kernel = new VulkanKernel(built) { DefaultSubgroupSize = true };
             try
             {
                 using var quiet = DeviceException.Handled();
@@ -174,7 +174,7 @@ internal sealed unsafe partial class VulkanBackend
             if (_coop2XTerms is null)
             {
                 var pass = VulkanKernels.Coop2XTerms(Width);
-                _coop2XTerms = new VulkanKernel(pass.Words, pass.Bindings, pass.PushBytes, pass.Name, pass.Writes) { DefaultSubgroupSize = true };
+                _coop2XTerms = new VulkanKernel(pass) { DefaultSubgroupSize = true };
             }
 
             _coop2Staged[at] = kernel;

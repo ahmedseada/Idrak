@@ -12,10 +12,10 @@ namespace Idrak.Abstraction.Devices.Cpu;
 internal sealed unsafe partial class CpuBackend
 {
     // The operations whose inputs the CPU reads as views (BackendCapabilities.StridedInputs).
-    private static HashSet<Operation> StridedInputSet() =>
+    private static OperationSet StridedInputSet() => OperationSet.Of(
     [
         Ops.StridedCopy, Ops.BatchedMatMul, Ops.BatchedMatMulStrided, Ops.AttentionTiledStrided, Ops.AttentionTiledStridedBackward, Ops.KeyValueWriteStrided,
-    ];
+    ]);
 
     // The attention passes that write their rows token-major (AttentionVariant.Merged): every causal pass here.
     public override bool MergesAttention(Operation operation, int dim, AttentionVariant variant) =>
@@ -224,13 +224,13 @@ internal sealed unsafe partial class CpuBackend
             && Planes(keysLayout, heads, capacity, dim, out long kh, out long kr) && Planes(valuesLayout, heads, capacity, dim, out long vh, out long vr))
         {
             var at = new HeadSteps(heads > 1 ? qh : 0, rowsPerHead > 1 ? qr : dim, heads > 1 ? kh : 0, capacity > 1 ? kr : dim, heads > 1 ? vh : 0, capacity > 1 ? vr : dim);
-            Causal(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant, "AttentionTiled",
+            Causal(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant, CpuLaneSites.AttentionTiled,
                 (qLayout.Offset, keysLayout.Offset, valuesLayout.Offset, at), pairs: true);
             return;
         }
 
         // Any other layout: each row gathered from where its values lie (RowsIn's view mode), never a copy of the view.
-        Causal(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant, "AttentionTiled", null, (qLayout, keysLayout, valuesLayout), pairs: true);
+        Causal(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant, CpuLaneSites.AttentionTiled, null, (qLayout, keysLayout, valuesLayout), pairs: true);
     }
 
     public override void AttentionTiledStridedBackwardKernel(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values,
@@ -326,7 +326,7 @@ internal sealed unsafe partial class CpuBackend
                 for (long i = 0; i < t.N; i += step)
                 {
                     long e = Math.Min(t.N, i + step);
-                    Elements("FusedAdamW", new AdamWMap(tp.Range(i, e - i), tg.Range(i, e - i), tm.Range(i, e - i), tv.Range(i, e - i), lr, decay, beta1, beta2, eps, factor,
+                    Elements(CpuLaneSites.FusedAdamW, new AdamWMap(tp.Range(i, e - i), tg.Range(i, e - i), tm.Range(i, e - i), tv.Range(i, e - i), lr, decay, beta1, beta2, eps, factor,
                         zeroGradients, t.N), e, 8, i);
                     tp.Store(i, e - i);
                     if (zeroGradients)

@@ -40,7 +40,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
         // recompute, or an evaluation and a training step, must give the same outputs.
         int width = Width;
         var key = new VulkanTuneKey(VulkanTuneOp.SpanAttention, origins is null ? 0 : 1, heads, rows, keyRows, dim, kvHeads, headsPerTable);
-        if (TryTuned(key, out int stored) && Array.IndexOf(CandidateWidths, stored) >= 0)
+        if (TryTuned(key, out int stored) && CandidateWidth(stored))
         {
             width = stored;
         }
@@ -58,7 +58,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
     {
         bool lse = logSumExp is not null;
         int width = Width;
-        WithScratch([y.Length, lse ? logSumExp!.Length : 0], scratch => width = Tune(key, CandidateWidths, Width,
+        WithScratch([y.Length, lse ? logSumExp!.Length : 0], scratch => width = Tune(key, CandidateWidths, CandidateWidths[0] == Width ? 0 : -1,
             w => RunSpans(w, q, keys, values, starts, ends, origins, scratch[0], lse ? scratch[1] : null, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale,
                 variant)));
         return width;
@@ -74,16 +74,16 @@ internal sealed partial class VulkanBackend : IMemoryReport
         var aligned = origins ?? starts;                                       // bound, and not read, without origins
         if (logSumExp is null)
         {
-            RunAt("attention_spans", width, RowGroups(blocks), 1, 1, [q, keys, values, starts, ends, y, aligned], push);
+            RunAt(VulkanKernels.AttentionSpansKernel, width, RowGroups(blocks), 1, 1, [q, keys, values, starts, ends, y, aligned], push);
         }
         else
         {
-            RunAt("attention_spans_lse", width, RowGroups(blocks), 1, 1, [q, keys, values, starts, ends, y, logSumExp, aligned], push);
+            RunAt(VulkanKernels.AttentionSpansLseKernel, width, RowGroups(blocks), 1, 1, [q, keys, values, starts, ends, y, logSumExp, aligned], push);
         }
     }
 
     /// <summary>Whether the gradient of AttentionSpans runs on this device's kernels (the kernels are on and the device binds their storages; tests).</summary>
-    internal bool SpanGradientOnDevice => !KernelsOff && Bindable("attention_spans_backward_dq") && Bindable("attention_spans_backward_dkv");
+    internal bool SpanGradientOnDevice => !KernelsOff && Bindable(VulkanKernels.AttentionSpansBackwardDqKernel) && Bindable(VulkanKernels.AttentionSpansBackwardDkvKernel);
 
     // Δ = dOutput · output per row, then the queries' pass and the keys' pass, at the width measured for the shape (the
     // device's own until measured), as the forward's.
@@ -94,7 +94,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
         long total = (long)heads * rows;
         if (dim <= 0 || dim > VulkanKernels.AttentionMaxDim || kvHeads <= 0 || headsPerTable <= 0 || total > int.MaxValue
             || !Fit(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues)
-            || !Bindable("attention_spans_backward_dq") || !Bindable("attention_spans_backward_dkv"))
+            || !Bindable(VulkanKernels.AttentionSpansBackwardDqKernel) || !Bindable(VulkanKernels.AttentionSpansBackwardDkvKernel))
         {
             base.AttentionSpansBackwardKernel(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows,
                 keyRows, dim, scale, variant);
@@ -110,10 +110,10 @@ internal sealed partial class VulkanBackend : IMemoryReport
         try
         {
             Span<byte> b = stackalloc byte[8];
-            Grid("attention_spans_delta", total, [output, dOutput, delta], new Push(b).I((int)total).I(dim).Bytes);
+            Grid(VulkanKernels.AttentionSpansDeltaKernel, total, [output, dOutput, delta], new Push(b).I((int)total).I(dim).Bytes);
             int width = Width;
             var key = new VulkanTuneKey(VulkanTuneOp.SpanAttentionBackward, 0, heads, rows, keyRows, dim, kvHeads, headsPerTable);
-            if (TryTuned(key, out int stored) && Array.IndexOf(CandidateWidths, stored) >= 0)
+            if (TryTuned(key, out int stored) && CandidateWidth(stored))
             {
                 width = stored;
             }
@@ -139,7 +139,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
         float scale, AttentionVariant variant)
     {
         int width = Width;
-        WithScratch([dq.Length, dkeys.Length, dvalues.Length], scratch => width = Tune(key, CandidateWidths, Width,
+        WithScratch([dq.Length, dkeys.Length, dvalues.Length], scratch => width = Tune(key, CandidateWidths, CandidateWidths[0] == Width ? 0 : -1,
             w => RunSpansBackward(w, q, keys, values, starts, ends, logSumExp, dOutput, delta, scratch[0], scratch[1], scratch[2], heads, kvHeads,
                 headsPerTable, rows, keyRows, dim, scale, variant)));
         return width;
@@ -153,8 +153,8 @@ internal sealed partial class VulkanBackend : IMemoryReport
         long rowBlocks = (long)heads * ((rows + perBlock - 1) / perBlock), keyBlocks = (long)kvHeads * ((keyRows + perBlock - 1) / perBlock);
         Span<byte> b = stackalloc byte[32];
         var push = new Push(b).I(heads).I(rows).I(keyRows).I(dim).I(heads / kvHeads).I(headsPerTable).F(scale).F(variant.Softcap).Bytes;
-        RunAt("attention_spans_backward_dq", width, RowGroups(rowBlocks), 1, 1, [q, keys, values, starts, ends, logSumExp, dOutput, delta, dq], push);
-        RunAt("attention_spans_backward_dkv", width, RowGroups(keyBlocks), 1, 1, [q, keys, values, starts, ends, logSumExp, dOutput, delta, dkeys, dvalues], push);
+        RunAt(VulkanKernels.AttentionSpansBackwardDqKernel, width, RowGroups(rowBlocks), 1, 1, [q, keys, values, starts, ends, logSumExp, dOutput, delta, dq], push);
+        RunAt(VulkanKernels.AttentionSpansBackwardDkvKernel, width, RowGroups(keyBlocks), 1, 1, [q, keys, values, starts, ends, logSumExp, dOutput, delta, dkeys, dvalues], push);
     }
 
     public override bool PrefersComposedAttention(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage? mask, int heads, int rows,

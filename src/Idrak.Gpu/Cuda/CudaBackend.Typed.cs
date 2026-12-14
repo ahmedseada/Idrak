@@ -29,9 +29,9 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The kernel adding a product's k splits in split order (PtxKernels.SplitSum), loaded on first use.
-    private IntPtr _splitSum;
+    private CudaFunction? _splitSum;
 
-    private IntPtr SplitSum()
+    private CudaFunction? SplitSum()
     {
         if (_splitSum != IntPtr.Zero)
         {
@@ -42,8 +42,8 @@ internal sealed unsafe partial class CudaBackend
         {
             if (_splitSum == IntPtr.Zero)
             {
-                var (name, source) = PtxKernels.SplitSum();
-                _splitSum = LoadDynamicModule(name, [name], source, static _ => 0, out string? reason) is { } kernels ? kernels[name]
+                var ((name, _), text) = Ptx(PtxKernels.SplitSum, made => made.Source);
+                _splitSum = LoadDynamicModule(name, [name], text, [0], out string? reason) is { } kernels ? kernels[0]
                     : throw new CudaException($"The described lane's split sum did not load: {reason}");
             }
 
@@ -97,7 +97,7 @@ internal sealed unsafe partial class CudaBackend
             return own;
         }
 
-        var kept = plan.Separate(this, out bool added);
+        var kept = plan.Separate(SeparateSlot, out bool added);
         if (added)
         {
             lock (_keptPlans)
@@ -118,10 +118,34 @@ internal sealed unsafe partial class CudaBackend
         {
             foreach (var plan in _keptPlans)
             {
-                plan.Forget(this);
+                plan.Forget(SeparateSlot);
             }
 
             _keptPlans.Clear();
+        }
+
+        if (_separate && Interlocked.Exchange(ref _separateSlotFreed, 1) == 0)
+        {
+            lock (s_freeSeparateSlots)
+            {
+                s_freeSeparateSlots.Push(SeparateSlot);                    // the number passes to the next separate backend
+            }
+        }
+    }
+
+    // A separate backend's number of its own while it lives (CudaTypePlan.Separate holds its parts of each type there): a
+    // number given back by a disposed one, else the next; 0 for a device's own backend (which keeps its parts by ordinal).
+    internal int SeparateSlot { get; }
+
+    private static readonly Stack<int> s_freeSeparateSlots = new();
+    private static int s_nextSeparateSlot;
+    private int _separateSlotFreed;
+
+    private static int TakeSeparateSlot()
+    {
+        lock (s_freeSeparateSlots)
+        {
+            return s_freeSeparateSlots.Count > 0 ? s_freeSeparateSlots.Pop() : s_nextSeparateSlot++;
         }
     }
 
@@ -140,14 +164,16 @@ internal sealed unsafe partial class CudaBackend
                 few += rows <= PtxKernels.TypedGemvRows[^1] ? 1 : 0;
             }
 
-            (Rows, RowsDirect) = (new IntPtr[PtxKernels.DescribedRowCounts.Length], new IntPtr[PtxKernels.DescribedRowCounts.Length]);
-            (RowsMany, RowsManyDirect, RowsGated, RowsAddNorm) = (new IntPtr[few], new IntPtr[few], new IntPtr[few], new IntPtr[few]);
-            (Mma, HalfMma) = (new IntPtr[PtxKernels.NarrowTiles.Length], new IntPtr[PtxKernels.NarrowTiles.Length]);
-            Narrow = new IntPtr[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
-            Tile = new IntPtr[PtxKernels.DescribedTiles.Length];
-            foreach (var kernel in kernels)
+            (Rows, RowsDirect) = (new CudaFunction?[PtxKernels.DescribedRowCounts.Length], new CudaFunction?[PtxKernels.DescribedRowCounts.Length]);
+            (RowsMany, RowsManyDirect, RowsGated, RowsAddNorm) = (new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few]);
+            (Mma, HalfMma) = (new CudaFunction?[PtxKernels.NarrowTiles.Length], new CudaFunction?[PtxKernels.NarrowTiles.Length]);
+            Narrow = new CudaFunction?[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
+            Tile = new CudaFunction?[PtxKernels.DescribedTiles.Length];
+            All = new CudaFunction[kernels.Length];
+            for (int made = 0; made < kernels.Length; made++)
             {
-                IntPtr function = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
+                var kernel = kernels[made];
+                var function = All[made] = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
                 switch (kernel.Role)
                 {
                     case PtxKernels.DescribedRole.Rows: Rows[kernel.Index] = function; break;
@@ -170,49 +196,47 @@ internal sealed unsafe partial class CudaBackend
                 }
             }
 
-            All = [.. module.Resolved];
-            module.Publish();                                       // before the first launch
         }
 
-        public IntPtr[] Rows { get; }
+        public CudaFunction?[] Rows { get; }
 
         // The same reading the weights where they lie (no staging; rows of whole pattern blocks).
-        public IntPtr[] RowsDirect { get; }
+        public CudaFunction?[] RowsDirect { get; }
 
         // The same over a group of 2 or 3 weights sharing x in one launch (few rows: DescribedRowCounts up to 8), staged or
         // reading the weights where they lie.
-        public IntPtr[] RowsMany { get; }
+        public CudaFunction?[] RowsMany { get; }
 
-        public IntPtr[] RowsManyDirect { get; }
+        public CudaFunction?[] RowsManyDirect { get; }
 
         // The fused few-row variants (DescribedRowCounts up to 8; zero where the module has none: its shared memory past the
         // device's): the gate/up pair's act(gate) · up, a product's residual + y and its RMS norm.
-        public IntPtr[] RowsGated { get; }
+        public CudaFunction?[] RowsGated { get; }
 
-        public IntPtr[] RowsAddNorm { get; }
+        public CudaFunction?[] RowsAddNorm { get; }
 
-        public IntPtr[] Mma { get; }
+        public CudaFunction?[] Mma { get; }
 
         // x packed to bfloat16 pairs for the tensor-core product (zero where the module has none).
-        public IntPtr Pack { get; }
+        public CudaFunction? Pack { get; }
 
         // The float16 tensor-core product and its packing of x (zero where the module has none: values not all float16).
-        public IntPtr[] HalfMma { get; }
+        public CudaFunction?[] HalfMma { get; }
 
-        public IntPtr HalfPack { get; }
+        public CudaFunction? HalfPack { get; }
 
-        public IntPtr Widen { get; }
+        public CudaFunction? Widen { get; }
 
         // A whole-byte integer code's integer product and x's rounding to int8 (zero where the module has none).
-        public IntPtr Quant { get; }
+        public CudaFunction? Quant { get; }
 
-        public IntPtr Int { get; }
+        public CudaFunction? Int { get; }
 
         // The integer product over narrow codes, [shape · NarrowVariants + variant] (zero where the module has none).
-        public IntPtr[] Narrow { get; }
+        public CudaFunction?[] Narrow { get; }
 
         // The float tile (a plain float weight's prompts: PtxKernels.DescribedTile), a tile shape each (zero where the module has none).
-        public IntPtr[] Tile { get; }
+        public CudaFunction?[] Tile { get; }
 
         // The blocks of a stream-k narrow kernel resident at once ([shape · NarrowVariants + variant]; 0 until read, at the
         // split the kernel is loaded with: a lane's own split may hold fewer, and its grid's extra blocks then wait their
@@ -220,10 +244,10 @@ internal sealed unsafe partial class CudaBackend
         public int[] NarrowResident { get; } = new int[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
 
         // The stored lookup: a table's rows read through the plan (zero where the module has none: its shared memory past the device's).
-        public IntPtr Gather { get; }
+        public CudaFunction? Gather { get; }
 
         // Every kernel of the module, in the order resolved.
-        public IntPtr[] All { get; }
+        public CudaFunction[] All { get; }
 
         // The generation module's kernels (GenerationOf: loaded the first time a few-row product asks), null where none
         // loads; GenerationTried once it was asked (written after Generation).
@@ -243,7 +267,7 @@ internal sealed unsafe partial class CudaBackend
 
         // The gain-rows kernel (GainRowsOf, CudaBackend.Inference.cs: a norm's gain kept as stored in a type of blocks), 0
         // where it does not load; GainRowsTried once it was asked (written after GainRows).
-        public IntPtr GainRows { get; set; }
+        public CudaFunction? GainRows { get; set; }
 
         public bool GainRowsTried
         {
@@ -276,10 +300,12 @@ internal sealed unsafe partial class CudaBackend
                 few += rows <= PtxKernels.TypedGemvRows[^1] ? 1 : 0;
             }
 
-            (Dot, DotDirect, Decode, DecodeDirect) = (new IntPtr[few], new IntPtr[few], new IntPtr[few], new IntPtr[few]);
-            foreach (var kernel in kernels)
+            (Dot, DotDirect, Decode, DecodeDirect) = (new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few]);
+            All = new CudaFunction[kernels.Length];
+            for (int made = 0; made < kernels.Length; made++)
             {
-                IntPtr function = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
+                var kernel = kernels[made];
+                var function = All[made] = module.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
                 switch (kernel.Role)
                 {
                     case PtxKernels.DescribedRole.Dot: Dot[kernel.Index] = function; break;
@@ -292,25 +318,23 @@ internal sealed unsafe partial class CudaBackend
             }
 
             Converts = converts;
-            All = [.. module.Resolved];
-            module.Publish();                                       // before the first launch
         }
 
-        public IntPtr[] Dot { get; }
+        public CudaFunction?[] Dot { get; }
 
-        public IntPtr[] DotDirect { get; }
+        public CudaFunction?[] DotDirect { get; }
 
-        public IntPtr[] Decode { get; }
+        public CudaFunction?[] Decode { get; }
 
-        public IntPtr[] DecodeDirect { get; }
+        public CudaFunction?[] DecodeDirect { get; }
 
         // x rounded to int8 (DescribedQuant), where the described module has none.
-        public IntPtr Quant { get; }
+        public CudaFunction? Quant { get; }
 
         // Whether the decode form converts e2m1 pairs (else the table's int8s by byte permutes).
         public bool Converts { get; }
 
-        public IntPtr[] All { get; }
+        public CudaFunction[] All { get; }
     }
 
     // The generation module of a plan's kernels for rows of `align` (DescribedFunctions.Generation), loaded once: the text
@@ -344,19 +368,20 @@ internal sealed unsafe partial class CudaBackend
                     continue;
                 }
 
-                var (kernels, source) = PtxKernels.DescribedGenerationModule(plan, align, pairs, _limits.SharedPerBlockOptin, tried, specific, functions.Quant == 0);
+                var ((kernels, _), text) = Ptx(() => PtxKernels.DescribedGenerationModule(plan, align, pairs, _limits.SharedPerBlockOptin, tried, specific, functions.Quant is null),
+                    made => made.Source);
                 if (kernels.Length == 0)
                 {
                     continue;
                 }
 
-                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below)
+                if (BelowTarget(text.Target) is { } below)
                 {
                     reason = below;
                     continue;
                 }
 
-                if (LoadModuleText(name, source, out reason) is { } module)
+                if (LoadModuleText(name, text, out reason) is { } module)
                 {
                     using var quiet = DeviceException.Handled();
                     try
@@ -430,7 +455,7 @@ internal sealed unsafe partial class CudaBackend
             return known;
         }
 
-        var functions = new List<IntPtr>();
+        var functions = new List<CudaFunction>();
         void Under(int carveout, Action body)
         {
             var (was, list) = (t_laneCarveout, t_carveFunctions);
@@ -451,7 +476,7 @@ internal sealed unsafe partial class CudaBackend
             replay = replay with { Prepare = c => functions.ForEach(f => OneCarveout(f, c)) };
         }
 
-        return Tune(carveKey, candidates, candidates[0], c => Under(c, run), cold: true, before: spacer, replay: replay, inPass: true);
+        return Tune(carveKey, candidates, 0, c => Under(c, run), cold: true, before: spacer, replay: replay, inPass: true);
     }
 
     // Whether the split of the lane chosen at `key` is known (measured or read), and it.
@@ -500,7 +525,7 @@ internal sealed unsafe partial class CudaBackend
     }
 
     [ThreadStatic]
-    private static List<IntPtr>? t_carveFunctions;
+    private static List<CudaFunction>? t_carveFunctions;
     [MethodImpl(MethodImplOptions.NoInlining)]
     private DescribedFunctions? LoadDescribed(DescribedPlan plan, int align, bool pairs)
     {
@@ -518,9 +543,9 @@ internal sealed unsafe partial class CudaBackend
             // A module that does not load so loads plain (no feature: the rows product and the lookup, synchronous copies, PTX
             // 6.0 and sm_50 at least), never failing the type there; KernelPaths says so.
             string moduleName = PtxKernels.DescribedModuleName(plan, align, pairs);
-            var (kernels, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features);
-            bool tried = BelowTarget(PtxKernels.DeclaredTarget(source)) is null;
-            var functions = BelowTarget(PtxKernels.DeclaredTarget(source)) is { } below ? null : LoadDescribedText(plan, moduleName, kernels, source, out below);
+            var ((kernels, _), text) = Ptx(() => PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features), made => made.Source);
+            bool tried = BelowTarget(text.Target) is null;
+            var functions = BelowTarget(text.Target) is { } below ? null : LoadDescribedText(plan, moduleName, kernels, text, out below);
             if (functions is null && tried)
             {
                 // The text of the device's own features, refused by its driver: the generator's fault (a proof fails on it).
@@ -529,8 +554,8 @@ internal sealed unsafe partial class CudaBackend
 
             if (functions is null && (_limits.Features & ~CudaFeatures.Graphs) != CudaFeatures.None)
             {
-                (kernels, source) = PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None);
-                functions = LoadDescribedText(plan, moduleName, kernels, source, out string? plain);
+                ((kernels, _), text) = Ptx(() => PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None), made => made.Source);
+                functions = LoadDescribedText(plan, moduleName, kernels, text, out string? plain);
                 string why = (below ?? "").Replace(moduleName + ": ", "", StringComparison.Ordinal);
                 KeepPath(functions is null ? $"{moduleName}: did not load ({why}); plain neither ({plain})" : $"{moduleName}: plain, no feature (its features' text did not load: {why})");
                 below = plain ?? below;
@@ -548,7 +573,7 @@ internal sealed unsafe partial class CudaBackend
 
     // A described module's text loaded and each kernel its generator made resolved into its lane's slot (DescribedFunctions),
     // or null (`reason` says why: the text refused, or a kernel's shared memory past the device's limits).
-    private DescribedFunctions? LoadDescribedText(DescribedPlan plan, string moduleName, PtxKernels.DescribedKernel[] kernels, string source, out string? reason)
+    private DescribedFunctions? LoadDescribedText(DescribedPlan plan, string moduleName, PtxKernels.DescribedKernel[] kernels, PtxText source, out string? reason)
     {
         if (LoadModuleText(moduleName, source, out reason) is not { } loaded)
         {
@@ -628,8 +653,8 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
-        IntPtr function = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsDirect[variant] : functions.Rows[variant])
-            : RowsVariant(plan, align, k % 2 == 0, rows, direct ? "_direct" : "", z, shared);
+        CudaFunction? function = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsDirect[variant] : functions.Rows[variant])
+            : RowsVariant(plan, align, k % 2 == 0, rows, direct ? PtxKernels.RowsKind.Direct : PtxKernels.RowsKind.Plain, z, shared);
         if (function == IntPtr.Zero)
         {
             return false;
@@ -652,27 +677,33 @@ internal sealed unsafe partial class CudaBackend
     // A rows product kernel in sizes other than the module's (a measured candidate, or a measured choice: RowsSizesFor), a
     // module of its own loaded once a type and device and kept in the type's CUDA plan; 0 where its shared memory passes
     // what a block may take here or it does not load.
-    private IntPtr RowsVariant(DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.RowsSizes sizes, int shared, bool parallel = false)
+    private CudaFunction? RowsVariant(DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.RowsSizes sizes, int shared, bool parallel = false)
     {
         var kept = Kept(plan.Owner!);
-        string name = PtxKernels.DescribedRowsName(plan, align, pairs, rows, kind, sizes);
-        if (kept.TryVariant(name, out IntPtr known))
+        var at = new CudaTypePlan.VariantAt(align, pairs, rows, kind, sizes);
+        if (!at.Fits)
+        {
+            return null;                                                   // sizes no measurement offers: no variant
+        }
+
+        if (kept.TryVariant(at, out CudaFunction? known))
         {
             return known;
         }
 
-        return LoadRowsVariant(kept, plan, align, pairs, rows, kind, sizes, shared, name, parallel);
+        return LoadRowsVariant(kept, plan, align, pairs, rows, kind, sizes, shared, at, parallel);
     }
 
     // Loads the rows product's kernels in `sizes` that are not loaded yet side by side (each a module of its own, the
     // driver's compiler on a thread of its own), as a measurement's candidates: one after another, their compiles took most
     // of a model's first run (Q5_0, measuring every lane at its own sizes).
-    private void PreloadRowsVariants(DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.Epilogue epilogue, bool direct,
+    private void PreloadRowsVariants(DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct,
         PtxKernels.RowsSizes[] sizes)
     {
         var kept = Kept(plan.Owner!);
-        var missing = sizes.Where(z => z != PtxKernels.RowsSizes.First(plan) && !kept.TryVariant(PtxKernels.DescribedRowsName(plan, align, pairs, rows, kind, z), out _))
-            .Distinct().ToArray();
+        // (each size once: the candidates are distinct as made)
+        var missing = sizes.Where(z => z != PtxKernels.RowsSizes.First(plan) && !kept.TryVariant(new CudaTypePlan.VariantAt(align, pairs, rows, kind, z), out _))
+            .ToArray();
         if (missing.Length < 2)
         {
             return;
@@ -682,52 +713,54 @@ internal sealed unsafe partial class CudaBackend
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private IntPtr LoadRowsVariant(CudaTypePlan.OnDevice kept, DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.RowsSizes sizes, int shared,
-        string name, bool parallel = false)
+    private CudaFunction? LoadRowsVariant(CudaTypePlan.OnDevice kept, DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.RowsSizes sizes,
+        int shared, CudaTypePlan.VariantAt at, bool parallel = false)
     {
         if (parallel)
         {
             // Compiled outside the lock (each its own module); kept under it, the first kept where two raced.
-            IntPtr loaded = IntPtr.Zero;
+            CudaFunction? loaded = null;
             if (shared <= _limits.SharedPerBlockOptin)
             {
-                var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features, _limits.SpecificTarget);
-                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is null && LoadDynamicModule(kernel, [kernel], source, _ => shared, out _, Carveout(plan)) is { } kernels)
+                var ((kernel, _), text) = Ptx(() => PtxKernels.DescribedRowsModule(plan, align, pairs, rows, PtxKernels.RowsKindSuffix(kind), sizes, _limits.Features, _limits.SpecificTarget),
+                    made => made.Source);
+                if (BelowTarget(text.Target) is null && LoadDynamicModule(kernel, [kernel], text, [shared], out _, Carveout(plan)) is { } kernels)
                 {
-                    loaded = kernels[kernel];
+                    loaded = kernels[0];
                 }
             }
 
             lock (_typedLock)
             {
-                if (kept.TryVariant(name, out IntPtr known))
+                if (kept.TryVariant(at, out CudaFunction? known))
                 {
                     return known;
                 }
 
-                kept.KeepVariant(name, loaded);
+                kept.KeepVariant(at, loaded);
                 return loaded;
             }
         }
 
         lock (_typedLock)
         {
-            if (kept.TryVariant(name, out IntPtr known))
+            if (kept.TryVariant(at, out CudaFunction? known))
             {
                 return known;
             }
 
-            IntPtr function = IntPtr.Zero;
+            CudaFunction? function = null;
             if (shared <= _limits.SharedPerBlockOptin)
             {
-                var (kernel, source) = PtxKernels.DescribedRowsModule(plan, align, pairs, rows, kind, sizes, _limits.Features, _limits.SpecificTarget);
-                if (BelowTarget(PtxKernels.DeclaredTarget(source)) is null && LoadDynamicModule(kernel, [kernel], source, _ => shared, out _, Carveout(plan)) is { } kernels)
+                var ((kernel, _), text) = Ptx(() => PtxKernels.DescribedRowsModule(plan, align, pairs, rows, PtxKernels.RowsKindSuffix(kind), sizes, _limits.Features, _limits.SpecificTarget),
+                    made => made.Source);
+                if (BelowTarget(text.Target) is null && LoadDynamicModule(kernel, [kernel], text, [shared], out _, Carveout(plan)) is { } kernels)
                 {
-                    function = kernels[kernel];
+                    function = kernels[0];
                 }
             }
 
-            kept.KeepVariant(name, function);
+            kept.KeepVariant(at, function);
             return function;
         }
     }
@@ -740,7 +773,7 @@ internal sealed unsafe partial class CudaBackend
     // made. `key` is the lane's choice's key, its variant made the size's own (with the lane, the size's place and the size
     // before it); `run(state, sizes)` the lane's launch in those sizes (no closure unless a size is measured). False where
     // `run` is null and a size would be measured (`sizes` then as far as they are known).
-    private bool RowsSizesFor<TState>(TuneKey key, int lane, DescribedPlan plan, int align, bool pairs, int rows, string kind, PtxKernels.Epilogue epilogue, bool direct,
+    private bool RowsSizesFor<TState>(TuneKey key, int lane, DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct,
         (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool>? run, out PtxKernels.RowsSizes sizes, Storage[]? rotated = null)
     {
         sizes = PtxKernels.RowsSizes.First(plan);
@@ -750,7 +783,7 @@ internal sealed unsafe partial class CudaBackend
         int before = 0, split = LaneSplit(lane);
         for (int place = 0; place < SizePlaces; place++)
         {
-            int first = SizeOf(sizes, direct, place), count = 0;
+            int first = SizeOf(sizes, direct, place), count = 0, firstAt = -1;   // the module's size: its position as placed
             int offered = SizeCandidates(plan, direct, place, candidates);
             for (int i = 0; i < offered; i++)
             {
@@ -758,13 +791,14 @@ internal sealed unsafe partial class CudaBackend
                 if (PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate) <= _limits.SharedPerBlockOptin
                     && candidate.Threads <= _limits.MaxThreadsPerBlock && candidate.Holds(split))
                 {
+                    firstAt = candidates[i] == first ? count : firstAt;
                     values[count++] = candidates[i];
                 }
             }
 
             // A place with one candidate here, or none that loads besides the module's: its size stays the module's (where the
             // first of a kind's two stays, so does the second, measured in its terms).
-            bool stays = count <= 1 || !values[..count].Contains(first);
+            bool stays = count <= 1 || firstAt < 0;
             int chosen = first;
             var sizeKey = key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(place, before) };
             if (!stays && !TryTuned(sizeKey, values[..count], first, out chosen))
@@ -782,9 +816,11 @@ internal sealed unsafe partial class CudaBackend
                 for (int i = 0; i < count; i++)
                 {
                     var candidate = WithSize(sizes, direct, place, values[i]);
-                    if (values[i] == first || RowsVariant(plan, align, pairs, rows, kind, candidate,
-                        PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate)) != IntPtr.Zero)
+                    bool module = i == firstAt;                                   // the module's own size, always kept
+                    if (module || RowsVariant(plan, align, pairs, rows, kind, candidate,
+                        PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate)) is not null)
                     {
+                        firstAt = module ? loads : firstAt;
                         values[loads++] = values[i];
                     }
                 }
@@ -798,7 +834,7 @@ internal sealed unsafe partial class CudaBackend
                     }
 
                     var tie = new List<int>();
-                    chosen = MeasureSize(sizeKey, values[..loads].ToArray(), first, sizes, direct, place, spacer, state, run, rotated ?? [], tie);
+                    chosen = MeasureSize(sizeKey, values[..loads].ToArray(), firstAt, sizes, direct, place, spacer, state, run, rotated ?? [], tie);
                     if (tie.Count > 1 && place < SizePlaces - 1 && !_limits.SizeTiesAlone)
                     {
                         (tiedAt ??= new int[]?[SizePlaces])[place] = [.. tie];  // a tie no re-time in the real step or pass took
@@ -872,11 +908,11 @@ internal sealed unsafe partial class CudaBackend
 
     // One size's measurement (RowsSizesFor), its closure here.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int MeasureSize<TState>(TuneKey key, int[] values, int first, PtxKernels.RowsSizes sizes, bool direct, int place, (Storage X, int M, int K) before,
+    private int MeasureSize<TState>(TuneKey key, int[] values, int firstAt, PtxKernels.RowsSizes sizes, bool direct, int place, (Storage X, int M, int K) before,
         TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool> run, Storage[] rotated, List<int> tied)
     {
         var spacer = Spacer(before.X, before.M, before.K);
-        return Tune(key, values, first, v => run(state, WithSize(sizes, direct, place, v), null), cold: true, before: spacer,
+        return Tune(key, values, firstAt, v => run(state, WithSize(sizes, direct, place, v), null), cold: true, before: spacer,
             replay: rotated.Length == 0 ? null : ProductReplay(rotated, (v, ops) => run(state, WithSize(sizes, direct, place, v), ops), spacer, before.M), tied: tied);
     }
 
@@ -967,7 +1003,7 @@ internal sealed unsafe partial class CudaBackend
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
         var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, 0, 0, plan.Owner!.KeyNumber);
-        string kind = (generation ? PtxKernels.FormSuffix(FormOf(lane)) : "") + (direct ? "_direct" : "");
+        var kind = generation ? PtxKernels.FormKind(FormOf(lane), direct) : direct ? PtxKernels.RowsKind.Direct : PtxKernels.RowsKind.Plain;
         RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k),
             (Backend: this, plan, x, weight, y, m, n, k, lane),
             static (st, z, w) => st.Backend.RunSized(st.lane, st.plan, st.x, w?[0] ?? st.weight, st.y, st.m, st.n, st.k, z), out var sizes, [weight]);
@@ -1025,8 +1061,8 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
-        IntPtr function = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsManyDirect : functions.RowsMany)[variant]
-            : RowsVariant(plan, align, k % 2 == 0, rows, direct ? "_many_direct" : "_many", z, shared);
+        CudaFunction? function = z == PtxKernels.RowsSizes.First(plan) ? (direct ? functions.RowsManyDirect : functions.RowsMany)[variant]
+            : RowsVariant(plan, align, k % 2 == 0, rows, direct ? PtxKernels.RowsKind.ManyDirect : PtxKernels.RowsKind.Many, z, shared);
         if (function == IntPtr.Zero)
         {
             return false;
@@ -1071,7 +1107,7 @@ internal sealed unsafe partial class CudaBackend
         int n = gate.Columns, variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = z.PerBlock(split);
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.Gated, sizes: z);
         var kernel = z == PtxKernels.RowsSizes.First(plan) ? functions.RowsGated[variant]
-            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.Gated), z, shared);
+            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.RowsKind.Gated, z, shared);
         if (kernel == IntPtr.Zero)
         {
             return false;
@@ -1116,7 +1152,7 @@ internal sealed unsafe partial class CudaBackend
         int variant = DescribedFewVariant(m), rows = PtxKernels.DescribedRowCounts[variant], perBlock = z.PerBlock(split), blocks = (n + perBlock - 1) / perBlock;
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, PtxKernels.Epilogue.AddNorm, sizes: z);
         var kernel = z == PtxKernels.RowsSizes.First(plan) ? functions.RowsAddNorm[variant]
-            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.EpilogueSuffix(PtxKernels.Epilogue.AddNorm), z, shared);
+            : RowsVariant(plan, align, k % 2 == 0, rows, PtxKernels.RowsKind.AddNorm, z, shared);
         if (kernel == IntPtr.Zero)
         {
             return false;
@@ -1144,7 +1180,7 @@ internal sealed unsafe partial class CudaBackend
         var description = table.Description;
         if (count < 0 || dim <= 0 || vocabulary <= 0 || !IndexWords(indices) || DescribedOf(description) is not { } plan
             || !DescribedRow(plan, description!, dim, out int rowBytes, out int align) || (long)count * dim > int.MaxValue
-            || Described(plan, align, dim % 2 == 0) is not { Gather: not 0 } functions)
+            || Described(plan, align, dim % 2 == 0) is not { Gather: not null } functions)
         {
             return false;
         }
@@ -1159,7 +1195,7 @@ internal sealed unsafe partial class CudaBackend
         return true;
     }
 
-    private void LaunchGather(DescribedPlan plan, IntPtr gather, int threads, Storage table, Storage indices, Storage y, int count, int dim, int vocabulary, int rowBytes)
+    private void LaunchGather(DescribedPlan plan, CudaFunction? gather, int threads, Storage table, Storage indices, Storage y, int count, int dim, int vocabulary, int rowBytes)
     {
         int chunks = (dim + plan.PatternValues - 1) / plan.PatternValues;
         chunks = (chunks + threads / 4 - 1) / (threads / 4);
@@ -1170,28 +1206,29 @@ internal sealed unsafe partial class CudaBackend
     // The stored lookup's threads a block (whole groups of four lanes, a warp at least): of 32, 64, 128 and 256 (those the
     // device's blocks and shared memory take), the fastest measured once for the row's length and the ids' class, replayed
     // in a graph (MeasureReplayed: a lookup of a few rows takes a few microseconds); 64 before.
-    private int GatherThreads(DescribedPlan plan, IntPtr gather, Storage table, Storage indices, Storage y, int count, int dim, int vocabulary, int rowBytes)
+    private int GatherThreads(DescribedPlan plan, CudaFunction? gather, Storage table, Storage indices, Storage y, int count, int dim, int vocabulary, int rowBytes)
     {
         Span<int> candidates = stackalloc int[4];
-        int offered = 0;
+        int offered = 0, formulaAt = 0;                                     // 64 where offered (its position as placed), else the first
         for (int threads = _limits.WarpSize; threads <= PtxKernels.DescribedGatherThreads; threads *= 2)
         {
             if (threads <= _limits.MaxThreadsPerBlock && PtxKernels.DescribedGatherShared(plan, threads) <= _limits.SharedPerBlockOptin && offered < candidates.Length)
             {
+                formulaAt = threads == 64 ? offered : formulaAt;
                 candidates[offered++] = threads;
             }
         }
 
-        int formula = candidates[..offered].Contains(64) ? 64 : candidates[0];
+        int formula = candidates[formulaAt];
         var key = new TuneKey(TuneOp.RowThreads, 1, dim, TuneSizes.Class(count), 0, 0, 0, plan.Owner!.KeyNumber);
-        return TryTuned(key, candidates[..offered], formula, out int known) ? known : MeasureGather(key, candidates[..offered].ToArray(), formula, plan, gather, table, indices, y,
+        return TryTuned(key, candidates[..offered], formula, out int known) ? known : MeasureGather(key, candidates[..offered].ToArray(), formulaAt, plan, gather, table, indices, y,
             count, dim, vocabulary, rowBytes);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int MeasureGather(TuneKey key, int[] candidates, int formula, DescribedPlan plan, IntPtr gather, Storage table, Storage indices, Storage y, int count, int dim,
+    private int MeasureGather(TuneKey key, int[] candidates, int formulaAt, DescribedPlan plan, CudaFunction? gather, Storage table, Storage indices, Storage y, int count, int dim,
         int vocabulary, int rowBytes) =>
-        Tune(key, candidates, formula, t => LaunchGather(plan, gather, t, table, indices, y, count, dim, vocabulary, rowBytes),
+        Tune(key, candidates, formulaAt, t => LaunchGather(plan, gather, t, table, indices, y, count, dim, vocabulary, rowBytes),
             replay: new Replayed([], (t, _, _) => LaunchGather(plan, gather, t, table, indices, y, count, dim, vocabulary, rowBytes)) { Step = count <= PtxKernels.TypedGemvRows[^1] });
 
     // The k splits the described tensor-core product is measured with.
@@ -1281,7 +1318,7 @@ internal sealed unsafe partial class CudaBackend
     // rows product keeps in float64.
     private bool DescribedIntTakes(DescribedPlan plan, TypeDescription description, int m, int k) =>
         plan.IntegerBytes > 0 && !plan.Wide && m > PtxKernels.TypedGemvRows[^1] && DescribedRow(plan, description, k, out _, out int align) && align == 16
-        && (long)m * ((k + 31) / 32 * 32) <= int.MaxValue / 2 && Described(plan, 16, true) is { Int: not 0, Quant: not 0 };
+        && (long)m * ((k + 31) / 32 * 32) <= int.MaxValue / 2 && Described(plan, 16, true) is { Int: not null, Quant: not null };
 
     // The described integer product, k split in up to `splits` parts (each whole steps of 32; their sums added in order):
     // x rounded to int8 a block of 32 values once (DescribedQuant), then the codes' byte planes by int8 tensor cores.
@@ -1323,14 +1360,14 @@ internal sealed unsafe partial class CudaBackend
         plan.NarrowChunk > 0 && (m > PtxKernels.TypedGemvRows[^1] ? PtxKernels.NarrowTiles[shape].SplitWarps == 1 && !PtxKernels.NarrowTiles[shape].Direct
             : shape >= PtxKernels.FewTile && plan.RowsReason is not null && m > 0)
         && k % 2 == 0 && DescribedRow(plan, description, k, out _, out int align)
-        && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2 && Described(plan, align, true) is { Quant: not 0 } functions
+        && (long)m * DescribedPadded(plan, k) <= int.MaxValue / 2 && Described(plan, align, true) is { Quant: not null } functions
         && functions.Narrow[shape * PtxKernels.NarrowVariants + variant] != 0;
 
     // x rounded to int8 for the integer products (DescribedQuant), a call's: the codes [m, kp], the blocks' scales
     // [kp / 32, ms] and (minimums) the chunks' code sums [kp / chunk, ms], ms the rows rounded up to 4. Its scratch and
     // the launch; the scales' and sums' addresses. A group of products of one x (CudaBackend.Many.cs) rounds it once and
     // hands the rounding to each; a product alone rounds its own.
-    private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, IntPtr quantKernel, Storage x, int m, int k, int kp, bool sums)
+    private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, CudaFunction? quantKernel, Storage x, int m, int k, int kp, bool sums)
     {
         int digits = Math.Max(1, plan.XDigits), ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = digits * m * kp / 4;
         var quant = _describedQuant.Get(this, codes + kp / 32 * ms + (sums ? kp / chunk * ms : 0));
@@ -1390,7 +1427,7 @@ internal sealed unsafe partial class CudaBackend
 
         if (rounding.Float4 is { } float4)
         {
-            if (float4.Gated == IntPtr.Zero || kind is < 0 or > 3)
+            if (float4.Gated == null || kind is < 0 or > 3)
             {
                 return false;
             }
@@ -1406,7 +1443,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         MarkRepeatable([P(y), q, s], [P(gate), P(up)]);
-        Launch1D(K(rounding.Digits == 1 ? "gated_act_quant_f32" : "gated_act_quant2_f32"), n, P(gate), P(up), P(y), q, s, sumsAt, U(kind), U(cols),
+        Launch1D((rounding.Digits == 1 ? _k.GatedActQuantF32 : _k.GatedActQuant2F32), n, P(gate), P(up), P(y), q, s, sumsAt, U(kind), U(cols),
             U(rounding.Sums ? rounding.Chunk : 0), U(rows), U(n));
         return true;
     }
@@ -1429,7 +1466,7 @@ internal sealed unsafe partial class CudaBackend
         if (layout.Float4 is { } float4)
         {
             // (its block's norm_most beside the chunks' sums)
-            return stored is null && cols % 32 == 0 && float4.Norm != IntPtr.Zero && (long)layout.Digits * rows * cols / 2 <= int.MaxValue
+            return stored is null && cols % 32 == 0 && float4.Norm != null && (long)layout.Digits * rows * cols / 2 <= int.MaxValue
                 && 4L * ((cols + PtxKernels.NormChunk - 1) / PtxKernels.NormChunk) + 128 <= _limits.SharedPerBlock
                 && LaunchNorm(float4.Norm, rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt, U(cols), F(eps), F(offset), U(rows));
         }
@@ -1440,7 +1477,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         var writer = stored is { } own ? layout.Digits == 1 ? own.Quant : own.Quant2
-            : K(layout.Digits == 1 ? "add_rms_norm_affine_quant_f32_v4" : "add_rms_norm_affine_quant2_f32_v4");
+            : (layout.Digits == 1 ? _k.AddRmsNormAffineQuantF32V4 : _k.AddRmsNormAffineQuant2F32V4);
         return LaunchNorm(writer, rows, cols, P(a), P(b), P(sum), P(gain), P(y), q, s, sumsAt, U(cols), F(eps), F(offset), U(cols), U(layout.Sums ? layout.Chunk / 4 : 0), U(rows));
     }
 
@@ -1460,13 +1497,13 @@ internal sealed unsafe partial class CudaBackend
     // The plan and the module whose DescribedQuant the writers are held to, where a writer rounds x for the plan.
     private (DescribedPlan Plan, DescribedFunctions Functions)? XRoundingFunctions(TypeDescription description) =>
         DescribedOf(description) is { NarrowChunk: > 0, XDigits: 1 or 2 } plan && DescribedRow(plan, description, XRoundingCols, out _, out int align)
-        && Described(plan, align, true) is { Quant: not 0 } functions ? (plan, functions) : null;
+        && Described(plan, align, true) is { Quant: not null } functions ? (plan, functions) : null;
 
     // The plan and the float4 lane's kernels whose x digits (Float4Quantize) its writers are held to, where the device has
     // the lane for the plan and its module has the writers.
     private (DescribedPlan Plan, Float4Functions Functions)? Float4WritersOf(TypeDescription description) =>
         DescribedOf(description) is { Float4Digits: > 0 } plan && plan.Admits(Float4Rounding(plan))
-        && Float4Module(plan) is { Quant: not 0, Norm: not 0, Gated: not 0 } functions ? (plan, functions) : null;
+        && Float4Module(plan) is { Quant: not null, Norm: not null, Gated: not null } functions ? (plan, functions) : null;
 
     public override XRoundingRun? XRoundingWriter(int writer, TypeDescription description, Random random)
     {
@@ -1975,12 +2012,28 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        if (Kept(plan.Owner!).FirstSaid(few ? m : TuneSizes.Class(m), n, k))
+        if (FirstSaid(weight, 0, m))
         {
             SayStored(description, m, n, k, $"{RoutedName(lane)}{(count > 1 ? $" (of {count} lanes)" : " (the only lane)")}");
         }
 
         return lane;
+    }
+
+    // Whether the shape of `what` over `weight` (0 a product, 1 a group sharing x, 2 and 3 a fused pass, 4 and 5 the
+    // experts'; the rows by their size class, TuneSizes.ClassIndex) is reported for the first time: a bit each on the weight
+    // itself (made the first time), so each weight reports its shapes once (ProductRoutes keeps the last of equal ones).
+    private static bool FirstSaid(Storage weight, int what, int m)
+    {
+        if (weight is not CudaStorage storage)
+        {
+            return false;
+        }
+
+        int bit = what * TuneSizes.ClassPlaces + TuneSizes.ClassIndex(m);
+        var said = Volatile.Read(ref storage.Said) ?? Interlocked.CompareExchange(ref storage.Said, new ulong[(6 * TuneSizes.ClassPlaces + 63) / 64], null) ?? storage.Said!;
+        ulong mask = 1UL << (bit & 63);
+        return (Interlocked.Or(ref said[bit >> 6], mask) & mask) == 0;
     }
 
     // The most candidates AddDescribed gives a shape (a prompt's float tile's 48 and term lanes' 20 among them).
@@ -2149,10 +2202,10 @@ internal sealed unsafe partial class CudaBackend
 
         int variant = DescribedFewVariant(m);
         bool dot = plan.Admits(RoutedRounding(DescribedDotLane, plan)) && (functions.Quant != 0 || generation.Quant != 0);
-        foreach (var (lane, kernels, on) in (ReadOnlySpan<(int, IntPtr[], bool)>)[(DescribedDotLane, generation.Dot, dot), (DescribedDotDirectLane, generation.DotDirect, dot),
+        foreach (var (lane, kernels, on) in (ReadOnlySpan<(int, CudaFunction?[], bool)>)[(DescribedDotLane, generation.Dot, dot), (DescribedDotDirectLane, generation.DotDirect, dot),
             (DescribedDecodeLane, generation.Decode, true), (DescribedDecodeDirectLane, generation.DecodeDirect, true)])
         {
-            if (!on || kernels[variant] == IntPtr.Zero || DirectOf(lane) && k % plan.PatternValues != 0)
+            if (!on || kernels[variant] == null || DirectOf(lane) && k % plan.PatternValues != 0)
             {
                 continue;
             }
@@ -2191,10 +2244,10 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
-        IntPtr function = z == PtxKernels.RowsSizes.First(plan) ? (dot ? (direct ? generation.DotDirect : generation.Dot) : direct ? generation.DecodeDirect : generation.Decode)[variant]
-            : RowsVariant(plan, align, pairs, rows, PtxKernels.FormSuffix(form) + (direct ? "_direct" : ""), z, shared);
-        IntPtr quant = functions.Quant != IntPtr.Zero ? functions.Quant : generation.Quant;
-        if (function == IntPtr.Zero || dot && quant == IntPtr.Zero && rounded is null)
+        CudaFunction? function = z == PtxKernels.RowsSizes.First(plan) ? (dot ? (direct ? generation.DotDirect : generation.Dot) : direct ? generation.DecodeDirect : generation.Decode)[variant]
+            : RowsVariant(plan, align, pairs, rows, PtxKernels.FormKind(form, direct), z, shared);
+        CudaFunction? quant = functions.Quant != null ? functions.Quant : generation.Quant;
+        if (function == null || dot && quant == null && rounded is null)
         {
             return false;
         }
@@ -2225,7 +2278,7 @@ internal sealed unsafe partial class CudaBackend
         var plan = DescribedOf(weight.Description);
         var spacer = Spacer(x, m, k);
         // Each candidate rounds x itself where it takes x as digits, as a product alone does in the step: timed alike.
-        return Tune(key, candidates, candidates[0], c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true), cold: true, before: spacer,
+        return Tune(key, candidates, 0, c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true), cold: true, before: spacer,
             replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true), spacer, m), inPass: true);
     }
 

@@ -33,10 +33,10 @@ internal sealed unsafe partial class CudaBackend
 
         var choices = _routeChoices.Get(this, (int)Math.Max(1, slots));
         var counts = _routeCounts.Get(this, experts);
-        Launch1D(K("route_choose_f32"), tokens, P(probabilities), P(weights), P(choices), U(experts), U(k), U(normalize ? 1 : 0), U(tokens));
-        Launch1D(K("route_counts_f32"), experts, P(choices), P(counts), U((int)slots), U(experts));
-        Launch1D(K("route_offsets_f32"), 1, P(counts), P(offsets), U((int)slots), U(experts), U(1));
-        Launch1D(K("route_place_f32"), experts, P(choices), P(offsets), P(tokenOfRow), P(slotRow), U((int)slots), U(k), U(experts));
+        Launch1D(_k.RouteChooseF32, tokens, P(probabilities), P(weights), P(choices), U(experts), U(k), U(normalize ? 1 : 0), U(tokens));
+        Launch1D(_k.RouteCountsF32, experts, P(choices), P(counts), U((int)slots), U(experts));
+        Launch1D(_k.RouteOffsetsF32, 1, P(counts), P(offsets), U((int)slots), U(experts), U(1));
+        Launch1D(_k.RoutePlaceF32, experts, P(choices), P(offsets), P(tokenOfRow), P(slotRow), U((int)slots), U(k), U(experts));
     }
 
     public override void ExpertGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden,
@@ -56,7 +56,7 @@ internal sealed unsafe partial class CudaBackend
 
         // x, offsets, hidden; first, experts, k, cols, kind; then each expert's gate, up, gate bias and up bias (the slots
         // past the launch's experts 0).
-        var f = K("expert_gated_f32");
+        var f = _k.ExpertGatedF32;
         Span<ulong> values = stackalloc ulong[8 + 4 * PtxKernels.ExpertsPerLaunch];
         for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
         {
@@ -89,7 +89,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         // x, offsets, y; first, experts, k, cols; then each expert's weight and bias (the slots past the launch's experts 0).
-        var f = K("expert_matmul_f32");
+        var f = _k.ExpertMatmulF32;
         Span<ulong> values = stackalloc ulong[7 + 2 * PtxKernels.ExpertsPerLaunch];
         for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
         {

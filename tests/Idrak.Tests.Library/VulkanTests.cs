@@ -207,13 +207,14 @@ internal abstract partial class Tests
     internal static void VulkanMemory(Device device) => ForEachVulkan(device, (backend, label) =>
     {
         var before = backend.GetMemoryUsage();
+        long bytes = Idrak.Abstraction.Devices.SizeClasses.Rounded(1000) * sizeof(float);          // its size class's block: 1024 floats
         var a = backend.Allocate(1000, zeroed: false);
-        Check(backend.GetMemoryUsage().InUse == before.InUse + 4000, $"{label}: 4000 bytes in use");
+        Check(backend.GetMemoryUsage().InUse == before.InUse + bytes, $"{label}: {bytes} bytes in use");
         a.Release();
         var after = backend.GetMemoryUsage();
-        Check(after.InUse == before.InUse && after.Cached >= 4000, $"{label}: released to the pool ({after})");
+        Check(after.InUse == before.InUse && after.Cached >= bytes, $"{label}: released to the pool ({after})");
         var b = backend.Allocate(1000, zeroed: false);
-        Check(backend.GetMemoryUsage().Cached == after.Cached - 4000, $"{label}: the pooled block is reused");
+        Check(backend.GetMemoryUsage().Cached == after.Cached - bytes, $"{label}: the pooled block is reused");
         b.Release();
         backend.ReleaseCachedMemory();
         Check(backend.GetMemoryUsage().Cached == 0, $"{label}: the cache is freed");

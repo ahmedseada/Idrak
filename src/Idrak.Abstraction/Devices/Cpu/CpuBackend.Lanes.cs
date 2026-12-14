@@ -41,7 +41,7 @@ internal sealed partial class CpuBackend
         }
 
         var lane = new StoredLane(D(weight), weight.Length, k, RowBytesOf(description, k));
-        if (!DescribedProduct(description, lane, D(x), D(y), m, n, k) && !RowScaleProduct(description, weight, D(x), D(y), m, n, k))
+        if (!DescribedProduct(description, lane, LanesOf(weight), D(x), D(y), m, n, k) && !RowScaleProduct(description, weight, D(x), D(y), m, n, k))
         {
             return false;
         }
@@ -88,7 +88,7 @@ internal sealed partial class CpuBackend
             return false;
         }
 
-        return DescribedProduct(codes, RowCodesLane(d, D(weight), weight.Length, k), x, y, m, n, k);
+        return DescribedProduct(codes, RowCodesLane(d, D(weight), weight.Length, k), LanesOf(weight), x, y, m, n, k);
     }
 
     // The lane of a row-scaled description's codes where they lie in each row's block, each output times its row's scale
@@ -1923,12 +1923,6 @@ internal sealed partial class CpuBackend
         /// <summary>The weight's description: its block in the recorded choices' names, its fingerprint in the machine's file.</summary>
         TypeDescription Description { get; }
 
-        /// <summary>
-        /// The lanes measured for the description's shapes, held by the description's own CPU plan (DescribedPlan.Chosen):
-        /// by shape alone (the vector paths, the rows' class, n and k), each with the generation it was measured in.
-        /// </summary>
-        ConcurrentDictionary<(CpuVectorPaths Vectors, int Threads, int Rows, int N, int K), (int Lane, int Generation)> Chosen { get; }
-
         /// <summary>The candidates that run on this CPU (1 to MostCandidates).</summary>
         int Count { get; }
 
@@ -1965,7 +1959,10 @@ internal sealed partial class CpuBackend
         /// <summary>The lane without measuring (by the portable instructions).</summary>
         int Unmeasured { get; }
 
-        /// <summary>Which of x's preparations <paramref name="lane"/> reads (Prepare: the lanes of one kind share one).</summary>
+        /// <summary>
+        /// Which of x's preparations <paramref name="lane"/> reads (Prepare: the lanes of one kind share one), 0 to
+        /// InputKinds − 1.
+        /// </summary>
         int InputOf(int lane);
 
         /// <summary>Stored bytes a group of a tile takes with more than one row of x (RowGroups).</summary>
@@ -2080,36 +2077,41 @@ internal sealed partial class CpuBackend
         public float* Scales { get; }
     }
 
-    // The shape's lane of `product`: kept by its description's plan from its measuring in this generation, or measured now
-    // (Measure).
-    private static int Chosen<TC>(in TC product, int m, int n, int k) where TC : struct, ILaneChoice
+    // The shape's lane of `product`: settled on its weight (`lanes`, at the rows' class) in this generation, else the
+    // machine's record or a measurement now (Measure).
+    private static int Chosen<TC>(in TC product, ProductLanes lanes, int m, int n, int k) where TC : struct, ILaneChoice
     {
-        if (product.Chosen.TryGetValue(ShapeOf(m, n, k), out var known) && known.Generation == Volatile.Read(ref s_lanesForgotten))
+        if (lanes.TryGet(RowsClass(m), Volatile.Read(ref s_lanesForgotten), Volatile.Read(ref s_productTiesDecided), out int known))
         {
-            if (!CpuRetimes.IsCode(known.Lane))
+            if (!CpuRetimes.IsCode(known))
             {
-                return known.Lane;
+                return known;
             }
 
-            if (CpuRetimes.Use(known.Lane) is int lane and >= 0)
+            if (CpuRetimes.Use(known) is int lane and >= 0)
             {
                 return lane;                                                // a tie re-timed in the pass: its turn's lane
             }
         }
 
-        return Measure(product, m, n, k);
+        return Measure(product, lanes, m, n, k);
     }
 
     // How many times this process's choices were forgotten (ForgetChoices, tests): a lane a plan kept from an earlier
     // generation is measured again.
     private static int s_lanesForgotten;
 
-    // A shape, as a description's plan keeps its measured lane (DescribedPlan.Chosen): the vector paths allowed (a choice
-    // made under one setting is not taken under another), the threads it runs on (a lane's time is its share's, so the
-    // fastest on one thread need not be on many), the rows by class (exact up to 8, then powers of two, so prompts of every
-    // length measure a few classes), n and k.
-    private static (CpuVectorPaths Vectors, int Threads, int Rows, int N, int K) ShapeOf(int m, int n, int k) =>
-        (ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads, m <= 8 ? m : (int)BitOperations.RoundUpToPowerOf2((uint)m), n, k);
+    // How many products' ties the pass has decided (each kept in the machine's record): a weight's settled lanes of an
+    // earlier count are read from the record again (it may hold the decision); a tie's code stays until its own decision.
+    private static int s_productTiesDecided;
+
+    // The weight's settled lanes (the weight's own, made the first time one settles; a storage of another kind settles
+    // none: the record answers each time).
+    private static ProductLanes LanesOf(Storage weight) => weight is CpuStorage storage ? storage.Lanes ??= new ProductLanes() : new ProductLanes();
+
+    // The rows' class a weight's lane is settled at: exact up to 8, then powers of two (16: 9, 32: 10 ...), so prompts of
+    // every length measure a few classes.
+    private static int RowsClass(int m) => m <= 8 ? Math.Max(m, 0) : 9 + BitOperations.Log2(BitOperations.RoundUpToPowerOf2((uint)m)) - 4;
 
     // A shape's name in the recorded choices (ProductRoutes.Chose): the description's block and the product's shape.
     private static string ShapeName(TypeDescription d, int m, int n, int k) =>
@@ -2124,7 +2126,7 @@ internal sealed partial class CpuBackend
     // candidate unmeasured (recorded as the only one); without measuring (CpuTuning.Autotune off), the product's
     // unmeasured lane.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Measure<TC>(TC product, int m, int n, int k) where TC : struct, ILaneChoice
+    private static int Measure<TC>(TC product, ProductLanes settled, int m, int n, int k) where TC : struct, ILaneChoice
     {
         // The unmeasured lane where it is among the candidates (the vector paths allowed may leave it out), else the first.
         int count = Math.Clamp(product.Count, 1, MostCandidates);
@@ -2135,18 +2137,23 @@ internal sealed partial class CpuBackend
         }
 
         int best = count > 1 && listed ? product.Unmeasured : product.Candidate(0);
+        int rows = RowsClass(m), generation = Volatile.Read(ref s_lanesForgotten);
+        string file = count > 1 ? LaneFileKey(product, m, n, k) : "", variant = count > 1 ? LaneVariant(product, count) : "";
+        Span<int> candidates = stackalloc int[MostCandidates];
         if (count == 1)
         {
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k), $"{LaneName(best)} (the only candidate)");
         }
-        else if (KeptLane(product, m, n, k, count) is { } kept)
+        else if (RecordedTurn(settled, rows, generation, file, variant, CandidatesOf(product, count, candidates), out bool open) is { } read)
         {
-            best = kept;
-            if (!ProductRoutes.Choices.ContainsKey("cpu: " + ShapeName(product.Description, m, n, k)))
+            if (open)
             {
-                // (A shape measured in this process keeps its times in the record; one read from the file is listed as kept.)
-                ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k), $"{LaneName(best)} (kept from this machine's measured choices)");
+                return read;                                               // this use's turn of the shape's open tie
             }
+
+            best = read;
+            // (A shape measured in this process keeps its times in the record; one read from the file is listed as kept.)
+            ProductRoutes.KeptUnlessRecorded("cpu", ShapeName(product.Description, m, n, k), $"{LaneName(best)} (kept from this machine's measured choices)");
         }
         else if (CpuTuning.Autotune)
         {
@@ -2160,31 +2167,72 @@ internal sealed partial class CpuBackend
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k),
                 string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"{LaneName(best)} ({string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));
-            CpuChoices.Keep(LaneFileKey(product, m, n, k), LaneVariant(product, count), best.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            CpuChoices.Keep(file, variant, best.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (tie.Count > 1)
             {
-                // The tie re-timed again inside the real pass (CpuRetimes): the plan keeps its code until the pass decides,
-                // and the decision replaces it here and in the machine's file.
+                // The tie re-timed again inside the real pass (CpuRetimes): its code kept in this process's record (TieEntry,
+                // never in the machine's file) and on this weight until the pass decides, so every weight of the shape takes
+                // its turns; the decision replaces it here and in the machine's file, and the weights read it again.
                 var lanes = new int[tie.Count];
                 for (int i = 0; i < lanes.Length; i++)
                 {
                     lanes[i] = product.Candidate(tie[i]);
                 }
 
-                var (table, shape, generation) = (product.Chosen, ShapeOf(m, n, k), Volatile.Read(ref s_lanesForgotten));
-                string file = LaneFileKey(product, m, n, k), variant = LaneVariant(product, count), name = ShapeName(product.Description, m, n, k);
-                table[shape] = (CpuRetimes.Open(lanes, (lane, how) =>
+                string name = ShapeName(product.Description, m, n, k);
+                int code = CpuRetimes.Open(lanes, (lane, how) =>
                 {
-                    table[shape] = (lane, generation);
                     CpuChoices.Keep(file, variant, lane.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    settled.Keep(rows, generation, Interlocked.Increment(ref s_productTiesDecided), lane);
                     ProductRoutes.Chose("cpu", name, $"{LaneName(lane)} (a tie re-timed in the pass: {how})");
-                }), generation);
+                });
+                if (CpuRetimes.IsCode(code))
+                {
+                    CpuChoices.KeepHere(file, variant, TieEntry(code));         // this process's record alone, never the file
+                }
+
+                settled.Keep(rows, generation, Volatile.Read(ref s_productTiesDecided), code);
                 return best;
             }
         }
 
-        product.Chosen[ShapeOf(m, n, k)] = (best, Volatile.Read(ref s_lanesForgotten));
+        settled.Keep(rows, generation, Volatile.Read(ref s_productTiesDecided), best);
         return best;
+    }
+
+    // An open tie's code as this process's record keeps it while the pass re-times it (CpuChoices.KeepHere: never saved).
+    internal static string TieEntry(int code) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"retime {code}");
+
+    // The record's entry as a lane, or an open tie's code (TieEntry); null where there is none, or the lane is not one of the
+    // candidates as they are now.
+    internal static int? RecordedChoice(string file, string variant, ReadOnlySpan<int> candidates)
+    {
+        if (!CpuChoices.TryGet(file, variant, out var kept))
+        {
+            return null;
+        }
+
+        ReadOnlySpan<char> text = kept;
+        if (text.StartsWith("retime ", StringComparison.Ordinal))
+        {
+            return int.TryParse(text["retime ".Length..], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int code)
+                && CpuRetimes.IsCode(code) ? code : null;
+        }
+
+        if (!int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int lane))
+        {
+            return null;
+        }
+
+        foreach (int candidate in candidates)
+        {
+            if (candidate == lane)
+            {
+                return lane;
+            }
+        }
+
+        return null;
     }
 
     // A product's candidates as RoundTimes runs them.
@@ -2195,33 +2243,84 @@ internal sealed partial class CpuBackend
         public void Run(int index) => _product.Run(_product.Candidate(index));
     }
 
-    // The machine's kept lane for the shape (CpuChoices) among these candidates as they are now, where it is one of them.
-    private static int? KeptLane<TC>(in TC product, int m, int n, int k, int count) where TC : struct, ILaneChoice
+    // The product's candidates, into `into`.
+    private static ReadOnlySpan<int> CandidatesOf<TC>(in TC product, int count, Span<int> into) where TC : struct, ILaneChoice
     {
-        if (!CpuChoices.TryGet(LaneFileKey(product, m, n, k), LaneVariant(product, count), out var kept)
-            || !int.TryParse(kept, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int lane))
+        for (int c = 0; c < count; c++)
+        {
+            into[c] = product.Candidate(c);
+        }
+
+        return into[..count];
+    }
+
+    // The lane a use of a weight runs from the machine's record (RecordedChoice): the recorded lane (`open` false), or, where
+    // the record holds an open tie's code (another weight's measurement of the shape opened it), the set's turn for this use
+    // (`open` true), the code then settled on the weight so its later uses take their turns too: every weight of the shape
+    // takes them, and each sample covers every place the pass runs it. Null where the record holds neither (or the code's
+    // set is gone: measured again).
+    internal static int? RecordedTurn(ProductLanes settled, int rows, int generation, string file, string variant, ReadOnlySpan<int> candidates, out bool open)
+    {
+        open = false;
+        if (RecordedChoice(file, variant, candidates) is not { } recorded)
         {
             return null;
         }
 
-        for (int c = 0; c < count; c++)
+        if (!CpuRetimes.IsCode(recorded))
         {
-            if (product.Candidate(c) == lane)
+            return recorded;
+        }
+
+        if (CpuRetimes.Use(recorded) is not (int turn and >= 0))
+        {
+            return null;
+        }
+
+        settled.Keep(rows, generation, Volatile.Read(ref s_productTiesDecided), recorded);
+        open = true;
+        return turn;
+    }
+
+    // Tests: the lane a weight's use runs for a shape kept under `file` and `variant`, as Chosen and Measure take it
+    // without measuring: its settled lane or tie's turn, else the record's lane (then settled) or tie's turn; null where
+    // there is none.
+    internal static int? WeightTurn(ProductLanes settled, int rows, string file, string variant, ReadOnlySpan<int> candidates)
+    {
+        int generation = Volatile.Read(ref s_lanesForgotten);
+        if (settled.TryGet(rows, generation, Volatile.Read(ref s_productTiesDecided), out int known))
+        {
+            if (!CpuRetimes.IsCode(known))
+            {
+                return known;
+            }
+
+            if (CpuRetimes.Use(known) is int lane and >= 0)
             {
                 return lane;
             }
         }
 
-        return null;
+        if (RecordedTurn(settled, rows, generation, file, variant, candidates, out bool open) is not { } read)
+        {
+            return null;
+        }
+
+        if (!open)
+        {
+            settled.Keep(rows, generation, Volatile.Read(ref s_productTiesDecided), read);
+        }
+
+        return read;
     }
 
     // A shape's key in the machine's kept choices: the description's fingerprint (from its fields alone), the vector paths
     // allowed, the threads, the rows' class, n and k.
     private static string LaneFileKey<TC>(in TC product, int m, int n, int k) where TC : struct, ILaneChoice
     {
-        var (vectors, threads, rows, _, _) = ShapeOf(m, n, k);
+        int rows = m <= 8 ? m : (int)BitOperations.RoundUpToPowerOf2((uint)m);
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"described {product.Description.CpuFingerprint} {rows}x{k}->{n} {vectors} t{threads}");
+            $"described {product.Description.CpuFingerprint} {rows}x{k}->{n} {ComputeResources.CpuVectors} t{ComputeResources.MaxCpuThreads}");
     }
 
     // What a shape's candidates are, as its kept choice names them (CpuChoices' variant): the code they run (CpuCode's
@@ -2305,8 +2404,6 @@ internal sealed partial class CpuBackend
 
         public TypeDescription Description => description;
 
-        public ConcurrentDictionary<(CpuVectorPaths Vectors, int Threads, int Rows, int N, int K), (int Lane, int Generation)> Chosen => described.Chosen;
-
         public int Count => Lanes.Count;
 
         public int Candidate(int index) => Lanes[index];
@@ -2334,7 +2431,7 @@ internal sealed partial class CpuBackend
     // The product of a weight of `description` by the described lane: the shape's lane among its candidates (Chosen), then
     // the product by it; false where the lane does not read the description at k. The CPU's way of fusing multiply-adds is
     // measured first (FusedInHardware), so the lanes' kernels compile with it.
-    private static bool DescribedProduct(TypeDescription description, StoredLane lane, float[] x, float[] y, int m, int n, int k)
+    private static bool DescribedProduct(TypeDescription description, StoredLane lane, ProductLanes lanes, float[] x, float[] y, int m, int n, int k)
     {
         FusedInHardware.Ensure();
         if (!DescribedFormat.Reads(description, k, out var described))
@@ -2343,7 +2440,7 @@ internal sealed partial class CpuBackend
         }
 
         var candidates = new LaneCandidates(described, description, lane, x, y, m, n, k);
-        candidates.Run(Chosen(candidates, m, n, k));
+        candidates.Run(Chosen(candidates, lanes, m, n, k));
         return true;
     }
 
@@ -2457,7 +2554,7 @@ internal sealed partial class CpuBackend
             var lane = codes is null ? new StoredLane(D(values), values.Length, k, RowBytesOf(description, k)) : RowCodesLane(description, D(values), values.Length, k);
             float[] y = D(output);
             var candidates = new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k);
-            int chosen = Chosen(candidates, m, n, k);
+            int chosen = Chosen(candidates, LanesOf(values), m, n, k);
             if (OwnLane(chosen))
             {
                 candidates.Run(chosen);                                  // (the float product's or the twin's: its own, not a pass's part)
@@ -2599,7 +2696,7 @@ internal sealed partial class CpuBackend
             var (values, output, n) = products[j];
             var lane = codes is null ? new StoredLane(D(values), values.Length, k, RowBytesOf(description, k)) : RowCodesLane(description, D(values), values.Length, k);
             float[] y = D(output);
-            int chosen = Chosen(new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k), m, n, k);
+            int chosen = Chosen(new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k), LanesOf(values), m, n, k);
             tiled &= !OwnLane(chosen);
             parts[j] = new RowPart(lane, y, n, chosen);
         }
@@ -2750,6 +2847,9 @@ internal sealed partial class CpuBackend
         private RowPart _part;
     }
 
+    // The kinds of x's preparations a format's lanes read (IRowFormat.InputOf).
+    private const int InputKinds = 2;
+
     // Up to three preparations of x, on the stack.
     [InlineArray(3)]
     private struct ThreeInputs
@@ -2763,19 +2863,19 @@ internal sealed partial class CpuBackend
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
     {
         ThreeInputs inputs = new();
-        Span<int> kinds = stackalloc int[3];
+        Span<int> slotOfKind = stackalloc int[InputKinds];                 // each kind's preparation, −1 before it is made
+        slotOfKind.Fill(-1);
         Span<int> slots = stackalloc int[3];
         int prepared = 0;
         try
         {
             for (int p = 0; p < parts.Length; p++)
             {
-                int kind = format.InputOf(parts[p].LaneId), slot = kinds[..prepared].IndexOf(kind);
+                int kind = format.InputOf(parts[p].LaneId), slot = slotOfKind[kind];
                 if (slot < 0)
                 {
                     inputs[prepared] = format.Prepare(parts[p].LaneId, x, m, k);
-                    kinds[prepared] = kind;
-                    slot = prepared++;
+                    slotOfKind[kind] = slot = prepared++;
                 }
 
                 slots[p] = slot;
@@ -3252,13 +3352,6 @@ internal sealed partial class CpuBackend
         // The pinned arrays the kernels read through pointers, kept alive with the plan.
         private readonly List<Array> held = [];
 
-        /// <summary>
-        /// The lanes measured for this plan's shapes (Chosen, Measure): the plan's own, held with it by its description (an
-        /// equal description made apart measures its own), by shape alone (the vector paths, the rows' class, n and k), each
-        /// with the generation it was measured in (a lane of an earlier one, forgotten, is measured again).
-        /// </summary>
-        public ConcurrentDictionary<(CpuVectorPaths Vectors, int Threads, int Rows, int N, int K), (int Lane, int Generation)> Chosen { get; } = new();
-
         private DescribedPlan(TypeDescription d)
         {
             D = d;
@@ -3467,6 +3560,9 @@ internal sealed partial class CpuBackend
         // (and the shift and the left where every lane's is the same, else −1).
         private int factors, scaleFactors, pieces;
         private FactorRead[] reads = [];
+
+        // The ways `reads` holds, a bit at each one's value (Factors).
+        private int readKinds;
         private int[] factorBits = [], factorPieces = [];
         private float[] factorBias = [];
         private float*[] factorTables = null!;
@@ -4099,13 +4195,13 @@ internal sealed partial class CpuBackend
 
                     // Runs of bytes at one shift (a plane of digits: at one digit, the runs loaded as they are and each
                     // byte's digit made by its run's power of the radix); a listed field running into the next byte is
-                    // read one value at a time.
-                    int first = int.MaxValue, runs = 0;
+                    // read one value at a time. The shifts seen are a bit each (a byte's: 0 to 7), the runs in their order.
+                    int first = int.MaxValue, seen = 0;
                     for (int t = 0; t < 32; t++)
                     {
                         int v = 32 * r + t;
                         var (b, s) = plane.Place(v % d.Values);
-                        if (plane.Radix == 0 && s + plane.Bits > 8)
+                        if (plane.Radix == 0 && s + plane.Bits > 8 || (uint)s >= 8)
                         {
                             vector = false;
                             break;
@@ -4114,30 +4210,29 @@ internal sealed partial class CpuBackend
                         at[t] = v / d.UnitValues * d.UnitBytes + d.BlockStart(v) + b;
                         shift[t] = s;
                         first = Math.Min(first, at[t]);
-                        if (shifts[..runs].IndexOf(s) < 0)
-                        {
-                            if (runs == 8)
-                            {
-                                vector = false;
-                                break;
-                            }
-
-                            shifts[runs++] = s;
-                        }
+                        seen |= 1 << s;
                     }
 
+                    int runs = BitOperations.PopCount((uint)seen);
                     if (!vector || runs is not (1 or 2 or 4 or 8))
                     {
                         vector = false;
                         break;
                     }
 
-                    shifts[..runs].Sort();
+                    for (int bit = 0, j = 0; bit < 8; bit++)
+                    {
+                        if ((seen >> bit & 1) != 0)
+                        {
+                            shifts[j++] = bit;                             // the runs' shifts, the lowest first
+                        }
+                    }
+
                     int n = 32 / runs;
                     mine.Fill(-1);
                     for (int t = 0; t < 32 && vector; t++)
                     {
-                        int q = shifts[..runs].IndexOf(shift[t]), b = at[t] - first;
+                        int q = BitOperations.PopCount((uint)(seen & ((1 << shift[t]) - 1))), b = at[t] - first;   // its run: the shifts below its
                         vector = b < n && mine[q * n + b] < 0;
                         if (vector)
                         {
@@ -4272,16 +4367,21 @@ internal sealed partial class CpuBackend
             int runs = 0, windows = 0, streams = 0, one = 0;
             for (int r = 0; runKind != null && r < spans; r++)
             {
-                var kinds = new ReadOnlySpan<byte>(runKind + r * Planes, Planes);
-                if (kinds.Contains((byte)0))
+                int kinds = 0;                                             // the kinds of the span's planes, a bit each
+                foreach (byte kind in new ReadOnlySpan<byte>(runKind + r * Planes, Planes))
+                {
+                    kinds |= 1 << kind;
+                }
+
+                if ((kinds & 1) != 0)
                 {
                     one++;
                 }
-                else if (kinds.Contains(WindowRuns))
+                else if ((kinds & 1 << WindowRuns) != 0)
                 {
                     windows++;
                 }
-                else if (kinds.Contains(StreamRuns))
+                else if ((kinds & 1 << StreamRuns) != 0)
                 {
                     streams++;
                 }
@@ -4317,7 +4417,7 @@ internal sealed partial class CpuBackend
                 taken.Add("codebook");
             }
 
-            if (reads.Contains(FactorRead.Scalar))
+            if ((readKinds & 1 << (int)FactorRead.Scalar) != 0)
             {
                 taken.Add("scalar");
             }
@@ -4896,6 +4996,13 @@ internal sealed partial class CpuBackend
                 }
             }
 
+            // The ways the factors read, a bit each (reads by factor: whether any is a lane at a time, ScalarReads).
+            readKinds = 0;
+            foreach (var read in reads)
+            {
+                readKinds |= 1 << (int)read;
+            }
+
             // (Whether factor 0's bits are the same entries in every group of the period: read once a period, FirstShared.)
             bool shared = groups > 1 && factors > 0;
             for (int g = 1; g < groups && shared; g++)
@@ -5029,7 +5136,7 @@ internal sealed partial class CpuBackend
         // mask and place of its bits (BlockScale.Bits': its pieces as listed, or its bits from Offset a byte at a time).
         private void ScalarReads(List<BlockScale> all)
         {
-            if (!reads.Contains(FactorRead.Scalar))
+            if ((readKinds & 1 << (int)FactorRead.Scalar) == 0)
             {
                 return;
             }
@@ -5842,28 +5949,51 @@ internal sealed partial class CpuBackend
                 vectorFromBits[f] = (byte)(table.Bits == width && Enumerable.Range(0, table.Table!.Count).All(e => table.Table[e] == ((e / width >> e % width & 1) != 0 ? -1d : 1d)) ? 1 : 0);
             }
 
-            // Each group's distinct dword vectors (its planes' and vector factors' over its steps), gathered once a group:
-            // each step's plane and factor reads one of them (its index from the group's first).
+            // Each group's distinct dword vectors (its planes' and vector factors' over its steps), gathered once a group in
+            // the order first read: each step's plane and factor reads one of them (its index from the group's first). The
+            // group's reads are sorted by their vector (then by their place), so equal ones lie side by side and the first
+            // read of each names it.
             var words = new List<int[]>();
-            var known = new Dictionary<(int, int, int, int, int, int, int, int), int>();
             groupWordStart = Pin<int>(groups + 1);
             stepWord = Pin<int>(steps * Planes);
             vectorWord = Pin<int>(steps * Math.Max(1, vectorCount));
             int groupSteps = pairSteps ? T / 2 : T;
+            int perStep = Planes + vectorCount;
+            var sorted = new int[groupSteps * perStep];
+            var firstOf = new int[sorted.Length];
+            var placeOf = new int[sorted.Length];
             for (int gp = 0; gp < groups; gp++)
             {
-                known.Clear();
                 int start = words.Count;
-                for (int s = gp * groupSteps; s < (gp + 1) * groupSteps; s++)
+                for (int r = 0; r < sorted.Length; r++)
                 {
-                    for (int p = 0; p < Planes; p++)
+                    sorted[r] = r;                                          // the sorted in the order Word took them
+                }
+
+                Array.Sort(sorted, (x, y) => CompareLanes(ReadAt(gp, x), ReadAt(gp, y)) is int c and not 0 ? c : x.CompareTo(y));
+                for (int i = 0; i < sorted.Length; i++)
+                {
+                    // Each read's first equal read (the first of its run, the lowest place).
+                    firstOf[sorted[i]] = i > 0 && CompareLanes(ReadAt(gp, sorted[i - 1]), ReadAt(gp, sorted[i])) == 0 ? firstOf[sorted[i - 1]] : sorted[i];
+                }
+
+                for (int r = 0; r < sorted.Length; r++)
+                {
+                    // The distinct vectors in the order first read.
+                    if (firstOf[r] == r)
                     {
-                        stepWord[s * Planes + p] = Word(stepOffset + 8 * (s * Planes + p)) - start;
+                        placeOf[r] = words.Count - start;
+                        words.Add(new ReadOnlySpan<int>(ReadAt(gp, r), 8).ToArray());
                     }
 
-                    for (int f = 0; f < vectorCount; f++)
+                    int at = placeOf[firstOf[r]], step = gp * groupSteps + r / perStep, q = r % perStep;
+                    if (q < Planes)
                     {
-                        vectorWord[s * vectorCount + f] = Word(vectorOffset + 8 * (s * vectorCount + f)) - start;
+                        stepWord[step * Planes + q] = at;
+                    }
+                    else
+                    {
+                        vectorWord[step * vectorCount + q - Planes] = at;
                     }
                 }
 
@@ -6000,16 +6130,24 @@ internal sealed partial class CpuBackend
                 return true;
             }
 
-            int Word(int* lanes)
+            // A group's read `r` (its step's planes, then its vector factors), as 8 dword offsets.
+            int* ReadAt(int gp, int r)
             {
-                var key = (lanes[0], lanes[1], lanes[2], lanes[3], lanes[4], lanes[5], lanes[6], lanes[7]);
-                if (!known.TryGetValue(key, out int at))
+                int step = gp * groupSteps + r / perStep, q = r % perStep;
+                return q < Planes ? stepOffset + 8 * (step * Planes + q) : vectorOffset + 8 * (step * vectorCount + q - Planes);
+            }
+
+            static int CompareLanes(int* a, int* b)
+            {
+                for (int i = 0; i < 8; i++)
                 {
-                    known[key] = at = words.Count;
-                    words.Add(new ReadOnlySpan<int>(lanes, 8).ToArray());
+                    if (a[i] != b[i])
+                    {
+                        return a[i].CompareTo(b[i]);
+                    }
                 }
 
-                return at;
+                return 0;
             }
 
             // Each of `count` dword vectors (8 offsets each at `offsets`) as two 16-byte windows of the period, its low half's
@@ -7376,9 +7514,6 @@ internal sealed partial class CpuBackend
             format = k > 0 && k % description.UnitValues == 0 && description.CpuPlan is { } plan ? new DescribedFormat(plan, k) : default;
             return format.plan is not null;
         }
-
-        /// <summary>The lanes measured for the plan's shapes (DescribedPlan.Chosen).</summary>
-        public ConcurrentDictionary<(CpuVectorPaths Vectors, int Threads, int Rows, int N, int K), (int Lane, int Generation)> Chosen => plan.Chosen;
 
         // The integer arithmetic's int8 dot products take AVX2's multiply-adds where its unsigned codes are at most 127 and
         // a byte plane each (DescribedPlan.PairsFit).

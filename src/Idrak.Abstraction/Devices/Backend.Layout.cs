@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Operations;
 
 namespace Idrak.Abstraction.Devices;
 
@@ -19,7 +20,7 @@ public abstract partial class Backend
     /// </summary>
     public virtual void StridedCopyKernel(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
     {
-        using var h = new HostCall(this, nameof(StridedCopy));
+        using var h = new HostCall(this, Ops.StridedCopy);
         Cpu.CpuBackend.Instance.StridedCopy(h[x], offset, shape, strides, h[y]);
     }
 
@@ -34,7 +35,7 @@ public abstract partial class Backend
     public virtual void BatchedMatMulStridedKernel(Storage a, TensorLayout aLayout, Storage b, TensorLayout bLayout, Storage c, int batch, int m, int n, int k,
         bool transA, bool transB, float beta)
     {
-        using var h = new HostCall(this, nameof(BatchedMatMulStrided));
+        using var h = new HostCall(this, Ops.BatchedMatMulStrided);
         Cpu.CpuBackend.Instance.BatchedMatMulStrided(h[a], aLayout, h[b], bLayout, h[c], batch, m, n, k, transA, transB, beta);
     }
 
@@ -48,7 +49,7 @@ public abstract partial class Backend
     public virtual void AttentionTiledStridedKernel(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout,
         Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        using var h = new HostCall(this, nameof(AttentionTiledStrided));
+        using var h = new HostCall(this, Ops.AttentionTiledStrided);
         Cpu.CpuBackend.Instance.AttentionTiledStrided(h[q], qLayout, h[keys], keysLayout, h[values], valuesLayout, h[position], h[y], h.Maybe(logSumExp), heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
@@ -61,7 +62,7 @@ public abstract partial class Backend
         TensorLayout valuesLayout, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        using var h = new HostCall(this, nameof(AttentionTiledStridedBackward));
+        using var h = new HostCall(this, Ops.AttentionTiledStridedBackward);
         Cpu.CpuBackend.Instance.AttentionTiledStridedBackward(h[q], qLayout, h[keys], keysLayout, h[values], valuesLayout, h[output], h[logSumExp], h[dOutput], h[dq], h[dkeys], h[dvalues], heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 }

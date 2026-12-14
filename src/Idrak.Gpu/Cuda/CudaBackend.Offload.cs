@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.InteropServices;
 using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
@@ -36,22 +35,36 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     // Under the pool lock: storages colder than Hot on the GPU (candidates to move out), storages in system memory (staged
     // or not), and the bytes of hot allocations that went to system memory since the last Rebalance.
-    private readonly HashSet<CudaStorage> _cold = [];
-    private readonly HashSet<CudaStorage> _away = [];
+    private readonly CudaStorageSet _cold = new(CudaStorageSet.Cold);
+    private readonly CudaStorageSet _away = new(CudaStorageSet.Away);
     private int _awayCount;
     private long _spilled;
     private long _peakSpill;                                               // the largest spill since the last explicit return
 
     // Background copies to the GPU (Prefetch): the copy block and the batch whose event marks the copy done, and the copies
     // dropped (their storage released, or not staged in time) whose blocks go back to the pool once the copy finished.
-    private sealed class PrefetchBatch(IntPtr done)
+    internal sealed class PrefetchBatch(IntPtr done)
     {
         public readonly IntPtr Done = done;
         public int Pending;
     }
 
-    private readonly Dictionary<CudaStorage, (ulong Pointer, int Capacity, PrefetchBatch Batch)> _prefetched = [];
-    private readonly List<(ulong Pointer, int Capacity, PrefetchBatch Batch)> _stalePrefetches = [];
+    // The storages with a background copy under way, each holding its copy (CudaStorage.PrefetchCopy).
+    private readonly CudaStorageSet _prefetched = new(CudaStorageSet.Prefetched);
+
+    // Takes `s`'s background copy out of the prefetched ones (false where it has none). Under the pool lock.
+    private bool TakePrefetched(CudaStorage s, out (CudaBlock Block, PrefetchBatch Batch) prefetched)
+    {
+        prefetched = s.PrefetchCopy;
+        if (!_prefetched.Remove(s))
+        {
+            return false;
+        }
+
+        s.PrefetchCopy = default;
+        return true;
+    }
+    private readonly List<(CudaBlock Block, PrefetchBatch Batch)> _stalePrefetches = [];
     private PrefetchBatch? _latestBatch;
     private IntPtr _copyStream;
     private readonly Stack<IntPtr> _offloadEvents = new();
@@ -64,18 +77,18 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     // Under the pool lock.
     private bool Movable => Volatile.Read(ref _liveGraphs) == 0 && _captureFree is null;
 
-    private bool OnHostLocked(CudaStorage s) => s.Home != 0 || _hostBlocks.ContainsKey(s.Pointer);
+    private static bool OnHostLocked(CudaStorage s) => s.HomeBlock is not null || s.Block is { OnHost: true };
 
     private void AddAwayLocked(CudaStorage s)
     {
         _away.Add(s);
-        _awayCount = _away.Count;
+        _awayCount = _away.Members;
     }
 
     private void RemoveAwayLocked(CudaStorage s)
     {
         _away.Remove(s);
-        _awayCount = _away.Count;
+        _awayCount = _away.Members;
     }
 
     // A move of live storages (Backend.BeginMove): Began false when it may not run now. Disposing it ends the move.
@@ -127,7 +140,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             if (OnHostLocked(s))
             {
                 // Cold data that went to system memory when allocated is where it belongs: nothing to make room for.
-                if (priority > OffloadPriority.Hot && _away.Contains(s))
+                if (priority > OffloadPriority.Hot && _away.Holds(s))
                 {
                     _spilled = Math.Max(0, _spilled - BlockBytes(s.Length));
                 }
@@ -207,7 +220,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     {
         lock (_pool)
         {
-            if (_spilled == 0 && _awayCount == 0 && _prefetched.Count == 0 && _stalePrefetches.Count == 0)
+            if (_spilled == 0 && _awayCount == 0 && _prefetched.Members == 0 && _stalePrefetches.Count == 0)
             {
                 return 0;                                                  // the usual case: nothing offloaded
             }
@@ -278,7 +291,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
         // New device memory only (the cache holds the step's own activations), keeping the headroom free; cold data also
         // leaves room for the largest spill seen, so it does not come back only to be pushed out by the next step.
-        var released = new List<(ulong Pointer, int Capacity)>();
+        var released = new List<CudaBlock>();
         long peak;
         lock (_pool)
         {
@@ -300,10 +313,10 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             Check(cuStreamSynchronize(_stream), nameof(cuStreamSynchronize));
             lock (_pool)
             {
-                foreach (var (pointer, _) in released)
+                foreach (var block in released)
                 {
-                    Check(cuMemFreeHost(_hostBlocks[pointer]), nameof(cuMemFreeHost));
-                    _hostBlocks.Remove(pointer);
+                    Check(cuMemFreeHost(block.Host), nameof(cuMemFreeHost));
+                    _hostBlocks.Remove(block);
                 }
             }
         }
@@ -408,14 +421,15 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             IntPtr host;
             lock (_pool)
             {
-                if (!s.Alive || s.Evicted || s.Home != 0 || _prefetched.ContainsKey(s) || !_hostBlocks.TryGetValue(s.Pointer, out host))
+                if (!s.Alive || s.Evicted || s.Home != 0 || _prefetched.Holds(s) || s.Block is not { OnHost: true } home)
                 {
                     continue;
                 }
+
+                host = home.Host;
             }
 
-            ulong block = TryDeviceBlock(s.Length, 0, useCache: true, out int capacity);
-            if (block == 0)
+            if (TryDeviceBlock(s.Length, 0, useCache: true) is not { } block)
             {
                 break;                                                     // no room: the layer reads system memory directly
             }
@@ -435,10 +449,11 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
                 batch = new PrefetchBatch(TakeOffloadEvent());
             }
 
-            Check(cuMemcpyHtoDAsync(block, (void*)host, (nuint)BlockBytes(s.Length), _copyStream), nameof(cuMemcpyHtoDAsync));
+            Check(cuMemcpyHtoDAsync(block.Pointer, (void*)host, (nuint)BlockBytes(s.Length), _copyStream), nameof(cuMemcpyHtoDAsync));
             lock (_pool)
             {
-                _prefetched[s] = (block, capacity, batch);
+                s.PrefetchCopy = (block, batch);
+                _prefetched.Add(s);
             }
 
             batch.Pending++;
@@ -490,16 +505,14 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
                     continue;
                 }
 
-                ulong block;
-                int capacity;
                 lock (_pool)
                 {
-                    if (!s.Alive || s.Evicted || s.Pointer == 0 || s.Home != 0 || !_hostBlocks.ContainsKey(s.Pointer))
+                    if (!s.Alive || s.Evicted || s.Pointer == 0 || s.Home != 0 || s.Block is not { OnHost: true })
                     {
                         continue;
                     }
 
-                    if (_prefetched.Remove(s, out var prefetched))
+                    if (TakePrefetched(s, out var prefetched))
                     {
                         // Copied in the background: the work stream waits for the copy, the host does not.
                         if (!ReferenceEquals(waited, prefetched.Batch))
@@ -509,14 +522,13 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
                         }
 
                         FinishPrefetchLocked(prefetched.Batch);
-                        StageLocked(s, prefetched.Pointer, prefetched.Capacity);
+                        StageLocked(s, prefetched.Block);
                         (token ??= TakeToken()).Staged.Add(s);
                         continue;
                     }
                 }
 
-                block = TryDeviceBlock(s.Length, 0, useCache: true, out capacity);
-                if (block == 0)
+                if (TryDeviceBlock(s.Length, 0, useCache: true) is not { } block)
                 {
                     OffloadTraffic.CountMapped(BlockBytes(s.Length));            // no room: the layer's kernels read it over the bus
                     continue;
@@ -524,15 +536,15 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
                 lock (_pool)
                 {
-                    if (!s.Alive || s.Evicted || s.Home != 0 || !_hostBlocks.TryGetValue(s.Pointer, out IntPtr host))
+                    if (!s.Alive || s.Evicted || s.Home != 0 || s.Block is not { OnHost: true } home)
                     {
-                        ReturnDeviceBlockLocked(block, capacity);
+                        ReturnDeviceBlockLocked(block);
                         continue;
                     }
 
-                    Check(cuMemcpyHtoDAsync(block, (void*)host, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyHtoDAsync));
+                    Check(cuMemcpyHtoDAsync(block.Pointer, (void*)home.Host, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyHtoDAsync));
                     OffloadTraffic.CountStaged(BlockBytes(s.Length));
-                    StageLocked(s, block, capacity);
+                    StageLocked(s, block);
                     (token ??= TakeToken()).Staged.Add(s);
                 }
             }
@@ -552,11 +564,11 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         return token;
     }
 
-    // Kernels read the GPU copy from now on; Home keeps the system block.
-    private void StageLocked(CudaStorage s, ulong block, int capacity)
+    // Kernels read the GPU copy from now on; HomeBlock keeps the system block.
+    private void StageLocked(CudaStorage s, CudaBlock block)
     {
-        (s.Home, s.HomeCapacity) = (s.Pointer, s.Capacity);
-        (s.Pointer, s.Capacity) = (block, capacity);
+        s.HomeBlock = s.Block;
+        s.Put(block);
         StagedStorages++;
     }
 
@@ -575,9 +587,9 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
                 }
 
                 // Queued kernels still read the copy: the pool hands it out again only in stream order.
-                ReturnDeviceBlockLocked(s.Pointer, s.Capacity);
-                (s.Pointer, s.Capacity) = (s.Home, s.HomeCapacity);
-                s.Home = 0;
+                ReturnDeviceBlockLocked(s.Block!);
+                s.Put(s.HomeBlock);
+                s.HomeBlock = null;
             }
         }
     }
@@ -614,26 +626,26 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     {
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Pointer == 0 || OnHostLocked(s) || !Movable)
+            if (!s.Alive || s.Evicted || s.Block is null || OnHostLocked(s) || !Movable)
             {
                 return false;
             }
         }
 
-        ulong host = TakeHostBlock(s.Length);
+        var host = TakeHostBlock(s.Length);
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Pointer == 0 || OnHostLocked(s) || !Movable)
+            if (!s.Alive || s.Evicted || s.Block is null || OnHostLocked(s) || !Movable)
             {
-                PushHostBlockLocked(host, s.Length);
+                PushHostBlockLocked(host);
                 return false;
             }
 
-            Check(cuMemcpyDtoHAsync((void*)_hostBlocks[host], s.Pointer, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyDtoHAsync));
-            var (old, oldCapacity) = (s.Pointer, s.Capacity);
-            (s.Pointer, s.Capacity) = (host, s.Length);
-            ReturnDeviceBlockLocked(old, oldCapacity);                     // reused only after the copy, in stream order
-            _memory.Offloaded(BlockBytes(s.Length));
+            Check(cuMemcpyDtoHAsync((void*)host.Host, s.Pointer, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyDtoHAsync));
+            var old = s.Block!;
+            s.Put(host);
+            ReturnDeviceBlockLocked(old);                                  // reused only after the copy, in stream order
+            _memory.Offloaded(BlockBytes(host.Capacity));
             _cold.Remove(s);
             AddAwayLocked(s);
             MovedToHost++;
@@ -643,7 +655,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     // Lookup tables (LookupTablePlacement.Automatic) still on the GPU: the first to leave it, for good, when an allocation
     // finds it full. Under the pool lock (the count is read without it, as a quick test).
-    private readonly HashSet<CudaStorage> _lookupTables = [];
+    private readonly CudaStorageSet _lookupTables = new(CudaStorageSet.Tables);
     private int _lookupTableCount;
 
     /// <summary>Lookup tables placed in system memory for good (for tests and diagnostics).</summary>
@@ -661,7 +673,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             if (s.Alive && !s.Evicted && s.Pointer != 0 && !OnHostLocked(s))
             {
                 _lookupTables.Add(s);
-                _lookupTableCount = _lookupTables.Count;
+                _lookupTableCount = _lookupTables.Members;
             }
         }
     }
@@ -707,7 +719,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         CudaStorage[] tables;
         lock (_pool)
         {
-            if (_lookupTables.Count == 0 || !Movable)
+            if (_lookupTables.Members == 0 || !Movable)
             {
                 return false;
             }
@@ -743,28 +755,28 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             if (OnHostLocked(s))
             {
                 _lookupTables.Remove(s);
-                _lookupTableCount = _lookupTables.Count;
+                _lookupTableCount = _lookupTables.Members;
                 return true;
             }
         }
 
-        ulong host = TakeHostBlock(s.Length);
+        var host = TakeHostBlock(s.Length);
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Pointer == 0 || OnHostLocked(s) || !Movable)
+            if (!s.Alive || s.Evicted || s.Block is null || OnHostLocked(s) || !Movable)
             {
-                PushHostBlockLocked(host, s.Length);
+                PushHostBlockLocked(host);
                 return false;
             }
 
-            Check(cuMemcpyDtoHAsync((void*)_hostBlocks[host], s.Pointer, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyDtoHAsync));
-            var (old, oldCapacity) = (s.Pointer, s.Capacity);
-            (s.Pointer, s.Capacity) = (host, s.Length);
-            ReturnDeviceBlockLocked(old, oldCapacity);                     // reused only after the copy, in stream order
-            _memory.Offloaded(BlockBytes(s.Length));
+            Check(cuMemcpyDtoHAsync((void*)host.Host, s.Pointer, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyDtoHAsync));
+            var old = s.Block!;
+            s.Put(host);
+            ReturnDeviceBlockLocked(old);                                  // reused only after the copy, in stream order
+            _memory.Offloaded(BlockBytes(host.Capacity));
             _cold.Remove(s);
             _lookupTables.Remove(s);
-            _lookupTableCount = _lookupTables.Count;
+            _lookupTableCount = _lookupTables.Members;
             s.KeepOnHost = true;
             PlacedOnHost++;
             return true;
@@ -773,42 +785,40 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     // Moves an offloaded storage into GPU memory if it fits with keepFree bytes to spare; the system block goes to the host
     // pool, or into `released` when given (the caller frees those).
-    private bool MoveIn(CudaStorage s, long keepFree, bool useCache, List<(ulong Pointer, int Capacity)>? released)
+    private bool MoveIn(CudaStorage s, long keepFree, bool useCache, List<CudaBlock>? released)
     {
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Home != 0 || !_hostBlocks.ContainsKey(s.Pointer) || !Movable)
+            if (!s.Alive || s.Evicted || s.Home != 0 || s.Block is not { OnHost: true } || !Movable)
             {
                 return false;
             }
         }
 
-        ulong block = TryDeviceBlock(s.Length, keepFree, useCache, out int capacity);
-        if (block == 0)
+        if (TryDeviceBlock(s.Length, keepFree, useCache) is not { } block)
         {
             return false;
         }
 
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Home != 0 || !_hostBlocks.TryGetValue(s.Pointer, out IntPtr host) || !Movable)
+            if (!s.Alive || s.Evicted || s.Home != 0 || s.Block is not { OnHost: true } old || !Movable)
             {
-                ReturnDeviceBlockLocked(block, capacity);
+                ReturnDeviceBlockLocked(block);
                 return false;
             }
 
-            Check(cuMemcpyHtoDAsync(block, (void*)host, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyHtoDAsync));
-            var (old, oldCapacity) = (s.Pointer, s.Capacity);
-            (s.Pointer, s.Capacity) = (block, capacity);
+            Check(cuMemcpyHtoDAsync(block.Pointer, (void*)old.Host, (nuint)BlockBytes(s.Length), _stream), nameof(cuMemcpyHtoDAsync));
+            s.Put(block);
             s.KeepOnHost = false;
-            _memory.Offloaded(-BlockBytes(oldCapacity));
+            _memory.Offloaded(-BlockBytes(old.Capacity));
             if (released is null)
             {
-                PushHostBlockLocked(old, oldCapacity);
+                PushHostBlockLocked(old);
             }
             else
             {
-                released.Add((old, oldCapacity));
+                released.Add(old);
             }
 
             RemoveAwayLocked(s);
@@ -823,86 +833,106 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     }
 
     // A GPU block for `length` floats: from the cache (when allowed), else new memory if the GPU keeps the reserve plus
-    // keepFree free and the memory limit allows it; 0 when there is no room. Never falls back to system memory.
-    private ulong TryDeviceBlock(int length, long keepFree, bool useCache, out int capacity)
+    // keepFree free and the memory limit allows it; null when there is no room. Never falls back to system memory.
+    private CudaBlock? TryDeviceBlock(int length, long keepFree, bool useCache)
     {
-        capacity = length;
-        long bytes = BlockBytes(length);
+        int cls = SizeClasses.Of(length);                                  // a block of the length's class (SizeClasses)
+        int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
+        long bytes = BlockBytes(capacity);
         var usage = _memory.Usage;
         if (usage.Limit is { } max && usage.InUse + bytes + keepFree > max)
         {
-            return 0;
+            return null;
         }
 
         if (useCache)
         {
             lock (_pool)
             {
-                ulong cached = TakeCached(length, out capacity);
-                if (cached != 0)
+                if (TakeCached(cls) is { } cached)
                 {
-                    _memory.Reused(BlockBytes(capacity));
+                    _memory.Reused(BlockBytes(cached.Capacity));
                     return cached;
                 }
             }
         }
 
-        capacity = length;
         if (cuMemGetInfo(out nuint free, out _) != 0 || (long)free - bytes < MemoryReserve + keepFree)
         {
-            return 0;
+            return null;
         }
 
         if (cuMemAlloc(out ulong pointer, (nuint)bytes) != 0)
         {
-            return 0;
+            return null;
         }
 
         _memory.Allocated(bytes);
+        var block = CudaBlock.Device(pointer, capacity);
         lock (_pool)
         {
-            _deviceBlocks.Add(pointer);                                    // freed by the dispose if still held then
+            _deviceBlocks.Add(block);                                      // freed by the dispose if still held then
         }
 
-        return pointer;
+        return block;
     }
 
-    // A pinned system block for `length` floats (from the host pool, else new); counted by the caller.
-    private ulong TakeHostBlock(int length)
+    // A pinned system block for `length` floats, of the length's size class (from the host pool, else new); counted by
+    // the caller.
+    private CudaBlock TakeHostBlock(int length)
     {
+        int cls = SizeClasses.Of(length);
         lock (_pool)
         {
-            if (_hostPool.TryGetValue(length, out var bucket) && bucket.Count > 0)
+            if (_hostPool[cls] is { Count: > 0 } bucket)
             {
                 return bucket.Pop();
             }
         }
 
-        Check(cuMemHostAlloc(out IntPtr host, (nuint)BlockBytes(length), HostAllocPortable | HostAllocDeviceMap), nameof(cuMemHostAlloc));
+        int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
+        Check(cuMemHostAlloc(out IntPtr host, (nuint)BlockBytes(capacity), HostAllocPortable | HostAllocDeviceMap), nameof(cuMemHostAlloc));
         Check(cuMemHostGetDevicePointer(out ulong pointer, host, 0), nameof(cuMemHostGetDevicePointer));
+        var block = CudaBlock.Pinned(pointer, capacity, host);
         lock (_pool)
         {
-            _hostBlocks[pointer] = host;
+            _hostBlocks.Add(block);                                        // freed by the dispose if still held then
         }
 
-        return pointer;
+        return block;
     }
 
-    private void PushHostBlockLocked(ulong pointer, int capacity) =>
-        (CollectionsMarshal.GetValueRefOrAddDefault(_hostPool, capacity, out _) ??= new Stack<ulong>()).Push(pointer);
+    private void PushHostBlockLocked(CudaBlock block) => (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
 
-    // A GPU block back to the cache (or, while this thread records a graph, to the graph's blocks). Under the pool lock.
-    private void ReturnDeviceBlockLocked(ulong pointer, int capacity)
+    // A GPU block back to the cache (or, while this thread records a graph, to the graph's blocks; or, marked for the
+    // driver, set apart: ReleaseToDriver). Under the pool lock.
+    private void ReturnDeviceBlockLocked(CudaBlock block)
     {
-        var target = _captureFree is not null && Environment.CurrentManagedThreadId == _captureThread ? _captureFree : _pool;
-        var bucket = CollectionsMarshal.GetValueRefOrAddDefault(target, capacity, out _) ??= new Stack<ulong>();
-        bucket.Push(pointer);
-        if (bucket.Count == 1 && ReferenceEquals(target, _pool))
+        if (_captureFree is not null && Environment.CurrentManagedThreadId == _captureThread)
         {
-            _poolSizes.Add(capacity);                                      // a size with cached blocks again (TakeCached removes emptied ones)
+            CaptureLocked(block);
+        }
+        else if (block.ToDriver)
+        {
+            _toDriver.Add(block);
+        }
+        else
+        {
+            PoolLocked(block);
         }
 
-        _memory.Returned(BlockBytes(capacity));
+        _memory.Returned(BlockBytes(block.Capacity));
+    }
+
+    // A block into the cache at its size class (the largest whose size it holds: a chunk's range may be a little more).
+    // Under the pool lock.
+    private void PoolLocked(CudaBlock block) => (_pool[SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
+
+    // A block freed while this thread records a graph: the graph's (TakeCaptureBlocks). Under the pool lock.
+    private void CaptureLocked(CudaBlock block)
+    {
+        block.ToDriver = false;                                            // the graph's now: cached as any once it lets go
+        (_captureFree![SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
     }
 
     // Offload bookkeeping when a storage is released for good (from Return, under the pool lock; possibly on the finalizer
@@ -913,21 +943,21 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         if (_lookupTableCount > 0)
         {
             _lookupTables.Remove(s);
-            _lookupTableCount = _lookupTables.Count;
+            _lookupTableCount = _lookupTables.Members;
         }
 
-        if (_awayCount > 0 && _away.Contains(s))
+        if (_awayCount > 0 && _away.Holds(s))
         {
             RemoveAwayLocked(s);
-            if (s.Home != 0)
+            if (s.HomeBlock is { } home)
             {
-                ReturnDeviceBlockLocked(s.Pointer, s.Capacity);
-                (s.Pointer, s.Capacity) = (s.Home, s.HomeCapacity);
-                s.Home = 0;
+                ReturnDeviceBlockLocked(s.Block!);
+                s.Put(home);
+                s.HomeBlock = null;
             }
         }
 
-        if (_prefetched.Count > 0 && _prefetched.Remove(s, out var prefetched))
+        if (_prefetched.Members > 0 && TakePrefetched(s, out var prefetched))
         {
             _stalePrefetches.Add(prefetched);                              // its block returns once the copy has run
         }
@@ -939,20 +969,20 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     {
         lock (_pool)
         {
-            if (_prefetched.Count > 0)
+            if (_prefetched.Members > 0)
             {
-                foreach (var (s, prefetched) in _prefetched.ToList())
+                foreach (var s in _prefetched.ToList())
                 {
-                    if (all || !ReferenceEquals(prefetched.Batch, _latestBatch))
+                    if (all || !ReferenceEquals(s.PrefetchCopy.Batch, _latestBatch))
                     {
-                        _prefetched.Remove(s);
+                        TakePrefetched(s, out var prefetched);
                         _stalePrefetches.Add(prefetched);
                     }
                 }
             }
 
             PrefetchBatch? waited = null;
-            foreach (var (pointer, capacity, batch) in _stalePrefetches)
+            foreach (var (block, batch) in _stalePrefetches)
             {
                 if (!ReferenceEquals(waited, batch))
                 {
@@ -961,7 +991,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
                 }
 
                 FinishPrefetchLocked(batch);
-                ReturnDeviceBlockLocked(pointer, capacity);
+                ReturnDeviceBlockLocked(block);
             }
 
             _stalePrefetches.Clear();

@@ -36,11 +36,11 @@ internal sealed partial class VulkanBackend
         }
 
         Span<byte> choose = stackalloc byte[16];
-        Grid("route_choose", tokens, [probabilities, weights, choices], new Push(choose).I(tokens).I(experts).I(k).B(normalize).Bytes);
+        Grid(VulkanKernels.RouteChooseKernel, tokens, [probabilities, weights, choices], new Push(choose).I(tokens).I(experts).I(k).B(normalize).Bytes);
         Span<byte> push = stackalloc byte[12];
-        Grid("route_counts", experts, [choices, counts], new Push(push).I(slots).I(experts).Bytes);
-        Run("route_offsets", 1, 1, 1, [counts, offsets], new Push(push).I(slots).I(experts).Bytes);
-        Grid("route_place", experts, [choices, offsets, tokenOfRow, slotRow], new Push(push).I(slots).I(experts).I(k).Bytes);
+        Grid(VulkanKernels.RouteCountsKernel, experts, [choices, counts], new Push(push).I(slots).I(experts).Bytes);
+        Run(VulkanKernels.RouteOffsetsKernel, 1, 1, 1, [counts, offsets], new Push(push).I(slots).I(experts).Bytes);
+        Grid(VulkanKernels.RoutePlaceKernel, experts, [choices, offsets, tokenOfRow, slotRow], new Push(push).I(slots).I(experts).I(k).Bytes);
     }
 
     public override void ExpertGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden,
@@ -59,7 +59,7 @@ internal sealed partial class VulkanBackend
         }
 
         var dispatches = ExpertSizes(offsets, experts.Length);
-        var kernel = Kernel("expert_gated_pair");
+        var kernel = Kernel(VulkanKernels.ExpertGatedPairKernel);
         Span<byte> push = stackalloc byte[24];
         for (int e = 0; e < experts.Length; e++)
         {
@@ -85,7 +85,7 @@ internal sealed partial class VulkanBackend
         }
 
         var dispatches = ExpertSizes(offsets, experts.Length);
-        var kernel = Kernel("expert_matmul");
+        var kernel = Kernel(VulkanKernels.ExpertMatmulKernel);
         Span<byte> push = stackalloc byte[16];
         for (int e = 0; e < experts.Length; e++)
         {
@@ -100,7 +100,7 @@ internal sealed partial class VulkanBackend
     {
         var dispatches = _expertDispatches.Get(this, 3 * Math.Max(1, experts));
         Span<byte> push = stackalloc byte[8];
-        Grid("expert_sizes", experts, [offsets, dispatches], new Push(push).I(experts).I((int)Math.Min(Limits.MaxGroupsX, (uint)int.MaxValue)).Bytes);
+        Grid(VulkanKernels.ExpertSizesKernel, experts, [offsets, dispatches], new Push(push).I(experts).I((int)Math.Min(Limits.MaxGroupsX, (uint)int.MaxValue)).Bytes);
         return dispatches;
     }
 }

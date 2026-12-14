@@ -47,9 +47,9 @@ internal sealed unsafe partial class CudaBackend
 
     // The term lane's kernels of a type on this device: [2 · shape + streamed] (zero where its shared memory passes the
     // device's), and the blocks of a stream-k kernel resident at once ([shape]; 0 until read).
-    private sealed class TermFunctions(IntPtr[] kernels)
+    private sealed class TermFunctions(CudaFunction?[] kernels)
     {
-        public IntPtr[] Kernels { get; } = kernels;
+        public CudaFunction?[] Kernels { get; } = kernels;
 
         public int[] Resident { get; } = new int[PtxKernels.TermTiles.Length];
     }
@@ -73,23 +73,22 @@ internal sealed unsafe partial class CudaBackend
             }
 
             TermFunctions? functions = null;
-            var (kernels, source) = PtxKernels.TermModule(plan, _limits.Features, _limits.SharedPerBlockOptin);
-            if (kernels.Length > 0 && BelowTarget(PtxKernels.DeclaredTarget(source)) is null)
+            var ((kernels, _), text) = Ptx(() => PtxKernels.TermModule(plan, _limits.Features, _limits.SharedPerBlockOptin), made => made.Source);
+            if (kernels.Length > 0 && BelowTarget(text.Target) is null)
             {
                 string moduleName = PtxKernels.TermModuleName(plan);
-                if (LoadModuleText(moduleName, source, out string? reason) is { } loaded)
+                if (LoadModuleText(moduleName, text, out string? reason) is { } loaded)
                 {
                     using var quiet = DeviceException.Handled();
                     try
                     {
-                        var made = new IntPtr[2 * PtxKernels.TermTiles.Length];
+                        var made = new CudaFunction?[2 * PtxKernels.TermTiles.Length];
                         int carveout = Carveout(plan);
                         foreach (var kernel in kernels)
                         {
                             made[kernel.Index] = loaded.Function(kernel.Name, kernel.Parameters, kernel.SharedBytes, carveout);
                         }
 
-                        loaded.Publish();
                         functions = new TermFunctions(made);
                     }
                     catch (CudaException e)
@@ -167,7 +166,7 @@ internal sealed unsafe partial class CudaBackend
 
         var tile = PtxKernels.TermTiles[shape];
         int stages = (k + PtxKernels.TermStageValues - 1) / PtxKernels.TermStageValues, shared = PtxKernels.TermShared(plan, shape);
-        IntPtr function = functions.Kernels[2 * shape + (streamed ? 1 : 0)];
+        CudaFunction? function = functions.Kernels[2 * shape + (streamed ? 1 : 0)];
         if (streamed)
         {
             long tiles = (long)((n + tile.RowsW - 1) / tile.RowsW) * ((m + tile.RowsX - 1) / tile.RowsX), total = tiles * stages;
