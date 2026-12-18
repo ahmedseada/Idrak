@@ -24,8 +24,8 @@ namespace Idrak.Gpu.Vulkan;
 // coop.s8), the int8-matrix lane instead (VulkanKernels.DescribedS8.cs: the same digits); where they are not and the
 // device has cooperative_matrix2's per-element operations (coop2), the cooperative_matrix2 int8 lane
 // (VulkanKernels.DescribedCoop2.cs: the codes read as int8s at run-time positions in registers); where the description has a
-// float16 reading (VulkanReader.Half: the codes exact int8s, every factor one number a pattern block, x more than one int8
-// digit by its gate) and the device has cooperative_matrix2 and float16, the cooperative_matrix2 float16 lane
+// float16 reading (VulkanReader.Half: the codes exact int8s, every scale one number a pattern block, no minimums, x more than
+// one int8 digit by its gate) and the device has cooperative_matrix2 and float16, the cooperative_matrix2 float16 lane
 // (VulkanKernels.Coop2Half.cs: x as float16 terms, the block's factors once a pattern block; IDRAK_VULKAN_HIDE coop2half). The rows lane of the few-row
 // products (VulkanBackend.Described.cs) in passes of 8 rows, x exact, is the last candidate (a fallback). The lanes are
 // candidates in that order (the exact lanes first), measured once a shape on the real operands (VulkanTuneOp.ProductRoute

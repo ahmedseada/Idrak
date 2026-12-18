@@ -304,18 +304,20 @@ internal sealed class VulkanReader
     /// <summary>
     /// The float16 reading of the cooperative_matrix2 float16 lane (VulkanKernels.Coop2Half.cs), or null where the
     /// description does not read so: B is each value's int8 code (<see cref="Narrow"/>) as a float16 (exact: within ±127),
-    /// every factor one number a pattern block (applied once a block).
+    /// every scale one number a pattern block (applied once a block), no minimums.
     /// </summary>
     public HalfReading? Half { get; }
 
-    // The float16 reading: the codes exact int8s (Narrow, no vector factor), some scale, every factor constant over the
-    // pattern block (none changes inside it: a factor that does would be part of B, read again for every value, where it
-    // was measured to cost more than the int8 lanes' chunk factors), x's float16 terms that pass the type's gate, and x
-    // more than one int8 digit by the gate (with one, the int8 lanes take half the products and digits, and they were
-    // measured faster).
+    // The float16 reading: the codes exact int8s (Narrow, no vector factor), some scale and no minimums (with them the lane
+    // takes a second product a step for the minimums' term, and was measured no faster than the int8 lanes), every scale
+    // constant over the pattern block (none changes inside it: a scale that does would be part of B, read again for every
+    // value, where it was measured to cost more than the int8 lanes' chunk factors), x's float16 terms that pass the type's
+    // gate, and x more than one int8 digit by the gate (with one, the int8 lanes take half the products and digits, and they
+    // were measured faster).
     private static HalfReading? HalfOf(VulkanReader r)
     {
-        if (r.Narrow is not { VectorFactors: false, Digits: not 1 } || r.Wide || r.ScaleCount == 0 || r.PatternValues % 16 != 0)
+        if (r.Narrow is not { VectorFactors: false, Digits: not 1 } || r.Wide || r.ScaleCount == 0 || r.Factors.Length != r.ScaleCount
+            || r.PatternValues % 16 != 0)
         {
             return null;
         }

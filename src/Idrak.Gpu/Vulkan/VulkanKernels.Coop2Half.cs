@@ -10,17 +10,16 @@ internal readonly record struct Coop2HalfSpec(int Threads);
 
 // The cooperative_matrix2 float16 lane of the prompt products (VulkanBackend.Described.Prompt.cs), on the device's matrix
 // units at workgroup scope (NV cooperative_matrix2: the workgroup holds each matrix, float16 operands and float32 sums), for a
-// type with a float16 reading (VulkanReader.Half: its codes exact int8s, every factor one number a pattern block, x more than
-// one int8 digit by its gate): y [m, n] = x [m, k] · Wᵀ, x as the float16 terms its gate asks for, each row in its power of
+// type with a float16 reading (VulkanReader.Half: its codes exact int8s, every scale one number a pattern block, no minimums,
+// x more than one int8 digit by its gate): y [m, n] = x [m, k] · Wᵀ, x as the float16 terms its gate asks for, each row in its power of
 // two (prompt_xterms_half, written once a call; the proof's float16 row form). A workgroup computes 64 rows of x by 64 rows
 // of W, k a pattern block a step: W's 64 blocks staged as stored (no wider copy of a weight, its codes, scales or minimums,
 // anywhere), then per step of Depth values x's terms (A) and B made in registers by a per-element function: element (r, c)
 // the int8 of value r of the step in W row c as a float16 (exact), its field read where the description places it
 // (DescribedBlock.Int8InRun: one word a value where the step's fields are affine within words, else placed at run time).
-// Where the description has minimums, the same A by a B of ones into a second block sum (each row's sum of x over the
-// block). Both block sums from zero over the pattern block (float32 sums, the matrices' order), then one per-element function
-// a block: P · (the scales' product · 2^-Shift) ∓ M · (the minimums' product), W's factors read from the column's staged
-// block and made float32 in registers, added to the float32 sums. At the end each row's power of two is undone on its way to
+// The block sum from zero over the pattern block (float32 sums, the matrices' order), then one per-element function a block:
+// P · (the scales' product · 2^-Shift), W's scales read from the column's staged block and made float32 in registers, added
+// to the float32 sums. At the end each row's power of two is undone on its way to
 // y. Rows past m and n are zeros, staged so: nothing is read past a storage.
 internal static partial class VulkanKernels
 {
@@ -37,7 +36,6 @@ internal static partial class VulkanKernels
     internal static SpirvKernel Coop2HalfTile(VulkanReader reader, Coop2HalfSpec spec)
     {
         var half = reader.Half ?? throw new ArgumentException("No float16 reading of the description.", nameof(reader));
-        bool mins = reader.MinStep > 0;
         int step = half.Depth, steps = reader.PatternValues / step, terms = half.XTerms, threads = spec.Threads, pattern = reader.PatternValues;
         int patternBytes = reader.PatternBytes, blockWords = (patternBytes + 3) / 4, wStride = blockWords + 1;
         int stepWords = step / 2, xStride = stepWords + CoopPadWords;
@@ -61,7 +59,7 @@ internal static partial class VulkanKernels
         float unshift = MathF.ScaleB(1f, -reader.Narrow!.Shift);
 
         // The per-element functions: B of each step (a code's int8, its field read where the description places it), and
-        // the block's factors applied to the block sums.
+        // the block's scales applied to the block sums.
         var decode = new uint[steps];
         for (int s = 0; s < steps; s++)
         {
@@ -73,23 +71,14 @@ internal static partial class VulkanKernels
             });
         }
 
-        ScalarKind[] applied = mins ? [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.Float, ScalarKind.Float] : [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.Float];
-        uint apply = k.Function(ScalarKind.Float, applied, p =>
+        uint apply = k.Function(ScalarKind.Float, [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.Float], p =>
         {
             var block = new DescribedBlock(reader, new DescribedWords(k, i => ws[i], (p[1] * wStride).AsInt()), tables);
-            var term = k.MulRounded(p[2], k.MulRounded(block.ScaleProduct(0)!.Value, k.Float(unshift)));
-            if (mins)
-            {
-                var shifted = k.MulRounded(p[3], block.MinProduct(0)!.Value);
-                term = reader.Description.MinsAdded ? k.AddRounded(term, shifted) : k.AddRounded(term, -shifted);
-            }
-
-            return term;
+            return k.MulRounded(p[2], k.MulRounded(block.ScaleProduct(0)!.Value, k.Float(unshift)));
         });
 
         uint zero = k.MatrixFilled(floatType, k.Float(0f)), zeroB = k.MatrixFilled(bType, k.Constant(ScalarKind.Half, 0.0));
-        uint ones = mins ? k.MatrixFilled(bType, k.Constant(ScalarKind.Half, 1.0)) : 0;
-        uint sums = k.MatrixLocal(floatType), blockSums = k.MatrixLocal(floatType), minSums = mins ? k.MatrixLocal(floatType) : 0;
+        uint sums = k.MatrixLocal(floatType), blockSums = k.MatrixLocal(floatType);
         k.MatrixSet(sums, zero);
         var tid = k.LocalX;
         var (m0, n0) = (k.GroupY * Edge, k.GroupX * Edge);
@@ -116,10 +105,6 @@ internal static partial class VulkanKernels
                     ws[c * wStride + j] = word.V;
                 });
                 k.MatrixSet(blockSums, zero);
-                if (mins)
-                {
-                    k.MatrixSet(minSums, zero);
-                }
 
                 for (int s = 0; s < steps; s++)
                 {
@@ -144,17 +129,11 @@ internal static partial class VulkanKernels
                     {
                         uint a = k.MatrixLoad(aType, xs, k.Int(q * Edge * xStride), xStride);
                         k.MatrixSet(blockSums, k.MatrixProduct(floatType, a, b, k.MatrixValue(blockSums, floatType)));
-                        if (mins)
-                        {
-                            k.MatrixSet(minSums, k.MatrixProduct(floatType, a, ones, k.MatrixValue(minSums, floatType)));
-                        }
                     }
                 }
 
-                // The block's factors applied once to its sums, added to the sums.
-                uint scaled = mins
-                    ? k.MatrixPerElement(floatType, k.MatrixValue(blockSums, floatType), apply, k.MatrixValue(minSums, floatType))
-                    : k.MatrixPerElement(floatType, k.MatrixValue(blockSums, floatType), apply);
+                // The block's scales applied once to its sums, added to the sums.
+                uint scaled = k.MatrixPerElement(floatType, k.MatrixValue(blockSums, floatType), apply);
                 k.MatrixSet(sums, k.MatrixSum(floatType, k.MatrixValue(sums, floatType), scaled));
                 k.Barrier();                                                  // the block is read before the next is staged
             });
