@@ -35,7 +35,10 @@ public static class Network
     /// <summary>Sequences of feature vectors: batches of shape [N, length, features] (e.g. time-series windows).</summary>
     public static NetworkBuilder Sequence(int length, int features) => new(InputKind.Sequence, [Positive(length), Positive(features)]);
 
-    /// <summary>Recreates a builder from the description written by <see cref="NetworkBuilder.ToJson"/>: replaying its steps is not on the new design yet.</summary>
+    /// <summary>
+    /// Recreates a builder from the description written by <see cref="NetworkBuilder.ToJson"/>: each step replayed by the builder
+    /// method that wrote it; a step id the format does not write is refused naming it.
+    /// </summary>
     public static NetworkBuilder FromJson(JsonNode description) => NetworkBuilder.Replay(description);
 
     /// <summary>The description of a network made by <see cref="NetworkBuilder.Build"/>, or null for networks built another way.</summary>
@@ -95,8 +98,7 @@ public enum Activation
 /// Builds a <see cref="Sequential"/> step by step, tracking the shape of one sample (without the batch dimension) so
 /// each layer's input size comes from the previous layer. Every method corresponds to one layer constructor; see
 /// <see cref="Network"/> for the entry points. Builders made only of layer steps can be written to JSON
-/// (<see cref="ToJson"/>); model packages use this to store the architecture. Replaying a description
-/// (<see cref="Network.FromJson"/>) is not on the new design yet.
+/// (<see cref="ToJson"/>) and replayed (<see cref="Network.FromJson"/>); model packages use this to store the architecture.
 /// </summary>
 public sealed class NetworkBuilder
 {
@@ -795,10 +797,128 @@ public sealed class NetworkBuilder
 
         foreach (var node in description["steps"]!.AsArray())
         {
-            throw new NotSupportedException($"Replaying the network step '{(string?)node!["op"]}' is not on the new design yet.");
+            ReplayStep(b, node as JsonObject ?? throw new InvalidDataException("A network step is a JSON object with its \"op\"."));
         }
 
         return b;
+    }
+
+    // The step ids the format writes (ToJson), for the refusal of another.
+    private const string StepIds = "linear, relu, tanh, sigmoid, gelu, softmax, dropout, batchnorm, layernorm, normalize, groupnorm, conv2d, maxpool2d, avgpool2d, "
+        + "convtranspose2d, upsample, adaptiveavgpool2d, adaptivemaxpool2d, columnsToSequence, globalavgpool2d, flatten, embedding, positional, transformer, "
+        + "attention, lstm, gru, meanOverTime, lastStep, firstStep, reshape";
+
+    // One step of an idrak-network/1 description: the format's own step id read here (its reader), each to the builder
+    // method that wrote it, in the overload whose JSON it is (the (height, width) overloads where a pair, or a key only they
+    // write, is present). An id the format does not write is refused naming it.
+    private static void ReplayStep(NetworkBuilder b, JsonObject step)
+    {
+        var a = new StepArguments(step);
+        _ = a.Op switch
+        {
+            "linear" => b.Linear(a.Int("out"), a.Bool("bias")),
+            "relu" => b.ReLU(),
+            "tanh" => b.Tanh(),
+            "sigmoid" => b.Sigmoid(),
+            "gelu" => b.GELU(),
+            "softmax" => b.Softmax(),
+            "dropout" => b.Dropout(a.Float("p")),
+            "batchnorm" => b.BatchNorm(a.Float("momentum"), a.Float("epsilon")),
+            "layernorm" => b.LayerNorm(a.Float("epsilon")),
+            "normalize" => b.Normalize(a.Floats("mean"), a.Floats("std")),
+            "groupnorm" => b.GroupNorm(a.Int("groups"), a.Float("epsilon"), !a.Has("affine") || a.Bool("affine")),
+            "conv2d" => a.AnyPair("kernel", "stride", "padding") || a.Has("dilation") || a.Has("groups")
+                ? b.Conv2d(a.Int("out"), a.Pair("kernel"), a.Pair("stride"), a.Pair("padding"), a.OptionalPair("dilation"), a.OptionalInt("groups") ?? 1, a.Bool("bias"))
+                : b.Conv2d(a.Int("out"), a.Int("kernel"), a.Int("stride"), a.Int("padding"), a.Bool("bias")),
+            "maxpool2d" => a.AnyPair("kernel", "stride", "padding") || a.Has("ceilMode") || a.Has("paddingEnd")
+                ? b.MaxPool2d(a.Pair("kernel"), a.OptionalPair("stride"), a.Pair("padding"), a.Flag("ceilMode"), a.OptionalPair("paddingEnd"))
+                : b.MaxPool2d(a.Int("kernel"), a.OptionalInt("stride"), a.Int("padding")),
+            "avgpool2d" => b.AvgPool2d(a.Pair("kernel"), a.OptionalPair("stride"), a.Pair("padding"), a.Bool("countIncludePad"), a.Flag("ceilMode"), a.OptionalPair("paddingEnd")),
+            "convtranspose2d" => b.ConvTranspose2d(a.Int("out"), a.Pair("kernel"), a.Pair("stride"), a.Pair("padding"), a.OptionalPair("outputPadding"), a.OptionalPair("dilation"),
+                a.OptionalInt("groups") ?? 1, a.Bool("bias")),
+            "upsample" => a.Has("size")
+                ? b.UpsampleToSize(a.Pair("size"), a.Interpolation(), a.Flag("alignCorners"))
+                : b.Upsample(a.FloatPair("scale"), a.Interpolation(), a.Flag("alignCorners")),
+            "adaptiveavgpool2d" => b.AdaptiveAvgPool2d(a.Pair("size")),
+            "adaptivemaxpool2d" => b.AdaptiveMaxPool2d(a.Pair("size")),
+            "columnsToSequence" => b.ColumnsToSequence(),
+            "globalavgpool2d" => b.GlobalAveragePool2d(),
+            "flatten" => b.Flatten(),
+            "embedding" => b.Embedding(a.Int("vocabulary"), a.Int("dim")),
+            "positional" => b.PositionalEncoding(a.OptionalInt("maxLength")),
+            "transformer" => b.TransformerEncoderLayer(a.Int("heads"), a.OptionalInt("ffDim"), a.Float("dropout"), a.Bool("causal"), a.Placement(), a.Normalization()),
+            "attention" => b.MultiHeadAttention(a.Int("heads"), a.Bool("causal"), a.Float("dropout")),
+            "lstm" => a.Has("bidirectional")
+                ? b.LSTM(a.Int("hidden"), a.Bool("returnSequences"), a.Bool("bidirectional"), a.OptionalInt("layers") ?? 1)
+                : b.LSTM(a.Int("hidden"), a.Bool("returnSequences")),
+            "gru" => a.Has("bidirectional")
+                ? b.GRU(a.Int("hidden"), a.Bool("returnSequences"), a.Bool("bidirectional"), a.OptionalInt("layers") ?? 1, a.Flag("candidateBias"))
+                : b.GRU(a.Int("hidden"), a.Bool("returnSequences")),
+            "meanOverTime" => b.MeanOverTime(),
+            "lastStep" => b.LastStep(),
+            "firstStep" => b.FirstStep(),
+            "reshape" => b.Reshape(a.Ints("shape")),
+            var other => throw new InvalidDataException($"The network step '{other}' is not one the idrak-network/1 format writes ({StepIds})."),
+        };
+    }
+
+    // A step's arguments as ToJson writes them, each read by its own key; a required one missing is refused naming it.
+    private readonly struct StepArguments(JsonObject json)
+    {
+        public string Op => (string?)json["op"] ?? throw new InvalidDataException("A network step has no \"op\".");
+
+        public bool Has(string key) => json[key] is not null;
+
+        public int Int(string key) => (int)Required(key);
+
+        public int? OptionalInt(string key) => (int?)json[key];
+
+        public float Float(string key) => (float)Required(key);
+
+        public bool Bool(string key) => (bool)Required(key);
+
+        // A true/false argument written only when it is true.
+        public bool Flag(string key) => Has(key) && Bool(key);
+
+        public float[] Floats(string key) => [.. Required(key).AsArray().Select(v => (float)v!)];
+
+        public int[] Ints(string key) => [.. Required(key).AsArray().Select(v => (int)v!)];
+
+        // A (height, width) pair: one number for both, or [height, width].
+        public (int Height, int Width) Pair(string key) => Required(key) is JsonArray pair ? ((int)pair[0]!, (int)pair[1]!) : (Int(key), Int(key));
+
+        public (int Height, int Width)? OptionalPair(string key) => Has(key) ? Pair(key) : null;
+
+        public (float Height, float Width) FloatPair(string key) => Required(key) is JsonArray pair ? ((float)pair[0]!, (float)pair[1]!) : (Float(key), Float(key));
+
+        // Whether any of the three keys holds a [height, width] pair (a step the pair overloads wrote).
+        public bool AnyPair(string first, string second, string third) => json[first] is JsonArray || json[second] is JsonArray || json[third] is JsonArray;
+
+        // "nearest" (left out: the default) or "bilinear".
+        public InterpolationMode Interpolation() => (string?)json["mode"] switch
+        {
+            null or "nearest" => InterpolationMode.Nearest,
+            "bilinear" => InterpolationMode.Bilinear,
+            var other => throw new InvalidDataException($"The network step '{Op}' takes mode \"nearest\" or \"bilinear\"; got \"{other}\"."),
+        };
+
+        // "before" (left out: the default) or "after".
+        public NormPlacement Placement() => (string?)json["norms"] switch
+        {
+            null or "before" => NormPlacement.Before,
+            "after" => NormPlacement.After,
+            var other => throw new InvalidDataException($"The network step '{Op}' takes norms \"before\" or \"after\"; got \"{other}\"."),
+        };
+
+        // "layer" (left out: the default) or "rms".
+        public BlockNormalization Normalization() => (string?)json["norm"] switch
+        {
+            null or "layer" => BlockNormalization.LayerNorm,
+            "rms" => BlockNormalization.RmsNorm,
+            var other => throw new InvalidDataException($"The network step '{Op}' takes norm \"layer\" or \"rms\"; got \"{other}\"."),
+        };
+
+        private JsonNode Required(string key) => json[key] ?? throw new InvalidDataException($"The network step '{Op}' needs the argument '{key}'.");
     }
 
     /// <summary>The steps so far, one per line (a quick check before <see cref="Build"/>).</summary>
