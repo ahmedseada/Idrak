@@ -13,7 +13,8 @@ public sealed partial class Linear
     /// <summary>
     /// A layer y = x · Wᵀ (+ b) around <paramref name="stored"/>, W as its checkpoint stores it: [out, in] of any type
     /// (<see cref="Tensor.Stored(IElementType, ReadOnlySpan{byte}, ReadOnlySpan{int}, Device?)"/>), never widened; the device's
-    /// product of stored weights computes it. For inference: the stored weight takes no gradient. The layer takes ownership.
+    /// product of stored weights computes it. The stored weight takes no gradient; the input's passes through it (an adapter
+    /// trained on the layer, the layers before it), as <see cref="StoredProduct"/> records it. The layer takes ownership.
     /// </summary>
     /// <param name="stored">W [out, in].</param>
     /// <param name="bias">The bias [out], or null.</param>
@@ -35,7 +36,8 @@ public sealed partial class Linear
     /// <summary>A weight kept as stored of its own, no bias, adapter, cap or tie: the layer is x · Wᵀ, which fused operations over stored weights may compute themselves.</summary>
     internal static bool PlainStored(Linear layer) => layer._stored is not null && layer.Bias is null && layer.Adapter is null && layer._softcap is null && layer._tiedTo is null;
 
-    // x · Wᵀ for a stored W [n, k] (a layer's own, or a tied table of another type): x as [m, k] rows, y [.., n].
+    // x · Wᵀ for a stored W [n, k] (a layer's own, or a tied table of another type): x as [m, k] rows, y [.., n]; with
+    // gradients recorded, the input's gradient dy · W.
     internal static Tensor StoredProduct(Tensor input, Tensor stored)
     {
         int n = stored.Shape[0], k = stored.Shape[1];
@@ -48,6 +50,23 @@ public sealed partial class Linear
         int m = x.Size / Math.Max(1, k);
         var y = Tensor.Empty([.. input.Shape[..^1], n], input.Device);
         input.Backend.StoredMatMul(x.Storage, stored.Storage, y.Storage, m, n, k);
+        if (Autograd.IsEnabled && x.RequiresGrad)
+        {
+            // The input's gradient through the frozen weight, dx = dy · W (W [n, k] as stored): over float32's own words the
+            // device's product reads them where they are. Another type has no product of the gradient by its words yet,
+            // which is said rather than the gradient dropped.
+            y.Record("stored_matmul", g =>
+            {
+                if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.NativeFloats(stored.Storage))
+                {
+                    throw new NotSupportedException($"The input's gradient through a weight kept as stored {stored.Storage.Type.Name} [{n}, {k}] needs a product of "
+                        + "the gradient by the stored words, which the devices do not have yet; train over a float32 checkpoint.");
+                }
+
+                input.Backend.BatchedMatMul(g.Storage, stored.Storage, x.GradStorage(), 1, m, k, n, false, false, 1f);
+            }, x);
+        }
+
         return y;
     }
 
