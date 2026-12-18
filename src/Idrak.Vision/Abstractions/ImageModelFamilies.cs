@@ -112,6 +112,13 @@ public sealed record ImageModelOptions
 
     /// <summary>The architecture to read the checkpoint as, instead of the one its config.json (or ONNX metadata) names.</summary>
     public string? Architecture { get; init; }
+
+    /// <summary>
+    /// The families the checkpoint's architecture is read through, walked in order where it comes in, each one's
+    /// <see cref="IImageModelFamily.Name"/> compared (for example Idrak.Vision.Plugins' <c>CrnnFamily</c>); an architecture
+    /// none of them states is refused as not registered. None by default: the families are the app's to hand over.
+    /// </summary>
+    public IReadOnlyList<IImageModelFamily> Families { get; init; } = [];
 }
 
 /// <summary>

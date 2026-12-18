@@ -8,7 +8,7 @@ namespace Idrak.Vision.Plugins.Crnn;
 /// <summary>
 /// The CRNN line recognizer (convolutions, a bidirectional LSTM, CTC) as a plug-in: <see cref="CrnnFamily"/>, for the
 /// architecture name <see cref="Architecture"/>. <see cref="CrnnRecognizer"/> makes, trains, saves and reads one.
-/// Finding the family of a model folder by its architecture name is not on the new design yet.
+/// A model folder is read through it when it is handed over (<c>ImageModelOptions.Families</c>).
 /// </summary>
 public static class CrnnPlugin
 {

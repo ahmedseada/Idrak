@@ -9,23 +9,39 @@ using Idrak.Vision.Abstractions;
 namespace Idrak.Vision;
 
 /// <summary>
-/// Loads image models (classifiers, detectors, segmenters, backbones, line recognizers) through their family (finding it
-/// by its architecture name is not on the new design yet). Idrak.Vision turns the result into a predictor ready for images
+/// Loads image models (classifiers, detectors, segmenters, backbones, line recognizers) through their family (the one of
+/// <see cref="ImageModelOptions.Families"/> that states its architecture name). Idrak.Vision turns the result into a predictor ready for images
 /// (<c>model.Classifier()</c>, <c>model.Detector()</c>, <c>model.Segmenter()</c>, <c>model.LineReader()</c>).
 /// </summary>
 /// <remarks>
 /// <code>
-/// using var model = ImageModels.Load("models/resnet-tiny");         // config.json + model.safetensors (+ preprocessor_config.json)
-/// var classifier = model.Classifier();                              // Idrak.Vision: images in, classes out
+/// using var model = ImageModels.Load("models/line-reader", new ImageModelOptions { Families = [new CrnnFamily()] });   // config.json + model.safetensors
+/// var reader = model.LineReader();                                 // Idrak.Vision: line images in, text out
 /// </code>
 /// </remarks>
 public static class ImageModels
 {
-    // Finding the image model family by its name and the checkpoint format by the path is not on the new design yet.
-    private static IImageModelFamily FamilyNamed(string architecture) =>
-        throw new NotSupportedException($"The image model family '{architecture}' by name is not on the new design yet.");
+    // The family of the options that states the architecture, each asked in turn where the checkpoint comes in.
+    private static IImageModelFamily FamilyNamed(string architecture, ImageModelOptions options)
+    {
+        foreach (var family in options.Families)
+        {
+            if (string.Equals(family.Name, architecture, StringComparison.Ordinal))
+            {
+                return family;
+            }
+        }
 
-    private static ICheckpointFormat FormatFor(string path) => throw new NotSupportedException($"{path}: a checkpoint format found by the path is not on the new design yet.");
+        throw new NotSupportedException(options.Families.Count == 0
+            ? $"The image model family '{architecture}' is not registered: no family was handed over (give ImageModelOptions.Families, such as Idrak.Vision.Plugins' CrnnFamily)."
+            : $"The image model family '{architecture}' is not registered: none of the families handed over states it ({string.Join(", ", options.Families.Select(f => f.Name))}).");
+    }
+
+    // Idrak.Vision's own checkpoint format: a model folder of safetensors (an .onnx file is read before this, by the ONNX
+    // importer). A .gguf file holds a text model, read through text families this package does not hold, so it is not one.
+    private static ICheckpointFormat FormatFor(string path) => Idrak.Models.SafeTensorsCheckpointFormat.Format.CanOpen(path)
+        ? Idrak.Models.SafeTensorsCheckpointFormat.Format
+        : throw new FileNotFoundException($"{path} is not an image model: give a model folder (config.json and safetensors), a .safetensors file in one, or an .onnx file.", path);
 
     /// <summary>
     /// Reads the image model at <paramref name="path"/>: a model folder (config.json and safetensors weights), a .safetensors file in such a folder, an .onnx
@@ -33,7 +49,8 @@ public static class ImageModels
     /// for an ONNX file without one, its "architecture" metadata; the family of that name reads the rest.
     /// Tensors are read one at a time as the family makes its layers, so the checkpoint is never held whole in memory.
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the architecture's family by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">None of <see cref="ImageModelOptions.Families"/> states the architecture (not registered).</exception>
+    /// <exception cref="FileNotFoundException">The path is neither a model folder, a .safetensors file in one, nor an .onnx file.</exception>
     /// <exception cref="InvalidDataException">The checkpoint names no architecture, or its family cannot read it.</exception>
     public static ImageModel Load(string path, ImageModelOptions? options = null)
     {
@@ -51,7 +68,7 @@ public static class ImageModels
         var config = ReadConfig(folder) ?? throw new InvalidDataException($"{folder} has no config.json (it names the image model's architecture).");
         string architecture = options.Architecture ?? ArchitectureOf(config)
             ?? throw new InvalidDataException($"{Path.Combine(folder, "config.json")} names no architecture (\"architectures\"); pass ImageModelOptions.Architecture.");
-        var family = FamilyNamed(architecture);                    // refused before any weight is opened
+        var family = FamilyNamed(architecture, options);           // refused before any weight is opened
         var notes = new List<string>(format.Notes(folder));
         using var tensors = format.Open(folder);
         var checkpoint = new ImageCheckpoint(architecture, config, path, folder, tensors, null, options, notes);
@@ -82,7 +99,7 @@ public static class ImageModels
                         $"{file} names no architecture: give a config.json beside it, an \"architecture\" metadata entry, or ImageModelOptions.Architecture.");
             }
 
-            var family = FamilyNamed(architecture);
+            var family = FamilyNamed(architecture, options);
             var notes = new List<string>();
             ImportedNetwork Import()
             {

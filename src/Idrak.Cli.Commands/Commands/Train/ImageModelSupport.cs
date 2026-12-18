@@ -32,6 +32,9 @@ internal static class ImageModelFiles
         || File.Exists(path) && (path.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)
                                  || Path.GetFileName(path).Equals("config.json", StringComparison.OrdinalIgnoreCase));
 
+    // The image model families this tool reads checkpoints through: Idrak.Vision.Plugins' line recognizer.
+    private static readonly IImageModelFamily[] ImageFamilies = [new Idrak.Vision.Plugins.Crnn.CrnnFamily()];
+
     /// <summary>
     /// The image model at <paramref name="path"/> on the command's device, through the family its checkpoint names.
     /// </summary>
@@ -45,6 +48,7 @@ internal static class ImageModelFiles
         return ImageModels.Load(path, new ImageModelOptions
         {
             Device = context.Device,
+            Families = ImageFamilies,
         });
     }
 

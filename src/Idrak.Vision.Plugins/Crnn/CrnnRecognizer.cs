@@ -219,14 +219,14 @@ public sealed class CrnnRecognizer : IDisposable
     /// <param name="device">Where the network is made.</param>
     /// <param name="textNormalizer">As <see cref="Create"/>'s.</param>
     /// <exception cref="FileNotFoundException">The folder holds no recognizer.</exception>
-    /// <exception cref="NotSupportedException">Finding the family by its architecture name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">The folder's config.json names another architecture than <see cref="CrnnPlugin.Architecture"/> (not registered).</exception>
     public static CrnnRecognizer Load(string folder, Device device, Func<string, string>? textNormalizer = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(device);
         if (File.Exists(Path.Combine(folder, ConfigFile)))
         {
-            var model = ImageModels.Load(folder, new ImageModelOptions { Device = device });
+            var model = ImageModels.Load(folder, new ImageModelOptions { Device = device, Families = [new CrnnFamily()] });
             try
             {
                 var config = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, ConfigFile))) as JsonObject ?? throw new InvalidDataException($"{folder}: config.json is not a JSON object.");
