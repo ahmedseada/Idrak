@@ -63,7 +63,7 @@ internal sealed class TuneTool(ToolConsole console)
                    --adapter DIR (continue training an adapter), --time-steps (time a few steps instead of training),
                    --cpu-optimizer (the optimizer's update on the CPU, its state in system memory),
                    --optimizer adamw|adam|sgd, --weight-decay 0, --momentum 0.9 (sgd),
-                   --schedule cosine (picking another schedule by its name is not on the new design yet), --warmup 0.03
+                   --schedule cosine|linear|constant|wsd, --warmup 0.03
                    (fraction of the steps), --min-lr 0,
                    --loss sft|dpo|orpo|simpo (dpo, orpo, simpo: preference rows with prompt, chosen and rejected), --beta B
                    (dpo 0.1, orpo's lambda 0.1, simpo 2), --margin G (simpo 1), --adapter-type lora|dora
@@ -328,10 +328,9 @@ internal sealed class TuneTool(ToolConsole console)
         tuning = tuning with
         {
             WeightDecay = weightDecay,
-            Optimizer = optimizerName == "adamw" ? null
-                : throw new ArgumentException($"--optimizer {optimizerName}: picking an optimizer other than the default (adamw) by its name is not on the new design yet."),
+            Optimizer = optimizerName == "adamw" ? null : OptimizerKinds.Factory(optimizerName, new OptimizerSettings(tuning.LearningRate, weightDecay, momentum)),
             Scheduler = scheduleName == "cosine" ? null
-                : throw new ArgumentException($"--schedule {scheduleName}: picking a schedule other than the default (cosine) by its name is not on the new design yet."),
+                : LearningRateSchedules.Factory(scheduleName, new LearningRateScheduleSettings(tuning.WarmupFraction, tuning.MinLearningRate)),
             Loss = lossName switch
             {
                 "sft" => null,

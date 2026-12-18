@@ -299,13 +299,9 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
             trained.AddRange(_spread.Parameters());
         }
 
-        Optimizer = OptimizerNamed(options.Optimizer, new OptimizerSettings(options.LearningRate, options.WeightDecay), trained);
+        Optimizer = OptimizerKinds.Factory(options.Optimizer, new OptimizerSettings(options.LearningRate, options.WeightDecay))(trained);
         MaxGradientNorm = options.MaxGradientNorm;
     }
-
-    // Picking the optimizers by name is not on the new design yet.
-    private static Optimizer OptimizerNamed(string name, OptimizerSettings settings, IReadOnlyList<Tensor> parameters) =>
-        throw new NotSupportedException($"The optimizer '{name}' by name is not on the new design yet.");
 
     /// <summary>The observations the policy reads.</summary>
     public Space ObservationSpace { get; }

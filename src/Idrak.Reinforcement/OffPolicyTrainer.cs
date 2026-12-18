@@ -146,7 +146,7 @@ public sealed class OffPolicyTrainer : IDisposable
 
         target.Freeze();
         SyncTarget(1f);
-        Optimizer = OptimizerNamed(Options.Optimizer, new OptimizerSettings(Options.LearningRate, Options.WeightDecay), [.. network.Parameters()]);
+        Optimizer = OptimizerKinds.Factory(Options.Optimizer, new OptimizerSettings(Options.LearningRate, Options.WeightDecay))([.. network.Parameters()]);
         Replay = new ReplayBuffer(Options.ReplayCapacity, _observationSize);
     }
 
@@ -275,14 +275,6 @@ public sealed class OffPolicyTrainer : IDisposable
     /// <exception cref="NotSupportedException">Always for now: the loss was picked by name, which is not on the new design yet.</exception>
     public OffPolicyResult Train(CancellationToken cancellationToken = default) => TrainAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
 
-    // Picking the optimizers by name is not on the new design yet.
-    private static Optimizer OptimizerNamed(string name, OptimizerSettings settings, IReadOnlyList<Tensor> parameters) =>
-        throw new NotSupportedException($"The optimizer '{name}' by name is not on the new design yet.");
-
-    // Picking the learning-rate schedules by name is not on the new design yet.
-    private static ILearningRateScheduler ScheduleNamed(string name, LearningRateScheduleSettings settings, IOptimizer optimizer, int steps) =>
-        throw new NotSupportedException($"The learning-rate schedule '{name}' by name is not on the new design yet.");
-
     // Picking the Q-learning losses by the run's algorithm, made with its settings (DoubleQ, Huber, LossOptions), is not
     // on the new design yet.
     private static IQLoss LossNamed(OffPolicyOptions o) => throw new NotSupportedException($"The Q-learning loss '{o.Algorithm}' by name is not on the new design yet.");
@@ -306,7 +298,7 @@ public sealed class OffPolicyTrainer : IDisposable
             totalUpdates += Trains(r, o) ? o.GradientSteps : 0;
         }
 
-        var schedule = ScheduleNamed(o.Schedule, o.ScheduleSettings, Optimizer, (int)Math.Clamp(totalUpdates, 1, int.MaxValue));
+        var schedule = LearningRateSchedules.Factory(o.Schedule, o.ScheduleSettings)(Optimizer, (int)Math.Clamp(totalUpdates, 1, int.MaxValue));
         int seed = o.Seed;
         int evaluationSeed = o.EvaluationSeed ?? Seeds.Derive(seed, EvaluationStream);
 

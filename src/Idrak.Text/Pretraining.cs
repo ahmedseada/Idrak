@@ -348,9 +348,6 @@ public static partial class Pretrainer
             ? new AllReduceSyncProvider(new PlainCompression()).Create(collectives, optimizer, options)
             : throw new NotSupportedException($"The gradient sync '{options.GradientSyncName}' with the '{options.CompressionName}' compression, picked by the cluster options, is not on the new design yet.");
 
-    // Picking the learning-rate schedules by name is not on the new design yet.
-    private static ILearningRateScheduler ScheduleNamed(string name, LearningRateScheduleSettings settings, IOptimizer optimizer, int steps) => throw new NotSupportedException($"The learning-rate schedule '{name}' by name is not on the new design yet.");
-
     // Picking the feature caches by name is not on the new design yet.
     private static IFeatureCache FeatureCacheNamed(string name) => throw new NotSupportedException($"The feature cache '{name}' by name is not on the new design yet.");
 
@@ -483,7 +480,7 @@ public static partial class Pretrainer
 
                 sync?.Start();
 
-                var schedule = ScheduleNamed(stage.Schedule, new LearningRateScheduleSettings(stage.WarmupFraction, stage.MinLearningRate), optimizer, stage.Steps);
+                var schedule = LearningRateSchedules.Factory(stage.Schedule, new LearningRateScheduleSettings(stage.WarmupFraction, stage.MinLearningRate))(optimizer, stage.Steps);
                 for (int i = 0; i < stageStep; i++)
                 {
                     schedule.Step();                                         // the resumed stage's rate where it was
@@ -911,14 +908,10 @@ public static partial class Pretrainer
         return chosen.Count > 0 ? chosen : throw new ArgumentException($"Stage {stage.Name} trains nothing of this model ({string.Join(", ", stage.Trained)}).");
     }
 
-    // Picking the optimizers by name is not on the new design yet.
-    private static Func<IReadOnlyList<Tensor>, Optimizer> OptimizerFactoryNamed(string name, OptimizerSettings settings) =>
-        throw new NotSupportedException($"The optimizer '{name}' by name is not on the new design yet.");
-
     // The optimizer the options name, at the stage's rate with the options' betas (the Adam kinds; epsilon 1e-8) or momentum (SGD).
     private static Optimizer CreateOptimizer(List<Tensor> parameters, PretrainingOptions options, PretrainingStage stage)
     {
-        var make = OptimizerFactoryNamed(options.Optimizer,
+        var make = OptimizerKinds.Factory(options.Optimizer,
             new OptimizerSettings(stage.LearningRate, options.WeightDecay, options.Momentum) { Beta1 = options.Beta1, Beta2 = options.Beta2, Epsilon = 1e-8f });
         return options.HostOptimizer ? new HostOptimizer(parameters, make) : make(parameters);
     }

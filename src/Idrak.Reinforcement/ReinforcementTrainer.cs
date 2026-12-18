@@ -166,10 +166,6 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
     /// <exception cref="NotSupportedException">Always for now: the policy loss, the pair source and the advantage estimator were picked by name, which is not on the new design yet.</exception>
     public ReinforcementResult Train(CancellationToken cancellationToken = default) => TrainAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
 
-    // Picking the learning-rate schedules by name is not on the new design yet.
-    private static ILearningRateScheduler ScheduleNamed(string name, LearningRateScheduleSettings settings, IOptimizer optimizer, int steps) =>
-        throw new NotSupportedException($"The learning-rate schedule '{name}' by name is not on the new design yet.");
-
     // Picking the pair sources by name, made with the run's PairOptions, is not on the new design yet.
     private static IPreferencePairSource PairSourceNamed(string name) => throw new NotSupportedException($"The preference pair source '{name}' by name is not on the new design yet.");
 
@@ -220,7 +216,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
         if (scheduled is not null)
         {
             scheduled.MaxGradientNorm = o.MaxGradientNorm;
-            schedule = ScheduleNamed(o.Schedule, o.ScheduleSettings, scheduled.Optimizer, Math.Max(1, o.Iterations * updatesPerIteration));
+            schedule = LearningRateSchedules.Factory(o.Schedule, o.ScheduleSettings)(scheduled.Optimizer, Math.Max(1, o.Iterations * updatesPerIteration));
         }
 
         // Resume: the policy and its optimizer, then the schedule replayed to where the run was.

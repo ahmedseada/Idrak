@@ -89,14 +89,6 @@ public static class AdversarialSynthesisTrainer
         return Train(model, state.Train, state.Evaluation, options, output, state with { Options = options }, progress, cancellationToken, trace);
     }
 
-    // Picking the optimizers by name is not on the new design yet.
-    private static Func<IReadOnlyList<Tensor>, Optimizer> OptimizerFactoryNamed(string name, OptimizerSettings settings) =>
-        throw new NotSupportedException($"The optimizer '{name}' by name is not on the new design yet.");
-
-    // Picking the learning-rate schedules by name is not on the new design yet.
-    private static ILearningRateScheduler ScheduleNamed(string name, LearningRateScheduleSettings settings, IOptimizer optimizer, int steps) =>
-        throw new NotSupportedException($"The learning-rate schedule '{name}' by name is not on the new design yet.");
-
     // The optimizer the options name over `parameters` at `rate`: Adam and AdamW with the adversarial options' betas and
     // epsilon (VITS's 0.8, 0.99, 1e-9), the others as the speech trainer makes them.
     internal static Optimizer Optimizer(List<Tensor> parameters, SpeechTrainingOptions options, AdversarialSynthesisOptions adversarial, float rate)
@@ -107,7 +99,7 @@ public static class AdversarialSynthesisTrainer
             settings = settings with { Beta1 = adversarial.Beta1, Beta2 = adversarial.Beta2, Epsilon = adversarial.Epsilon };
         }
 
-        var make = OptimizerFactoryNamed(options.Optimizer, settings);
+        var make = OptimizerKinds.Factory(options.Optimizer, settings);
         return options.HostOptimizer ? new HostOptimizer(parameters, make) : make(parameters);
     }
 
@@ -182,7 +174,7 @@ public static class AdversarialSynthesisTrainer
                 _optimizer.RequireState().LoadState(SpeechTrainer.ReadState(path));
             }
 
-            _schedule = ScheduleNamed(run.Schedule, new LearningRateScheduleSettings(run.WarmupFraction, run.MinLearningRate), _optimizer, run.Steps);
+            _schedule = LearningRateSchedules.Factory(run.Schedule, new LearningRateScheduleSettings(run.WarmupFraction, run.MinLearningRate))(_optimizer, run.Steps);
             for (int i = 0; i < step; i++)
             {
                 _schedule.Step();

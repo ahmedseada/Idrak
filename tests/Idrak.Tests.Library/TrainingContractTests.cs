@@ -20,6 +20,7 @@ internal abstract partial class Tests
         ("training contracts: an optimizer that keeps state is an IStatefulOptimizer (SGD, Adam, AdamW, grouped, host) and one that keeps none is not, RequireState naming it; a state entry's parameter is read from its name as a span (\"m.1\", a group's \"group1.velocity.0\", a host optimizer's \"1.m.0\"), allocating nothing", OptimizerStateContract),
         ("training contracts: Adam's fused clipping and update holds for a subclass (Step is sealed: its update is Adam's), its values Adam's and AdamW's bit for bit", AdamFusedForSubclass),
         ("training contracts: a scheduler sets the first rate when made, with nothing for a derived class to call (ILearningRateScheduler)", SchedulerContract),
+        ("training contracts: the library's optimizers (adamw, adam, sgd) and learning-rate schedules (cosine, linear, constant, wsd) are chosen by name, case ignored, each giving its own rates; an unknown name or a decay share outside [0, 1] is refused when chosen, naming the library's", ChosenByName),
         ("training contracts: the trainer's loss and metrics are ILoss and IMetric, and one's own give the losses and metrics the function forms give, bit for bit; a DataLoader is an IShardableBatchSource (seeded unless it shuffles without a seed; steps shared over a sample source, not over a stream; each rank's share of an epoch by position)", TrainerContracts),
         ("training contracts: the engine hosts any IEngineModel (one written without the EngineModel base) and disposes it; a module is an ITensorOwner whose MoveTo moves what Parameters and Buffers list", EngineAndTensorOwner),
     ];
@@ -129,6 +130,57 @@ internal abstract partial class Tests
         halving.Step();
         halving.Step();
         Check(optimizer.LearningRate == 0.75f, $"and steps from it: {optimizer.LearningRate}");
+    }
+
+    internal static void ChosenByName(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(ChosenByName)))
+        {
+            return;
+        }
+
+        using var p = Tensor.Persistent([0f], [1], Device.Cpu, requiresGrad: true);
+        using (var adamW = OptimizerKinds.Factory("AdamW", new OptimizerSettings(0.01f, 0.1f))([p]))
+        using (var adam = OptimizerKinds.Factory("adam", new OptimizerSettings(0.02f))([p]))
+        using (var sgd = OptimizerKinds.Factory("SGD", new OptimizerSettings(0.03f, Momentum: 0.5f))([p]))
+        {
+            Check(adamW is AdamW && adamW.LearningRate == 0.01f && adam is Adam and not AdamW && adam.LearningRate == 0.02f && sgd is Sgd && sgd.LearningRate == 0.03f,
+                $"the optimizers by name: {adamW.GetType().Name} {adam.GetType().Name} {sgd.GetType().Name}");
+        }
+
+        ThrowsNaming<ArgumentException>(() => OptimizerKinds.Of("lion"), "an unknown optimizer", "'lion'", "adamw, adam, sgd");
+
+        // Ten steps, a warm-up over 2 of them (0.2), to 0; wsd decays over the last 2 (0.2).
+        var settings = new LearningRateScheduleSettings(0.2f, 0f, 0.2f);
+        float[] Rates(string name)
+        {
+            using var optimizer = new Sgd([p], 1f);
+            var scheduler = LearningRateSchedules.Factory(name, settings)(optimizer, 10);
+            var rates = new float[10];
+            for (int i = 0; i < rates.Length; i++)
+            {
+                rates[i] = optimizer.LearningRate;
+                scheduler.Step();
+            }
+
+            return rates;
+        }
+
+        static bool Near(float[] got, float[] expected) => got.Length == expected.Length && got.Zip(expected).All(g => Math.Abs(g.First - g.Second) <= 1e-6f);
+        float third = 1f / 3, twoThirds = 2f / 3;
+        var constant = Rates("constant");
+        Check(Near(constant, [third, twoThirds, 1, 1, 1, 1, 1, 1, 1, 1]), $"constant: {string.Join(", ", constant)}");
+        var linear = Rates("Linear");
+        Check(Near(linear, [third, twoThirds, 1, 0.875f, 0.75f, 0.625f, 0.5f, 0.375f, 0.25f, 0.125f]), $"linear: {string.Join(", ", linear)}");
+        var wsd = Rates("wsd");
+        Check(Near(wsd, [third, twoThirds, 1, 1, 1, 1, 1, 1, 0.5f, 0]), $"wsd: {string.Join(", ", wsd)}");
+        var cosine = Rates("COSINE");
+        Check(Math.Abs(cosine[0] - third) <= 1e-6f && cosine[9] < cosine[5] && cosine[5] < cosine[2], $"cosine: {string.Join(", ", cosine)}");
+
+        ThrowsNaming<ArgumentException>(() => LearningRateSchedules.Of("step"), "an unknown schedule", "'step'", "cosine, linear, constant, wsd");
+        ThrowsNaming<ArgumentException>(() => LearningRateSchedules.Factory("wsd", new LearningRateScheduleSettings(DecayFraction: 1.5f)), "a decay share outside [0, 1] refused when chosen",
+            "decay fraction");
     }
 
     internal static void TrainerContracts(Device device)

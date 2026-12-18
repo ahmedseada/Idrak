@@ -348,14 +348,6 @@ public static class SpeechTrainer
     private static IAudioCleaner CleanerNamed(string name) =>
         throw new NotSupportedException($"The audio cleaning stage '{name}' by name is not on the new design yet.");
 
-    // Picking the optimizers by name is not on the new design yet.
-    private static Func<IReadOnlyList<Tensor>, Optimizer> OptimizerFactoryNamed(string name, OptimizerSettings settings) =>
-        throw new NotSupportedException($"The optimizer '{name}' by name is not on the new design yet.");
-
-    // Picking the learning-rate schedules by name is not on the new design yet.
-    private static ILearningRateScheduler ScheduleNamed(string name, LearningRateScheduleSettings settings, IOptimizer optimizer, int steps) =>
-        throw new NotSupportedException($"The learning-rate schedule '{name}' by name is not on the new design yet.");
-
     /// <summary>
     /// Trains <paramref name="model"/> on <paramref name="train"/> for <see cref="SpeechTrainingOptions.Steps"/> steps, writing
     /// checkpoints into <paramref name="outputFolder"/>, scoring <paramref name="evaluation"/> when given; or goes on from
@@ -485,7 +477,7 @@ public static class SpeechTrainer
             optimizer.RequireState().LoadState(ReadOptimizerState(resume.Folder));
         }
 
-        var schedule = ScheduleNamed(options.Schedule, new LearningRateScheduleSettings(options.WarmupFraction, options.MinLearningRate), optimizer, options.Steps);
+        var schedule = LearningRateSchedules.Factory(options.Schedule, new LearningRateScheduleSettings(options.WarmupFraction, options.MinLearningRate))(optimizer, options.Steps);
         for (int i = 0; i < step; i++)
         {
             schedule.Step();                                                    // the resumed run's rate where it was
@@ -869,7 +861,7 @@ public static class SpeechTrainer
     // The optimizer over `parameters` the options name (on the host with HostOptimizer).
     internal static Optimizer CreateOptimizer(List<Tensor> parameters, SpeechTrainingOptions options)
     {
-        var make = OptimizerFactoryNamed(options.Optimizer, new OptimizerSettings(options.LearningRate, options.WeightDecay, options.Momentum));
+        var make = OptimizerKinds.Factory(options.Optimizer, new OptimizerSettings(options.LearningRate, options.WeightDecay, options.Momentum));
         return options.HostOptimizer ? new HostOptimizer(parameters, make) : make(parameters);
     }
 

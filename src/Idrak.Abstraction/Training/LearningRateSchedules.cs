@@ -42,9 +42,10 @@ public interface ILearningRateSchedule
 }
 
 /// <summary>
-/// The names of the library's learning-rate schedules, each with a warm-up over <see cref="LearningRateScheduleSettings.WarmupFraction"/> of the steps. A schedule sets the optimizer's
-/// rate at every step of a run from where it is, so another cannot take over half-way. Picking one by its name is not on
-/// the new design yet.
+/// The library's learning-rate schedules, each with a warm-up over <see cref="LearningRateScheduleSettings.WarmupFraction"/> of the steps, chosen where a name
+/// comes in (an option, a setting, a command line) by <see cref="Of"/>: a switch over the four names, case ignored; an
+/// app's own schedule is given as an <see cref="ILearningRateSchedule"/> (or a scheduler factory), not by a name. A schedule
+/// sets the optimizer's rate at every step of a run from where it is, so another cannot take over half-way.
 /// </summary>
 public static class LearningRateSchedules
 {
@@ -59,6 +60,44 @@ public static class LearningRateSchedules
 
     /// <summary>Warm-up, stable, decay: "wsd".</summary>
     public const string WarmupStableDecay = "wsd";
+
+    /// <summary>The library's names, in order: cosine, linear, constant, wsd.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Cosine, Linear, Constant, WarmupStableDecay]);
+
+    private static readonly ILearningRateSchedule CosineSchedule = new BuiltInSchedule(Cosine, "warm-up, then cosine decay to the minimum rate at the last step", CosineDecay);
+
+    private static readonly ILearningRateSchedule LinearSchedule = new BuiltInSchedule(Linear, "warm-up, then linear decay to the minimum rate at the last step", LinearDecay);
+
+    private static readonly ILearningRateSchedule ConstantSchedule = new BuiltInSchedule(Constant, "warm-up, then the optimizer's rate unchanged", Unchanged);
+
+    private static readonly ILearningRateSchedule StableDecaySchedule = new BuiltInSchedule(WarmupStableDecay,
+        "warm-up, the optimizer's rate, then linear decay to the minimum over the last decay share of the steps", StableThenDecay, CheckDecay);
+
+    /// <summary>The library's schedule <paramref name="name"/> (<see cref="Cosine"/>, <see cref="Linear"/>, <see cref="Constant"/> or <see cref="WarmupStableDecay"/>, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: the message names the four.</exception>
+    public static ILearningRateSchedule Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Cosine, StringComparison.OrdinalIgnoreCase) ? CosineSchedule
+            : string.Equals(name, Linear, StringComparison.OrdinalIgnoreCase) ? LinearSchedule
+            : string.Equals(name, Constant, StringComparison.OrdinalIgnoreCase) ? ConstantSchedule
+            : string.Equals(name, WarmupStableDecay, StringComparison.OrdinalIgnoreCase) ? StableDecaySchedule
+            : throw new ArgumentException($"The learning-rate schedule '{name}' is not one of the library's: {string.Join(", ", Names)}.", nameof(name));
+    }
+
+    /// <summary>
+    /// What makes the scheduler <paramref name="name"/> with <paramref name="settings"/> for an optimizer over a run's
+    /// steps (the form <c>FineTuningOptions.Scheduler</c> takes). The name is chosen and the settings checked now, so a
+    /// wrong one fails here, not when training starts.
+    /// </summary>
+    /// <exception cref="ArgumentException">A name that is not one of the library's, or settings the schedule cannot use.</exception>
+    public static Func<IOptimizer, int, ILearningRateScheduler> Factory(string name, LearningRateScheduleSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var schedule = Of(name);
+        schedule.Check(settings);
+        return (optimizer, steps) => schedule.Create(new LearningRateScheduleRequest(optimizer, steps, settings));
+    }
 
     // Warm-up, then cosine decay to the minimum rate at the last step.
     private static LearningRateScheduler CosineDecay(LearningRateScheduleRequest r) =>

@@ -610,7 +610,7 @@ internal sealed class ReinforceCommand : Command
     }
 
     // The session's schedule: --schedule as idrak tune reads it, else the run's (IDRAK_RL_SCHEDULE, constant by default,
-    // with IDRAK_RL_WARMUP's warm-up unless --warmup is given), whose picking by its name is not on the new design yet.
+    // with IDRAK_RL_WARMUP's warm-up unless --warmup is given, --min-lr's minimum and the run's decay share).
     private static FineTuningOptions RunSchedule(CommandContext context, ReinforcementOptions options, FineTuningOptions tuning)
     {
         if (context.Option("--schedule") is not null)
@@ -622,7 +622,7 @@ internal sealed class ReinforceCommand : Command
         return tuning with
         {
             WarmupFraction = warmup,
-            Scheduler = NotOnTheNewDesign.Yet<Func<Optimizer, int, ILearningRateScheduler>>($"Picking the learning-rate schedule '{options.Schedule}' (IDRAK_RL_SCHEDULE) by its name"),
+            Scheduler = LearningRateSchedules.Factory(options.Schedule, new LearningRateScheduleSettings(warmup, tuning.MinLearningRate, options.ScheduleSettings.DecayFraction)),
         };
     }
 
