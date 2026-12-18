@@ -9,6 +9,7 @@ namespace Idrak.Gpu.Vulkan;
 
 // The queue's trace (diagnostics, off by default): IDRAK_VULKAN_PROFILE=FILE appends a line to FILE for every command
 // recorded (a dispatch with its kernel's name and workgroups, a copy, a fill, a recorded graph replayed with its commands),
+// every pipeline built (its kernel's name, the build's time and the calls that asked for it),
 // every batch submitted (its commands and barriers, the device time from its first command's start to its last's end on
 // two timestamps, the host's time waiting for its fence), every graph recorded, and every read and write of device memory
 // by the host (its bytes): what a pass submits, waits for and reads back, without changing what runs (two timestamps a
@@ -188,6 +189,22 @@ internal sealed unsafe partial class VulkanBackend
 
         batch.ProfileTimed = false;
         ProfileLine(string.Create(CultureInfo.InvariantCulture, $"batch\t{batch.Number}\t{span}\t{Us(waited * 1e6 / Stopwatch.Frequency)}"));
+    }
+
+    // A pipeline built on a kernel's first dispatch on this device: the kernel's name, the build's microseconds (its shader
+    // module and pipeline made) and the first managed frames that asked for it, nearest first (diagnostics: a kernel whose
+    // object is made again builds a pipeline again).
+    private static void ProfilePipeline(VulkanKernel kernel, long started)
+    {
+        if (s_profileFile is null)
+        {
+            return;
+        }
+
+        double us = Stopwatch.GetElapsedTime(started).TotalMicroseconds;
+        var frames = Environment.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var callers = string.Join(" < ", frames.Skip(3).Take(8).Select(f => f.Length > 140 ? f[..140] : f));   // past StackTrace, this and PipelineOf
+        ProfileLine(string.Create(CultureInfo.InvariantCulture, $"pipeline\t{kernel.Name}\t{Us(us)}\t{callers}"));
     }
 
     // A host event: a read or write of device memory (its bytes), a graph recorded or replayed (its commands).

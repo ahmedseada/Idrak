@@ -782,6 +782,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
 
         ThrowIfRefused(kernel);                                                // asked once per process (VulkanBackend.Refusals.cs)
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();            // the build's time, for the queue's trace
         ref readonly var p = ref _physical.Properties;
         if (kernel.Bindings > p.MaxPerStageDescriptorStorageBuffers)
         {
@@ -831,6 +832,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             _pipelines.Add(pipeline);
             slots[_ordinal] = pipeline;
             kernel.LastPipeline = pipeline;
+            ProfilePipeline(kernel, started);                                  // IDRAK_VULKAN_PROFILE: which kernel built a pipeline, when, asked by whom
             return pipeline;
         }
         finally
