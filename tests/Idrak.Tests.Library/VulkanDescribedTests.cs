@@ -11,6 +11,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] VulkanDescribedGroup =
     [
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
+        ("vulkan described: the rows lane reads a type's small int8 tables from workgroup memory only where they are its reader's only tables (IQ4_NL and IQ4_XS so; IQ1_S, whose codebook's places are a workgroup table, as its other lanes, as every type without register tables), the numbers the same either way", VulkanRowsReaders),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
@@ -430,6 +431,48 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine($"    {device}: {compared.Count} types' run-time reads compared: {string.Join(", ", compared)}");
+    }
+
+    internal static void VulkanRowsReaders(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // the plans are the host's: once
+        }
+
+        var shared = new List<string>();
+        var kept = new List<string>();                                       // register tables beside a workgroup table of their own
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            var plan = VulkanTypePlan.Of(type.Description);
+            if (plan.Reader is not { } reader)
+            {
+                continue;
+            }
+
+            var rows = plan.RowsReader!;
+            bool shares = reader.RegisterTables && reader.TableWords.Length == 0;
+            Check(VulkanTypePlan.SharesTables(reader) == shares, $"{type.Name}: SharesTables");
+            if (shares)
+            {
+                shared.Add(type.Name);
+                Check(!rows.RegisterTables && rows.TableWords.Length > 0 && !ReferenceEquals(rows, reader), $"{type.Name}: its small tables among the rows lane's workgroup tables");
+            }
+            else
+            {
+                Check(ReferenceEquals(rows, reader), $"{type.Name}: the rows lane reads as the other lanes ({reader.TableWords.Length} table words, register tables {reader.RegisterTables})");
+                if (reader.RegisterTables)
+                {
+                    kept.Add(type.Name);
+                }
+            }
+        }
+
+        Console.WriteLine($"    the rows lane shares its small tables: {string.Join(", ", shared)}; keeps them in registers beside a workgroup table: {string.Join(", ", kept)}");
+        Check(shared.Contains("iq4_nl") && shared.Contains("iq4_xs") && !shared.Contains("iq1_s") && kept.Contains("iq1_s"),
+            $"the types whose rows lane shares its small tables: {string.Join(", ", shared)}; keeps them beside a workgroup table: {string.Join(", ", kept)}");
+        var iq1 = VulkanTypePlan.Of(BuiltInTypes.All.Types.Single(t => t.Name == "iq1_s").Description);
+        Check(iq1.Reader is { RegisterTables: true, TableWords.Length: > 0 }, "iq1_s: a workgroup table (the codebook's places) and register tables");
     }
 
     internal static void VulkanDescribedRows(Device device)

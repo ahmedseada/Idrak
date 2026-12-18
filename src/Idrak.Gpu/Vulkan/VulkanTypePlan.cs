@@ -59,7 +59,7 @@ internal sealed class VulkanTypePlan
         Reason = Plan is null ? reason : null;
         Reader = VulkanReader.Of(description, out string? readerReason);
         ReaderReason = Reader is null ? readerReason : null;
-        RowsReader = Reader is { RegisterTables: true } ? VulkanReader.Of(description, out _, tablesShared: true) ?? Reader : Reader;
+        RowsReader = SharesTables(Reader) ? VulkanReader.Of(description, out _, tablesShared: true) ?? Reader : Reader;
         KeyNumber = description.KeyNumber;
         _devices = new OnDevice[Math.Max(0, VulkanBackend.DeviceCount)];
         for (int i = 0; i < _devices.Length; i++)
@@ -85,10 +85,21 @@ internal sealed class VulkanTypePlan
 
     /// <summary>
     /// The rows lane's reading of the description (the decoding products, VulkanKernels.DescribedRows): <see cref="Reader"/>
-    /// with its small int8 tables among the workgroup tables as well (VulkanReader.Of's tablesShared), or the same reader
-    /// where it holds none in registers.
+    /// with its small int8 tables among the workgroup tables as well (VulkanReader.Of's tablesShared) where those are its
+    /// only tables (<see cref="SharesTables"/>), else the same reader.
     /// </summary>
     public VulkanReader? RowsReader { get; }
+
+    /// <summary>
+    /// Whether the rows lane reads <paramref name="reader"/>'s small int8 tables from workgroup memory: where it holds some in
+    /// registers and no table of its own in workgroup memory, so the workgroup copies those few words alone (a lane of a
+    /// split block decodes a few values a block, and one workgroup read of an entry ran faster than the select over four
+    /// register words). A reader that already holds a large table there (a codebook's places) keeps the small ones in
+    /// registers, as its other lanes read them: there the shared reading made the rows lane slower than every other lane
+    /// at every place, and slower the wider its group, so the formula's place was the slowest of all. The numbers are
+    /// the tables' either way, so the bits are the same.
+    /// </summary>
+    internal static bool SharesTables(VulkanReader? reader) => reader is { RegisterTables: true, TableWords.Length: 0 };
 
     /// <summary>Why the Vulkan kernels do not decode the description, or null where they do.</summary>
     public string? ReaderReason { get; }
