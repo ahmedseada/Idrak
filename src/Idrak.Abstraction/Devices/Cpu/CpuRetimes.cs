@@ -18,11 +18,18 @@ namespace Idrak.Abstraction.Devices.Cpu;
 /// </summary>
 internal static class CpuRetimes
 {
-    /// <summary>The variable naming the CPU's tuner ways to take away (comma separated): retime.pass.</summary>
+    /// <summary>The variable naming the CPU's tuner ways to take away (comma separated): retime.pass, tune.quiet.</summary>
     internal const string HideVariable = "IDRAK_CPU_HIDE";
 
     /// <summary>Whether IDRAK_CPU_HIDE takes the in-pass re-time away (a tie keeps the head to head's winner; tests set it).</summary>
-    internal static bool Hidden = Names(Environment.GetEnvironmentVariable(HideVariable));
+    internal static bool Hidden = Names(Environment.GetEnvironmentVariable(HideVariable), "retime.pass");
+
+    /// <summary>
+    /// Whether IDRAK_CPU_HIDE's "tune.quiet" makes every measurement wait for the runtime's quiet (as before), where
+    /// otherwise candidates whose code settled quiet before in this process skip that wait while nothing compiles
+    /// (CpuChoices.RoundTimes).
+    /// </summary>
+    internal static bool QuietAlways = Names(Environment.GetEnvironmentVariable(HideVariable), "tune.quiet");
 
     private static readonly Lock s_gate = new();
     private static readonly PassRetimes s_sets = new();
@@ -60,17 +67,21 @@ internal static class CpuRetimes
     }
 
     // Whether `setting` names retime.pass (an unknown name throws, as IDRAK_CUDA_HIDE's and IDRAK_VULKAN_HIDE's do).
-    private static bool Names(string? setting)
+    // Whether `setting` names `wanted`; an unknown name throws.
+    private static bool Names(string? setting, string wanted)
     {
-        bool hidden = false;
+        bool found = false;
         foreach (var name in (setting ?? "").Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
-            hidden |= string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase)
-                ? true
-                : throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass)");
+            if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.quiet", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet)");
+            }
+
+            found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);
         }
 
-        return hidden;
+        return found;
     }
 
     /// <summary>Whether <paramref name="value"/> is an open tie's code (a choice kept as one stands for its set).</summary>

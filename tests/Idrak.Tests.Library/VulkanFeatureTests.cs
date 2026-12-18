@@ -73,6 +73,12 @@ internal abstract partial class Tests
         var whole = VulkanHide.Parse("tune.parts");
         Check(whole.WholeRunsOnly && !VulkanHide.None.WholeRunsOnly && whole.Hidden == VulkanFeatures.None && whole.Said == "no tune.parts"
               && device13.Lower(whole).Features == full, "tune.parts: candidates run whole, no feature hidden");
+        var screen = VulkanHide.Parse("tune.screen");
+        Check(screen.ScreenOverBudgetOnly && !VulkanHide.None.ScreenOverBudgetOnly && !screen.WholeRunsOnly && screen.Hidden == VulkanFeatures.None
+              && screen.Said == "no tune.screen" && device13.Lower(screen).Features == full, "tune.screen: the screen only past the budget, no feature hidden");
+        var settle = VulkanHide.Parse("tune.settle");
+        Check(settle.SettleAlways && !VulkanHide.None.SettleAlways && !settle.ScreenOverBudgetOnly && settle.Hidden == VulkanFeatures.None
+              && settle.Said == "no tune.settle" && device13.Lower(settle).Features == full, "tune.settle: the full warm-up always, no feature hidden");
 
         // An unknown name or version throws naming what is known.
         foreach (string bad in (string[])["dp4a", "api=1.0", "api=2"])

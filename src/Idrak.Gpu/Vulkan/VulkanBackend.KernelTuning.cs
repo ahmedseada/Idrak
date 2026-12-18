@@ -302,6 +302,17 @@ internal sealed unsafe partial class VulkanBackend
     private const float ReplayMs = 0.15f;
     private const int ReplayMaxRuns = 512, ReplayMaxCopies = 128;
 
+    // When the last measurement ended (a Stopwatch timestamp): one within BusyMs of it finds the device at its clocks, so its
+    // warm-up needs only BusyWarmMs of device time before the windows' agreement may end it (as CUDA's replayed measurements;
+    // IDRAK_VULKAN_HIDE=tune.settle: TuneTiming.WarmMinMs always). The clocks drop only after a pause.
+    private long _measuredAt;
+    private const double BusyMs = 200;
+    private const float BusyWarmMs = 5f;
+
+    // The least device time a measurement's warm-up runs (see _measuredAt).
+    private float WarmMinMs => !VulkanHide.Process.SettleAlways && Stopwatch.GetElapsedTime(Volatile.Read(ref _measuredAt)).TotalMilliseconds < BusyMs
+        ? BusyWarmMs : TuneTiming.WarmMinMs;
+
     /// <summary>Print every measurement (candidates, median time ratios to the formula's choice, the choice) to stderr (IDRAK_TUNE_LOG=1).</summary>
     internal static bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
 
@@ -375,6 +386,7 @@ internal sealed unsafe partial class VulkanBackend
                 Submit();                                                  // the step's work before the measurement, on its own
             }
 
+            var phase = LogTuning ? Stopwatch.StartNew() : null;               // the measurement's phases, for the log
             int wholeFormula = formula;                                        // the formula's position among `whole`
             var whole = parts is { Whole: > 1 } && !VulkanHide.Process.WholeRunsOnly ? Screened(key, all, formula, run, parts, out wholeFormula) : all;
 
@@ -423,6 +435,8 @@ internal sealed unsafe partial class VulkanBackend
 
             t_firstRunsOf = outer;
             t_timing = true;
+            double firstMs = phase?.Elapsed.TotalMilliseconds ?? 0;
+            phase?.Restart();
             if (list.Count == 0)
             {
                 throw refused!;                                            // every candidate refused: the caller's fallback
@@ -437,9 +451,16 @@ internal sealed unsafe partial class VulkanBackend
             // each (the lesser kept: a run's noise only adds time), and the clearly slower ones (past PruneMargin times the
             // quickest) are left out, the quickest of them kept while the rounds still fit (TuneTiming.Survivors); every other
             // candidate is measured in full below, as the real step runs it, its ties re-timed: the budget never decides.
+            // Before a replay the clearly slower ones are left out whatever the budget (IDRAK_VULKAN_HIDE=tune.screen: only
+            // past it, as before): a replay times each candidate over every copy of its rotated weights, so a candidate many
+            // times slower than the quickest held each of its timings, and every pair with it as the reference, that many
+            // times longer, while it could neither win nor tie (VK3L: in Vulkan fills a replayed measurement's winner and every
+            // candidate within the tie margin of it took well under PruneMargin of the quickest's warm run; CUDA's single
+            // launched run does not rank its replays so, and CUDA measures every candidate).
+            bool screenAll = replay is not null && !VulkanHide.Process.ScreenOverBudgetOnly;
             var once = list.Select(c => TimeRuns(c, 1, run)).ToArray();
             double budget = ComputeResources.TuningBudget.TotalMilliseconds;
-            if (2 * TuneTiming.Rounds * once.Sum() > budget)
+            if (screenAll || 2 * TuneTiming.Rounds * once.Sum() > budget)
             {
                 for (int i = 0; i < once.Length; i++)
                 {
@@ -448,8 +469,10 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             var kept = new int[once.Length];
-            int survivors = TuneTiming.Survivors(once, 2 * TuneTiming.Rounds, budget, PruneMargin, kept);
-            LogScreened(key, [.. list], once, kept.AsSpan(0, survivors));
+            int survivors = TuneTiming.Survivors(once, 2 * TuneTiming.Rounds, screenAll ? 0 : budget, PruneMargin, kept);
+            LogScreened(key, [.. list], once, kept.AsSpan(0, survivors), screenAll);
+            string phases = phase is null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"; first runs {firstMs:F0} ms, warm runs {phase.Elapsed.TotalMilliseconds:F0} ms");
             // The survivors in the candidates' order, and whether the formula's choice is among them (the pairs' reference in
             // TuneTiming.Choose where it is, else the first survivor: the log says which).
             var timed = new int[survivors];
@@ -470,8 +493,8 @@ internal sealed unsafe partial class VulkanBackend
             TuneTiming.Retried(attempt =>
             {
                 CalibrateBefore();
-                chosen = (replay is not null ? MeasureReplayed(key, timed, counts, timedFormula, fallback, replay) : null)
-                         ?? MeasureCold(key, timed, counts, timedFormula, fallback, run, inPass);
+                chosen = (replay is not null ? MeasureReplayed(key, timed, counts, timedFormula, fallback, replay, phases) : null)
+                         ?? MeasureCold(key, timed, counts, timedFormula, fallback, run, inPass, phases);
                 return !_refusedNow;
             }, BusyCheck ? TuneTiming.BusyAttempts : 1);
             return chosen;
@@ -579,9 +602,11 @@ internal sealed unsafe partial class VulkanBackend
 
     // Times `list` cold (each run alone after a read of twice the L2; warm where no L2 is measured or there is no room for
     // the read) and keeps the choice; a tie of a cold timing is re-timed inside the real pass. `formula`: the formula's
-    // choice `fallback`'s position in `list`, −1 where it is not there (TuneTimed).
-    private int MeasureCold(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, Action<int> run, bool pass)
+    // choice `fallback`'s position in `list`, −1 where it is not there (TuneTimed). `phases`: the measurement's phases so far
+    // for the log (empty without IDRAK_TUNE_LOG), its settling and timing added.
+    private int MeasureCold(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, Action<int> run, bool pass, string phases = "")
     {
+        var phase = LogTuning ? Stopwatch.StartNew() : null;
         Storage? flush = null;
         try
         {
@@ -599,7 +624,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             var repeats = list.Select(c => Math.Clamp((int)Math.Ceiling(0.2 / Math.Max(TimeRuns(c, 1, run, flush), 1e-3)), 1, flush is null ? 16 : 4)).ToArray();
-            TuneTiming.Warm(() =>
+            float warmedMs = TuneTiming.Warm(() =>
             {
                 double pass = 0;
                 foreach (int c in list)
@@ -608,27 +633,33 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 return (float)pass;
-            });
+            }, minMs: WarmMinMs);
 
+            double settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;
+            phase?.Restart();
             bool inPass = pass && flush is not null;
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
             int chosen = list[TuneTiming.Choose(list, formula, i => (float)(TimeRuns(list[i], repeats[i], run, flush) / repeats[i]), medians: medians,
                 tied: tied)];
-            return KeepMeasured(key, list, launches, formula, fallback, chosen, medians, tied, inPass, flush is not null ? "cold L2" : "warm");
+            return KeepMeasured(key, list, launches, formula, fallback, chosen, medians, tied, inPass, (flush is not null ? "cold L2" : "warm")
+                + Phases(phases, settledMs, warmedMs, phase));
         }
         finally
         {
             flush?.Release();
+            Volatile.Write(ref _measuredAt, Stopwatch.GetTimestamp());
         }
     }
 
     // Times `list` as a step runs it: each candidate's runs over the rotated operands' copies recorded into a graph (enough
     // to take about ReplayMs, at least one on each copy) and replayed whole between two timestamps; a tie re-timed head to
     // head in these replays. Null where the device records no graphs, has no timestamps or no room for the copies.
-    // `formula`: the formula's choice `fallback`'s position in `list`, −1 where it is not there (TuneTimed).
-    private int? MeasureReplayed(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, VulkanReplay replay)
+    // `formula`: the formula's choice `fallback`'s position in `list`, −1 where it is not there (TuneTimed). `phases`: as
+    // MeasureCold's.
+    private int? MeasureReplayed(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, VulkanReplay replay, string phases = "")
     {
+        var phase = LogTuning ? Stopwatch.StartNew() : null;
         if (!SupportsGraphs || !DeviceTimestamps || RotationCopies(replay.Rotated) is not { } copies)
         {
             return null;
@@ -684,7 +715,7 @@ internal sealed unsafe partial class VulkanBackend
                 return (float)(Elapsed(TimerStart, TimerEnd) / recorded[c].Runs);
             }
 
-            TuneTiming.Warm(() =>
+            float warmedMs = TuneTiming.Warm(() =>
             {
                 float pass = 0;
                 for (int c = 0; c < list.Length; c++)
@@ -693,13 +724,16 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 return pass;
-            });
+            }, minMs: WarmMinMs);
 
+            double settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;      // the graphs recorded and the clocks settled
+            phase?.Restart();
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
             int chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, tied: tied)];
             return KeepMeasured(key, list, launches, formula, fallback, chosen, medians, tied, false,
-                $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}", step: true);
+                $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}"
+                + Phases(phases, settledMs, warmedMs, phase), step: true);
         }
         finally
         {
@@ -719,6 +753,8 @@ internal sealed unsafe partial class VulkanBackend
                     copy.Release();
                 }
             }
+
+            Volatile.Write(ref _measuredAt, Stopwatch.GetTimestamp());
         }
     }
 
@@ -775,9 +811,15 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
+    // A measurement's phases for its log line (IDRAK_TUNE_LOG): those before (`before`: its first runs and warm runs), the
+    // settling (and a replay's recording) and the timed rounds with their ties re-timed head to head; empty without the log.
+    private static string Phases(string before, double settledMs, float warmedMs, Stopwatch? timed) => timed is null ? ""
+        : before + string.Create(System.Globalization.CultureInfo.InvariantCulture, $", settled {settledMs:F0} ms ({warmedMs:F0} ms of device time), timed {timed.Elapsed.TotalMilliseconds:F0} ms");
+
     // Logs (IDRAK_TUNE_LOG) the one run each candidate took before its measurement, as a share of the quickest's, and those
-    // the budget left out of the full rounds (TuneTiming.Survivors: past PruneMargin of the quickest).
-    private static void LogScreened(VulkanTuneKey key, int[] list, double[] once, ReadOnlySpan<int> kept)
+    // the budget left out of the full rounds (TuneTiming.Survivors: past PruneMargin of the quickest); `always`: before a
+    // replay, where the clearly slower ones are left out whatever the budget.
+    private static void LogScreened(VulkanTuneKey key, int[] list, double[] once, ReadOnlySpan<int> kept, bool always)
     {
         if (!LogTuning)
         {
@@ -799,9 +841,9 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (a warm run each, the lesser of two past the budget, time / the quickest's): ")
+            $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (a warm run each, the lesser of two {(always ? "before a replay" : "past the budget")}, time / the quickest's): ")
             + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{c}={once[i] / Math.Max(quickest, 1e-9):F3}")))
-            + (left.Count == 0 ? "; all measured in full" : $"; past {PruneMargin.ToString(System.Globalization.CultureInfo.InvariantCulture)} of the quickest and over the budget, left out: {string.Join(" ", left)}"));
+            + (left.Count == 0 ? "; all measured in full" : $"; past {PruneMargin.ToString(System.Globalization.CultureInfo.InvariantCulture)} of the quickest{(always ? "" : " and over the budget")}, left out: {string.Join(" ", left)}"));
     }
 
     // Keeps a measured choice and logs it (IDRAK_TUNE_LOG). `tied`: the tie set's indices in `list`, re-timed head to head

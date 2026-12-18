@@ -27,6 +27,21 @@ internal static class CpuChoices
 {
     private const string Magic = "idrak-cpu-choices 1";
 
+    // Each measurement's settling and rounds on the error stream (IDRAK_TUNE_LOG=1, as the CUDA and Vulkan tuners log
+    // theirs): where a choice's seconds go.
+    private static readonly bool s_log = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
+
+    // Whether candidates of type TC settled with the runtime quiet before in this process: their code is compiled as it runs
+    // (tiered up while it settled), so their next measurement, at another shape, skips the wait for the runtime's quiet
+    // while its own thread compiles nothing during its settling (code it reaches anew is compiled there, and then the wait
+    // runs as before; another thread's compiles are not its code's), and settles for two windows rather than SettleMs (the
+    // processor kept busy by the measurements before). IDRAK_CPU_HIDE=tune.quiet: every measurement waits. A field of the
+    // candidates' own type: no lookup.
+    private static class SettledQuiet<TC>
+    {
+        internal static bool Known;
+    }
+
     // Rounds RoundTimes takes: each candidate's median over them.
     private const int Rounds = 9;
 
@@ -274,9 +289,10 @@ internal static class CpuChoices
     public static double[] RoundTimes<TC>(ref TC candidates, int count) where TC : struct, ICandidates
     {
         CpuRetimes.Measured();                                             // a pass's segment this runs inside is taken again
+        bool known = SettledQuiet<TC>.Known && !CpuRetimes.QuietAlways, quietEnded = false;
         double fastest = double.MaxValue, window = 0, previous = double.NaN;
         int passes = 0;
-        long compiled = System.Runtime.JitInfo.GetCompiledMethodCount();
+        long compiled = System.Runtime.JitInfo.GetCompiledMethodCount(), ownCompiled = System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true);
         long begun = System.Diagnostics.Stopwatch.GetTimestamp(), quietFrom = begun;
         for (int pass = 0; pass < 100_000; pass++)
         {
@@ -308,15 +324,20 @@ internal static class CpuChoices
             }
 
             double perPass = window / passes;
-            if (wall >= SettleMs && System.Diagnostics.Stopwatch.GetElapsedTime(quietFrom).TotalMilliseconds >= QuietMs && !double.IsNaN(previous)
-                && Math.Abs(perPass - previous) <= Agree * previous)
+            bool ownQuiet = known && System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true) == ownCompiled;
+            bool quiet = ownQuiet || System.Diagnostics.Stopwatch.GetElapsedTime(quietFrom).TotalMilliseconds >= QuietMs;
+            if (wall >= (ownQuiet ? 2 * WindowMs : SettleMs) && quiet && !double.IsNaN(previous) && Math.Abs(perPass - previous) <= Agree * previous)
             {
+                quietEnded = true;
                 break;
             }
 
             (previous, window, passes) = (perPass, 0, 0);
         }
 
+        SettledQuiet<TC>.Known |= quietEnded;
+        double settledMs = System.Diagnostics.Stopwatch.GetElapsedTime(begun).TotalMilliseconds, quietMs = System.Diagnostics.Stopwatch.GetElapsedTime(quietFrom).TotalMilliseconds;
+        long timedFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         int calls = (int)Math.Clamp(Math.Ceiling(SampleMs / Math.Max(fastest, 1e-5)), 1, 64);
         var rounds = new double[count * Rounds];
         for (int r = 0; r < Rounds; r++)
@@ -341,6 +362,12 @@ internal static class CpuChoices
             var own = rounds.AsSpan(c * Rounds, Rounds);
             own.Sort();
             times[c] = own[Rounds / 2];
+        }
+
+        if (s_log)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune cpu ({count} candidates, {calls} calls a timing): settled {settledMs:F0} ms ({(settledMs >= MaxSettleMs ? "at its most" : $"quiet {quietMs:F0} ms")}{(known ? ", its code settled before" : "")}), {Rounds} rounds {System.Diagnostics.Stopwatch.GetElapsedTime(timedFrom).TotalMilliseconds:F0} ms"));
         }
 
         return times;
@@ -380,6 +407,7 @@ internal static class CpuChoices
         }
 
         int calls = (int)Math.Clamp(Math.Ceiling(SampleMs / Math.Max(times[best], 1e-5)), 1, 64);
+        long retimedFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         var totals = new double[tied.Count];
         for (int r = 0; r < HeadToHeadRounds; r++)
         {
@@ -404,6 +432,12 @@ internal static class CpuChoices
             {
                 won = t;
             }
+        }
+
+        if (s_log)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune cpu ({tied.Count} tied): re-timed head to head, {HeadToHeadRounds} rounds {System.Diagnostics.Stopwatch.GetElapsedTime(retimedFrom).TotalMilliseconds:F0} ms"));
         }
 
         if (tie is not null)

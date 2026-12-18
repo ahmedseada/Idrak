@@ -25,7 +25,7 @@ internal abstract partial class Tests
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
         ("tuning: a convolution or a float32 product at a size class none measured takes the choice of the nearest measured class of its shape within ComputeResources.TuningNeighbourOctaves (IDRAK_TUNE_NEIGHBOUR_OCTAVES) instead of measuring, a class farther away is measured, 0 measures every class, and the lent choice gives the CPU's result; each measured tuning is a TuningCompleted telemetry event", ConvNeighbourClasses),
-        ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept", TuneBudgetPrunes),
+        ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept; before a Vulkan replay the clearly slower ones left out whatever the budget (IDRAK_VULKAN_HIDE=tune.screen: only past it)", TuneBudgetPrunes),
         ("tuning: what is kept by size is at places its numbers compute (no table): a size's class holds it within an eighth of its power of two (a pool's blocks reused within their class); a lane site's widths and a weight's lanes are settled at their classes under one setting and generation, a class past the arrays answered by the record; TuneSizes' class places are one a class, in order", ComputedPlaces),
     ];
 
@@ -101,6 +101,11 @@ internal abstract partial class Tests
         n = TuneTiming.Survivors(once, 2, 0.001, 7.0, into);
         Check(n == 5 && !into.AsSpan(0, n).Contains(5), $"margin 7: all but the 18x one: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
         Check(TuneTiming.Survivors([4.0], 2, 0.001, 2.0, into) == 1 && into[0] == 0, "one candidate");
+
+        // Before a Vulkan replay the clearly slower ones are left out whatever the budget (TuneTimed: a budget of nothing;
+        // IDRAK_VULKAN_HIDE=tune.screen: only past it).
+        n = TuneTiming.Survivors(once, 2, 0, 2.5, into);
+        Check(n == 4 && into.AsSpan(0, n).SequenceEqual([0, 1, 3, 4]), $"a replay's screen: within 2.5 x the quickest: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
     }
 
     internal static void ConvNeighbourClasses(Device device)

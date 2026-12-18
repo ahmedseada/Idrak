@@ -610,6 +610,8 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int parts = Math.Max(1, replay.Parts);
+        var phase = LogTuning ? Stopwatch.StartNew() : null;               // the measurement's phases, for the log
+        double settledMs = 0, timedMs = 0;
         var graphs = new (IntPtr Executable, IntPtr Graph, List<Storage> Owned, int Runs)[list.Length * parts];
         int chosen;
         var medians = LogTuning ? new float[list.Length] : null;
@@ -674,6 +676,8 @@ internal sealed unsafe partial class CudaBackend
                 Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
                 return ms;
             }, minMs: busy ? BusyWarmMs : TuneTiming.WarmMinMs);
+            settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;                 // the graphs recorded and the clocks settled
+            phase?.Restart();
 
             float Time(int c)
             {
@@ -696,6 +700,7 @@ internal sealed unsafe partial class CudaBackend
             // A tie (whatever its lanes' launches) re-timed head to head here, in the step's replay (the decoding step's own
             // structure).
             chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation, tied: tied)];
+            timedMs = phase?.Elapsed.TotalMilliseconds ?? 0;
             if (LogTuning)
             {
                 Console.Error.WriteLine("idrak tune times (us a run): " + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -726,7 +731,8 @@ internal sealed unsafe partial class CudaBackend
         }
 
         KeepMeasured(key, list, formula, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}"),
+            $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}")
+            + (phase is null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; settled {settledMs:F0} ms, timed {timedMs:F0} ms")),
             tied, inPass: !replay.Step && !_limits.ReplayTiesAlone, step: replay.Step, tiedOut: tiedOut);
         return chosen;
     }
