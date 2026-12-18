@@ -178,7 +178,7 @@ internal sealed class OnnxExportCommand : Command
 
 /// <summary>
 /// <c>idrak onnx check FILE.onnx</c>: imports the model, runs a batch of random samples, and compares the outputs with an
-/// export-and-reimport round trip and, when Idrak.Onnx.Runtime is available, with ONNX Runtime.
+/// export-and-reimport round trip and, when a plug-in provides an ONNX runtime (Idrak.Onnx.Runtime), with ONNX Runtime.
 /// </summary>
 internal sealed class OnnxCheckCommand : Command
 {
@@ -191,8 +191,8 @@ internal sealed class OnnxCheckCommand : Command
         "Imports the model on the chosen device, runs N random samples (token ids for a model that starts with an\n" +
         "embedding) and compares Idrak's outputs with:\n" +
         "  - the model exported by Idrak and imported again (the round trip);\n" +
-        "  - ONNX Runtime (Idrak.Onnx.Runtime): finding its loader is not on the new design yet, so the check says it is\n" +
-        "    unavailable;\n" +
+        "  - ONNX Runtime, where a plug-in provides it: Idrak.Onnx.Runtime referenced by the host, next to the tool, or\n" +
+        "    given with -P (unavailable otherwise);\n" +
         "  - the outputs another framework computed, from FILE.onnx.expected.json next to the model or --expected FILE\n" +
         "    ({\"inputs\": [[...], ...], \"outputs\": [[...], ...], \"inputShape\": [...]}, as tools/pytorch writes it).\n" +
         "Exits with 1 when a difference is larger than the tolerance.\n\n" +
@@ -203,7 +203,8 @@ internal sealed class OnnxCheckCommand : Command
         "      --expected FILE reference inputs and outputs to compare with (default FILE.onnx.expected.json when present)\n\n" +
         "Examples:\n" +
         "  idrak onnx check model.onnx\n" +
-        "  idrak onnx check model.onnx -d vulkan:0 --tolerance 1e-3";
+        "  idrak onnx check model.onnx -d vulkan:0 --tolerance 1e-3\n" +
+        "  idrak onnx check model.onnx -P ./Idrak.Onnx.Runtime.dll";
 
     public override IReadOnlyCollection<string> ValueOptions => ["--shape", "--batch", "--tolerance", "--expected"];
 
@@ -241,29 +242,7 @@ internal sealed class OnnxCheckCommand : Command
             checks.Add(("Idrak export, imported again", "skipped", null, e.Message));
         }
 
-        if (RuntimeLoader() is not { } loader)
-        {
-            checks.Add(("ONNX Runtime", "unavailable", null,
-                "finding Idrak.Onnx.Runtime's loader is not on the new design yet"));
-        }
-        else if (LoadRuntime(loader, bytes, out string? refused) is not { } runtime)
-        {
-            checks.Add(("ONNX Runtime", "unavailable", null, refused));
-        }
-        else
-        {
-            try
-            {
-                using (runtime)
-                {
-                    checks.Add(Compare("ONNX Runtime", reference, Run(runtime, input, shape, batch, Device.Cpu), tolerance));
-                }
-            }
-            catch (Exception e) when (e is NotSupportedException or DllNotFoundException or TypeInitializationException or FileNotFoundException)
-            {
-                checks.Add(("ONNX Runtime", "unavailable", null, (e.InnerException ?? e).Message));
-            }
-        }
+        checks.Add(RuntimeCheck(context.Plugins, bytes, reference, input, shape, batch, tolerance));
 
         string? expectedPath = context.Option("--expected") ?? (File.Exists(file + ".expected.json") ? file + ".expected.json" : null);
         if (expectedPath is not null)
@@ -298,11 +277,57 @@ internal sealed class OnnxCheckCommand : Command
         return ok ? ExitCodes.Ok : ExitCodes.Failed;
     }
 
+    /// <summary>What the check says where no plug-in provides an ONNX runtime.</summary>
+    internal const string NoRuntime = "no plug-in provides an ONNX runtime (Idrak.Onnx.Runtime referenced by the host, next to the tool, or given with -P)";
+
     /// <summary>
-    /// The ONNX runtime the check compares with: none, since finding the runtime loaders is not on the new
-    /// design yet.
+    /// The ONNX runtime the check compares with: the first item of <paramref name="provided"/> (what the plug-ins provide,
+    /// <see cref="CommandContext.Plugins"/>) that is an <see cref="IOnnxRuntimeLoader"/>; null when none is.
     /// </summary>
-    internal static IOnnxRuntimeLoader? RuntimeLoader() => null;
+    internal static IOnnxRuntimeLoader? RuntimeLoader(IReadOnlyList<object> provided)
+    {
+        foreach (object item in provided)
+        {
+            if (item is IOnnxRuntimeLoader loader)
+            {
+                return loader;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The check against ONNX Runtime: the model (<paramref name="bytes"/>) run on the CPU by the runtime
+    /// <paramref name="provided"/> holds (<see cref="RuntimeLoader"/>), its outputs for <paramref name="input"/> compared
+    /// with <paramref name="reference"/>; "unavailable" with the reason where no plug-in provides one
+    /// (<see cref="NoRuntime"/>) or the runtime cannot run the model.
+    /// </summary>
+    internal static (string Name, string Status, float? Difference, string? Note) RuntimeCheck(IReadOnlyList<object> provided, byte[] bytes, float[] reference,
+        float[] input, int[] shape, int batch, float tolerance)
+    {
+        if (RuntimeLoader(provided) is not { } loader)
+        {
+            return ("ONNX Runtime", "unavailable", null, NoRuntime);
+        }
+
+        if (LoadRuntime(loader, bytes, out string? refused) is not { } runtime)
+        {
+            return ("ONNX Runtime", "unavailable", null, refused);
+        }
+
+        try
+        {
+            using (runtime)
+            {
+                return Compare("ONNX Runtime", reference, Run(runtime, input, shape, batch, Device.Cpu), tolerance);
+            }
+        }
+        catch (Exception e) when (e is NotSupportedException or DllNotFoundException or TypeInitializationException or FileNotFoundException)
+        {
+            return ("ONNX Runtime", "unavailable", null, (e.InnerException ?? e).Message);
+        }
+    }
 
     // The model run by the runtime; null, with the reason, when the runtime cannot load it (the runtime's own library
     // missing, a model it does not take: whatever it throws).

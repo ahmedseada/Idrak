@@ -18,7 +18,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli dev: every developer command has help with examples and environment, and no shared short forms", CliDevHelp),
         ("cli dev: new writes each template with its placeholders filled; the plug-in project builds and its tests pass (on the CPU)", CliDevNew),
-        ("cli dev: onnx export of a small network round-trips through onnx import; onnx check matches the round trip, ONNX Runtime and reference outputs", CliDevOnnx),
+        ("cli dev: onnx export of a small network round-trips through onnx import; onnx check matches the round trip, ONNX Runtime (referenced, and given with -P) and reference outputs", CliDevOnnx),
         ("cli dev: kernels lists the kernel each operation runs on a device (registered, device, composed, host, none), as text and JSON, filtered by --source; a device whose kernels load on first need says whether they loaded", CliDevKernelChain),
         ("cli dev: kernels dump writes non-empty PTX, SPIR-V and GCN files (HIP's kernels as written, with virtual registers, and as printed for a target with physical ones; --target chooses it, an unknown one is a usage error); hip is not a kind", CliDevKernels),
         ("cli dev: test finds the source checkout and fails clearly outside one, and counts from the runner's summary line", CliDevTest),
@@ -178,7 +178,7 @@ internal abstract partial class DesktopTests : Tests
                 AssertClose(outputs, again, 1e-4f, "the network after export and import");
             }
 
-            // check: the round trip, ONNX Runtime (this runner references Idrak.Onnx.Runtime) and a reference file.
+            // check: the round trip, ONNX Runtime (this runner references Idrak.Onnx.Runtime, so no -P) and a reference file.
             var reference = new JsonObject
             {
                 ["inputs"] = new JsonArray([.. Enumerable.Range(0, 5).Select(i => (JsonNode)new JsonArray([.. inputs[(i * 4)..((i + 1) * 4)].Select(v => (JsonNode)v)]))]),
@@ -189,7 +189,28 @@ internal abstract partial class DesktopTests : Tests
             var statuses = check["checks"]!.AsArray().ToDictionary(c => (string)c!["name"]!, c => (string)c!["status"]!);
             Check((bool)check["ok"]! && statuses["Idrak export, imported again"] == "match" && statuses["ONNX Runtime"] == "match"
                   && statuses.Any(s => s.Key.StartsWith("reference outputs", StringComparison.Ordinal) && s.Value == "match"), $"check: {check}");
-            Check(OnnxCheckCommand.RuntimeLoader() is not null, "ONNX Runtime is found when its assembly is present");
+            Check(OnnxCheckCommand.RuntimeLoader(Idrak.Cli.Shared.PluginAssemblies.Own(Idrak.Cli.Shared.PluginAssemblies.Optional)) is not null,
+                "ONNX Runtime is found where the host references its assembly");
+
+            // -P: the same assembly given as a plug-in provides the runtime, and says it loaded with --verbose.
+            string runtimeFile = Path.Combine(AppContext.BaseDirectory, "Idrak.Onnx.Runtime.dll");
+            Check(OnnxCheckCommand.RuntimeLoader(Idrak.Cli.Shared.PluginAssemblies.Load([runtimeFile])) is not null, "-P Idrak.Onnx.Runtime.dll provides the runtime");
+            var given = DevJson("onnx", "check", onnx, "-d", device.ToString(), "--tolerance", "1e-3", "-P", runtimeFile, "-j");
+            Check((bool)given["ok"]! && given["checks"]!.AsArray().Any(c => (string)c!["name"]! == "ONNX Runtime" && (string)c!["status"]! == "match"), $"check with -P: {given}");
+            var (loadedCode, loadedText, _) = DevRun("onnx", "check", onnx, "-d", device.ToString(), "--tolerance", "1e-3", "--plugin", runtimeFile, "-v");
+            Check(loadedCode == 0 && loadedText.Contains($"plug-in loaded: {runtimeFile}", StringComparison.Ordinal), $"--plugin with --verbose: {loadedCode}\n{loadedText}");
+
+            // A -P file that does not exist, and an assembly that declares no plug-in, are usage errors.
+            var (missingCode, _, missingError) = DevRun("onnx", "check", onnx, "-P", Path.Combine(folder, "missing.dll"));
+            Check(missingCode == 2 && missingError.Contains("Plug-in not found", StringComparison.Ordinal), $"a missing plug-in: {missingCode} {missingError}");
+            var (bareCode, _, bareError) = DevRun("onnx", "check", onnx, "-P", Path.Combine(AppContext.BaseDirectory, "Idrak.Abstraction.dll"));
+            Check(bareCode == 2 && bareError.Contains("declares no plug-in", StringComparison.Ordinal), $"an assembly with no plug-in: {bareCode} {bareError}");
+
+            // One of Idrak's own optional packages that is not found adds nothing, and the check says the runtime is unavailable.
+            var absent = Idrak.Cli.Shared.PluginAssemblies.Own(["Idrak.Absent.Package"]);
+            var unavailable = OnnxCheckCommand.RuntimeCheck(absent, [], [], [], [1], 1, 1e-3f);
+            Check(absent.Count == 0 && OnnxCheckCommand.RuntimeLoader(absent) is null && unavailable.Status == "unavailable" && unavailable.Note == OnnxCheckCommand.NoRuntime,
+                $"a package not found: {absent.Count} provided, {unavailable}");
 
             // A wrong reference fails the check with exit code 1.
             reference["outputs"]![0]![0] = 100f;

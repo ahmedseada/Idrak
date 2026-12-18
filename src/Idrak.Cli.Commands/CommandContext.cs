@@ -12,22 +12,22 @@ using System.Text.Json.Nodes;
 namespace Idrak.Cli;
 
 /// <summary>
-/// What a command runs with: its parsed options and positional arguments, the common options (device, JSON output,
-/// verbosity, cache folder), the config file, and output helpers that print text or, with <c>--json</c>, one
+/// What a command runs with: its parsed options and positional arguments, the common options (device, plug-ins, JSON
+/// output, verbosity, cache folder), the config file, and output helpers that print text or, with <c>--json</c>, one
 /// JSON document.
 /// </summary>
 internal sealed class CommandContext : IDisposable
 {
     // Options every command accepts; the value-taking ones are listed for the parser.
     internal static readonly string[] CommonValueOptions =
-        ["--device", "--cache", "--config", "--log", "--threads", "--seed", "--format", "--columns", "--output", "--color", "--timeout", "--lang", "--lang-render"];
+        ["--device", "--plugin", "--cache", "--config", "--log", "--threads", "--seed", "--format", "--columns", "--output", "--color", "--timeout", "--lang", "--lang-render"];
     internal static readonly string[] CommonFlags = ["--json", "--quiet", "--verbose", "--help", "--offline", "--plain", "--profile"];
 
     /// <summary>Short forms every command accepts (plans/done/idrak-cli.md, "Short forms").</summary>
     internal static readonly IReadOnlyDictionary<string, string> CommonShortForms = new Dictionary<string, string>
     {
         ["-h"] = "--help", ["-d"] = "--device", ["-j"] = "--json", ["-q"] = "--quiet", ["-v"] = "--verbose",
-        ["-C"] = "--config", ["-O"] = "--output",
+        ["-P"] = "--plugin", ["-C"] = "--config", ["-O"] = "--output",
     };
 
     // Indented, and without escaping characters such as '+' that are safe outside HTML.
@@ -43,6 +43,8 @@ internal sealed class CommandContext : IDisposable
     private readonly HashSet<string> _flags;
     private Device? _device;
     private TextWriter? _log;
+    private List<object>? _plugins;
+    private IReadOnlyList<object>? _provided;
 
     private TextWriter? _outputFile;
     private CancellationTokenSource? _timeoutSource;
@@ -394,6 +396,21 @@ internal sealed class CommandContext : IDisposable
 
         Log(text);
     }
+
+    /// <summary>
+    /// Loads the assemblies given with <c>--plugin</c> (and the config's "plugins" list) before the command runs, each
+    /// one's plug-ins asked what they provide (<see cref="Shared.PluginAssemblies.Load"/>).
+    /// </summary>
+    /// <exception cref="UsageException">A file that does not exist, or an assembly that declares no plug-in.</exception>
+    /// <exception cref="CommandUnavailableException">Assemblies cannot be loaded here (a trimmed host).</exception>
+    internal void LoadPlugins() => _plugins = Shared.PluginAssemblies.Load([.. Options("--plugin"), .. Config.List("plugins")], Detail);
+
+    /// <summary>
+    /// What the plug-ins provide, in order: the <c>--plugin</c> assemblies' (in the order given), then those of Idrak's own
+    /// optional packages found (<see cref="Shared.PluginAssemblies.Optional"/>), these looked for the first time a command
+    /// asks. A command walks it in order and takes the first item of the contract it uses.
+    /// </summary>
+    internal IReadOnlyList<object> Plugins => _provided ??= [.. (_plugins ?? []), .. Shared.PluginAssemblies.Own(Shared.PluginAssemblies.Optional, Detail)];
 }
 
 /// <summary>The output formats of <c>--format</c>.</summary>

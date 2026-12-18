@@ -6,8 +6,8 @@ using System.Text;
 namespace Idrak.Cli.Shared;
 
 /// <summary>
-/// Concept pages for <c>idrak help topics</c> and <c>idrak help TOPIC</c>: devices, formats, models, config, env and
-/// exit codes. Listing the choices by name is not on the new design yet.
+/// Concept pages for <c>idrak help topics</c> and <c>idrak help TOPIC</c>: devices, formats, models, plugins,
+/// config, env and exit codes. Listing the choices by name is not on the new design yet.
 /// </summary>
 internal static class HelpTopics
 {
@@ -17,6 +17,7 @@ internal static class HelpTopics
         ("devices", "Device names, the default device, backends and what each device reports"),
         ("formats", "KV cache, checkpoint, dataset and tool-call formats"),
         ("models", "Model names (hub ids, folders, GGUF, .ikm, aliases) and the supported families"),
+        ("plugins", "Loading plug-in assemblies, and what their plug-ins provide"),
         ("config", "The config file, its keys and profiles"),
         ("env", "Every environment variable Idrak reads"),
         ("exit-codes", "What the tool's exit codes mean"),
@@ -37,6 +38,7 @@ internal static class HelpTopics
         "devices" => Devices,
         "formats" => Formats(),
         "models" => Models(),
+        "plugins" or "plug-ins" => Plugins,
         "config" => Config,
         "env" or "environment" => "idrak help env: every environment variable Idrak reads\n" + EnvironmentVariables.Reference(),
         "exit-codes" or "exitcodes" => ExitCodesPage,
@@ -198,6 +200,21 @@ internal static class HelpTopics
             """;
     }
 
+    private const string Plugins = """
+        idrak help plugins
+
+        -P/--plugin PATH (repeatable), or the config's "plugins" list, loads an assembly before the command runs. The
+        assembly names its plug-ins with [assembly: IdrakPlugin(typeof(X))] (X an IIdrakPlugin, Idrak.Abstraction.Plugins),
+        and each lists what it provides: implementations of the contracts the commands use. A command walks what every
+        plug-in provides in order (the -P assemblies in the order given, then Idrak's own optional packages) and takes the
+        first item of the contract it needs; nothing is registered or found by a name.
+
+        Idrak's own optional packages, which the tool does not reference, are found where the host references them or
+        they lie next to the tool: Idrak.Onnx.Runtime (ONNX Runtime, which idrak onnx check compares with).
+
+        Commands: idrak onnx check, idrak new plugin.
+        """;
+
     private const string Arabic = """
         idrak help arabic
 
@@ -235,7 +252,7 @@ internal static class HelpTopics
         idrak help config
 
         The config file (--config, IDRAK_CONFIG, or ~/.idrak/config.json) gives defaults; options on the command line
-        win. Keys: "device", "cache", "aliases" (NAME: {"model", "kv"}),
+        win. Keys: "device", "cache", "plugins" (a list of paths), "aliases" (NAME: {"model", "kv"}),
         "lang" (en or ar) and "lang-render" (auto, visual, visual-right or logical; idrak help arabic),
         "tokens" (written by idrak login; never printed), "profile" (the profile in use) and "profiles"
         (NAME: {keys...}): a profile's keys are read before the top-level ones, so one file serves a phone and a
