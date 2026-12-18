@@ -76,7 +76,10 @@ internal sealed unsafe partial class CpuBackend
             fixed (float* v = scratch)
             {
                 var each = new ReadCandidates(type, key.Kind, s, stored.Length, v, count);
-                var times = CpuChoices.RoundTimes(ref each, 2);
+                // (A read's candidates belong to its kind and its type together: no owner of their own holds whether they
+                // settled before, so each read waits for the runtime's quiet in full.)
+                bool unsettled = false;
+                var times = CpuChoices.RoundTimes(ref each, 2, ref unsettled);
                 native = CpuChoices.Pick(ref each, times, tie) == 1;
                 ProductRoutes.Chose("cpu", shape, string.Create(CultureInfo.InvariantCulture,
                     $"{(native ? "the kind's lane" : "the type's read")} (the type's read {times[0]:0.####} ms, the kind's lane {times[1]:0.####} ms)"));

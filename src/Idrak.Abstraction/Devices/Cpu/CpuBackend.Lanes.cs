@@ -2101,6 +2101,11 @@ internal sealed partial class CpuBackend
     // generation is measured again.
     private static int s_lanesForgotten;
 
+    // Whether a measurement of a weight's lanes settled with the runtime quiet in this process (CpuChoices.RoundTimes): the
+    // product tuner's own field. Every weight's candidates run the described lane's code (its plan's data, not its own
+    // code), compiled as it runs once one has settled.
+    private static bool s_productsSettledQuiet;
+
     // How many products' ties the pass has decided (each kept in the machine's record): a weight's settled lanes of an
     // earlier count are read from the record again (it may hold the decision); a tie's code stays until its own decision.
     private static int s_productTiesDecided;
@@ -2161,7 +2166,7 @@ internal sealed partial class CpuBackend
             // each one's median), none timed against a holder and none given a head start; the fastest kept for the
             // machine, a tie within 3 % re-timed head to head (CpuChoices.Pick).
             var each = new ChoiceRuns<TC>(product);
-            var times = CpuChoices.RoundTimes(ref each, count);
+            var times = CpuChoices.RoundTimes(ref each, count, ref s_productsSettledQuiet);
             var tie = new List<int>();
             best = product.Candidate(CpuChoices.Pick(ref each, times, tie));
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k),

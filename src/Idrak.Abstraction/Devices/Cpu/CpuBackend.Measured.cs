@@ -75,6 +75,12 @@ internal sealed partial class CpuBackend
     private static void KeepLanes(in LanesKey key, int value) =>
         key.Site.Keep(key.A, key.B, key.Vectors, key.Threads, Volatile.Read(ref s_lanesForgotten), value);
 
+    // Whether a measurement of the widths settled with the runtime quiet in this process (CpuChoices.RoundTimes): the
+    // width tuner's own field. Its candidates at every site run the same generic kernels by width, compiled as they run
+    // once one has settled; a site whose kernel reaches code anew compiles it on the measuring thread, and its settling
+    // then waits for the quiet in full.
+    private static bool s_widthsSettledQuiet;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static Lanes MeasureLanes<TR>(LanesKey key, ref TR run) where TR : struct, ILanesRun
     {
@@ -115,7 +121,7 @@ internal sealed partial class CpuBackend
             var scratch = new Scratch();
             measured.Redirect(ref scratch);
             var each = new LanesCandidates<TR>(measured, candidates[..count].ToArray());
-            var times = CpuChoices.RoundTimes(ref each, count);
+            var times = CpuChoices.RoundTimes(ref each, count, ref s_widthsSettledQuiet);
             var tie = new List<int>();
             int at = CpuChoices.Pick(ref each, times, tie);                // a tie re-timed, its outputs in scratch too
             scratch.End();

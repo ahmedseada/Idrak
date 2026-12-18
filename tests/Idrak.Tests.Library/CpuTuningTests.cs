@@ -40,9 +40,17 @@ internal abstract partial class Tests
         }
 
         var counted = new CountedRuns { Runs = new int[3] };
-        var times = CpuChoices.RoundTimes(ref counted, 3);
+        bool unsettled = false;
+        var times = CpuChoices.RoundTimes(ref counted, 3, ref unsettled);
         Check(times.Length == 3 && counted.Runs[0] == counted.Runs[1] && counted.Runs[1] == counted.Runs[2] && counted.Runs[0] >= 10,
             $"every candidate run alike: {string.Join(", ", counted.Runs)} runs");
+
+        // An owner whose candidates settled quiet before (its field set) times them alike too, and its field stays set.
+        var known = new CountedRuns { Runs = new int[3] };
+        bool settled = true;
+        times = CpuChoices.RoundTimes(ref known, 3, ref settled);
+        Check(times.Length == 3 && settled && known.Runs[0] == known.Runs[1] && known.Runs[1] == known.Runs[2] && known.Runs[0] >= 10,
+            $"settled before: every candidate run alike, the owner's field kept: {string.Join(", ", known.Runs)} runs");
         var picked = new CountedRuns { Runs = new int[3] };
         Check(CpuChoices.Pick(ref picked, [3.0, 1.0, 2.0]) == 1 && picked.Runs.Sum() == 0, "no tie: the fastest kept, nothing re-timed");
         int tie = CpuChoices.Pick(ref picked, [1.0, 1.02, 5.0]);
