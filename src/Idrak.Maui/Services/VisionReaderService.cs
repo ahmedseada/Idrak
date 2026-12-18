@@ -73,7 +73,7 @@ public sealed class VisionReaderService : IVisionReaderService
     private static (ChatMemoryEstimate Estimate, string Folder, string Architecture) Measure(VisionLoadRequest request)
     {
         var device = ChatModelService.DeviceOf(request.Device);
-        string folder = NotOnTheNewDesign.Yet<ICheckpointFormat>($"{request.Path}: a checkpoint format found by the path").Prepare(request.Path);
+        string folder = PretrainedModel.FormatOf(request.Path, null).Prepare(request.Path);
         string configPath = Path.Combine(folder, "config.json");
         var config = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject ?? throw new InvalidDataException($"{configPath} is not a JSON object.");
         string architecture = (string?)config["architectures"]?[0] ?? throw new InvalidDataException($"{configPath} names no architecture.");
@@ -95,7 +95,7 @@ public sealed class VisionReaderService : IVisionReaderService
     // weights' headers (nothing is read into memory), less the decoder's parameters.
     private static long CountVision(string folder, DecoderSpec spec)
     {
-        using var store = NotOnTheNewDesign.Yet<ICheckpointFormat>($"{folder}: a checkpoint format found by the path").Open(folder);
+        using var store = PretrainedModel.FormatOf(folder, null).Open(folder);
         long total = 0;
         foreach (string name in store.Names)
         {

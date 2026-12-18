@@ -172,7 +172,9 @@ public sealed class ChatModelService : IChatModelService
         return (folder, NotOnTheNewDesign.Yet<IPretrainedArchitecture>($"The architecture '{architecture}' by name").Spec(config, []));
     }
 
-    private static string Prepared(string path) => NotOnTheNewDesign.Yet<ICheckpointFormat>($"{path}: a checkpoint format found by the path").Prepare(path);
+    // The library's checkpoint format that opens the path (PretrainedModel.FormatOf: a .gguf file, read through no families
+    // here, so refused naming that; else a model folder of safetensors).
+    private static string Prepared(string path) => PretrainedModel.FormatOf(path, null).Prepare(path);
 
     internal static Device DeviceOf(string device) => IdrakMauiSettings.IsAuto(device) ? Device.Default : DeviceInformation.Named(device);
 

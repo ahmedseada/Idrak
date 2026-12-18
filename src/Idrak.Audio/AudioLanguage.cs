@@ -16,9 +16,9 @@ public static class AudioLanguage
     private static IAudioFamily? FindFamily(string architecture) =>
         throw new NotSupportedException($"The audio family '{architecture}' by name is not on the new design yet.");
 
-    // Finding the checkpoint format of a path is not on the new design yet.
-    private static ICheckpointFormat FormatFor(string path) =>
-        throw new NotSupportedException($"{path}: a checkpoint format found by the path is not on the new design yet.");
+    // The library's checkpoint format that opens the path, each asked in turn (PretrainedModel.FormatOf: a .gguf file, else a
+    // model folder of safetensors).
+    private static ICheckpointFormat FormatFor(string path) => Idrak.Models.PretrainedModel.FormatOf(path, null);
 
     /// <summary>
     /// The audio part of <paramref name="model"/> as its family reads it: null for a model whose config.json has no

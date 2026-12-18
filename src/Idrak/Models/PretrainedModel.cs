@@ -395,9 +395,12 @@ public sealed class PretrainedModel : IDisposable
     /// <summary>
     /// The library's checkpoint format that opens <paramref name="path"/>, each asked in turn (its own test of the path):
     /// a .gguf file or the folder prepared from one (read through <paramref name="families"/>' GGUF mappings), else a model
-    /// folder of safetensors.
+    /// folder of safetensors. The packages that load a checkpoint by its path (audio, the app services) find its format here.
     /// </summary>
-    internal static ICheckpointFormat FormatOf(string path, IFamilyProvider? families)
+    /// <param name="path">A .gguf file, the folder prepared from one, or a model folder.</param>
+    /// <param name="families">The families a .gguf file is read through (null: none, and preparing a .gguf file is refused naming that).</param>
+    /// <exception cref="FileNotFoundException">The path is neither a .gguf file nor a model folder.</exception>
+    public static ICheckpointFormat FormatOf(string path, IFamilyProvider? families)
     {
         foreach (var format in (ReadOnlySpan<ICheckpointFormat>)[new GgufCheckpointFormat(families), SafeTensorsCheckpointFormat.Format])
         {

@@ -194,9 +194,9 @@ public sealed class HifiGanVocoder : IVocoder, IDisposable
     /// </summary>
     public double DecoderChunkSeconds { get; set; } = 10;
 
-    // Finding the checkpoint format of a path is not on the new design yet.
-    private static ICheckpointFormat FormatFor(string path) =>
-        throw new NotSupportedException($"{path}: a checkpoint format found by the path is not on the new design yet.");
+    // The library's checkpoint format that opens the path, each asked in turn (PretrainedModel.FormatOf: a .gguf file, else a
+    // model folder of safetensors).
+    private static ICheckpointFormat FormatFor(string path) => Idrak.Models.PretrainedModel.FormatOf(path, null);
 
     /// <summary>
     /// Reads a HiFi-GAN checkpoint (<paramref name="path"/>: a folder with config.json and its tensors, or a file in it)
