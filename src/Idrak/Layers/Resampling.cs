@@ -10,8 +10,11 @@ namespace Idrak.Layers;
 /// <c>F.interpolate</c>: by a scale factor (output floor(H · factor)) or to a fixed size (<see cref="ToSize"/>), with the
 /// nearest input position or bilinear weights, corners aligned or not. A decoder's or a feature pyramid's upsampling step.
 /// </summary>
-public sealed class Upsample : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class Upsample : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeUpsample(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Resize(graph, this, input, outputShape);
@@ -126,8 +129,11 @@ public sealed class Upsample : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 /// <c>AdaptiveAvgPool2d</c>: output row o averages input rows floor(o · H / OH) to ceil((o + 1) · H / OH), exclusive (so
 /// windows may differ in size and overlap); columns likewise. Lets a classifier head take images of any size.
 /// </summary>
-public sealed class AdaptiveAvgPool2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class AdaptiveAvgPool2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeAdaptiveAvgPool(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.AdaptiveAvgPool(graph, this, input, outputShape);
@@ -157,8 +163,11 @@ public sealed class AdaptiveAvgPool2d : Module, Idrak.Onnx.Abstractions.IOnnxExp
 /// Adaptive max pooling over [N, C, H, W] (or [..., H, W]) to a fixed output size, over the windows of
 /// <see cref="AdaptiveAvgPool2d"/> (PyTorch's <c>AdaptiveMaxPool2d</c>).
 /// </summary>
-public sealed class AdaptiveMaxPool2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class AdaptiveMaxPool2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeAdaptiveMaxPool(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.AdaptiveMaxPool(graph, this, input, outputShape);

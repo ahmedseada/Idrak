@@ -19,8 +19,11 @@ namespace Idrak.Layers;
 /// (<see cref="FromWeights"/>: [dim, 3 · heads · headDim]).
 /// </para>
 /// </summary>
-public sealed class MultiHeadAttention : Module, ICachedModule, IAttentionCacheInfo, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class MultiHeadAttention : Module, ICachedModule, IAttentionCacheInfo, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeAttention(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Attention(graph, this, input, outputShape);
@@ -478,8 +481,11 @@ public enum BlockNormalization
 /// (or the block's own activation) of width ffDim between two projections, or a <see cref="Layers.FeedForward"/> block of its own
 /// (gated or plain, with or without biases).
 /// </summary>
-public sealed class TransformerEncoderLayer : Module, ICachedModule, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class TransformerEncoderLayer : Module, ICachedModule, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeTransformer(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.EncoderLayer(graph, this, input, outputShape);
@@ -786,8 +792,11 @@ public sealed class TransformerEncoderLayer : Module, ICachedModule, Idrak.Onnx.
 /// Adds fixed sinusoidal position information to [batch, time, dim] embeddings, so attention can tell
 /// positions apart. Supports sequences up to <see cref="MaxLength"/>.
 /// </summary>
-public sealed class PositionalEncoding : Module, ICachedModule, IPositionAware, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class PositionalEncoding : Module, ICachedModule, IPositionAware, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePositionalEncoding(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.PositionalEncoding(graph, this, input, outputShape);

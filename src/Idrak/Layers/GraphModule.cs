@@ -15,7 +15,7 @@ namespace Idrak.Layers;
 /// global_average_pool), following the ONNX operators of the same names. Values are read by position. Integer
 /// values such as shapes are computed on the host, so shape arithmetic works for any batch size. Constants are buffers:
 /// they move with the model and are saved with its weights. <see cref="ToJson"/> and <see cref="FromJson"/> describe a
-/// graph without layers. The ONNX importer creates these for models with skip connections, and the ONNX exporter writes
+/// graph, its layers through their own descriptions. The ONNX importer creates these for models with skip connections, and the ONNX exporter writes
 /// them back.
 /// </summary>
 public sealed class GraphModule : Module, Idrak.Onnx.Abstractions.IOnnxExportable
@@ -573,8 +573,8 @@ public sealed class GraphModule : Module, Idrak.Onnx.Abstractions.IOnnxExportabl
 
     /// <summary>
     /// The graph as JSON (format "idrak-graph/1"): nodes, constants' shapes and the integer constants. Weights and float
-    /// constants are not included; save them with <see cref="Idrak.ModuleFiles.Save(Module, string)"/>. A graph with
-    /// layer nodes cannot be described: describing a layer is not on the new design yet.
+    /// constants are not included; save them with <see cref="Idrak.ModuleFiles.Save(Module, string)"/>. A layer node holds
+    /// its layer's own description (<see cref="IDescribedLayer"/>); a layer that does not describe itself is refused.
     /// </summary>
     public JsonObject ToJson() => new()
     {
@@ -607,14 +607,17 @@ public sealed class GraphModule : Module, Idrak.Onnx.Abstractions.IOnnxExportabl
 
             if (n.Layer is not null)
             {
-                throw new NotSupportedException($"Describing the layer of node '{n.Output}' as JSON is not on the new design yet.");
+                node["layer"] = LayerDescriptions.Describe(n.Layer);
             }
 
             return (JsonNode)node;
         })]),
     };
 
-    /// <summary>Rebuilds a graph described by <see cref="ToJson"/> on <paramref name="device"/>, with zero constants and fresh layers (load the weights next).</summary>
+    /// <summary>
+    /// Rebuilds a graph described by <see cref="ToJson"/> on <paramref name="device"/>, with zero constants and fresh layers
+    /// (load the weights next); each layer made again from its description by a fixed switch over the library's type names.
+    /// </summary>
     public static GraphModule FromJson(JsonObject description, Device? device = null)
     {
         if ((string?)description["format"] != Format)
@@ -635,7 +638,7 @@ public sealed class GraphModule : Module, Idrak.Onnx.Abstractions.IOnnxExportabl
             [.. n["inputs"]!.AsArray().Select(i => (string)i!)],
             (string)n["output"]!,
             n["attributes"]?.DeepClone().AsObject(),
-            n["layer"] is JsonObject ? throw new NotSupportedException("Creating a layer from its JSON description is not on the new design yet.") : (Module?)null));
+            n["layer"] is JsonObject layer ? LayerDescriptions.Create(layer, device) : null));
         return new GraphModule((string)description["input"]!, (string)description["output"]!, nodes, constants, integers);
     }
 

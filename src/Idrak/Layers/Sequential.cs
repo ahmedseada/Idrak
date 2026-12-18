@@ -20,8 +20,11 @@ namespace Idrak.Layers;
 /// };
 /// </code>
 /// </summary>
-public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeSequential(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Sequential(graph, this, input);

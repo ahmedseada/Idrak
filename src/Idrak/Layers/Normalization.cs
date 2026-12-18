@@ -10,8 +10,11 @@ namespace Idrak.Layers;
 /// the batch mean and variance during training (and running averages in evaluation), then applies a
 /// learned per-channel scale (gamma) and shift (beta). Speeds up and stabilizes training of deep networks.
 /// </summary>
-public sealed class BatchNorm : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class BatchNorm : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeBatchNorm(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.BatchNorm(graph, this, input, outputShape);
@@ -116,8 +119,11 @@ public sealed class BatchNorm : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 /// per-channel scale and shift apply (PyTorch's <c>GroupNorm</c>). Independent of the batch size, so it trains the same with
 /// one image as with many (detection and segmentation backbones); one group is layer norm over (C, H, W), C groups instance norm.
 /// </summary>
-public sealed class GroupNorm : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class GroupNorm : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeGroupNorm(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.GroupNorm(graph, this, input, outputShape);
@@ -270,8 +276,11 @@ public sealed class ChannelNormalize : Module
 /// Layer normalization over the last dimension: each sample (or token) is normalized on its own, then scaled
 /// and shifted per feature. The standard normalization of transformers; independent of batch size.
 /// </summary>
-public sealed class LayerNorm : Module, INamedWeights, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class LayerNorm : Module, INamedWeights, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeLayerNorm(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.LayerNorm(graph, this, input, outputShape);

@@ -6,8 +6,11 @@ using Idrak.Layers.Abstractions;
 namespace Idrak.Layers;
 
 /// <summary>Logistic sigmoid activation; squashes values into (0, 1).</summary>
-public sealed class Sigmoid : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class Sigmoid : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePlain("sigmoid");
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Sigmoid(graph, input, outputShape);
@@ -20,8 +23,11 @@ public sealed class Sigmoid : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 }
 
 /// <summary>Hyperbolic tangent activation; squashes values into (-1, 1).</summary>
-public sealed class Tanh : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class Tanh : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePlain("tanh");
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Tanh(graph, input, outputShape);
@@ -34,8 +40,11 @@ public sealed class Tanh : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 }
 
 /// <summary>Rectified linear unit activation: max(x, 0).</summary>
-public sealed class ReLU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class ReLU : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePlain("relu");
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Relu(graph, input, outputShape);
@@ -51,8 +60,11 @@ public sealed class ReLU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 /// Randomly zeroes a fraction <see cref="Probability"/> of the inputs during training (and scales the
 /// rest by 1 / (1 - p)) to reduce overfitting. In evaluation mode it passes inputs through unchanged.
 /// </summary>
-public sealed class Dropout : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class Dropout : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeDropout(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Dropout(input);
@@ -124,8 +136,11 @@ public sealed class Dropout : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 }
 
 /// <summary>Gaussian error linear unit, the standard activation in transformers.</summary>
-public sealed class GELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class GELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePlain("gelu");
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Gelu(graph, input, outputShape);
@@ -143,8 +158,11 @@ public sealed class GELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 /// runs and is differentiated on every device without a kernel of its own; <see cref="GELU"/> (the tanh form) is the
 /// fused one.
 /// </summary>
-public sealed class ExactGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class ExactGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePlain("gelu_exact");
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.ExactGelu(graph, input, outputShape);
@@ -175,8 +193,11 @@ public sealed class ExactGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 }
 
 /// <summary>Quick GELU, x · sigmoid(1.702 · x): the activation of OpenAI's CLIP (transformers' "quick_gelu").</summary>
-public sealed class QuickGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class QuickGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePlain("quick_gelu");
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.QuickGelu(graph, input, outputShape);
@@ -192,8 +213,11 @@ public sealed class QuickGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 /// Softmax over the last dimension, turning scores into probabilities. Use it for inference output only:
 /// train with raw scores and <see cref="Losses.CrossEntropy(Tensor, Tensor)"/>, which applies log-softmax itself.
 /// </summary>
-public sealed class Softmax : Module, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class Softmax : Module, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribePlain("softmax");
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Softmax(graph, input, outputShape);

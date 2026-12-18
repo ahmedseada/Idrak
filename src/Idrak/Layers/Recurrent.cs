@@ -10,8 +10,11 @@ namespace Idrak.Layers;
 /// forget-gate bias starts at 1 so the layer remembers by default, which helps long sequences train. Optionally
 /// bidirectional and stacked (<see cref="RecurrentModule"/>).
 /// </summary>
-public sealed class LSTM : RecurrentModule, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class LSTM : RecurrentModule, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeLstm(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Lstm(graph, this, input, outputShape);
@@ -83,8 +86,11 @@ public sealed class LSTM : RecurrentModule, Idrak.Onnx.Abstractions.IOnnxExporta
 /// stacked (<see cref="RecurrentModule"/>), and with the candidate's recurrent bias kept apart (PyTorch's <c>b_hn</c>), so
 /// PyTorch's weights load exactly.
 /// </summary>
-public sealed class GRU : RecurrentModule, Idrak.Onnx.Abstractions.IOnnxExportable
+public sealed class GRU : RecurrentModule, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
+    /// <inheritdoc />
+    System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeGru(this);
+
     /// <inheritdoc />
     Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
         IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Gru(graph, this, input, outputShape);
