@@ -213,7 +213,7 @@ public sealed class FontMap
     /// <summary>Where the map was read from (a file's path, or a resource's name).</summary>
     public string Source { get; }
 
-    // The SHA-256 of the bytes the map was read from: what a font converted with it is kept under (FontCache).
+    // The SHA-256 of the bytes the map was read from (the map's identity: two maps read from the same bytes are the same).
     internal string Digest { get; private set; } = "";
 
     /// <summary>The OpenType script tags of the tables made from it.</summary>
@@ -809,8 +809,8 @@ public interface IFontMapper
 
 /// <summary>
 /// The name of the library's font mapper (Idrak.Imaging): "opentype" (the map's substitutions, classes and mark
-/// positions as OpenType tables, with mark anchors measured from the font's ink). Picking one by its name is not on the
-/// new design yet.
+/// positions as OpenType tables, with mark anchors measured from the font's ink). Idrak.Imaging's FontFiles takes the
+/// mapper <see cref="FontMaps.Mapper"/> names by a fixed switch over its own.
 /// </summary>
 public static class FontMappers
 {
@@ -819,8 +819,19 @@ public static class FontMappers
 }
 
 /// <summary>
-/// The settings of the font maps fonts are matched against as they are read. A font file with a map beside it
-/// (FONT.ttf and FONT<see cref="SidecarSuffix"/>) is mapped by that map.
+/// A face a font map made of a font (an <see cref="IFontMapper"/>'s): it holds the map that made it, so
+/// <see cref="FontMaps.MappedBy"/> reads it from the face itself.
+/// </summary>
+public interface IMappedFontFace : IFontFace
+{
+    /// <summary>The map that made this face.</summary>
+    FontMap Map { get; }
+}
+
+/// <summary>
+/// The settings of the font maps fonts are matched against as they are read (Idrak.Imaging's FontFiles reads and maps
+/// them: the caller's maps, then the library's). A font file with a map beside it (FONT.ttf and
+/// FONT<see cref="SidecarSuffix"/>) is mapped by that map.
 /// Nothing is fixed: the library's maps (<see cref="Builtin"/>), the maps beside fonts (<see cref="Sidecars"/>), the
 /// drawn glyphs (<see cref="Drawing"/>) and the mapper (<see cref="Mapper"/>) are settings. A font no map fits is given
 /// back as it was read: the same face.
@@ -836,8 +847,6 @@ public static class FontMaps
     /// <summary>What a map beside a font file is named after the font's name without its extension: FONT.ttf, FONT.map.json.</summary>
     public const string SidecarSuffix = ".map.json";
 
-    private static readonly ConditionalWeakTable<IFontFace, FontMap> Mapped = [];
-
     /// <summary>Whether the library's maps are matched against fonts (on unless <see cref="BuiltinVariable"/> turns them off).</summary>
     public static bool Builtin { get; set; } = !ComputeResources.SwitchedOff(Environment.GetEnvironmentVariable(BuiltinVariable));
 
@@ -850,14 +859,11 @@ public static class FontMaps
     /// <summary>The mapper that applies maps (<see cref="FontMappers.OpenType"/>).</summary>
     public static string Mapper { get; set; } = FontMappers.OpenType;
 
-    /// <summary>
-    /// The map that made <paramref name="face"/> (also of the converted font <see cref="FontCache"/> gave back for a face
-    /// it made), or null for a face no map made.
-    /// </summary>
+    /// <summary>The map that made <paramref name="face"/> (the one it holds, <see cref="IMappedFontFace"/>), or null for a face no map made.</summary>
     public static FontMap? MappedBy(IFontFace face)
     {
         ArgumentNullException.ThrowIfNull(face);
-        return Mapped.TryGetValue(face, out var map) ? map : null;
+        return face is IMappedFontFace mapped ? mapped.Map : null;
     }
 
     /// <summary>The map file that belongs beside the font file <paramref name="fontPath"/>: FONT.ttf, FONT.map.json.</summary>

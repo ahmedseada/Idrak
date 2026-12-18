@@ -185,7 +185,7 @@ internal static class PageDrawing
 
     // The hand's features a page asks for that the font's own GSUB lists, each turned on ("+PAIR"), the hand's alternates
     // picked per glyph ("ALTS=random"); null for none. Read from the font, not from the map that made it, so a mapped face
-    // and the font converted from it (FontCache), or a made font and the file written from it, ask the same.
+    // and the TrueType font written from it, or a made font and the file written from it, ask the same.
     internal static string[]? Asked(IFontFace font, IReadOnlyList<string>? hand)
     {
         if (hand is null || hand.Count == 0)

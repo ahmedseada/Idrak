@@ -20,7 +20,7 @@ dotnet add package Idrak.Imaging
 | Transforms | `PillowImageOps` (resize with Pillow's filters, rank filters, blur, blends, point maps), the named transforms of `ImageTransforms` ("grayscale", "max_width", "contrast", ...), and scan degradations ("rotate", "perspective", "noise", "speckle", "fade", "tint", "stain", "lowres", "bleed"; seeded) mixed by the scan profiles of `ScanProfiles` ("clean", "office", "old", "fax", or one written as text) |
 | Preprocessing | `ImagePreprocessor`: a model family's resize, crop, rescale and normalization from its preprocessor config, on the host or the device |
 | Chat images | `ChatImageDecoder`: the images of a chat request (data URLs, files, bytes) decoded once |
-| Fonts | `OpenTypeFormat` ("opentype": .ttf, .otf and .ttc with TrueType or CFF outlines, in C#), "cff" (a bare CFF program) and "type1" (PFB, PFA, and a PDF's embedded Type 1 program: eexec, subroutines, flex, accents), read by their first bytes with their glyph names and built-in encodings, `TrueTypeWriter` ("truetype" in `FontWriters`: any face as a .ttf, whole or a subset that keeps its glyph ids, with its layout tables and their closure or without them; a legacy font's mapped face is converted once into a complete TrueType font and kept by `FontCache`, `IDRAK_FONT_CACHE`; WOFF, read and written, comes from the `Idrak.Imaging.Plugins` package), `CoverageRasterizer` ("coverage": exact area coverage, unhinted; in `OutlineRasterizers`); text shaping in `TextShapers` ("general" for every script, "arabic" for the joining scripts: HarfBuzz's OpenType path, every GSUB and GPOS lookup kind) with the Unicode bidirectional algorithm (`Bidi`, UAX #9 complete with embeddings, isolates and paired brackets, checked against the Unicode conformance files) and `ArabicPresentationForms` (shaping to presentation forms for terminals and fonts without layout tables), glyph for glyph as HarfBuzz on real Arabic fonts (Amiri, Cairo, Reem Kufi, IBM Plex Sans Arabic, Tajawal); `OpenTypeFeatures` (a font's layout features for a script); `TextLayout` (lines: wrapping, direction, alignment, justification, fallback fonts) and `TextRenderer` |
+| Fonts | `OpenTypeFormat` ("opentype": .ttf, .otf and .ttc with TrueType or CFF outlines, in C#), "cff" (a bare CFF program) and "type1" (PFB, PFA, and a PDF's embedded Type 1 program: eexec, subroutines, flex, accents), read by their first bytes with their glyph names and built-in encodings, `TrueTypeWriter` ("truetype" in `FontWriters`: any face as a .ttf, whole or a subset that keeps its glyph ids, with its layout tables and their closure or without them; a legacy font's mapped face written as one TrueType font like any other; WOFF, read and written, comes from the `Idrak.Imaging.Plugins` package), `CoverageRasterizer` ("coverage": exact area coverage, unhinted; in `OutlineRasterizers`); text shaping in `TextShapers` ("general" for every script, "arabic" for the joining scripts: HarfBuzz's OpenType path, every GSUB and GPOS lookup kind) with the Unicode bidirectional algorithm (`Bidi`, UAX #9 complete with embeddings, isolates and paired brackets, checked against the Unicode conformance files) and `ArabicPresentationForms` (shaping to presentation forms for terminals and fonts without layout tables), glyph for glyph as HarfBuzz on real Arabic fonts (Amiri, Cairo, Reem Kufi, IBM Plex Sans Arabic, Tajawal); `OpenTypeFeatures` (a font's layout features for a script); `TextLayout` (lines: wrapping, direction, alignment, justification, fallback fonts) and `TextRenderer` |
 | Pages | the page layouts of `PageLayouts` ("letter": an official letter with a three-place header, emblem, rule, subject, body, signature block with a pen-drawn signature, stamp and footer, the emblem, stamp and signature shape profiles drawn by pens; "plain"): a `PageContent` drawn in a `PageStyle`, every choice from the page's seed, with its text in reading order (plan 18) |
 | Documents | the page drawer "coverage" (`DocumentPageDrawers`: any `DocumentPage`, whatever format read it, drawn to pixels), the text setter "shaped" (`DocumentTextSetters`: text set into lines of placed glyphs in any script, as a form field's appearance needs), `DocumentShapes` and `DocumentShapeStyle` (a page of shapes and laid-out text written through any `IDocumentPageBuilder` as vector paths and real text); see "Documents" below |
 | Training | `ImageFolderSource` (class folders, and the "images" source of `SampleSources`), augmentations for the `DataLoader` (`RandomFlip`, `RandomShift`, `RandomRotation`, `GaussianNoise`; "flip" and "shift" in `Augmentations`) |
@@ -54,12 +54,11 @@ using (var file = File.Create("out/sans-subset.ttf"))
   writer embeds its subsets through this writer.
 - **Not written:** OpenType with CFF outlines, WOFF2, a variable font's variations (its default instance is written),
   and the `kern`, `BASE`, `JSTF` and `MATH` tables.
-- **Legacy fonts converted once:** a face a font map makes complete (`FontMaps`: a legacy layout's characters, the glyphs
-  drawn for what it lacks, its ligatures and pairs as layout tables) is written once as a TrueType font and kept by
-  `FontCache` in a folder (`IDRAK_FONT_CACHE`; default `fonts` under the cache folder; `0`, `off`, `false` or `no`: not
-  kept, mapped and drawn at every read; `--font-maps cache=on|off|DIR` in the `idrak` tool), named by a hash of the
-  font, its map and the drawing settings, written only where the drive has room. `FontFormats.Read` then opens it as a
-  plain TrueType face: a few milliseconds instead of mapping and drawing again, and the same outlines and pages either way.
+- **Legacy fonts mapped as they are read:** `FontFiles.Read` gives a legacy font back as the face a font map makes of it
+  (`FontMaps`: a legacy layout's characters, the glyphs drawn for what it lacks, its ligatures and pairs as layout
+  tables; the map beside the file, else the caller's maps, then the library's). The face holds its map
+  (`FontMaps.MappedBy`); its tables and drawn glyphs are made on first use. Nothing is kept between reads: a caller
+  keeps the faces it reads. Written as TrueType (`TrueTypeWriter`), it draws the same outlines and pages.
 
 ## Documents
 
@@ -111,5 +110,5 @@ page's image (`WriteText`); `idrak data synth --format pdf` and `pdf-vector` wri
 ## Contracts
 
 Every contract this package serves is shared, in Idrak.Abstraction (`IImageCodec`, `IImageEncoder`, `IImageTransform`,
-`IAugmentation`, `ImageData`, `IFontFormat`, `IFontWriter`, `FontCache`, `IOutlineRasterizer`, `ITextShaper`,
+`IAugmentation`, `ImageData`, `IFontFormat`, `IFontWriter`, `IOutlineRasterizer`, `ITextShaper`,
 `IPageLayout`, `DocumentPageDrawers`, `IDocumentTextSetter`), and this package has the built-ins.

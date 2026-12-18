@@ -326,7 +326,7 @@ internal sealed class BenchDocumentsCommand : Command
         {
             try
             {
-                font = NotOnTheNewDesign.Yet<IReadOnlyList<IFontFace>>($"Picking the font format of {fontFile.Text}") is { Count: > 0 } faces ? faces[0] : throw new UsageException($"{fontFile.From}: {fontFile.Text} holds no font.");
+                font = Idrak.Imaging.FontFiles.Read(fontFile.Text) is { Count: > 0 } faces ? faces[0] : throw new UsageException($"{fontFile.From}: {fontFile.Text} holds no font.");
             }
             catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException or ArgumentException)
             {
@@ -808,7 +808,7 @@ internal sealed class BenchDocumentsCommand : Command
         // The library's document settings as the environment gives them (every variable the table names for this command,
         // and the CPU's), beside the limits every run read under (measured once where no variable sets them).
         var ordered = new JsonObject();
-        var names = EnvironmentVariables.For("bench documents").Select(v => v.Name).Concat(["IDRAK_CPU_THREADS", "IDRAK_CPU_MEMORY_LIMIT_MB", "IDRAK_FONT_CACHE"]);
+        var names = EnvironmentVariables.For("bench documents").Select(v => v.Name).Concat(["IDRAK_CPU_THREADS", "IDRAK_CPU_MEMORY_LIMIT_MB"]);
         foreach (string name in names.Distinct().Order(StringComparer.Ordinal))
         {
             if (Environment.GetEnvironmentVariable(name) is { Length: > 0 } value)
