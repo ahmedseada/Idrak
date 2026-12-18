@@ -234,9 +234,8 @@ public sealed class IdrakAudioLanguagePart : PretrainedAudio, IAudioTuningPart
     private readonly IReadOnlySet<string> _stored;
     private readonly Func<ITensorStore> _open;
 
-    // Picking the config's feature extractor by its name is not on the new design yet.
-    private static IAudioFeatureExtractor FeaturesNamed(string name, AudioFeatureOptions options) =>
-        throw new NotSupportedException($"The audio feature extractor '{name}' by name is not on the new design yet.");
+    // The config's feature extractor: the library's it names (AudioFeatureExtractors.Of).
+    private static IAudioFeatureExtractor FeaturesNamed(string name, AudioFeatureOptions options) => AudioFeatureExtractors.Of(name, options);
 
     internal IdrakAudioLanguagePart(IdrakAudioConfig encoder, IdrakAudioProjectorConfig projector, IReadOnlySet<string> stored, int token, int? begin, int? end,
         IImageAttentionRule attention, Func<ITensorStore> open)

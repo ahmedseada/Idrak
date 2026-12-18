@@ -19,9 +19,8 @@ public sealed class IdrakAudioCtcModel : ICtcSpeechModel
     private readonly IReadOnlyList<(string Name, Tensor Tensor, int[] Stored, bool Transposed)> _layout;
     private readonly IdrakAudioTranscriber _transcriber;
 
-    // Picking the config's feature extractor by its name is not on the new design yet.
-    private static IAudioFeatureExtractor FeaturesNamed(string name, AudioFeatureOptions options) =>
-        throw new NotSupportedException($"The audio feature extractor '{name}' by name is not on the new design yet.");
+    // The config's feature extractor: the library's it names (AudioFeatureExtractors.Of).
+    private static IAudioFeatureExtractor FeaturesNamed(string name, AudioFeatureOptions options) => AudioFeatureExtractors.Of(name, options);
 
     internal IdrakAudioCtcModel(IdrakAudioConfig config, IdrakAudioWeights weights, IPretrainedTokenizer tokenizer, Device device)
     {

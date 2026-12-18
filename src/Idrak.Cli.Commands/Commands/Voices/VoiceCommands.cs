@@ -170,7 +170,7 @@ internal sealed class VoiceAddCommand : Command
             IVoiceConverter converter;
             using (var loading = new ProgressLine(context, $"loading the converter {converterArgument} on {device}", unit: ProgressUnit.Elapsed))
             {
-                converter = VoiceConverters.Load(converterFolder, new VoiceConverterLoadOptions { Device = device });
+                converter = VoiceConverters.Load(converterFolder, new VoiceConverterLoadOptions { Device = device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.VoiceConverters });
                 loading.Clear();
             }
 

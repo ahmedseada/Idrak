@@ -32,4 +32,19 @@ public static class Vocoders
 {
     /// <summary>The library's default vocoder, "griffin-lim".</summary>
     public static string DefaultName => GriffinLimVocoder.DefaultName;
+
+    /// <summary>The library's names, in order: griffin-lim.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([GriffinLimVocoder.DefaultName]);
+
+    /// <summary>
+    /// The library's vocoder <paramref name="name"/> (griffin-lim, case ignored) for the mel layout of
+    /// <paramref name="options"/>. A vocoder of its own weights (HiFi-GAN's) is loaded from its folder, not by a name.
+    /// </summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IVocoder Of(string name, AudioFeatureOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, GriffinLimVocoder.DefaultName, StringComparison.OrdinalIgnoreCase) ? new GriffinLimVocoder(options)
+            : throw new ArgumentException($"The vocoder '{name}' is not registered (the library's: {GriffinLimVocoder.DefaultName}; HiFi-GAN loads from its folder).", nameof(name));
+    }
 }

@@ -43,26 +43,83 @@ public interface IAudioCodec
 /// <summary>
 /// Reads sound files with the codec that knows their format. The library's codecs, each reached directly: <see
 /// cref="Idrak.Audio.WavCodec"/> (RIFF/WAVE: PCM 8, 16, 24 and 32 bits, float 32 and 64, WAVE_FORMAT_EXTENSIBLE; not
-/// compressed variants or RF64), <see cref="Idrak.Audio.FlacCodec"/> and <see cref="Idrak.Audio.Mp3Codec"/>. Finding the
-/// codec that knows a file is not on the new design yet: finding it stops.
+/// compressed variants or RF64), <see cref="Idrak.Audio.FlacCodec"/> and <see cref="Idrak.Audio.Mp3Codec"/>. A file is
+/// offered to them in order (<see cref="Library"/>), each asked from the file's first bytes whether it is its format.
 /// </summary>
 public static class AudioCodecs
 {
     /// <summary>The bytes of a file's start that <see cref="IAudioCodec.ReadInfo"/> receives.</summary>
     public const int HeaderBytes = 64 * 1024;
 
+    private static readonly IAudioCodec[] Codecs = [new WavCodec(), new FlacCodec(), new Mp3Codec()];
+
+    /// <summary>The library's codecs, in the order a file is offered to them: wav, flac, mp3.</summary>
+    public static IReadOnlyList<IAudioCodec> Library { get; } = Array.AsReadOnly(Codecs);
+
     // The codecs in the order a file is offered to them: those that list the path's extension first (a .wav file is the
-    // WAV codec's before a codec that finds a frame sync inside its samples is asked), then the rest. Finding them by the
-    // path's extension and the file's first bytes is not on the new design yet.
-    private static IEnumerable<IAudioCodec> CodecsFor(string path) =>
-        throw new NotSupportedException($"{path}: finding the audio codec that reads it is not on the new design yet.");
+    // WAV codec's before a codec that finds a frame sync inside its samples is asked), then the rest, each group in the
+    // library's order.
+    private static IAudioCodec[] CodecsFor(string path)
+    {
+        string extension = Path.GetExtension(path);
+        if (extension.Length == 0 || Lists(Codecs[0], extension))
+        {
+            return Codecs;
+        }
+
+        var ordered = new IAudioCodec[Codecs.Length];
+        int count = 0;
+        foreach (var codec in Codecs)
+        {
+            if (Lists(codec, extension))
+            {
+                ordered[count++] = codec;
+            }
+        }
+
+        foreach (var codec in Codecs)
+        {
+            if (!Lists(codec, extension))
+            {
+                ordered[count++] = codec;
+            }
+        }
+
+        return ordered;
+    }
+
+    // Whether `codec` lists `extension` (with the dot, case ignored).
+    private static bool Lists(IAudioCodec codec, string extension)
+    {
+        foreach (string listed in codec.Extensions)
+        {
+            if (string.Equals(listed, extension, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Whether a codec lists the extension of <paramref name="path"/>.</summary>
-    /// <exception cref="NotSupportedException">Always for now: picking among the codecs is not on the new design yet.</exception>
     public static bool CanDecode(string path)
     {
         string extension = Path.GetExtension(path);
-        return extension.Length > 0 && CodecsFor(path).Any(c => c.Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase));
+        if (extension.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var codec in Codecs)
+        {
+            if (Lists(codec, extension))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The rate, channels and length of a sound file, or null when no codec knows its format.</summary>
@@ -195,7 +252,7 @@ public static class AudioCodecs
             }
         }
 
-        throw new InvalidDataException($"{path}: not an audio format the codecs read.");
+        throw new InvalidDataException($"{path}: not an audio format the codecs read (wav, flac, mp3).");
     }
 
     /// <summary>

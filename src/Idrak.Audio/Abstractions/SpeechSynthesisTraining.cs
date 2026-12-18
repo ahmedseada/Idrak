@@ -86,11 +86,25 @@ public interface ISpeechSynthesisObjective
 /// <summary>
 /// The speech synthesis training objectives. The library's (Idrak.Audio): "durations"
 /// (<see cref="Idrak.Audio.DurationSynthesisObjective"/>: the mean absolute log-mel error with the given durations, plus
-/// the mean squared log-duration error weighted by <see cref="SpeechTrainingOptions.DurationLossWeight"/>). Picking one
-/// by its name is not on the new design yet.
+/// the mean squared log-duration error weighted by <see cref="SpeechTrainingOptions.DurationLossWeight"/>), chosen by
+/// its name (<see cref="Of"/>).
 /// </summary>
 public static class SpeechSynthesisObjectives
 {
     /// <summary>"durations".</summary>
     public const string Durations = "durations";
+
+    private static readonly ISpeechSynthesisObjective DurationsObjective = new Idrak.Audio.DurationSynthesisObjective();
+
+    /// <summary>The library's names, in order: durations.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Durations]);
+
+    /// <summary>The library's speech synthesis objective <paramref name="name"/> (durations, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static ISpeechSynthesisObjective Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Durations, StringComparison.OrdinalIgnoreCase) ? DurationsObjective
+            : throw new ArgumentException($"The speech synthesis objective '{name}' is not registered (the library's: {Durations}).", nameof(name));
+    }
 }

@@ -51,11 +51,8 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
     /// <inheritdoc />
     public int SampleRate => _synthesizer.SampleRate;
 
-    // Picking the voice stores by name is not on the new design yet; without a name, the built-in folder store, reached
-    // directly.
-    private static IVoiceStore StoreNamed(string? name) => name is null
-        ? new FolderVoiceStore(FolderVoiceStore.DefaultRoot, VoiceStores.FolderName)
-        : throw new NotSupportedException($"The voice store '{name}' by name is not on the new design yet.");
+    // The voice store named (the library's, VoiceStores.Of); without a name, the built-in folder store.
+    private static IVoiceStore StoreNamed(string? name) => VoiceStores.Of(name ?? VoiceStores.FolderName);
 
     /// <summary>The checkpoint's speakers, then the installed voices of the store (the given one, or "folder").</summary>
     public IReadOnlyList<string> Voices => [.. _synthesizer.Voices, .. (_store ?? StoreNamed(null)).List().Select(v => v.Name)];

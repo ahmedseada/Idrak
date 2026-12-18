@@ -30,9 +30,7 @@ public static class AdversarialSynthesisTrainer
     /// <summary>The files of a checkpoint folder that only resuming reads (the run's state, both optimizers' state).</summary>
     public static IReadOnlyList<string> StateFiles { get; } = [SpeechTrainer.StateFile, SpeechTrainer.OptimizerFile, DiscriminatorOptimizerFile];
 
-    // Picking the augmentations by name is not on the new design yet.
-    private static IAudioAugmentation AugmentationNamed(string name) =>
-        throw new NotSupportedException($"The audio augmentation '{name}' by name is not on the new design yet.");
+    private static IAudioAugmentation AugmentationNamed(string name) => AudioAugmentations.Of(name);
 
     /// <summary>
     /// Trains <paramref name="model"/> on <paramref name="train"/> for <see cref="SpeechTrainingOptions.Steps"/> steps (see

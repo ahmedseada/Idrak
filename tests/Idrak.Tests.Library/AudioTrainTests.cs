@@ -20,6 +20,7 @@ internal abstract partial class Tests
     [
         ("audio train: CtcAlignment.Viterbi gives torchaudio's forced_align path of each utterance of ctc/reference/logp-step1.npy exactly, its log-probability within 1e-4, each label's start and length from the path; MinimumSteps counts a step between equal labels; too few steps, a blank label and a label out of range refused", AudioTrainViterbi),
         ("audio train: a speech source's JSON round trip; SpeechSources.Order a seeded permutation per pass", AudioTrainSpeechSources),
+        ("audio families: the families a caller hands over, walked by name: a model made through IdrakAudio's family (SpeechModels.Create) loads back through the list; without the list, or with families none of which states the architecture, it is not registered naming them; Idrak.Audio.Plugins' lists name their families; a voice converter, a synthesis model and an audio part refused alike without families; VITS's phonemizer and romanizer are its own, uroman-arabic covering Arabic", AudioFamiliesHandedOver),
         ("audio train: AudioAugmentations: \"speed\" makes the sound 1/factor as long (a factor of 1 the same sound), \"noise\" adds white noise at the drawn signal-to-noise ratio, \"spec-mask\" fills at most its masks' widths with the mean feature and leaves the rest; RandomFor gives the same draws for the same seed, pass and utterance and others for another pass; the options' JSON round trip and refusals", AudioTrainAugmentations),
     ];
 
@@ -268,6 +269,73 @@ internal abstract partial class Tests
         int alphabet = string.Concat(texts).Distinct().Count() + 2;
         return new BpeTrainer().Train([file],
             new TokenizerTrainingOptions { VocabularySize = alphabet, MinFrequency = 1, PreTokenizer = TokenizerTrainers.Metaspace, Workers = 1 });
+    }
+
+    internal static void AudioFamiliesHandedOver(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // host only: once
+        }
+
+        void NotRegistered(Action load, string what, params string[] named)
+        {
+            try
+            {
+                load();
+                Check(false, $"{what}: loaded");
+            }
+            catch (NotSupportedException e)
+            {
+                Check(e.Message.Contains("not registered", StringComparison.Ordinal) && named.All(n => e.Message.Contains(n, StringComparison.Ordinal)), $"{what}: {e.Message}");
+            }
+        }
+
+        var builtIn = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech;
+        Check(builtIn.Select(f => f.Name).SequenceEqual([Idrak.Audio.Plugins.Whisper.WhisperFamily.Architecture, IdrakAudioFamily.Architecture])
+              && Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis.Select(f => f.Name).SequenceEqual([IdrakAudioFamily.Architecture, Idrak.Audio.Plugins.Vits.VitsSpeechFamily.Architecture])
+              && Idrak.Audio.Plugins.BuiltInAudioFamilies.VoiceConverters.Single().Name == Idrak.Audio.Plugins.OpenVoice.OpenVoiceFamily.FamilyName
+              && Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage.Single() is Idrak.Audio.Plugins.IdrakAudio.IdrakAudioLanguageFamily, "the package's lists");
+        Check(SpeechModels.FamilyOf(IdrakAudioFamily.Architecture, builtIn) is IdrakAudioFamily && SpeechModels.FamilyOf("idrak-audio-x", builtIn) is null
+              && SpeechSynthesisModels.FamilyOf(Idrak.Audio.Plugins.Vits.VitsSpeechFamily.Architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis) is Idrak.Audio.Plugins.Vits.VitsSpeechFamily,
+            "FamilyOf by name");
+
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-audio-families-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var tokenizer = ToneTokenizer(folder, ["ab", "ba"]);
+            string model = Path.Combine(folder, "model");
+            NotRegistered(() => SpeechModels.Create(model, ToneSpec(), tokenizer), "Create without families", "no family was handed over");
+            using (var made = SpeechModels.Create(model, ToneSpec(), tokenizer, new SpeechCreateOptions { Device = Device.Cpu, Families = builtIn }))
+            {
+                Check(made is IdrakAudioCtcModel, $"made: {made.GetType().Name}");
+            }
+
+            using (var loaded = SpeechModels.Load(model, new SpeechModelOptions { Device = Device.Cpu, Families = builtIn }))
+            {
+                Check(loaded is IdrakAudioCtcModel, $"loaded back through the list: {loaded.GetType().Name}");
+            }
+
+            NotRegistered(() => SpeechModels.Load(model), "Load without families", IdrakAudioFamily.Architecture, "no family was handed over");
+            NotRegistered(() => SpeechModels.Load(model, new SpeechModelOptions { Families = [new Idrak.Audio.Plugins.Whisper.WhisperFamily()] }), "Load with Whisper alone",
+                Idrak.Audio.Plugins.Whisper.WhisperFamily.Architecture);
+            NotRegistered(() => SpeechSynthesisModels.Load(model), "a synthesis load without families", "no family was handed over");
+            NotRegistered(() => VoiceConverters.Load(model), "a voice converter without families", "no family was handed over");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        // VITS's text front end: its own phonemizer (espeak-ng, the default) and romanizer (uroman-arabic for Arabic).
+        Check(Idrak.Audio.Plugins.Vits.VitsPlugin.Phonemizers.Single().Name == "espeak-ng" && Idrak.Audio.Plugins.Vits.VitsPlugin.Romanizers.Single().Name == Idrak.Audio.Plugins.Vits.VitsPlugin.UromanArabic,
+            "VITS's phonemizer and romanizer");
+        Check(TextRomanizers.For("abc \u0645\u0631\u062D\u0628\u0627", Idrak.Audio.Plugins.Vits.VitsPlugin.Romanizers)?.Name == Idrak.Audio.Plugins.Vits.VitsPlugin.UromanArabic
+              && TextRomanizers.For("plain text", Idrak.Audio.Plugins.Vits.VitsPlugin.Romanizers) is null && TextRomanizers.For("\u0645", []) is null, "the romanizer that covers a text");
+        var needs = new SpeechTextNeeds { Romanized = true, Romanizers = Idrak.Audio.Plugins.Vits.VitsPlugin.Romanizers };
+        Check(needs.Missing("\u0645\u0631\u062D\u0628\u0627") is null && new SpeechTextNeeds { Romanized = true }.Missing("\u0645") is { } none && none.Contains("none", StringComparison.Ordinal),
+            "what a romanised checkpoint misses, with and without the family's romanizers");
     }
 
     internal static JsonObject ToneSpec(bool convolution = false) => new()

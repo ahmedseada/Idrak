@@ -12,8 +12,8 @@ namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
 /// <c>idrak data audio FILE|DIR... -o DIR</c> (plan 21, S7): sound files converted (channels mixed, resampled, written as
-/// WAV or MP3), optionally cut into pieces by a splitter (<see cref="AudioSplitters"/>: at pauses or fixed lengths; picking
-/// it by its name is not on the new design yet), with a manifest.jsonl a speech data source reads, and
+/// WAV or MP3), optionally cut into pieces by a splitter (<see cref="AudioSplitters.Of"/>: at pauses or fixed lengths, by
+/// its name), with a manifest.jsonl a speech data source reads, and
 /// statistics of the lengths, rates and channels.
 /// </summary>
 internal sealed class DataAudioCommand : Command
@@ -146,9 +146,9 @@ internal sealed class DataAudioCommand : Command
         IAudioSplitter? splitter;
         try
         {
-            splitter = split == "none" ? null : NotOnTheNewDesign.Yet<IAudioSplitter>($"Picking the audio splitter '{split}' by its name");
+            splitter = split == "none" ? null : AudioSplitters.Of(split);
         }
-        catch (NotSupportedException e)
+        catch (ArgumentException e)
         {
             throw new UsageException($"--split: {e.Message} (or none)");
         }
@@ -187,9 +187,9 @@ internal sealed class DataAudioCommand : Command
         IAudioCleaner[] cleaners;
         try
         {
-            cleaners = [.. choice.Stages.Select(stage => NotOnTheNewDesign.Yet<IAudioCleaner>($"Picking the audio cleaning stage '{stage}' by its name"))];
+            cleaners = [.. choice.Stages.Select(AudioCleaners.Of)];
         }
-        catch (NotSupportedException e)
+        catch (ArgumentException e)
         {
             throw new UsageException($"--clean: {e.Message}");
         }
@@ -390,7 +390,7 @@ internal sealed class DataAudioCommand : Command
     // Aligns `source` with the CTC model at `model` into DIR/alignments.jsonl: progress per batch, the notes, the count.
     private static string Align(CommandContext context, string model, SpeechSource source, string output)
     {
-        using var recognizer = SpeechModels.Load(model, new SpeechModelOptions { Device = context.Device });
+        using var recognizer = SpeechModels.Load(model, new SpeechModelOptions { Device = context.Device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech });
         var ctc = recognizer as ICtcSpeechModel
             ?? throw new UsageException($"--align {model} is a {recognizer.GetType().Name}: alignments come from a CTC speech model's best paths (an ICtcSpeechModel).");
         Directory.CreateDirectory(output);

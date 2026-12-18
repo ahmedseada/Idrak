@@ -31,9 +31,8 @@ public sealed class IdrakAudioTtsModel : ITrainableSpeechSynthesizer
     private readonly ConcurrentDictionary<Rune, bool> _readable = new();
     private bool _disposed;
 
-    // Picking the config's feature extractor by its name is not on the new design yet.
-    private static IAudioFeatureExtractor FeaturesNamed(string name, AudioFeatureOptions options) =>
-        throw new NotSupportedException($"The audio feature extractor '{name}' by name is not on the new design yet.");
+    // The config's feature extractor: the library's it names (AudioFeatureExtractors.Of).
+    private static IAudioFeatureExtractor FeaturesNamed(string name, AudioFeatureOptions options) => AudioFeatureExtractors.Of(name, options);
 
     internal IdrakAudioTtsModel(IdrakAudioConfig config, IdrakAudioWeights weights, IPretrainedTokenizer tokenizer, Device device)
     {
@@ -276,11 +275,8 @@ public sealed class IdrakAudioTtsModel : ITrainableSpeechSynthesizer
         return (audio.Samples, modelTime, Stopwatch.GetElapsedTime(vocoderStart));
     }
 
-    // Picking the vocoders by name is not on the new design yet; none named is the library's Griffin-Lim, reached
-    // directly.
-    private static IVocoder VocoderNamed(string? name, AudioFeatureOptions options) => name is null
-        ? new GriffinLimVocoder(options)
-        : throw new NotSupportedException($"The vocoder '{name}' by name is not on the new design yet.");
+    // The vocoder named (the library's, Vocoders.Of); none named is the library's Griffin-Lim.
+    private static IVocoder VocoderNamed(string? name, AudioFeatureOptions options) => Vocoders.Of(name ?? Vocoders.DefaultName, options);
 
     // The call's vocoder, else the app's (Vocoder), else the config's or the library's default, made for this model's mel
     // layout; one that reads another layout or makes another rate is refused.

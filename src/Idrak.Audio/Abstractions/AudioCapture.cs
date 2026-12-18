@@ -102,15 +102,33 @@ public static class AudioCaptures
     /// <summary>Android's AAudio (libaaudio.so, Android 8.0, API 26, and later).</summary>
     public const string Aaudio = "aaudio";
 
+    private static readonly IAudioCapture[] All = [new Idrak.Audio.WinmmCapture(), new Idrak.Audio.AlsaCapture(), new Idrak.Audio.AAudioCapture()];
+
+    /// <summary>The library's captures, in the order <see cref="ForThisMachine"/> asks them: winmm, alsa, aaudio.</summary>
+    public static IReadOnlyList<IAudioCapture> Library { get; } = Array.AsReadOnly(All);
+
+    /// <summary>The library's capture <paramref name="name"/> (winmm, alsa or aaudio, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IAudioCapture Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (var capture in All)
+        {
+            if (string.Equals(capture.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return capture;
+            }
+        }
+
+        throw new ArgumentException($"The audio capture '{name}' is not registered (the library's: {Winmm}, {Alsa}, {Aaudio}).", nameof(name));
+    }
+
     /// <summary>The first capture that can run on this machine.</summary>
-    /// <exception cref="NotSupportedException">
-    /// None can; the message gives each one's reason. Always for now: picking among the captures is not on the new design
-    /// yet.
-    /// </exception>
+    /// <exception cref="NotSupportedException">None can; the message gives each one's reason.</exception>
     public static IAudioCapture ForThisMachine()
     {
         var reasons = new List<string>();
-        foreach (var capture in Captures())
+        foreach (var capture in All)
         {
             if (capture.IsAvailable(out string reason))
             {
@@ -123,8 +141,4 @@ public static class AudioCaptures
         throw new NotSupportedException($"No audio capture can record on this machine ({string.Join("; ", reasons)}); "
             + "or pipe the sound in from a recorder.");
     }
-
-    // Picking the first capture that can run is not on the new design yet.
-    private static IEnumerable<IAudioCapture> Captures() =>
-        throw new NotSupportedException("Picking an audio capture is not on the new design yet.");
 }

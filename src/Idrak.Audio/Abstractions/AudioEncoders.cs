@@ -36,21 +36,39 @@ public interface IAudioEncoder
 
 /// <summary>
 /// Writes sound files. The library's encoders, each reached directly: <see cref="Idrak.Audio.WavEncoder"/> (PCM 8, 16, 24
-/// and 32 bits and float 32; WAVE_FORMAT_EXTENSIBLE past two channels or 16 bits) and <see cref="Idrak.Audio.Mp3Encoder"/>.
-/// Finding the encoder of a file's extension is not on the new design yet.
+/// and 32 bits and float 32; WAVE_FORMAT_EXTENSIBLE past two channels or 16 bits) and <see cref="Idrak.Audio.Mp3Encoder"/>;
+/// <see cref="For"/> is the one a path's extension names.
 /// </summary>
 public static class AudioEncoders
 {
-    // Finding the encoder of a path's extension is not on the new design yet.
-    private static IAudioEncoder EncoderFor(string path) =>
-        throw new NotSupportedException($"{path}: finding the audio encoder of its extension is not on the new design yet.");
+    private static readonly IAudioEncoder[] Encoders = [new WavEncoder(), new Mp3Encoder()];
+
+    /// <summary>The library's encoders, in the order a path's extension is asked of them: wav, mp3.</summary>
+    public static IReadOnlyList<IAudioEncoder> Library { get; } = Array.AsReadOnly(Encoders);
+
+    /// <summary>The library's encoder of <paramref name="path"/>'s extension (.wav, .mp3, case ignored).</summary>
+    /// <exception cref="NotSupportedException">Another extension, or none: not registered, the message naming the library's.</exception>
+    public static IAudioEncoder For(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        string extension = Path.GetExtension(path);
+        foreach (var encoder in Encoders)
+        {
+            if (string.Equals(encoder.Extension, extension, StringComparison.OrdinalIgnoreCase))
+            {
+                return encoder;
+            }
+        }
+
+        throw new NotSupportedException($"{path}: an audio encoder of '{extension}' files is not registered (the library's write .wav and .mp3).");
+    }
 
     /// <summary>Writes <paramref name="audio"/> to <paramref name="path"/> with the encoder of its extension (the folder is created).</summary>
-    /// <exception cref="NotSupportedException">Always for now: finding the encoder of the extension is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">No encoder writes the extension (<see cref="For"/>).</exception>
     public static void Save(string path, AudioData audio, AudioEncodeOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(audio);
-        var encoder = EncoderFor(path);
+        var encoder = For(path);
         string? folder = Path.GetDirectoryName(Path.GetFullPath(path));
         if (folder is not null)
         {

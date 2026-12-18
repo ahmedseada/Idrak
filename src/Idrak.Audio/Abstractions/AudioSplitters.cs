@@ -88,4 +88,20 @@ public static class AudioSplitters
 
     /// <summary>Pieces of a fixed length.</summary>
     public const string Seconds = "seconds";
+
+    private static readonly IAudioSplitter SilenceSplitter = new Idrak.Audio.SilenceSplitter();
+    private static readonly IAudioSplitter SecondsSplitter = new Idrak.Audio.SecondsSplitter();
+
+    /// <summary>The library's names, in order: silence, seconds.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Silence, Seconds]);
+
+    /// <summary>The library's audio splitter <paramref name="name"/> (silence, seconds, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IAudioSplitter Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Silence, StringComparison.OrdinalIgnoreCase) ? SilenceSplitter
+            : string.Equals(name, Seconds, StringComparison.OrdinalIgnoreCase) ? SecondsSplitter
+            : throw new ArgumentException($"The audio splitter '{name}' is not registered (the library's: {Silence}, {Seconds}).", nameof(name));
+    }
 }

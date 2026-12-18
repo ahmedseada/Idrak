@@ -12,8 +12,8 @@ namespace Idrak.Cli.Commands.Data;
 /// <summary>
 /// <c>idrak data mel FILE... -o DIR</c> (plan 21, S7): a model's input features of sound files, written as NumPy .npy
 /// files with the options they were taken with (features.json), for inspection and comparison with another
-/// implementation. The features are the library's log-mel (<see cref="Idrak.Audio.LogMelFeatures"/>), reached directly;
-/// another extractor by its name is not on the new design yet.
+/// implementation. The features are the library's extractor --extractor names (<see cref="AudioFeatureExtractors.Of"/>),
+/// log-mel (<see cref="Idrak.Audio.LogMelFeatures"/>) by default.
 /// </summary>
 internal sealed class DataMelCommand : Command
 {
@@ -39,7 +39,7 @@ internal sealed class DataMelCommand : Command
           -o, --out DIR          the folder to write
               --preprocessor F   a preprocessor_config.json (sampling_rate, n_fft, hop_length, feature_size,
                                  chunk_length), or a model folder that has one
-              --extractor NAME   the feature extractor by its name (default: log-mel; another is not on the new design yet)
+              --extractor NAME   the feature extractor by its name (the library's: log-mel, the default)
               --sample-rate R    the features' rate (default 16000)
               --window-size N    the frame's samples, n_fft (default 400)
               --hop-size N       samples between frames (default 160)
@@ -92,7 +92,7 @@ internal sealed class DataMelCommand : Command
         try
         {
             extractor = context.Option("--extractor") is { } name
-                ? NotOnTheNewDesign.Yet<IAudioFeatureExtractor>($"Picking the audio feature extractor '{name}' by its name")
+                ? AudioFeatureExtractors.Of(name, options)
                 : new Idrak.Audio.LogMelFeatures(options);
             _ = extractor.FramesFor(options.SampleRate);                       // the options are checked now
         }

@@ -102,6 +102,13 @@ public sealed record SpeechSynthesisCheckpoint(string Architecture, JsonObject C
 /// <summary>How a synthesis model is loaded.</summary>
 public sealed record SpeechSynthesisLoadOptions
 {
+    /// <summary>
+    /// The speech synthesis families the checkpoint's architecture is read through, walked in order, each one's name
+    /// compared (for example Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.Synthesis</c>); an architecture none of them
+    /// states is refused as not registered. None by default: the families are the app's to hand over.
+    /// </summary>
+    public IReadOnlyList<ISpeechSynthesisFamily> Families { get; init; } = [];
+
     /// <summary>The device the model runs on; null: <see cref="Device.Default"/>.</summary>
     public Device? Device { get; init; }
 
@@ -178,6 +185,12 @@ public sealed record SpeechTextNeeds
     /// <summary>The checkpoint reads romanised text: text of another script is romanised first (by the <see cref="TextRomanizers"/> entry that covers it).</summary>
     public bool Romanized { get; init; }
 
+    /// <summary>The phonemizers here, as the family that read the checkpoint hands them over (the first is the default).</summary>
+    public IReadOnlyList<ITextPhonemizer> Phonemizers { get; init; } = [];
+
+    /// <summary>The romanizers here, as the family that read the checkpoint hands them over, asked in order whether they cover a script.</summary>
+    public IReadOnlyList<ITextRomanizer> Romanizers { get; init; } = [];
+
     /// <summary>
     /// What is missing for the checkpoint to read <paramref name="text"/> here, or null when nothing is: for a phonemes
     /// checkpoint, a phonemizer (the one it names, or any); for a romanised one
@@ -188,8 +201,8 @@ public sealed record SpeechTextNeeds
     {
         if (Phonemes)
         {
-            var phonemizers = PhonemizerNames();
-            if (Phonemizer is { } name && !phonemizers.Contains(name, StringComparer.Ordinal))
+            var phonemizers = Phonemizers.Select(p => p.Name).ToList();
+            if (Phonemizer is { } name && !Phonemizers.Any(p => string.Equals(p.Name, name, StringComparison.Ordinal)))
             {
                 return $"it reads phonemes{Language()} from the phonemizer '{name}', which is not here "
                     + $"(here: {(phonemizers.Count == 0 ? "none" : string.Join(", ", phonemizers))})";
@@ -202,9 +215,9 @@ public sealed record SpeechTextNeeds
             }
         }
 
-        if (Romanized && text is not null && HasOtherScript(text) && RomanizerFor(text) is null)
+        if (Romanized && text is not null && HasOtherScript(text) && TextRomanizers.For(text, Romanizers) is null)
         {
-            var romanizers = RomanizerNames();
+            var romanizers = Romanizers.Select(r => r.Name).ToList();
             return "it reads romanised text, and no romanizer here covers this text's script "
                 + $"(here: {(romanizers.Count == 0 ? "none" : string.Join(", ", romanizers))})";
         }
@@ -214,13 +227,6 @@ public sealed record SpeechTextNeeds
 
     private string Language() => PhonemeLanguage is { Length: > 0 } language ? $" ({language})" : "";
 
-    // Looking up the phonemizers and romanizers is not on the new design yet.
-    private static IReadOnlyList<string> PhonemizerNames() => throw new NotSupportedException("Listing the phonemizers is not on the new design yet.");
-
-    private static IReadOnlyList<string> RomanizerNames() => throw new NotSupportedException("Listing the romanizers is not on the new design yet.");
-
-    private static ITextRomanizer? RomanizerFor(string text) =>
-        throw new NotSupportedException("Finding the romanizer that covers a text's script is not on the new design yet.");
 
     private static bool HasOtherScript(string text)
     {
@@ -251,9 +257,27 @@ public interface ITextFrontEndSynthesisFamily : ISpeechSynthesisFamily
 /// <summary>Loads a text-to-speech model from a folder: its config.json names the family, the checkpoint format reads its tensors.</summary>
 public static class SpeechSynthesisModels
 {
-    // Finding a checkpoint's text-to-speech family by its architecture name is not on the new design yet.
-    private static ISpeechSynthesisFamily FamilyNamed(string architecture) =>
-        throw new NotSupportedException($"The speech synthesis family '{architecture}' by name is not on the new design yet.");
+    /// <summary>The first of <paramref name="families"/> whose name is <paramref name="architecture"/>; null when none is.</summary>
+    public static ISpeechSynthesisFamily? FamilyOf(string architecture, IReadOnlyList<ISpeechSynthesisFamily> families)
+    {
+        ArgumentNullException.ThrowIfNull(architecture);
+        ArgumentNullException.ThrowIfNull(families);
+        foreach (var family in families)
+        {
+            if (string.Equals(family.Name, architecture, StringComparison.Ordinal))
+            {
+                return family;
+            }
+        }
+
+        return null;
+    }
+
+    // The family of the architecture among those handed over; refused, not registered, where none states it.
+    private static ISpeechSynthesisFamily FamilyNamed(string architecture, IReadOnlyList<ISpeechSynthesisFamily> families) =>
+        FamilyOf(architecture, families) ?? throw new NotSupportedException(families.Count == 0
+            ? $"The speech synthesis family '{architecture}' is not registered: no family was handed over (give SpeechSynthesisLoadOptions.Families, such as Idrak.Audio.Plugins' BuiltInAudioFamilies.Synthesis)."
+            : $"The speech synthesis family '{architecture}' is not registered: none of the families handed over states it ({string.Join(", ", families.Select(f => f.Name))}).");
 
     // The library's checkpoint format that opens the path, each asked in turn (PretrainedModel.FormatOf: a .gguf file, else a
     // model folder of safetensors).
@@ -261,7 +285,7 @@ public static class SpeechSynthesisModels
 
     /// <summary>
     /// Loads the model at <paramref name="path"/> (a folder with config.json and a checkpoint) through the family
-    /// config.json's "architectures" names; finding it by that name is not on the new design yet.
+    /// config.json's "architectures" names, the first of the options' <see cref="SpeechSynthesisLoadOptions.Families"/> of that name.
     /// </summary>
     /// <exception cref="FileNotFoundException">There is no config.json.</exception>
     /// <exception cref="InvalidDataException">config.json names no architecture.</exception>
@@ -270,7 +294,7 @@ public static class SpeechSynthesisModels
     public static ISpeechSynthesizer Load(string path, SpeechSynthesisLoadOptions? options = null)
     {
         options ??= new SpeechSynthesisLoadOptions();
-        return options.Training ? LoadForTraining(path, options) : Read(path, (family, checkpoint) => family.Read(checkpoint, options));
+        return options.Training ? LoadForTraining(path, options) : Read(path, options.Families, (family, checkpoint) => family.Read(checkpoint, options));
     }
 
     /// <summary>
@@ -283,7 +307,7 @@ public static class SpeechSynthesisModels
     public static IAdversarialSpeechSynthesizer LoadForTraining(string path, SpeechSynthesisLoadOptions? options = null)
     {
         var training = (options ?? new SpeechSynthesisLoadOptions()) with { Training = true };
-        return Read(path, (family, checkpoint) => family is ITrainableSpeechSynthesisFamily trainable ? trainable.ReadForTraining(checkpoint, training)
+        return Read(path, training.Families, (family, checkpoint) => family is ITrainableSpeechSynthesisFamily trainable ? trainable.ReadForTraining(checkpoint, training)
             : throw new NotSupportedException($"Speech synthesis family '{family.Name}' does not train against discriminators (it is no ITrainableSpeechSynthesisFamily): "
                 + "its models speak but are not trained here."));
     }
@@ -292,27 +316,29 @@ public static class SpeechSynthesisModels
     /// What the model at <paramref name="path"/> needs to read text (a phonemizer, a romanizer), from its files alone: its
     /// weights are not loaded. The family config.json names answers when it is an <see cref="ITextFrontEndSynthesisFamily"/>;
     /// another reads text as it is (<see cref="SpeechTextNeeds.None"/>). <see cref="SpeechTextNeeds.Missing"/> then says
-    /// what of it is not available here, so a model that cannot speak is listed with its reason before it is loaded.
+    /// what of it is not available here, so a model that cannot speak is listed with its reason before it is loaded. The
+    /// family is the first of <paramref name="families"/> of that name (none given: none is, and the architecture is refused).
     /// </summary>
     /// <exception cref="FileNotFoundException">There is no config.json.</exception>
     /// <exception cref="InvalidDataException">config.json names no architecture, or a file the family reads is not what it should be.</exception>
-    /// <exception cref="NotSupportedException">The architecture has no family.</exception>
-    public static SpeechTextNeeds TextNeeds(string path)
+    /// <exception cref="NotSupportedException">None of the families states the architecture (not registered).</exception>
+    public static SpeechTextNeeds TextNeeds(string path, IReadOnlyList<ISpeechSynthesisFamily>? families = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
+        families ??= [];
         string folder = Directory.Exists(path) ? path : FormatFor(path).Prepare(path);
         var (config, architecture) = Config(folder);
-        return FamilyNamed(architecture) is ITextFrontEndSynthesisFamily family ? family.TextNeeds(config, folder) : SpeechTextNeeds.None;
+        return FamilyNamed(architecture, families) is ITextFrontEndSynthesisFamily family ? family.TextNeeds(config, folder) : SpeechTextNeeds.None;
     }
 
-    // The checkpoint at `path` read by the family its config.json names.
-    private static T Read<T>(string path, Func<ISpeechSynthesisFamily, SpeechSynthesisCheckpoint, T> read)
+    // The checkpoint at `path` read by the family its config.json names, among `families`.
+    private static T Read<T>(string path, IReadOnlyList<ISpeechSynthesisFamily> families, Func<ISpeechSynthesisFamily, SpeechSynthesisCheckpoint, T> read)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         var format = FormatFor(path);
         string folder = format.Prepare(path);
         var (config, architecture) = Config(folder);
-        var family = FamilyNamed(architecture);
+        var family = FamilyNamed(architecture, families);
         using var tensors = format.Open(folder);
         return read(family, new SpeechSynthesisCheckpoint(architecture, config, tensors, folder, () => format.Open(folder), []));
     }
@@ -340,7 +366,7 @@ public static class SpeechSynthesisModels
     /// model.safetensors in float32, the tokenizer as tokenizer.json when it is an <c>IPretrainedTokenizer</c> and the family wrote
     /// none, the family's files) and loaded from there, so it is a model like any other: it speaks, trains and saves (plan 21, S6).
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the architecture's family by its name is not on the new design yet, or it makes no models from a description.</exception>
+    /// <exception cref="NotSupportedException">None of the options' synthesis families states the architecture (not registered), or it makes no models from a description.</exception>
     /// <exception cref="InvalidDataException">The spec names no architecture.</exception>
     /// <exception cref="IOException">The folder holds files and <see cref="SpeechCreateOptions.Overwrite"/> is off.</exception>
     public static ISpeechSynthesizer Create(string folder, JsonObject spec, ITokenizer tokenizer, SpeechCreateOptions? options = null)
@@ -350,10 +376,10 @@ public static class SpeechSynthesisModels
         ArgumentNullException.ThrowIfNull(tokenizer);
         options ??= new SpeechCreateOptions();
         string architecture = SpeechModels.Architecture(spec, options);
-        var family = FamilyNamed(architecture) as ICreatableSynthesisFamily
+        var family = FamilyNamed(architecture, options.SynthesisFamilies) as ICreatableSynthesisFamily
             ?? throw new NotSupportedException($"Speech synthesis family '{architecture}' cannot make a model from a description (it reads checkpoints only).");
         SpeechModels.CheckFolder(folder, options);
         SpeechModels.Write(folder, architecture, family.Create(spec, tokenizer, options.Seed), tokenizer);
-        return Load(folder, new SpeechSynthesisLoadOptions { Device = options.Device });
+        return Load(folder, new SpeechSynthesisLoadOptions { Device = options.Device, Families = options.SynthesisFamilies });
     }
 }

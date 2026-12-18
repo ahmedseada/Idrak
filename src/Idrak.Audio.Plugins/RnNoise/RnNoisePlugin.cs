@@ -5,14 +5,17 @@ namespace Idrak.Audio.Plugins.RnNoise;
 
 /// <summary>
 /// RNNoise (xiph's learned noise suppressor, its classic recurrent network) as the live audio processor
-/// <see cref="ProcessorName"/> ("rnnoise"). The library has no learned denoiser; without this plug-in "rnnoise" is an
-/// unknown processor. Its model is RNNoise's model file, read when a stage opens
-/// (<see cref="LocateModel"/>).
+/// <see cref="ProcessorName"/> ("rnnoise"). The library has no learned denoiser; a pipeline names "rnnoise" where its
+/// caller hands over <see cref="Processor"/> (<c>AudioPipeline.Parse(text, [RnNoisePlugin.Processor])</c>), else it is an
+/// unknown processor. Its model is RNNoise's model file, read when a stage opens (<see cref="LocateModel"/>).
 /// </summary>
 public static class RnNoisePlugin
 {
     /// <summary>The processor's name in a pipeline, "rnnoise".</summary>
     public const string ProcessorName = "rnnoise";
+
+    /// <summary>The processor, for the list a pipeline's caller hands over.</summary>
+    public static IAudioProcessor Processor { get; } = new RnNoiseProcessor();
 
     /// <summary>The environment variable naming the model file when a step gives no <c>model=</c>: "IDRAK_RNNOISE_MODEL".</summary>
     public const string ModelVariable = "IDRAK_RNNOISE_MODEL";

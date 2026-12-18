@@ -72,7 +72,7 @@ var clock = Stopwatch.StartNew();
 void Step(string what) => Console.WriteLine($"[{clock.Elapsed.TotalSeconds,6:0.0} s] {what}");
 
 Step($"loading {model} on {device}");
-using var recognizer = SpeechModels.Load(model, new SpeechModelOptions { Device = device });
+using var recognizer = SpeechModels.Load(model, new SpeechModelOptions { Device = device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech });
 var audio = AudioCodecs.Decode(audioPath);
 Step($"{Path.GetFileName(audioPath)}: {audio.Duration.TotalSeconds:0.00} s, {audio.Channels} channel(s) at {audio.SampleRate} Hz");
 var transcription = new TranscriptionOptions

@@ -32,7 +32,8 @@ internal static class AudioInputs
     /// <summary>
     /// How a chat generator reads <paramref name="model"/>'s sounds (a source for <c>ChatGenerator.Parts</c>, disposed by
     /// the caller), or null with the reason when it reads none: a model without <c>audio_config</c> (no reason), or one
-    /// whose audio family is not found (its message: finding it by its name is not on the new design yet).
+    /// whose audio family is not among the tool's (Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.AudioLanguage</c>; its message
+    /// names them).
     /// </summary>
     public static ISoftPartSource? For(PretrainedModel model, out string? reason)
     {
@@ -45,7 +46,7 @@ internal static class AudioInputs
                 return model.OpenPart(ChatParts.Audio, model.Device);
             }
 
-            return AudioLanguage.Attach(model) is { } audio ? new ChatAudioParts(audio) : null;
+            return AudioLanguage.Attach(model, families: Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage) is { } audio ? new ChatAudioParts(audio) : null;
         }
         catch (NotSupportedException e)
         {

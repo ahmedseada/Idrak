@@ -143,6 +143,24 @@ public static class AudioAugmentations
     /// <summary>Time and frequency masks.</summary>
     public const string SpecMask = "spec-mask";
 
+    private static readonly IAudioAugmentation SpeedAugmentation = new Idrak.Audio.SpeedAugmentation();
+    private static readonly IAudioAugmentation NoiseAugmentation = new Idrak.Audio.NoiseAugmentation();
+    private static readonly IAudioAugmentation SpecMaskAugmentation = new Idrak.Audio.SpecMaskAugmentation();
+
+    /// <summary>The library's names, in order: speed, noise, spec-mask.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Speed, Noise, SpecMask]);
+
+    /// <summary>The library's audio augmentation <paramref name="name"/> (speed, noise, spec-mask, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IAudioAugmentation Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Speed, StringComparison.OrdinalIgnoreCase) ? SpeedAugmentation
+            : string.Equals(name, Noise, StringComparison.OrdinalIgnoreCase) ? NoiseAugmentation
+            : string.Equals(name, SpecMask, StringComparison.OrdinalIgnoreCase) ? SpecMaskAugmentation
+            : throw new ArgumentException($"The audio augmentation '{name}' is not registered (the library's: {Speed}, {Noise}, {SpecMask}).", nameof(name));
+    }
+
     /// <summary>
     /// The random draws of augmentation <paramref name="name"/> for utterance <paramref name="utterance"/> in pass
     /// <paramref name="epoch"/> of a run seeded with <paramref name="seed"/>: the same on every run (the name hashed

@@ -17,13 +17,9 @@ namespace Idrak.Audio;
 /// </summary>
 public static class SpeechSynthesisTrainer
 {
-    // Picking the augmentations by name is not on the new design yet.
-    private static IAudioAugmentation AugmentationNamed(string name) =>
-        throw new NotSupportedException($"The audio augmentation '{name}' by name is not on the new design yet.");
+    private static IAudioAugmentation AugmentationNamed(string name) => AudioAugmentations.Of(name);
 
-    // Picking a model's synthesis objective by its name is not on the new design yet.
-    private static ISpeechSynthesisObjective ObjectiveNamed(string name) =>
-        throw new NotSupportedException($"The speech synthesis objective '{name}' by name is not on the new design yet.");
+    private static ISpeechSynthesisObjective ObjectiveNamed(string name) => SpeechSynthesisObjectives.Of(name);
 
     /// <summary>
     /// Trains <paramref name="model"/> on <paramref name="train"/> for <see cref="SpeechTrainingOptions.Steps"/> steps (see

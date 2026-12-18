@@ -207,8 +207,8 @@ public interface ICreatableAudioFamily : IAudioFamily
 
 /// <summary>
 /// What the audio-language families share: whether a checkpoint has an audio part. The library has no family: a family is an
-/// application of these contracts, brought by an app or a plug-in (Idrak.Audio.Plugins' IdrakAudio family is one). Finding a
-/// checkpoint's family by its name is not on the new design yet.
+/// application of these contracts, brought by an app or a plug-in (Idrak.Audio.Plugins' IdrakAudio family is one) and handed
+/// over to the loader (<see cref="Idrak.Audio.AudioLanguage.Attach"/>).
 /// </summary>
 public static class AudioFamilies
 {

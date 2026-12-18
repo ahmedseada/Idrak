@@ -16,6 +16,12 @@ public static class VitsPlugin
 {
     /// <summary>uroman's Arabic romanizer's name: "uroman-arabic".</summary>
     public const string UromanArabic = "uroman-arabic";
+
+    /// <summary>The phonemizers this package brings, the first the default: espeak-ng.</summary>
+    public static IReadOnlyList<ITextPhonemizer> Phonemizers { get; } = Array.AsReadOnly<ITextPhonemizer>([new EspeakNg.EspeakNgPhonemizer()]);
+
+    /// <summary>The romanizers this package brings, asked in order whether they cover a script: uroman-arabic.</summary>
+    public static IReadOnlyList<ITextRomanizer> Romanizers { get; } = Array.AsReadOnly<ITextRomanizer>([new UromanArabicRomanizer()]);
 }
 
 /// <summary>
@@ -47,6 +53,8 @@ public sealed class VitsSpeechFamily : ITrainableSpeechSynthesisFamily, ITextFro
             PhonemeLanguage = tokenizer.Phonemize ? tokenizer.PhonemeLanguage : null,
             Phonemizer = tokenizer.Phonemize ? tokenizer.Phonemizer : null,
             Romanized = tokenizer.IsUroman,
+            Phonemizers = VitsPlugin.Phonemizers,
+            Romanizers = VitsPlugin.Romanizers,
         };
     }
 

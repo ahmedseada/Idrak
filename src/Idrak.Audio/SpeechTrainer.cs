@@ -331,22 +331,18 @@ public static class SpeechTrainer
     internal const string OptimizerFile = "optimizer.safetensors";
     private const string FeatureStage = "audio-features";
 
-    // Picking by name what the run's options name is not on the new design yet: the training objective, the feature
-    // cache, the augmentations, the evaluation's metric, the cleaning stages, the optimizer and the schedule (below).
-    private static ISpeechTrainingObjective ObjectiveNamed(string name) =>
-        throw new NotSupportedException($"The speech training objective '{name}' by name is not on the new design yet.");
+    // What the run's options name: the training objective, the augmentations and the cleaning stages are the library's
+    // (their switches). Picking by name the feature cache and the evaluation's metric is not on the new design yet.
+    private static ISpeechTrainingObjective ObjectiveNamed(string name) => SpeechTrainingObjectives.Of(name);
 
     private static IFeatureCache FeatureCacheNamed(string name, FeatureCacheOptions options) =>
         throw new NotSupportedException($"The feature cache '{name}' by name is not on the new design yet.");
 
-    // Picking the augmentations by name is not on the new design yet.
-    private static IAudioAugmentation AugmentationNamed(string name) =>
-        throw new NotSupportedException($"The audio augmentation '{name}' by name is not on the new design yet.");
+    private static IAudioAugmentation AugmentationNamed(string name) => AudioAugmentations.Of(name);
 
     private static ITuningMetric MetricNamed(string name) => throw new NotSupportedException($"The tuning metric '{name}' by name is not on the new design yet.");
 
-    private static IAudioCleaner CleanerNamed(string name) =>
-        throw new NotSupportedException($"The audio cleaning stage '{name}' by name is not on the new design yet.");
+    private static IAudioCleaner CleanerNamed(string name) => AudioCleaners.Of(name);
 
     /// <summary>
     /// Trains <paramref name="model"/> on <paramref name="train"/> for <see cref="SpeechTrainingOptions.Steps"/> steps, writing

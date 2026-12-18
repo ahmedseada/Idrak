@@ -105,4 +105,18 @@ public static class LiveCommitPolicies
 {
     /// <summary>"agreement".</summary>
     public const string Agreement = "agreement";
+
+    private static readonly ILiveCommitPolicy AgreementPolicy = new Idrak.Audio.AgreementPolicy();
+
+    /// <summary>The library's names, in order: agreement.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Agreement]);
+
+    /// <summary>The library's live commit policy <paramref name="name"/> (agreement, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static ILiveCommitPolicy Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Agreement, StringComparison.OrdinalIgnoreCase) ? AgreementPolicy
+            : throw new ArgumentException($"The live commit policy '{name}' is not registered (the library's: {Agreement}).", nameof(name));
+    }
 }

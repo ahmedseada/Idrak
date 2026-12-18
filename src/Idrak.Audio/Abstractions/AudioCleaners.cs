@@ -128,12 +128,28 @@ public static class AudioCleaners
     /// <summary>The speech level set.</summary>
     public const string Normalize = "normalize";
 
-    // Picking the cleaning stages by name is not on the new design yet.
-    private static IAudioCleaner CleanerNamed(string name) =>
-        throw new NotSupportedException($"The audio cleaning stage '{name}' by name is not on the new design yet.");
+    private static readonly IAudioCleaner HighPassStage = new Idrak.Audio.HighPassCleaner();
+    private static readonly IAudioCleaner DenoiseStage = new Idrak.Audio.DenoiseCleaner();
+    private static readonly IAudioCleaner TrimStage = new Idrak.Audio.TrimCleaner();
+    private static readonly IAudioCleaner NormalizeStage = new Idrak.Audio.NormalizeCleaner();
+
+    /// <summary>The library's names, in order: highpass, denoise, trim, normalize.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([HighPass, Denoise, Trim, Normalize]);
+
+    /// <summary>The library's audio cleaning stage <paramref name="name"/> (highpass, denoise, trim, normalize, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IAudioCleaner Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, HighPass, StringComparison.OrdinalIgnoreCase) ? HighPassStage
+            : string.Equals(name, Denoise, StringComparison.OrdinalIgnoreCase) ? DenoiseStage
+            : string.Equals(name, Trim, StringComparison.OrdinalIgnoreCase) ? TrimStage
+            : string.Equals(name, Normalize, StringComparison.OrdinalIgnoreCase) ? NormalizeStage
+            : throw new ArgumentException($"The audio cleaning stage '{name}' is not registered (the library's: {HighPass}, {Denoise}, {Trim}, {Normalize}).", nameof(name));
+    }
 
     /// <summary>The recording through the stages named, in order.</summary>
-    /// <exception cref="NotSupportedException">A stage is named: picking a stage by its name is not on the new design yet.</exception>
+    /// <exception cref="ArgumentException">A stage that is not one of the library's (<see cref="Of"/>).</exception>
     public static AudioData Apply(AudioData audio, IEnumerable<string> stages, AudioCleaningOptions options)
     {
         ArgumentNullException.ThrowIfNull(audio);
@@ -141,7 +157,7 @@ public static class AudioCleaners
         ArgumentNullException.ThrowIfNull(options);
         foreach (string name in stages)
         {
-            audio = CleanerNamed(name).Clean(audio, options);
+            audio = Of(name).Clean(audio, options);
         }
 
         return audio;

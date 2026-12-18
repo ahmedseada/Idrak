@@ -29,8 +29,8 @@ internal sealed partial class TranscribeCommand : Command
         MODEL --live [-|FILE] [options]
         --list-inputs
 
-        Transcribes each sound file with the model's family (Idrak.Audio.Plugins' families, Whisper among them; finding
-        a model's family by its name is not on the new design yet), in the order given; a progress line shows the file,
+        Transcribes each sound file with the model's family (Idrak.Audio.Plugins' families, Whisper and IdrakAudio's;
+        another architecture is not registered), in the order given; a progress line shows the file,
         the stage and the segment. Sound of any rate and channels is mixed to one and resampled to the model's. Without
         -o the result is printed; with -o it is written: a file for one input, else a folder of NAME.txt, .json, .srt or
         .vtt. -j prints one JSON document (every file's text, language, segments and stage times). -v adds each file's
@@ -166,7 +166,7 @@ internal sealed partial class TranscribeCommand : Command
         string format = Format(context, output, toFolder);
         var options = Options(context, format);
         var (clean, cleanSource) = AudioFiles.AudioClean(context, AudioFiles.AudioCleanVariable);
-        var modelOptions = new SpeechModelOptions { Device = context.Device, Cache = Cache(context.Option("--kv")) };
+        var modelOptions = new SpeechModelOptions { Device = context.Device, Cache = Cache(context.Option("--kv")), Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech };
         var choice = ModelChoices.Choose(context, name);
         string folder = ModelChoices.Resolve(context, choice.Model);
         ISpeechRecognizer recognizer;

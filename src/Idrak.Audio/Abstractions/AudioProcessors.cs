@@ -431,10 +431,65 @@ public sealed class AudioProcessorStep
 /// <c>agc</c> and <c>loudness-live</c> (live), <c>loudness</c> (ITU-R BS.1770 / EBU R128 integrated) and <c>peaknorm</c>
 /// (whole recording); noise and repair, <c>denoise-live</c> (a running noise floor), <c>declick</c>, <c>declip</c>,
 /// <c>deess</c> and <c>dereverb</c> (live), <c>spectral-gate</c> (whole recording). No processor's option is named as a
-/// processor: after a comma a name starts a step. Picking a processor by its name is not on the new design yet.
+/// processor: after a comma a name starts a step. A pipeline asks the processors its caller hands over first, then
+/// these (<see cref="Library"/>), each by its <see cref="IAudioProcessor.Name"/>.
 /// </summary>
 public static class AudioProcessors
 {
+    private static readonly IAudioProcessor[] All =
+    [
+        new Idrak.Audio.HighPassProcessor(),
+        new Idrak.Audio.DenoiseProcessor(),
+        new Idrak.Audio.TrimProcessor(),
+        new Idrak.Audio.NormalizeProcessor(),
+        new Idrak.Audio.GateProcessor(),
+        new Idrak.Audio.CompressProcessor(),
+        new Idrak.Audio.LimitProcessor(),
+        new Idrak.Audio.AgcProcessor(),
+        new Idrak.Audio.LoudnessProcessor(),
+        new Idrak.Audio.LiveLoudnessProcessor(),
+        new Idrak.Audio.PeakProcessor(),
+        new Idrak.Audio.GainProcessor(),
+        new Idrak.Audio.DcProcessor(),
+        new Idrak.Audio.LowPassProcessor(),
+        new Idrak.Audio.BandPassProcessor(),
+        new Idrak.Audio.NotchProcessor(),
+        new Idrak.Audio.DehumProcessor(),
+        new Idrak.Audio.PeakingProcessor(),
+        new Idrak.Audio.ShelfProcessor(high: false),
+        new Idrak.Audio.ShelfProcessor(high: true),
+        new Idrak.Audio.PresenceProcessor(),
+        new Idrak.Audio.PreEmphasisProcessor(),
+        new Idrak.Audio.MonoProcessor(),
+        new Idrak.Audio.ResampleProcessor(),
+        new Idrak.Audio.LiveDenoiseProcessor(),
+        new Idrak.Audio.SpectralGateProcessor(),
+        new Idrak.Audio.DeclickProcessor(),
+        new Idrak.Audio.DeclipProcessor(),
+        new Idrak.Audio.DeessProcessor(),
+        new Idrak.Audio.DereverbProcessor(),
+    ];
+
+    /// <summary>The library's processors, in the order a name is asked of them.</summary>
+    public static IReadOnlyList<IAudioProcessor> Library { get; } = Array.AsReadOnly(All);
+
+    /// <summary>The library's names, in <see cref="Library"/>'s order.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly(All.Select(p => p.Name).ToArray());
+
+    /// <summary>The library's processor <paramref name="name"/> (case ignored); null when none is.</summary>
+    public static IAudioProcessor? Find(ReadOnlySpan<char> name)
+    {
+        foreach (var processor in All)
+        {
+            if (name.Equals(processor.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return processor;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>A second-order Butterworth high-pass: the DC offset and rumble go (live).</summary>
     public const string HighPass = "highpass";
 

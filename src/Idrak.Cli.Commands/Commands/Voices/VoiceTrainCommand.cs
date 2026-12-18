@@ -333,7 +333,7 @@ internal sealed class VoiceTrainCommand : Command
     {
         try
         {
-            return SpeechSynthesisModels.LoadForTraining(folder, new SpeechSynthesisLoadOptions { Device = context.Device });
+            return SpeechSynthesisModels.LoadForTraining(folder, new SpeechSynthesisLoadOptions { Device = context.Device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis });
         }
         catch (FileNotFoundException e)
         {

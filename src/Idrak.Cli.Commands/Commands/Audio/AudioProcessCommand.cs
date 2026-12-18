@@ -90,7 +90,7 @@ internal sealed class AudioProcessCommand : Command
         var steps = new JsonArray();
         foreach (var step in pipeline.Steps)
         {
-            var processor = NotOnTheNewDesign.Yet<IAudioProcessor>($"Picking the audio processor '{step.Name}' by its name");
+            var processor = pipeline.ProcessorOf(step);
             steps.Add((JsonNode)new JsonObject { ["step"] = step.ToString(), ["name"] = step.Name, ["label"] = processor.Label, ["live"] = processor.Live });
             context.Write($"  {step}  ({processor.Label}{(processor.Live ? "" : ", whole recording")})");
         }

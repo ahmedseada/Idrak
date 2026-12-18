@@ -24,8 +24,8 @@ internal sealed class SpeakCommand : Command
     public override string Usage => """
         MODEL TEXT|-|--input FILE -o OUT [options]
 
-        Speaks the text with the model's family (Idrak.Audio.Plugins' families, VITS among them; finding a model's
-        family by its name is not on the new design yet) and writes the sound with the encoder of OUT's extension: .wav
+        Speaks the text with the model's family (Idrak.Audio.Plugins' families, IdrakAudio's and VITS; another
+        architecture is not registered) and writes the sound with the encoder of OUT's extension: .wav
         and .mp3 are built in (IDRAK_MP3_* set the MP3 encoder's bit rate, rate, channels and quality). --voice names a
         speaker of the checkpoint or a voice installed with idrak voice add; an embedding voice speaks in the model's
         voice and is converted to the voice's timbre by the converter it was made with (OpenVoice is built in too). -v
@@ -105,7 +105,7 @@ internal sealed class SpeakCommand : Command
             ISpeechSynthesizer synthesizer;
             using (var loading = new ProgressLine(context, $"loading {choice.Model} on {device}", unit: ProgressUnit.Elapsed))
             {
-                synthesizer = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = device });
+                synthesizer = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis });
                 loading.Clear();
             }
 

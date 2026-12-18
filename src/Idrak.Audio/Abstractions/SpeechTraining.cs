@@ -86,6 +86,22 @@ public static class SpeechTrainingObjectives
 
     /// <summary>"seq2seq".</summary>
     public const string Seq2Seq = "seq2seq";
+
+    private static readonly ISpeechTrainingObjective CtcObjective = new Idrak.Audio.CtcObjective();
+    private static readonly ISpeechTrainingObjective Seq2SeqObjective = new Idrak.Audio.Seq2SeqObjective();
+
+    /// <summary>The library's names, in order: ctc, seq2seq.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Ctc, Seq2Seq]);
+
+    /// <summary>The library's speech training objective <paramref name="name"/> (ctc, seq2seq, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static ISpeechTrainingObjective Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Ctc, StringComparison.OrdinalIgnoreCase) ? CtcObjective
+            : string.Equals(name, Seq2Seq, StringComparison.OrdinalIgnoreCase) ? Seq2SeqObjective
+            : throw new ArgumentException($"The speech training objective '{name}' is not registered (the library's: {Ctc}, {Seq2Seq}).", nameof(name));
+    }
 }
 
 /// <summary>

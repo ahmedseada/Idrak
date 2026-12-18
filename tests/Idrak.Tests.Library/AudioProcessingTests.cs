@@ -11,6 +11,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] AudioProcessingGroup =
     [
+        ("audio processing: the library's choices by name, case ignored (cleaning stages, processors, splitters, augmentations, training and synthesis objectives, the live commit policy, speech source kinds, voice stores, vocoders, feature extractors), another not registered naming the library's; a pipeline asks the processors its caller hands over first (rnnoise), and without them refuses the name; Apply runs a parsed pipeline as its processors do", AudioLibraryNames),
         ("audio processing: the cleaners run through their processors give the samples of the cleaners before plan 31 bit for bit (each stage, mono and stereo, a tone in bursts under noise with a DC offset)", AudioProcessingCleanersUnchanged),
     ];
 
@@ -32,6 +33,71 @@ internal abstract partial class Tests
                 }
             }
         }
+    }
+
+    internal static void AudioLibraryNames(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // host only: once
+        }
+
+        void Refused(Action pick, string what)
+        {
+            try
+            {
+                pick();
+                Check(false, $"{what}: found");
+            }
+            catch (ArgumentException e)
+            {
+                Check(e.Message.Contains("not registered", StringComparison.Ordinal), $"{what}: {e.Message}");
+            }
+        }
+
+        Check(AudioCleaners.Names.SequenceEqual(["highpass", "denoise", "trim", "normalize"]) && AudioCleaners.Of("HighPass") is HighPassCleaner && AudioCleaners.Of("denoise") is DenoiseCleaner
+              && AudioCleaners.Of("TRIM") is TrimCleaner && AudioCleaners.Of("normalize") is NormalizeCleaner, "the cleaning stages");
+        Refused(() => AudioCleaners.Of("dehum"), "a cleaning stage dehum");
+        Check(AudioSplitters.Names.SequenceEqual(["silence", "seconds"]) && AudioSplitters.Of("Silence").Name == "silence" && AudioSplitters.Of("seconds").Name == "seconds", "the splitters");
+        Refused(() => AudioSplitters.Of("words"), "a splitter words");
+        Check(AudioAugmentations.Names.SequenceEqual(["speed", "noise", "spec-mask"]) && AudioAugmentations.Names.All(n => AudioAugmentations.Of(n.ToUpperInvariant()).Name == n), "the augmentations");
+        Refused(() => AudioAugmentations.Of("reverb"), "an augmentation reverb");
+        Check(SpeechTrainingObjectives.Of("CTC") is CtcObjective && SpeechTrainingObjectives.Of("seq2seq") is Seq2SeqObjective && SpeechSynthesisObjectives.Of("Durations") is DurationSynthesisObjective,
+            "the objectives");
+        Refused(() => SpeechTrainingObjectives.Of("rnnt"), "an objective rnnt");
+        Refused(() => SpeechSynthesisObjectives.Of("flow"), "a synthesis objective flow");
+        Check(LiveCommitPolicies.Of("Agreement") is AgreementPolicy, "the commit policy");
+        Refused(() => LiveCommitPolicies.Of("silence"), "a commit policy silence");
+        Check(SpeechSources.Of("transcripts").Name == SpeechSources.Transcripts && SpeechSources.Of("Audio-Folder").Name == SpeechSources.AudioFolder, "the speech source kinds");
+        Refused(() => SpeechSources.Of("hub"), "a speech source hub");
+        Refused(() => SpeechSources.Open(new SpeechSource("hub", [])), "opening a speech source of kind hub");
+        Check(VoiceStores.Of("Folder") is FolderVoiceStore, "the voice store");
+        Refused(() => VoiceStores.Of("cloud"), "a voice store cloud");
+        Check(Vocoders.Of("Griffin-Lim") is GriffinLimVocoder && Vocoders.Names.SequenceEqual([Vocoders.DefaultName]), "the vocoder");
+        Refused(() => Vocoders.Of("hifigan"), "a vocoder hifigan by name");
+        Check(AudioFeatureExtractors.Of("LOG-MEL", new AudioFeatureOptions()) is LogMelFeatures, "the feature extractor");
+        Refused(() => AudioFeatureExtractors.Of("mfcc"), "a feature extractor mfcc");
+
+        // Processors: the library's thirty by name; a pipeline asks the caller's first; without them rnnoise is unknown.
+        Check(AudioProcessors.Library.Count == 30 && AudioProcessors.Names.Distinct().Count() == 30 && AudioProcessors.Names.All(n => AudioProcessors.Find(n.ToUpperInvariant())?.Name == n)
+              && AudioProcessors.Find("rnnoise") is null, $"the library's processors: {string.Join(", ", AudioProcessors.Names)}");
+        var rnnoise = Idrak.Audio.Plugins.RnNoise.RnNoisePlugin.Processor;
+        var given = AudioPipeline.Parse("highpass=80, rnnoise, normalize=-20", [rnnoise]);
+        Check(given.Steps.Count == 3 && ReferenceEquals(given.ProcessorOf(given.Steps[1]), rnnoise) && given.ProcessorOf(given.Steps[0]).Name == "highpass", "a pipeline with the caller's rnnoise");
+        Check(AudioPipeline.FromJson(System.Text.Json.Nodes.JsonNode.Parse("[\"rnnoise\", {\"name\": \"gain\", \"value\": -3}]"), [rnnoise]).Steps.Count == 2, "the JSON form with the caller's rnnoise");
+        Refused(() => AudioPipeline.Parse("highpass=80, rnnoise"), "rnnoise not handed over");
+        var joined = AudioPipeline.Parse("highpass=80").Then(AudioPipeline.Parse("rnnoise", [rnnoise]));
+        Check(joined.Steps.Count == 2 && ReferenceEquals(joined.ProcessorOf(joined.Steps[1]), rnnoise), "Then keeps the next pipeline's processors");
+
+        // A parsed pipeline runs: highpass (live) and gain (live) keep the length and change the samples; the stages by name
+        // run as the cleaners do.
+        var sound = ProcessingTone(16000, 1.0, 1, noise: 0.01f, dc: 0.05f);
+        var piped = AudioPipeline.Parse("highpass=80, gain=-6").Apply(sound);
+        Check(piped.Length == sound.Length && !ProcessingSame(piped.Samples, sound.Samples), "a parsed pipeline runs");
+        var settings = new AudioCleaningOptions();
+        var staged = AudioCleaners.Apply(sound, ["HighPass", "trim"], settings);
+        var direct = new TrimCleaner().Clean(new HighPassCleaner().Clean(sound, settings), settings);
+        Check(staged.Length == direct.Length && ProcessingSame(staged.Samples, direct.Samples), "the stages by name run as the cleaners do");
     }
 
     // A tone of 440 Hz at half scale, `channels` copies (the second a little quieter), optionally in bursts (0.2 s on,

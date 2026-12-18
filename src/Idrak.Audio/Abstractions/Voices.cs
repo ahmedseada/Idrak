@@ -140,6 +140,13 @@ public sealed record VoiceConverterLoadOptions
 
     /// <summary>The family to read the folder with; null: the one config.json names ("architectures" or "model_type"), else the first that recognises it.</summary>
     public string? Family { get; init; }
+
+    /// <summary>
+    /// The voice converter families the checkpoint is read through, walked in order (for example Idrak.Audio.Plugins'
+    /// <c>BuiltInAudioFamilies.VoiceConverters</c>): the one of the name asked for or config.json names, else the first
+    /// that recognises config.json. None by default: the families are the app's to hand over.
+    /// </summary>
+    public IReadOnlyList<IVoiceConverterFamily> Families { get; init; } = [];
 }
 
 /// <summary>A voice converter family: how its checkpoints are recognised and read.</summary>
@@ -158,14 +165,43 @@ public interface IVoiceConverterFamily
 
 /// <summary>
 /// Loads voice converters. The library has no converter family: a family is an application of these contracts, brought
-/// by a plug-in (Idrak.Audio.Plugins' OpenVoice family is one); finding a checkpoint's family is not on the new design
-/// yet.
+/// by a plug-in (Idrak.Audio.Plugins' OpenVoice family is one) and handed over in the options
+/// (<see cref="VoiceConverterLoadOptions.Families"/>).
 /// </summary>
 public static class VoiceConverters
 {
-    // Finding a checkpoint's converter family is not on the new design yet.
-    private static IVoiceConverterFamily ConverterFamilyFor(JsonObject config, string? name) =>
-        throw new NotSupportedException($"Finding the voice converter family {(name is null ? "that reads this config.json" : $"'{name}'")} is not on the new design yet.");
+    // The family of `name` (the options', else config.json's "architectures" or "model_type") among `families`, else the
+    // first that recognises config.json; refused, not registered, where none is.
+    private static IVoiceConverterFamily ConverterFamilyFor(JsonObject config, string? name, IReadOnlyList<IVoiceConverterFamily> families)
+    {
+        string? named = name ?? (config["architectures"] is JsonArray { Count: > 0 } a && a[0] is JsonValue v && v.TryGetValue(out string? s) ? s
+            : config["model_type"] is JsonValue m && m.TryGetValue(out string? t) ? t : null);
+        if (named is not null)
+        {
+            foreach (var family in families)
+            {
+                if (string.Equals(family.Name, named, StringComparison.Ordinal))
+                {
+                    return family;
+                }
+            }
+        }
+
+        if (name is null)
+        {
+            foreach (var family in families)
+            {
+                if (family.Recognizes(config))
+                {
+                    return family;
+                }
+            }
+        }
+
+        throw new NotSupportedException(families.Count == 0
+            ? $"The voice converter family {(named is null ? "that reads this config.json" : $"'{named}'")} is not registered: no family was handed over (give VoiceConverterLoadOptions.Families, such as Idrak.Audio.Plugins' BuiltInAudioFamilies.VoiceConverters)."
+            : $"The voice converter family {(named is null ? "that reads this config.json" : $"'{named}'")} is not registered: none of the families handed over ({string.Join(", ", families.Select(f => f.Name))}) reads it.");
+    }
 
     // The library's checkpoint format that opens the path, each asked in turn (PretrainedModel.FormatOf: a .gguf file, else a
     // model folder of safetensors).
@@ -173,11 +209,11 @@ public static class VoiceConverters
 
     /// <summary>
     /// Loads the converter at <paramref name="path"/> (a folder with config.json and a checkpoint) through the options'
-    /// family, the one config.json names, or the first that recognises config.json; finding the family is not on the new
-    /// design yet.
+    /// family, the one config.json names, or the first that recognises config.json, among the options'
+    /// <see cref="VoiceConverterLoadOptions.Families"/>.
     /// </summary>
     /// <exception cref="FileNotFoundException">There is no config.json.</exception>
-    /// <exception cref="NotSupportedException">Finding the family is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">None of the families handed over reads it (not registered).</exception>
     public static IVoiceConverter Load(string path, VoiceConverterLoadOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
@@ -192,7 +228,7 @@ public static class VoiceConverters
 
         var config = JsonNode.Parse(File.ReadAllText(configPath), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip })?.AsObject()
             ?? throw new InvalidDataException($"{configPath} is not a JSON object.");
-        var family = ConverterFamilyFor(config, options.Family);
+        var family = ConverterFamilyFor(config, options.Family, options.Families);
         using var tensors = format.Open(folder);
         return family.Read(new VoiceConverterCheckpoint(config, tensors, Path.GetFullPath(folder), []), options);
     }
@@ -319,4 +355,16 @@ public static class VoiceStores
 {
     /// <summary>The built-in store's name, "folder".</summary>
     public const string FolderName = "folder";
+
+    /// <summary>The library's names, in order: folder.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([FolderName]);
+
+    /// <summary>The library's voice store <paramref name="name"/> (folder, case ignored: the installed voices under <see cref="FolderVoiceStore.DefaultRoot"/>).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IVoiceStore Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, FolderName, StringComparison.OrdinalIgnoreCase) ? new FolderVoiceStore(FolderVoiceStore.DefaultRoot, FolderName)
+            : throw new ArgumentException($"The voice store '{name}' is not registered (the library's: {FolderName}).", nameof(name));
+    }
 }

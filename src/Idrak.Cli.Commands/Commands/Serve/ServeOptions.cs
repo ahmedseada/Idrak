@@ -33,7 +33,8 @@ internal sealed record ServedModel(string Name, string Source, ModelChoices.Mode
     public bool ReadsImages => false;                                   // finding its vision family by name: not on the new design yet
 
     /// <summary>Whether its chat takes sounds.</summary>
-    public bool ReadsAudio => false;                                    // finding its audio family by name: not on the new design yet
+    public bool ReadsAudio => Config is { } config && Idrak.Audio.Abstractions.AudioFamilies.HasAudio(config) && Architecture(config) is { } architecture
+        && Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage.Any(f => string.Equals(f.Name, architecture, StringComparison.Ordinal));   // an audio part its family (the tool's) reads
 
     /// <summary>The architecture name config.json gives (its first "architectures" entry), or null.</summary>
     public static string? Architecture(JsonObject config) => config["architectures"] is JsonArray { Count: > 0 } names ? (string?)names[0] : null;

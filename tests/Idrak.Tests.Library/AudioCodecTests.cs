@@ -15,10 +15,119 @@ internal abstract partial class Tests
         ("audio codecs: every WAV of the fixture (PCM 8 to 32 bits, float 32 and 64, stereo, extensible, a LIST chunk before the data, 8 and 44.1 kHz) decodes to its reference samples, its header is read from the first bytes, a data chunk larger than the file is cut to it, and damaged files are refused", AudioWavDecodes),
         ("audio codecs: the WAV encoder round-trips every bit depth and float within the depth's step, writes a 16-bit file's samples through unchanged, and extensible past two channels or 16 bits", AudioWavEncodes),
         ("audio codecs: ten minutes of 16-bit WAV decode into one block (no allocation per call beyond the samples), and the codec's contract suite passes on the fixture", AudioWavSuite),
+        ("audio codecs: the library's own: a file goes to the codec its first bytes name, whatever its extension (the extension's codec asked first); CanDecode by extension; bytes of no format refused naming wav, flac and mp3; the encoder of an extension by AudioEncoders.For (another not registered), Save read back; the captures and playbacks by name, case ignored (another not registered), ForThisMachine the first that runs or each one's reason", AudioLibraryChoices),
         ("audio data: the vectorised 16-bit conversion equals the scalar one for mono and stereo, the 16-bit view ends on the first float read, ToMono is the channels' mean, Pad fills with silence and Slice cuts every channel", AudioDataConversions),
     ];
 
     internal static string AudioData(string relative) => TestData(Path.Combine("audio", relative));
+
+    internal static void AudioLibraryChoices(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // host only: once
+        }
+
+        // Codecs: in the library's order, each by its first bytes; a file named for another format still reads as its own.
+        Check(AudioCodecs.Library.Select(c => c.Name).SequenceEqual(["wav", "flac", "mp3"]), $"the codecs: {string.Join(", ", AudioCodecs.Library.Select(c => c.Name))}");
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-audio-choices-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            foreach (var (file, format) in new[] { ("wav/pcm16.wav", "wav"), ("flac/fixed16.flac", "flac"), ("mp3/lame-11k.mp3", "mp3") })
+            {
+                byte[] bytes = File.ReadAllBytes(AudioData(file));
+                var own = AudioCodecs.Library.Single(c => c.Name == format).Decode(bytes);
+                string renamed = Path.Combine(folder, format == "mp3" ? "sound.wav" : "sound.mp3");
+                File.WriteAllBytes(renamed, bytes);
+                foreach (string path in new[] { AudioData(file), renamed })
+                {
+                    var read = AudioCodecs.Decode(path);
+                    Check(read.SampleRate == own.SampleRate && read.Channels == own.Channels && read.Samples.AsSpan().SequenceEqual(own.Samples)
+                          && AudioCodecs.ReadInfo(path) is { } info && info.Format == format, $"{path}: read as {format}");
+                }
+
+                Check(AudioCodecs.ReadInfo(bytes.AsSpan()) is { } inMemory && inMemory.Format == format && AudioCodecs.Decode(bytes.AsSpan()).Length == own.Length, $"{file} in memory");
+            }
+
+            Check(AudioCodecs.CanDecode("a.WAV") && AudioCodecs.CanDecode("b.flac") && AudioCodecs.CanDecode("c.mp2") && !AudioCodecs.CanDecode("d.ogg") && !AudioCodecs.CanDecode("e"),
+                "CanDecode by the extension");
+            string junk = Path.Combine(folder, "junk.wav");
+            File.WriteAllBytes(junk, [.. Enumerable.Range(0, 4096).Select(i => (byte)(i * 7 + 3))]);
+            Check(AudioCodecs.ReadInfo(junk) is null, "bytes of no format: no header");
+            try
+            {
+                AudioCodecs.Decode(junk);
+                Check(false, "bytes of no format decoded");
+            }
+            catch (InvalidDataException e)
+            {
+                Check(e.Message.Contains("wav, flac, mp3", StringComparison.Ordinal), $"bytes of no format: {e.Message}");
+            }
+
+            // Encoders by the extension, case ignored; Save writes a file the codecs read back.
+            Check(AudioEncoders.For("out.WAV") is WavEncoder && AudioEncoders.For("out.mp3") is Mp3Encoder
+                  && AudioEncoders.Library.Select(e => e.Extension).SequenceEqual([".wav", ".mp3"]), "the encoder of an extension");
+            try
+            {
+                AudioEncoders.For("out.ogg");
+                Check(false, "an .ogg encoder found");
+            }
+            catch (NotSupportedException e)
+            {
+                Check(e.Message.Contains("not registered", StringComparison.Ordinal), $".ogg: {e.Message}");
+            }
+
+            var tone = new AudioData([.. Enumerable.Range(0, 1600).Select(i => MathF.Sin(i * 0.05f) * 0.5f)], 1, 16000);
+            string saved = Path.Combine(folder, "sub", "tone.wav");
+            AudioEncoders.Save(saved, tone);
+            var back = AudioCodecs.Decode(saved);
+            Check(back.Length == tone.Length && back.SampleRate == 16000 && back.Samples.Zip(tone.Samples).All(p => MathF.Abs(p.First - p.Second) <= 1f / 32768f + 1e-6f),
+                "Save to .wav (its folder made), read back within 16 bits");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        // Captures and playbacks: the library's three by name, case ignored; ForThisMachine the first that runs.
+        Check(AudioCaptures.Library.Select(c => c.Name).SequenceEqual([AudioCaptures.Winmm, AudioCaptures.Alsa, AudioCaptures.Aaudio])
+              && AudioCaptures.Of("ALSA") is AlsaCapture && AudioCaptures.Of("winmm") is WinmmCapture && AudioCaptures.Of("AAudio") is AAudioCapture, "the captures by name");
+        Check(AudioPlaybacks.Library.Select(c => c.Name).SequenceEqual([AudioPlaybacks.Winmm, AudioPlaybacks.Alsa, AudioPlaybacks.Aaudio])
+              && AudioPlaybacks.Of("Alsa") is AlsaPlayback && AudioPlaybacks.Of("WINMM") is WinmmPlayback && AudioPlaybacks.Of("aaudio") is AAudioPlayback, "the playbacks by name");
+        foreach (Action refused in new Action[] { () => AudioCaptures.Of("pulse"), () => AudioPlaybacks.Of("pulse") })
+        {
+            try
+            {
+                refused();
+                Check(false, "pulse found");
+            }
+            catch (ArgumentException e)
+            {
+                Check(e.Message.Contains("not registered", StringComparison.Ordinal) && e.Message.Contains("winmm, alsa, aaudio", StringComparison.Ordinal), $"pulse: {e.Message}");
+            }
+        }
+
+        string Runs(Func<string> first, IEnumerable<string> names)
+        {
+            try
+            {
+                return first();
+            }
+            catch (NotSupportedException e)
+            {
+                Check(names.All(n => e.Message.Contains(n + ":", StringComparison.Ordinal)), $"each one's reason: {e.Message}");
+                return "none";
+            }
+        }
+
+        string capture = Runs(() => AudioCaptures.ForThisMachine().Name, AudioCaptures.Library.Select(c => c.Name));
+        string playback = Runs(() => AudioPlaybacks.ForThisMachine().Name, AudioPlaybacks.Library.Select(c => c.Name));
+        Check(capture == "none" ? AudioCaptures.Library.All(c => !c.IsAvailable(out _)) : AudioCaptures.Library.First(c => c.IsAvailable(out _)).Name == capture,
+            $"ForThisMachine's capture: {capture}");
+        Check(playback == "none" ? AudioPlaybacks.Library.All(c => !c.IsAvailable(out _)) : AudioPlaybacks.Library.First(c => c.IsAvailable(out _)).Name == playback,
+            $"ForThisMachine's playback: {playback}");
+    }
 
     internal static (string Name, JsonObject Entry)[] WavFixtureFiles()
     {

@@ -55,10 +55,21 @@ internal static class AudioFiles
 
     /// <summary>
     /// Whether <paramref name="text"/> is a comma list of bare cleaning stage names (with no '=' and no
-    /// space): the stages --clean took before pipelines. Finding a cleaner by its name is not on the new design yet, so none
-    /// is (the value is a pipeline).
+    /// space; the library's stages, <see cref="AudioCleaners.Names"/>, case ignored): the stages --clean took before
+    /// pipelines.
     /// </summary>
-    public static bool IsStageList(string text) => false;
+    public static bool IsStageList(string text)
+    {
+        var items = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return items.Length > 0 && items.All(item => item.IndexOfAny(['=', ' ', '\t']) < 0 && IsStage(item));
+
+        static bool IsStage(string item) =>
+            string.Equals(item, AudioCleaners.HighPass, StringComparison.OrdinalIgnoreCase) || string.Equals(item, AudioCleaners.Denoise, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(item, AudioCleaners.Trim, StringComparison.OrdinalIgnoreCase) || string.Equals(item, AudioCleaners.Normalize, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The processors the tool's plug-ins bring to its pipelines, asked before the library's: RNNoise's "rnnoise".</summary>
+    public static IReadOnlyList<IAudioProcessor> PluginProcessors { get; } = [Idrak.Audio.Plugins.RnNoise.RnNoisePlugin.Processor];
 
     /// <summary>
     /// An audio pipeline given to <paramref name="option"/>: its text (<c>highpass=80, denoise=1.5 quantile=0.2,
@@ -79,8 +90,8 @@ internal static class AudioFiles
 
             string trimmed = text.Trim();
             return trimmed.StartsWith('[') || trimmed.StartsWith('"') || trimmed.StartsWith('{')
-                ? AudioPipeline.FromJson(System.Text.Json.Nodes.JsonNode.Parse(trimmed))
-                : AudioPipeline.Parse(trimmed);
+                ? AudioPipeline.FromJson(System.Text.Json.Nodes.JsonNode.Parse(trimmed), PluginProcessors)
+                : AudioPipeline.Parse(trimmed, PluginProcessors);
         }
         catch (System.Text.Json.JsonException e)
         {
@@ -191,11 +202,21 @@ internal static class AudioFiles
     }
 
     /// <summary>
-    /// The encoder that writes <paramref name="path"/> (by its extension), checked before any work is done. Finding the
-    /// encoder of an extension is not on the new design yet.
+    /// The encoder that writes <paramref name="path"/> (by its extension, <see cref="AudioEncoders.For"/>), checked before
+    /// any work is done.
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now: picking the encoder of the extension is not on the new design yet.</exception>
-    public static IAudioEncoder EncoderFor(string path) => NotOnTheNewDesign.Yet<IAudioEncoder>($"Picking the audio encoder of {path}'s extension");
+    /// <exception cref="UsageException">No encoder writes the extension; the message names the library's.</exception>
+    public static IAudioEncoder EncoderFor(string path)
+    {
+        try
+        {
+            return AudioEncoders.For(path);
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException(e.Message);
+        }
+    }
 
     /// <summary>Writes <paramref name="audio"/> to <paramref name="path"/> with <paramref name="encoder"/> (the folder is created).</summary>
     public static void Save(string path, AudioData audio, IAudioEncoder encoder, AudioEncodeOptions options)

@@ -18,29 +18,49 @@ namespace Idrak.Audio.Abstractions;
 /// <para>
 /// <see cref="Apply"/> runs a recording; <see cref="Open"/> gives one stage for blocks (a file read in pieces, a
 /// stream); <see cref="Wrap"/> cleans live sound (an <see cref="IAudioInput"/>) before it is used, and refuses a
-/// pipeline with a whole-recording step. Finding a step's processor by its name is not on
-/// the new design yet: making a pipeline with steps stops.
+/// pipeline with a whole-recording step. A step's processor is the first whose name it is among the processors the
+/// caller hands over (a plug-in's, such as RNNoise's), then the library's (<see cref="AudioProcessors.Library"/>).
 /// </para>
 /// </summary>
 public sealed class AudioPipeline : IEquatable<AudioPipeline>
 {
-    // Finding a step's processor by its name is not on the new design yet.
-    private static IAudioProcessor? FindProcessor(ReadOnlySpan<char> name) =>
-        throw new NotSupportedException($"The audio processor '{name}' by name is not on the new design yet.");
+    // The processors the caller handed over, asked before the library's; null: the library's alone.
+    private readonly IReadOnlyList<IAudioProcessor>? _given;
 
-    private static IAudioProcessor ProcessorNamed(ReadOnlySpan<char> name) =>
-        FindProcessor(name) ?? throw new ArgumentException($"Unknown audio processor '{name}'.");
+    // The processor `name`: the first of `given` whose name it is, then the library's (case ignored); null when none.
+    private static IAudioProcessor? FindProcessor(ReadOnlySpan<char> name, IReadOnlyList<IAudioProcessor>? given)
+    {
+        if (given is not null)
+        {
+            foreach (var processor in given)
+            {
+                if (name.Equals(processor.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return processor;
+                }
+            }
+        }
 
-    /// <summary>The steps <paramref name="steps"/>, each checked by its processor.</summary>
-    /// <exception cref="ArgumentException">A step's processor refuses its value or options.</exception>
-    /// <exception cref="NotSupportedException">A step is given: its processor by name is not on the new design yet.</exception>
-    public AudioPipeline(IEnumerable<AudioProcessorStep> steps)
+        return AudioProcessors.Find(name);
+    }
+
+    private static IAudioProcessor ProcessorNamed(ReadOnlySpan<char> name, IReadOnlyList<IAudioProcessor>? given) =>
+        FindProcessor(name, given) ?? throw new ArgumentException($"Unknown audio processor '{name}': not registered (the library's: "
+            + string.Join(", ", AudioProcessors.Names) + (given is { Count: > 0 } ? "; given: " + string.Join(", ", given.Select(p => p.Name)) : "") + ").");
+
+    /// <summary>
+    /// The steps <paramref name="steps"/>, each checked by its processor: the first of <paramref name="processors"/> (the
+    /// caller's, such as a plug-in's) whose name it is, else the library's.
+    /// </summary>
+    /// <exception cref="ArgumentException">A step that names no processor, or whose processor refuses its value or options.</exception>
+    public AudioPipeline(IEnumerable<AudioProcessorStep> steps, IReadOnlyList<IAudioProcessor>? processors = null)
     {
         ArgumentNullException.ThrowIfNull(steps);
         Steps = [.. steps];
+        _given = processors is { Count: > 0 } ? processors : null;
         foreach (var step in Steps)
         {
-            var processor = ProcessorNamed(step.Name);
+            var processor = ProcessorNamed(step.Name, _given);
             step.ThrowIfUnknownOptions(processor.Keys);
             processor.Check(step);
         }
@@ -56,11 +76,14 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
     public bool IsEmpty => Steps.Count == 0;
 
     /// <summary>Whether every step runs on sound as it comes (<see cref="IAudioProcessor.Live"/>), so <see cref="Wrap"/> takes it.</summary>
-    public bool Live => Steps.All(s => ProcessorNamed(s.Name).Live);
+    public bool Live => Steps.All(s => ProcessorNamed(s.Name, _given).Live);
 
-    /// <summary>The pipeline written as text (see the class); null, empty or "none" give <see cref="Empty"/>.</summary>
+    /// <summary>
+    /// The pipeline written as text (see the class); null, empty or "none" give <see cref="Empty"/>. A name is the first of
+    /// <paramref name="processors"/> (the caller's) whose name it is, else the library's.
+    /// </summary>
     /// <exception cref="ArgumentException">An unknown processor or option, a bad value, or an item that is not NAME or NAME=VALUE.</exception>
-    public static AudioPipeline Parse(string? text)
+    public static AudioPipeline Parse(string? text, IReadOnlyList<IAudioProcessor>? processors = null)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
         {
@@ -72,19 +95,19 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
         {
             string[] words = item.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             var (name, value) = Split(words[0], item);
-            if (FindProcessor(name) is null)
+            if (FindProcessor(name, processors) is null)
             {
                 // An option of the step before it (written after a comma, as image pipelines do).
                 if (steps.Count > 0 && value is not null && words.Length == 1
-                    && ProcessorNamed(steps[^1].Name).Keys.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    && ProcessorNamed(steps[^1].Name, processors).Keys.Contains(name, StringComparer.OrdinalIgnoreCase))
                 {
                     steps[^1].Options.Add(KeyValuePair.Create(name, value));
                     continue;
                 }
 
-                string after = steps.Count > 0 && ProcessorNamed(steps[^1].Name).Keys is { Count: > 0 } keys
+                string after = steps.Count > 0 && ProcessorNamed(steps[^1].Name, processors).Keys is { Count: > 0 } keys
                     ? $"; after {steps[^1].Name} it can also be one of its options: {string.Join(", ", keys)}" : "";
-                throw new ArgumentException($"Unknown audio processor '{name}'{after}.");
+                throw new ArgumentException($"Unknown audio processor '{name}': not registered (the library's: {string.Join(", ", AudioProcessors.Names)}){after}.");
             }
 
             var options = new List<KeyValuePair<string, string>>();
@@ -97,7 +120,7 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
             steps.Add((name, value, options));
         }
 
-        return new AudioPipeline(steps.Select(s => new AudioProcessorStep(s.Name, s.Value, s.Options)));
+        return new AudioPipeline(steps.Select(s => new AudioProcessorStep(s.Name, s.Value, s.Options)), processors);
 
         static (string Name, string? Value) Split(string word, string item)
         {
@@ -114,17 +137,17 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
 
     /// <summary>
     /// The pipeline in JSON: null, a string (as <see cref="Parse"/>), or an array of strings and objects
-    /// (<c>{"name", "value", ...options}</c>).
+    /// (<c>{"name", "value", ...options}</c>); <paramref name="processors"/> as <see cref="Parse"/> takes them.
     /// </summary>
     /// <exception cref="ArgumentException">An unknown processor or option, a bad value, or JSON of another shape.</exception>
-    public static AudioPipeline FromJson(JsonNode? json)
+    public static AudioPipeline FromJson(JsonNode? json, IReadOnlyList<IAudioProcessor>? processors = null)
     {
         switch (json)
         {
             case null:
                 return Empty;
             case JsonValue value when value.GetValueKind() == JsonValueKind.String:
-                return Parse(value.GetValue<string>());
+                return Parse(value.GetValue<string>(), processors);
             case JsonArray array:
             {
                 var steps = new List<AudioProcessorStep>();
@@ -132,13 +155,13 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
                 {
                     if (item is JsonValue text && text.GetValueKind() == JsonValueKind.String)
                     {
-                        steps.AddRange(Parse(text.GetValue<string>()).Steps);
+                        steps.AddRange(Parse(text.GetValue<string>(), processors).Steps);
                     }
                     else if (item is JsonObject step)
                     {
                         string name = step["name"] is JsonValue n && n.GetValueKind() == JsonValueKind.String ? n.GetValue<string>()
                             : throw new ArgumentException($"An audio processor object needs a \"name\": {step.ToJsonString()}.");
-                        _ = ProcessorNamed(name);
+                        _ = ProcessorNamed(name, processors);
                         var options = step.Where(p => p.Key is not "name" and not "value" && p.Value is not null)
                             .Select(p => KeyValuePair.Create(p.Key, Text(p.Value!, p.Key))).ToList();
                         steps.Add(new AudioProcessorStep(name, step["value"] is { } v ? Text(v, "value") : null, options));
@@ -149,7 +172,7 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
                     }
                 }
 
-                return new AudioPipeline(steps);
+                return new AudioPipeline(steps, processors);
             }
 
             default:
@@ -168,7 +191,16 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
 
     /// <summary>This pipeline's steps, then <paramref name="next"/>'s.</summary>
     public AudioPipeline Then(AudioPipeline? next) =>
-        next is null || next.IsEmpty ? this : IsEmpty ? next : new AudioPipeline(Steps.Concat(next.Steps));
+        next is null || next.IsEmpty ? this : IsEmpty ? next
+            : new AudioPipeline(Steps.Concat(next.Steps), _given is null ? next._given : next._given is null ? _given : [.. _given, .. next._given]);
+
+    /// <summary>The processor that runs <paramref name="step"/>: the caller's of its name, else the library's.</summary>
+    /// <exception cref="ArgumentException">None is.</exception>
+    public IAudioProcessor ProcessorOf(AudioProcessorStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        return ProcessorNamed(step.Name, _given);
+    }
 
     /// <summary>Whether a step is the processor <paramref name="name"/>.</summary>
     public bool Contains(string name) => Steps.Any(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -179,7 +211,7 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
     {
         foreach (var step in Steps)
         {
-            var processor = ProcessorNamed(step.Name);
+            var processor = ProcessorNamed(step.Name, _given);
             if (!processor.Live)
             {
                 throw new ArgumentException($"The audio processor {step.Name} needs the whole recording, so it cannot clean live sound"
@@ -203,7 +235,7 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
         var current = audio;
         for (int i = 0; i < Steps.Count;)
         {
-            var processor = ProcessorNamed(Steps[i].Name);
+            var processor = ProcessorNamed(Steps[i].Name, _given);
             if (!processor.Live)
             {
                 current = processor.Apply(current, Steps[i]);
@@ -212,12 +244,12 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
             }
 
             int end = i + 1;
-            while (end < Steps.Count && ProcessorNamed(Steps[end].Name).Live)
+            while (end < Steps.Count && ProcessorNamed(Steps[end].Name, _given).Live)
             {
                 end++;
             }
 
-            using (var stage = new PipelineStage(Steps.Skip(i).Take(end - i), current.SampleRate, current.Channels))
+            using (var stage = new PipelineStage(Steps.Skip(i).Take(end - i), _given, current.SampleRate, current.Channels))
             {
                 // The samples are written in place: copied once while they are still the caller's.
                 var owned = ReferenceEquals(current.Samples, audio.Samples) ? AudioStages.Copy(current) : current;
@@ -240,7 +272,7 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
-        return new PipelineStage(Steps, sampleRate, channels);
+        return new PipelineStage(Steps, _given, sampleRate, channels);
     }
 
     /// <summary>
@@ -283,7 +315,7 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
         private readonly int _inputRate, _inputChannels;
         private readonly AudioData _empty;
 
-        public PipelineStage(IEnumerable<AudioProcessorStep> steps, int sampleRate, int channels)
+        public PipelineStage(IEnumerable<AudioProcessorStep> steps, IReadOnlyList<IAudioProcessor>? given, int sampleRate, int channels)
         {
             (_inputRate, _inputChannels) = (sampleRate, channels);
             var stages = new List<IAudioStage>();
@@ -293,7 +325,7 @@ public sealed class AudioPipeline : IEquatable<AudioPipeline>
                 double shift = 0, delay = 0;
                 foreach (var step in steps)
                 {
-                    var processor = ProcessorNamed(step.Name);
+                    var processor = ProcessorNamed(step.Name, given);
                     if (!processor.Live)
                     {
                         drops.Add((int)Math.Round(shift * sampleRate));

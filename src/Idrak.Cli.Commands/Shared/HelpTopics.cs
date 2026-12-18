@@ -118,8 +118,19 @@ internal static class HelpTopics
             and data audio takes one too (a comma list of the cleaning stages alone keeps --clean-settings). --live takes
             only live processors: a whole-recording one is refused, naming its live alternative.
 
-            Listing the processors, codecs, encoders, feature extractors, families, vocoders, voice converters and
-            splitters is not on the new design yet.
+            The library's, and the families the tool hands over (Idrak.Audio.Plugins'):
+              audio processors: {{{string.Join(", ", Idrak.Audio.Abstractions.AudioProcessors.Names)}}}, and rnnoise (Idrak.Audio.Plugins)
+              cleaning stages (--clean): {{{string.Join(", ", Idrak.Audio.Abstractions.AudioCleaners.Names)}}}
+              codecs (read): {{{string.Join(", ", Idrak.Audio.Abstractions.AudioCodecs.Library.Select(c => c.Name))}}} ({{{string.Join(" ", Idrak.Audio.Abstractions.AudioCodecs.Library.SelectMany(c => c.Extensions))}}})
+              encoders (write): {{{string.Join(", ", Idrak.Audio.Abstractions.AudioEncoders.Library.Select(e => e.Name))}}} ({{{string.Join(" ", Idrak.Audio.Abstractions.AudioEncoders.Library.Select(e => e.Extension))}}})
+              feature extractors: {{{string.Join(", ", Idrak.Audio.Abstractions.AudioFeatureExtractors.Names)}}}
+              speech recognition families: {{{string.Join(", ", Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech.Select(f => f.Name))}}}
+              speech synthesis families: {{{string.Join(", ", Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis.Select(f => f.Name))}}}
+              vocoders: {{{string.Join(", ", Idrak.Audio.Abstractions.Vocoders.Names)}}} (HiFi-GAN from its folder)
+              voice converter families: {{{string.Join(", ", Idrak.Audio.Plugins.BuiltInAudioFamilies.VoiceConverters.Select(f => f.Name))}}}
+              splitters (data audio --split): {{{string.Join(", ", Idrak.Audio.Abstractions.AudioSplitters.Names)}}}
+              live commit policies (transcribe --live --commit): {{{string.Join(", ", Idrak.Audio.Abstractions.LiveCommitPolicies.Names)}}}
+              captures (transcribe --live --capture): {{{string.Join(", ", Idrak.Audio.Abstractions.AudioCaptures.Library.Select(c => c.Name))}}}
 
             Installed voices live in {{{Idrak.Audio.FolderVoiceStore.DefaultRoot}}} (IDRAK_VOICES; --voices DIR for one command).
             A voice is a person's likeness: voice add records their consent, voice show prints it; the library cannot

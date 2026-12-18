@@ -155,15 +155,33 @@ public static class AudioPlaybacks
     /// <summary>Android's AAudio (libaaudio.so, Android 8.0, API 26, and later).</summary>
     public const string Aaudio = "aaudio";
 
+    private static readonly IAudioPlayback[] All = [new Idrak.Audio.WinmmPlayback(), new Idrak.Audio.AlsaPlayback(), new Idrak.Audio.AAudioPlayback()];
+
+    /// <summary>The library's playbacks, in the order <see cref="ForThisMachine"/> asks them: winmm, alsa, aaudio.</summary>
+    public static IReadOnlyList<IAudioPlayback> Library { get; } = Array.AsReadOnly(All);
+
+    /// <summary>The library's playback <paramref name="name"/> (winmm, alsa or aaudio, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IAudioPlayback Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (var playback in All)
+        {
+            if (string.Equals(playback.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return playback;
+            }
+        }
+
+        throw new ArgumentException($"The audio playback '{name}' is not registered (the library's: {Winmm}, {Alsa}, {Aaudio}).", nameof(name));
+    }
+
     /// <summary>The first playback that can run on this machine.</summary>
-    /// <exception cref="NotSupportedException">
-    /// None can; the message gives each one's reason. Always for now: picking among the playbacks is not on the new design
-    /// yet.
-    /// </exception>
+    /// <exception cref="NotSupportedException">None can; the message gives each one's reason.</exception>
     public static IAudioPlayback ForThisMachine()
     {
         var reasons = new List<string>();
-        foreach (var playback in Playbacks())
+        foreach (var playback in All)
         {
             if (playback.IsAvailable(out string reason))
             {
@@ -176,8 +194,4 @@ public static class AudioPlaybacks
         throw new NotSupportedException($"No audio playback can play on this machine ({string.Join("; ", reasons)}); "
             + "or write the sound to a file (AudioEncoders).");
     }
-
-    // Picking the first playback that can run is not on the new design yet.
-    private static IEnumerable<IAudioPlayback> Playbacks() =>
-        throw new NotSupportedException("Picking an audio playback is not on the new design yet.");
 }

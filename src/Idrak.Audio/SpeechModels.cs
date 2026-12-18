@@ -10,6 +10,12 @@ namespace Idrak.Audio;
 /// <summary>Settings for <see cref="SpeechModels.Create"/>.</summary>
 public sealed record SpeechCreateOptions
 {
+    /// <summary>The speech recognition families a recognizer is made through (as <see cref="SpeechModelOptions.Families"/>).</summary>
+    public IReadOnlyList<ISpeechFamily> Families { get; init; } = [];
+
+    /// <summary>The speech synthesis families a synthesizer is made through (as <see cref="SpeechSynthesisLoadOptions.Families"/>).</summary>
+    public IReadOnlyList<ISpeechSynthesisFamily> SynthesisFamilies { get; init; } = [];
+
     /// <summary>Where the created model is loaded (the default device when null); its weights are drawn and written first.</summary>
     public Device? Device { get; init; }
 
@@ -26,7 +32,8 @@ public sealed record SpeechCreateOptions
 /// <summary>
 /// Loads speech recognition models through their family, as <c>ImageModels.Load</c> loads image models: a model folder
 /// (config.json and safetensors weights), its architecture from config.json's "architectures", the tensors opened one at a
-/// time as the family makes its layers. Finding the family by the architecture name is not on the new design yet.
+/// time as the family makes its layers. The family is the first of the options' <see cref="SpeechModelOptions.Families"/>
+/// whose name the architecture is.
 /// </summary>
 /// <remarks>
 /// <code>
@@ -36,9 +43,27 @@ public sealed record SpeechCreateOptions
 /// </remarks>
 public static class SpeechModels
 {
-    // Finding a checkpoint's speech family by its architecture name is not on the new design yet.
-    private static ISpeechFamily FamilyNamed(string architecture) =>
-        throw new NotSupportedException($"The speech family '{architecture}' by name is not on the new design yet.");
+    /// <summary>The first of <paramref name="families"/> whose name is <paramref name="architecture"/>; null when none is.</summary>
+    public static ISpeechFamily? FamilyOf(string architecture, IReadOnlyList<ISpeechFamily> families)
+    {
+        ArgumentNullException.ThrowIfNull(architecture);
+        ArgumentNullException.ThrowIfNull(families);
+        foreach (var family in families)
+        {
+            if (string.Equals(family.Name, architecture, StringComparison.Ordinal))
+            {
+                return family;
+            }
+        }
+
+        return null;
+    }
+
+    // The family of the architecture among those handed over; refused, not registered, where none states it.
+    private static ISpeechFamily FamilyNamed(string architecture, IReadOnlyList<ISpeechFamily> families) =>
+        FamilyOf(architecture, families) ?? throw new NotSupportedException(families.Count == 0
+            ? $"The speech family '{architecture}' is not registered: no family was handed over (give SpeechModelOptions.Families, such as Idrak.Audio.Plugins' BuiltInAudioFamilies.Speech)."
+            : $"The speech family '{architecture}' is not registered: none of the families handed over states it ({string.Join(", ", families.Select(f => f.Name))}).");
 
     // The library's checkpoint format that opens the path, each asked in turn (PretrainedModel.FormatOf: a .gguf file, else a
     // model folder of safetensors).
@@ -47,7 +72,7 @@ public static class SpeechModels
     /// <summary>
     /// Reads the speech model at <paramref name="path"/>: a model folder, or its config.json or a .safetensors file in it.
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the architecture's family by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">None of the options' families states the architecture (not registered).</exception>
     /// <exception cref="InvalidDataException">The checkpoint names no architecture, or its family cannot read it.</exception>
     public static ISpeechRecognizer Load(string path, SpeechModelOptions? options = null)
     {
@@ -64,7 +89,7 @@ public static class SpeechModels
         string architecture = options.Architecture
             ?? (config["architectures"] is JsonArray { Count: > 0 } names ? (string?)names[0] : (string?)config["architecture"])
             ?? throw new InvalidDataException($"{configFile} names no architecture (\"architectures\"); pass SpeechModelOptions.Architecture.");
-        var family = FamilyNamed(architecture);                               // refused before any weight is opened
+        var family = FamilyNamed(architecture, options.Families);             // refused before any weight is opened
         var notes = new List<string>(format.Notes(folder));
         using var tensors = format.Open(folder);
         var checkpoint = new SpeechCheckpoint(architecture, config, path, folder, tensors, options, notes);
@@ -78,7 +103,7 @@ public static class SpeechModels
     /// in float32, the tokenizer as tokenizer.json when it is an <see cref="IPretrainedTokenizer"/> and the family wrote none, the
     /// family's files) and loaded from there, so it is a model like any other: it transcribes, trains and saves (plan 21, S6).
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the architecture's family by its name is not on the new design yet, or it makes no models from a description.</exception>
+    /// <exception cref="NotSupportedException">None of the options' families states the architecture (not registered), or it makes no models from a description.</exception>
     /// <exception cref="InvalidDataException">The spec names no architecture.</exception>
     /// <exception cref="IOException">The folder holds files and <see cref="SpeechCreateOptions.Overwrite"/> is off.</exception>
     public static ISpeechRecognizer Create(string folder, JsonObject spec, ITokenizer tokenizer, SpeechCreateOptions? options = null)
@@ -88,11 +113,11 @@ public static class SpeechModels
         ArgumentNullException.ThrowIfNull(tokenizer);
         options ??= new SpeechCreateOptions();
         string architecture = Architecture(spec, options);
-        var family = FamilyNamed(architecture) as ICreatableSpeechFamily
+        var family = FamilyNamed(architecture, options.Families) as ICreatableSpeechFamily
             ?? throw new NotSupportedException($"Speech family '{architecture}' cannot make a model from a description (it reads checkpoints only).");
         CheckFolder(folder, options);
         Write(folder, architecture, family.Create(spec, tokenizer, options.Seed), tokenizer);
-        return Load(folder, new SpeechModelOptions { Device = options.Device });
+        return Load(folder, new SpeechModelOptions { Device = options.Device, Families = options.Families });
     }
 
     // The architecture a create spec names (the options' first).

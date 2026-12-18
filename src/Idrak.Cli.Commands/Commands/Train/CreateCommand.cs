@@ -193,13 +193,15 @@ internal sealed class CreateCommand : Command
         spec["architecture"] = architecture;
         int seed = context.Seed ?? ((int?)file["seed"] ?? 0);
         IDisposable model;
-        var options = new Idrak.Audio.SpeechCreateOptions { Device = Idrak.Abstraction.Device.Cpu, Seed = seed, Overwrite = context.Flag("--overwrite") };
-        bool synthesizer = NotOnTheNewDesign.Yet<bool>($"Finding the speech synthesizer family '{architecture}' by its name");
+        var options = new Idrak.Audio.SpeechCreateOptions
+        {
+            Device = Idrak.Abstraction.Device.Cpu, Seed = seed, Overwrite = context.Flag("--overwrite"), Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech, SynthesisFamilies = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis,
+        };
+        bool synthesizer = Idrak.Audio.Abstractions.SpeechSynthesisModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis) is not null;
         try
         {
             // A recognizer when its family makes one from this description (ICreatableSpeechFamily.Creates), else a synthesizer's task.
-            if (NotOnTheNewDesign.Yet<Idrak.Audio.Abstractions.ISpeechFamily?>($"Finding the speech recognizer family '{architecture}' by its name")
-                    is not Idrak.Audio.Abstractions.ICreatableSpeechFamily recognizer
+            if (Idrak.Audio.SpeechModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech) is not Idrak.Audio.Abstractions.ICreatableSpeechFamily recognizer
                 ? synthesizer
                 : synthesizer && !recognizer.Creates(spec))
             {

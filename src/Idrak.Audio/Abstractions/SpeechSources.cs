@@ -125,17 +125,29 @@ public static class SpeechSources
     /// <summary>A folder of sound files with their texts beside them.</summary>
     public const string AudioFolder = "audio-folder";
 
-    /// <summary>Opens <paramref name="source"/> through the kind it names.</summary>
-    /// <exception cref="NotSupportedException">Always for now: the kind by its name is not on the new design yet.</exception>
+    private static readonly ISpeechSource TranscriptsSource = new Idrak.Audio.TranscriptSpeechSource();
+    private static readonly ISpeechSource AudioFolderSource = new Idrak.Audio.FolderSpeechSource();
+
+    /// <summary>The library's names, in order: transcripts, audio-folder.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Transcripts, AudioFolder]);
+
+    /// <summary>The library's speech source kind <paramref name="name"/> (transcripts, audio-folder, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static ISpeechSource Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Transcripts, StringComparison.OrdinalIgnoreCase) ? TranscriptsSource
+            : string.Equals(name, AudioFolder, StringComparison.OrdinalIgnoreCase) ? AudioFolderSource
+            : throw new ArgumentException($"The speech source kind '{name}' is not registered (the library's: {Transcripts}, {AudioFolder}).", nameof(name));
+    }
+
+    /// <summary>Opens <paramref name="source"/> through the kind it names (<see cref="Of"/>).</summary>
+    /// <exception cref="ArgumentException">A kind that is not one of the library's.</exception>
     public static ISpeechReader Open(SpeechSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return KindNamed(source.Kind).Open(source);
+        return Of(source.Kind).Open(source);
     }
-
-    // Picking the kinds by name is not on the new design yet.
-    private static ISpeechSource KindNamed(string name) =>
-        throw new NotSupportedException($"The speech source kind '{name}' by name is not on the new design yet.");
 
     /// <summary>
     /// The order of <paramref name="count"/> utterances in pass <paramref name="epoch"/> of a run seeded with

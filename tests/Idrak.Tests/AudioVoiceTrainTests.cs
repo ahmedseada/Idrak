@@ -13,7 +13,7 @@ internal abstract partial class DesktopTests : Tests
     private static string VitsTrainData(string relative) => AudioData(Path.Combine("vits-train", relative));
 
     private static VitsSynthesizer LoadVitsTrain(Device device) =>
-        (VitsSynthesizer)SpeechSynthesisModels.Load(VitsTrainData("model"), new SpeechSynthesisLoadOptions { Device = device, Training = true });
+        (VitsSynthesizer)SpeechSynthesisModels.Load(VitsTrainData("model"), new SpeechSynthesisLoadOptions { Device = device, Training = true, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis });
 
     // A short run of the tiny VITS model: AdamW at a fine-tuning rate, a constant schedule, no clipping (VITS's), segments of 8 frames, 16 mel bands;
     // the feature cache the default one on disk, in `cache`.

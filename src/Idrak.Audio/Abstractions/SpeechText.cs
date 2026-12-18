@@ -30,6 +30,35 @@ public static class TextRomanizers
 {
     /// <summary>Whether <paramref name="rune"/> is a letter outside the Latin blocks (past Latin Extended-B): one a romanizer may cover.</summary>
     public static bool IsNonLatinLetter(Rune rune) => Rune.IsLetter(rune) && rune.Value > 0x024F;
+
+    /// <summary>
+    /// The first of <paramref name="romanizers"/> that covers <paramref name="text"/>'s first letter of another script than
+    /// Latin; null when none does, or when the text has no such letter.
+    /// </summary>
+    public static ITextRomanizer? For(string text, IReadOnlyList<ITextRomanizer> romanizers)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(romanizers);
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (!IsNonLatinLetter(rune))
+            {
+                continue;
+            }
+
+            foreach (var romanizer in romanizers)
+            {
+                if (romanizer.Covers(rune))
+                {
+                    return romanizer;
+                }
+            }
+
+            return null;
+        }
+
+        return null;
+    }
 }
 
 /// <summary>

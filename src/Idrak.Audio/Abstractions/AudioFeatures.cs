@@ -135,3 +135,25 @@ public interface IAudioFeatureExtractor
     Tensor Extract(AudioData audio, Device device);
 }
 
+/// <summary>
+/// The library's feature extractors by name, as a model's config names its own: "log-mel" (<see cref="Idrak.Audio.LogMelFeatures"/>).
+/// A name is a choice among the library's, made by a switch; another extractor is given as an <see cref="IAudioFeatureExtractor"/>.
+/// </summary>
+public static class AudioFeatureExtractors
+{
+    /// <summary>"log-mel".</summary>
+    public const string LogMel = "log-mel";
+
+    /// <summary>The library's names, in order: log-mel.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([LogMel]);
+
+    /// <summary>The library's extractor <paramref name="name"/> (log-mel, case ignored) with <paramref name="options"/>.</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IAudioFeatureExtractor Of(string name, AudioFeatureOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, LogMel, StringComparison.OrdinalIgnoreCase) ? new Idrak.Audio.LogMelFeatures(options)
+            : throw new ArgumentException($"The audio feature extractor '{name}' is not registered (the library's: {LogMel}).", nameof(name));
+    }
+}
+

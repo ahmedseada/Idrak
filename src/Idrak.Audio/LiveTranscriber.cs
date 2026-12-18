@@ -21,9 +21,7 @@ public static class LiveTranscriber
 {
     private const int FramesPerSecond = 50;                                  // the quiet is measured per 20 ms
 
-    // Picking the commit policies by name is not on the new design yet.
-    private static ILiveCommitPolicy PolicyNamed(string name) =>
-        throw new NotSupportedException($"The live commit policy '{name}' by name is not on the new design yet.");
+    private static ILiveCommitPolicy PolicyNamed(string name) => LiveCommitPolicies.Of(name);
 
     /// <summary>
     /// The updates of <paramref name="sound"/>'s transcription as it arrives (any rate and channels: mixed to one, and
@@ -32,7 +30,7 @@ public static class LiveTranscriber
     /// finished).
     /// </summary>
     /// <exception cref="ArgumentException">An option is out of range.</exception>
-    /// <exception cref="NotSupportedException">Always for now: the commit policy by its name is not on the new design yet.</exception>
+    /// <exception cref="ArgumentException">The commit policy is not one of the library's (<see cref="LiveCommitPolicies.Of"/>).</exception>
     public static async IAsyncEnumerable<LiveTranscript> TranscribeAsync(ISpeechRecognizer recognizer, IAsyncEnumerable<AudioData> sound, LiveTranscriptionOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {

@@ -145,6 +145,13 @@ public interface ISpeechRecognizer : IDisposable
 /// <summary>How a speech model is loaded (<c>SpeechModels.Load</c>).</summary>
 public sealed record SpeechModelOptions
 {
+    /// <summary>
+    /// The speech recognition families the checkpoint's architecture is read through, walked in order, each one's name
+    /// compared (for example Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.Speech</c>); an architecture none of them states
+    /// is refused as not registered. None by default: the families are the app's to hand over.
+    /// </summary>
+    public IReadOnlyList<ISpeechFamily> Families { get; init; } = [];
+
     /// <summary>The device the model lives on; null for the default.</summary>
     public Device? Device { get; init; }
 

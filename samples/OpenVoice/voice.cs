@@ -74,7 +74,7 @@ switch (args[0])
         string converterFolder = One("--converter") ?? throw new ArgumentException("--converter DIR: the OpenVoice folder (config.json and model.safetensors)");
         string consent = One("--consent") ?? throw new ArgumentException("--consent TEXT: the speaker's agreement, in their words");
         Step($"loading the converter from {converterFolder} on {device}");
-        using var converter = VoiceConverters.Load(converterFolder, new VoiceConverterLoadOptions { Device = device });
+        using var converter = VoiceConverters.Load(converterFolder, new VoiceConverterLoadOptions { Device = device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.VoiceConverters });
         Step($"embedding {clips.Count} clip(s) for '{name}'");
         var voice = store.Add(name, clips, converter, new VoiceAddOptions
         {
@@ -117,7 +117,7 @@ switch (args[0])
     {
         string model = positional[0], text = positional[1], output = One("-o") ?? "voice.wav";
         Step($"loading {model} on {device}");
-        using var voiced = new VoicedSynthesizer(SpeechSynthesisModels.Load(model, new SpeechSynthesisLoadOptions { Device = device }), store);
+        using var voiced = new VoicedSynthesizer(SpeechSynthesisModels.Load(model, new SpeechSynthesisLoadOptions { Device = device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis }), store);
         if (voiced.Synthesizer is VitsSynthesizer vits && One("--decoder-seconds") is { } pieceSeconds)
         {
             vits.DecoderChunkSeconds = double.Parse(pieceSeconds, System.Globalization.CultureInfo.InvariantCulture);   // 0: one pass

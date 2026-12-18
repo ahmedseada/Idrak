@@ -20,7 +20,7 @@ internal sealed partial class TranscribeCommand
     private static int ListInputs(CommandContext context)
     {
         var captures = new JsonArray();
-        foreach (var capture in NotOnTheNewDesign.Yet<IReadOnlyList<IAudioCapture>>("Listing the audio captures").OrderBy(c => c.Name, StringComparer.Ordinal))
+        foreach (var capture in AudioCaptures.Library)
         {
             string name = capture.Name;
             bool available = capture.IsAvailable(out string reason);
@@ -67,7 +67,7 @@ internal sealed partial class TranscribeCommand
         try
         {
             live.Check();
-            _ = NotOnTheNewDesign.Yet<ILiveCommitPolicy>($"Picking the live commit policy '{live.Policy}' by its name");
+            _ = LiveCommitPolicies.Of(live.Policy);
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException)
         {
@@ -88,7 +88,7 @@ internal sealed partial class TranscribeCommand
         var source = OpenSource(context);
         live = live with { KeepUp = source is not FileInput && !context.Flag("--every-step") };   // a file, or a recording piped in, at its own pace
         using var input = Cleaned(source, clean, cleanSource);
-        var modelOptions = new SpeechModelOptions { Device = context.Device, Cache = Cache(context.Option("--kv")) };
+        var modelOptions = new SpeechModelOptions { Device = context.Device, Cache = Cache(context.Option("--kv")), Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech };
         var choice = ModelChoices.Choose(context, name);
         string folder = ModelChoices.Resolve(context, choice.Model);
         ISpeechRecognizer recognizer;
@@ -153,7 +153,7 @@ internal sealed partial class TranscribeCommand
         try
         {
             capture = context.Option("--capture") is { } named
-                ? NotOnTheNewDesign.Yet<IAudioCapture>($"Picking the audio capture '{named}' by its name")
+                ? AudioCaptures.Of(named)
                 : AudioCaptures.ForThisMachine();
             if (!capture.IsAvailable(out string reason))
             {
