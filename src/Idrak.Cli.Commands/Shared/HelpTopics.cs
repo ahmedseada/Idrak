@@ -63,8 +63,8 @@ internal static class HelpTopics
 
         A device is where tensors live and their math runs: cpu, cuda:N, vulkan:N or hip:N. -d/--device NAME
         chooses it for a command; the config's "device" gives a default; otherwise the
-        default device is the best GPU found (CUDA first; a Vulkan or HIP GPU only when IDRAK_VULKAN_DEFAULT=1 or
-        IDRAK_HIP_DEFAULT=1), else the CPU.
+        default device is the one whose saved proof runs a model step's work fastest, the CPU among them (devices
+        within 3 % re-timed head to head), else the CPU (no proof recorded, or IDRAK_DEVICE_PROOF=off).
 
         Devices a backend can drive but does not list (a software Vulkan driver, a GPU another backend already
         drives) are reached by name only. Vulkan devices are numbered by what they report (discrete, integrated,

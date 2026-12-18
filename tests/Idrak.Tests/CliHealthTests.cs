@@ -458,7 +458,7 @@ internal abstract partial class DesktopTests : Tests
                 Check(exit == 0 && output.Contains("Saved IDRAK_WINDOW_KERNELS=0") && output.Contains("Saved IDRAK_PORT=8080") && output.Contains("Removed IDRAK_CUDA_DEBUG"),
                     $"env set asked: {output} {error}");
                 Terminal.TestInput = new StringReader("\n");
-                Check(Cli("env", "set", "IDRAK_VULKAN_DEFAULT", "-C", config).Exit == 0, "env set NAME asks for the value");
+                Check(Cli("env", "set", "IDRAK_TIMEOUT", "-C", config).Exit == 0, "env set NAME asks for the value");
             }
             finally
             {
@@ -466,7 +466,7 @@ internal abstract partial class DesktopTests : Tests
             }
 
             var saved = CliConfig.Load(config).Root["env"]!.AsObject();
-            Check((string?)saved["IDRAK_WINDOW_KERNELS"] == "0" && (string?)saved["IDRAK_PORT"] == "8080" && (string?)saved["IDRAK_VULKAN_DEFAULT"] == "1"
+            Check((string?)saved["IDRAK_WINDOW_KERNELS"] == "0" && (string?)saved["IDRAK_PORT"] == "8080" && (string?)saved["IDRAK_TIMEOUT"] == "300"
                   && !saved.ContainsKey("IDRAK_CUDA_DEBUG"), $"env set answers: {saved.ToJsonString()}");
 
             // Unset; the list no longer has it.
