@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Text.Json.Nodes;
 using Idrak.Layers;
 using Idrak.Layers.Abstractions;
 using Idrak.Onnx.Abstractions;
@@ -386,6 +387,155 @@ internal static class OnnxLayerExports
         int[] perChannel = [norm.Channels, .. Enumerable.Repeat(1, dims.Count - 2)];
         var scaled = g.Node("Mul", [restored, g.Constant("gamma", norm.Gamma!.ToArray(), perChannel)]);
         return g.Node("Add", [scaled, g.Constant("beta", norm.Beta!.ToArray(), perChannel)], shape);
+    }
+
+    // ------------------------------------------------------------------ graphs
+
+    // A GraphModule node by node, each value by its slot: its constants become initializers when first used (named as the
+    // graph names them: the writer names what it writes), its layers are translated as any module is and its operations
+    // as the ONNX operators of the same names. Shapes come from running the graph on a zero sample.
+    public static OnnxValue Graph(OnnxGraph g, GraphModule graph, OnnxValue x)
+    {
+        var device = graph.Parameters().Concat(graph.Buffers()).FirstOrDefault()?.Device ?? Device.Default;
+        var trace = graph.Trace(Tensor.Zeros([1, .. x.Shape!.Skip(1)], device));     // freed by the export's tensor scope
+        var floats = graph.Constants;
+        var integers = graph.IntegerConstants;
+        var values = new OnnxValue?[trace.Length];
+        values[graph.InputSlot] = x;
+        OnnxValue? Value(int slot)
+        {
+            if (slot < 0)
+            {
+                return null;
+            }
+
+            if (values[slot] is { } known)
+            {
+                return known;
+            }
+
+            var made = slot < integers.Count ? g.Constant(integers[slot].Name, integers[slot].Values, integers[slot].Dims)
+                : slot < graph.InputSlot ? FloatConstant(g, floats[slot - integers.Count])
+                : throw new InvalidOperationException($"Value '{graph.NameOf(slot)}' is not available.");
+            values[slot] = made;
+            return made;
+        }
+
+        // A value's integers when it holds them (an integer constant, a host value computed, a float constant read as integers).
+        long[]? Integers(int slot) =>
+            slot < 0 ? null
+            : slot < integers.Count ? integers[slot].Values
+            : trace[slot] is not Tensor ? GraphModule.AsIntegers(trace[slot])
+            : slot < graph.InputSlot ? GraphModule.AsIntegers(floats[slot - integers.Count].Value)
+            : null;
+
+        for (int n = 0; n < graph.Nodes.Count; n++)
+        {
+            var node = graph.Nodes[n];
+            var slots = graph.InputSlots(n);
+            var inputs = new OnnxValue?[slots.Count];
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                inputs[i] = Value(slots[i]);
+            }
+
+            OnnxValue output;
+            if (node.Op == "layer")
+            {
+                output = g.Module(node.Layer!, inputs[0]!);
+            }
+            else
+            {
+                IReadOnlyList<int>? shape = trace[graph.NodeSlot(n)] is Tensor t ? [-1, .. t.Shape[1..].ToArray()] : null;
+                output = GraphOperation(g, node, inputs, shape, i => i < slots.Count ? Integers(slots[i]) : null);
+            }
+
+            values[graph.NodeSlot(n)] = output;
+        }
+
+        return Value(graph.OutputSlot)!;
+    }
+
+    private static OnnxValue FloatConstant(OnnxGraph g, (string Name, Tensor Value) constant) =>
+        g.Constant(constant.Name, constant.Value.ToArray(), constant.Value.Shape.ToArray());
+
+    // A graph operation as the ONNX operator of the same name (opset 17): a fixed switch over the graph's own operations.
+    private static OnnxValue GraphOperation(OnnxGraph g, GraphNode node, IReadOnlyList<OnnxValue?> inputs, IReadOnlyList<int>? shape, Func<int, long[]?> integers)
+    {
+        var a = node.Attributes;
+        long? Int(string name) => a?[name] is JsonValue v ? (long)v : null;
+        long[]? Ints(string name) => a?[name] is JsonArray array ? [.. array.Select(v => (long)v!)] : null;
+        float? Float(string name) => a?[name] is JsonValue v ? (float)v : null;
+        OnnxValue Op(string onnx, params OnnxAttribute[] attributes) => g.Node(onnx, inputs, shape, attributes);
+
+        // Squeeze and Unsqueeze take their axes as an input since opset 13.
+        OnnxValue Axes(string onnx) => Ints("axes") is { } axes ? g.Node(onnx, [inputs[0], g.Ints("axes", axes)], shape) : Op(onnx);
+
+        // Clip's bounds are inputs since opset 11 (older files had them as attributes).
+        OnnxValue? Bound(int index, string attribute) =>
+            index < inputs.Count && inputs[index] is { } given ? given : Float(attribute) is { } value ? g.Scalar(attribute, value) : null;
+
+        // Shape's optional start and end.
+        OnnxAttribute[] Range()
+        {
+            var attributes = new List<OnnxAttribute>(2);
+            if (Int("start") is { } start)
+            {
+                attributes.Add(OnnxAttribute.Of("start", start));
+            }
+
+            if (Int("end") is { } end)
+            {
+                attributes.Add(OnnxAttribute.Of("end", end));
+            }
+
+            return [.. attributes];
+        }
+
+        // ReduceMean's axes are an attribute in opset 17 (the graph's axes attribute, else its axes input's integers).
+        OnnxValue ReduceMean() => (Ints("axes") ?? integers(1)) is { } reduced
+            ? g.Node("ReduceMean", [inputs[0]], shape, OnnxAttribute.Of("keepdims", Int("keepdims") ?? 1), OnnxAttribute.Of("axes", reduced))
+            : g.Node("ReduceMean", [inputs[0]], shape, OnnxAttribute.Of("keepdims", Int("keepdims") ?? 1));
+
+        return node.Op switch
+        {
+            "add" => Op("Add"),
+            "sub" => Op("Sub"),
+            "mul" => Op("Mul"),
+            "div" => Op("Div"),
+            "matmul" => Op("MatMul"),
+            "relu" => Op("Relu"),
+            "tanh" => Op("Tanh"),
+            "sigmoid" => Op("Sigmoid"),
+            "exp" => Op("Exp"),
+            "log" => Op("Log"),
+            "abs" => Op("Abs"),
+            "neg" => Op("Neg"),
+            "sqrt" => Op("Sqrt"),
+            "pow" => Op("Pow"),
+            "max" => Op("Max"),
+            "min" => Op("Min"),
+            "slice" => Op("Slice"),
+            "hard_swish" => Op("HardSwish"),
+            "global_average_pool" => Op("GlobalAveragePool"),
+            "identity" => Op("Identity"),
+            "cast" => Int("to") is { } to ? Op("Cast", OnnxAttribute.Of("to", to)) : Op("Identity"),
+            "softmax" => Op("Softmax", OnnxAttribute.Of("axis", Int("axis") ?? -1)),
+            "flatten" => Op("Flatten", OnnxAttribute.Of("axis", Int("axis") ?? 1)),
+            "concat" => Op("Concat", OnnxAttribute.Of("axis", Int("axis") ?? 0)),
+            "gather" => Op("Gather", OnnxAttribute.Of("axis", Int("axis") ?? 0)),
+            "reshape" => Op("Reshape", OnnxAttribute.Of("allowzero", Int("allowzero") ?? 0)),
+            "transpose" => Ints("perm") is { } perm ? Op("Transpose", OnnxAttribute.Of("perm", perm)) : Op("Transpose"),
+            "shape" => Op("Shape", Range()),
+            "unsqueeze" => Axes("Unsqueeze"),
+            "squeeze" => Axes("Squeeze"),
+            "reduce_mean" => ReduceMean(),
+            "clip" => g.Node("Clip", [inputs[0], Bound(1, "min"), Bound(2, "max")], shape),
+            "leaky_relu" => g.Node("LeakyRelu", [inputs[0]], shape, OnnxAttribute.Of("alpha", Float("alpha") ?? 0.01f)),
+            "elu" => g.Node("Elu", [inputs[0]], shape, OnnxAttribute.Of("alpha", Float("alpha") ?? 1f)),
+            "hard_sigmoid" => g.Node("HardSigmoid", [inputs[0]], shape, OnnxAttribute.Of("alpha", Float("alpha") ?? 0.2f), OnnxAttribute.Of("beta", Float("beta") ?? 0.5f)),
+            _ => throw new NotSupportedException($"The graph operation '{node.Op}' of node '{node.Output}' has no ONNX form."),
+        };
     }
 
     // ------------------------------------------------------------------ the builder's lambdas

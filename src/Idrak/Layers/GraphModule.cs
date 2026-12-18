@@ -18,8 +18,12 @@ namespace Idrak.Layers;
 /// graph without layers. The ONNX importer creates these for models with skip connections, and the ONNX exporter writes
 /// them back.
 /// </summary>
-public sealed class GraphModule : Module
+public sealed class GraphModule : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Graph(graph, this, input);
+
     // The operations a node can run, following the ONNX operators of the same names: a layer, the structural ones (which
     // also work on integer values computed on the host) and the element-wise and tensor ones.
     private const string Operations = "layer, identity, cast, add, sub, mul, div, concat, shape, gather, slice, unsqueeze, squeeze, reshape, matmul, "
