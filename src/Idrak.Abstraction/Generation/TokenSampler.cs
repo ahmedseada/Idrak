@@ -68,7 +68,9 @@ public sealed class TokenSampler : ITokenSampler
         Ids = Tensor.ZeroIndices(rows, device, track: false);            // int32 words, as every device's sampler writes them
         _stats = Tensor.Persistent(new float[maxSteps * rows * StatsPerToken], [maxSteps, rows, StatsPerToken], device, requiresGrad: false);
         _step = Tensor.Persistent([0f], [1], device, requiresGrad: false);
-        _history = Tensor.Empty([rows, historyCapacity], device, zeroed: true, track: false);
+        // [rows, historyCapacity] token ids as int32 words, as Ids: what every device's penalty and history kernels read and
+        // write (a float32 ring's ids would read there as their bits); the CPU reads them as its indices.
+        _history = Tensor.ZeroIndices(rows * historyCapacity, device, track: false);
         _historyLength = Tensor.Persistent([0f], [1], device, requiresGrad: false);
         _work = Tensor.Persistent(new float[rows * vocabulary], [rows, vocabulary], device, requiresGrad: false);
     }
