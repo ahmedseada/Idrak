@@ -8,8 +8,9 @@ Runs ONNX models (exported by Idrak or any other tool) with ONNX Runtime as Idra
 dotnet add package Idrak.Onnx.Runtime
 ```
 
-It has ONNX Runtime as an `IOnnxRuntimeLoader` ("onnxruntime", Idrak.Abstraction's contract), which `idrak onnx check`
-compares Idrak's import with; finding it by its name is not on the new design yet.
+It has ONNX Runtime as an `IOnnxRuntimeLoader` (`OnnxRuntimeLoader`, Idrak.Abstraction's contract), which the
+assembly's plug-in provides (`[assembly: IdrakPlugin(typeof(OnnxRuntimePlugin))]`). `idrak onnx check` compares Idrak's
+import with it wherever the package is referenced by the host, lies next to the tool, or is given with `-P`.
 
 Part of [Idrak](https://www.nuget.org/packages/Idrak), a self-contained deep-learning library for .NET.
 
