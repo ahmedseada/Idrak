@@ -844,7 +844,7 @@ internal sealed class TuneTool(ToolConsole console)
                 : (null, null);
         }
 
-        var cache = NotOnTheNewDesign.Yet<IFeatureCache>($"Picking the feature cache '{featureCache ?? "memory"}' by its name");
+        var cache = Idrak.Text.TextFeatureCaches.Create(featureCache ?? FeatureCaches.Memory, new FeatureCacheOptions { Folder = FeatureFolder });
         try
         {
             return (TuningVision.Create(model, images, trained, cache), cache);

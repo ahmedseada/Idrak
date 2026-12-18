@@ -18,7 +18,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("vision sequence: CTC loss matches PyTorch (none, sum, mean, zero infinity, an impossible sequence, batch first, blank 4) and so does its gradient on the logits", CtcMatchesPyTorch),
         ("vision sequence: gradient: CTC loss against finite differences (time-major and batch-first, padded and concatenated targets, sum and mean)", CtcGradient),
-        ("vision sequence: CTC decoding: greedy best path, prefix beam search against every path listed, pruning", CtcDecoding),
+        ("vision sequence: CTC decoding: greedy best path, prefix beam search against every path listed, pruning; the library's decoders by name (CtcDecoders)", CtcDecoding),
         ("vision sequence: Conv2d with rectangular kernels, strides, padding, dilation and groups (depthwise) matches PyTorch; the square constructor is the same layer", ConvMatchesPyTorch),
         ("vision sequence: gradient: Conv2d rectangular, dilated, grouped and depthwise (input and weights)", ConvGradients),
         ("vision sequence: MaxPool2d and AvgPool2d with rectangular windows match PyTorch (padding counted and not); gradient: their gradients", PoolsMatchPyTorch),
@@ -185,6 +185,16 @@ internal abstract partial class DesktopTests : Tests
         Check(pruned.Select(h => string.Join(",", h.Labels)).SequenceEqual(beam.Select(h => string.Join(",", h.Labels))), "pruning that keeps every class");
         var narrow = Idrak.Abstraction.Generation.CtcDecoding.BeamSearch(logProbs, steps, classes, new CtcDecodeOptions { BeamWidth = 2, Results = 2, TopClasses = 2 });
         Check(narrow.Count == 2 && narrow[0].LogProbability >= narrow[1].LogProbability, "a narrow beam");
+
+        // The library's decoders by name, case ignored: the same readings as the decoding itself; another name refused.
+        Check(CtcDecoders.Names.SequenceEqual([CtcDecoders.Greedy, CtcDecoders.Beam]), $"built-in decoders: {string.Join(", ", CtcDecoders.Names)}");
+        var byName = CtcDecoders.Of("greedy").Decode(rows, path.Length, 3, new CtcDecodeOptions());
+        Check(byName[0].Labels.SequenceEqual(greedy[0].Labels) && byName[0].LogProbability == greedy[0].LogProbability, "greedy by name");
+        var beamByName = CtcDecoders.Of("BEAM").Decode(logProbs, steps, classes, new CtcDecodeOptions { BeamWidth = 1000, Results = 3 });
+        Check(beamByName.Select(h => string.Join(",", h.Labels)).SequenceEqual(beam.Select(h => string.Join(",", h.Labels)))
+              && beamByName.Zip(beam).All(p => p.First.LogProbability == p.Second.LogProbability), "beam by name, case ignored");
+        var unknown = Failure<ArgumentException>(() => CtcDecoders.Of("lexicon"));
+        Check(unknown.Message.Contains("'lexicon' is not registered", StringComparison.Ordinal) && unknown.Message.Contains("greedy, beam", StringComparison.Ordinal), unknown.Message);
     }
 
     private static Conv2d ConvFromCase(JsonObject c, Device device)

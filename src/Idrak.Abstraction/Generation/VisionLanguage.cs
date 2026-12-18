@@ -348,8 +348,8 @@ public interface IImageAttentionRule
 /// The names of the attention rules for image tokens. The library has two: <see cref="Causal"/> (image rows attend as the
 /// decoder's text rows do, the decoder's own behaviour) and <see cref="ImageBlocks"/> (each image's rows see their whole
 /// image, through <see cref="KeySpans.ImageBlocks"/>, causal elsewhere; within the window on sliding-window layers). A
-/// family names the rule its image tokens attend by in its vision part. Nothing falls back to another rule; picking a
-/// rule by its name is not on the new design yet.
+/// family names the rule its image tokens attend by in its vision part; <see cref="Of"/> gives the library's rule of a
+/// name, case ignored. Nothing falls back to another rule.
 /// </summary>
 public static class ImageAttentionRules
 {
@@ -362,6 +362,27 @@ public static class ImageAttentionRules
     /// row's image, and lies within the window. Gemma 3's mask (transformers' <c>token_type_ids</c>) and IdrakVision's.
     /// </summary>
     public const string ImageBlocks = "image-blocks";
+
+    /// <summary>The library's rules' names.</summary>
+    public static IReadOnlyList<string> Names { get; } = [Causal, ImageBlocks];
+
+    /// <summary>The library's rule <paramref name="name"/> (case ignored).</summary>
+    /// <exception cref="ArgumentException">The name is not one of the library's: the message names them.</exception>
+    public static IImageAttentionRule Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (name.Equals(Causal, StringComparison.OrdinalIgnoreCase))
+        {
+            return new CausalRule();
+        }
+
+        if (name.Equals(ImageBlocks, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ImageBlocksRule();
+        }
+
+        throw new ArgumentException($"The image attention rule '{name}' is not registered (the library's: {Causal}, {ImageBlocks}).", nameof(name));
+    }
 }
 
 /// <summary>The image attention rule <see cref="ImageAttentionRules.Causal"/>.</summary>

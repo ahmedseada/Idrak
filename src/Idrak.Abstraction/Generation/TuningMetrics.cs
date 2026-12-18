@@ -60,7 +60,7 @@ public interface ITuningMetric
 
 /// <summary>
 /// The names of the library's metrics a fine-tune's evaluation, a chat evaluation or a reward can score generated text
-/// with (picking one by its name is not on the new design yet), and the helpers they share. The library's error rates,
+/// with (<see cref="Of"/> makes one by its name, case ignored), and the helpers they share. The library's error rates,
 /// lower is better, are Unicode-aware (both texts NFC-normalized first, so a letter
 /// written precomposed or as a base and its marks counts the same; Arabic letters and their marks are characters like
 /// any other): <list type="bullet"> <item><see cref="CharacterErrorRate"/> ("cer"): the edit distance between the
@@ -91,6 +91,77 @@ public static class TuningMetrics
 
     /// <summary>The words' F1: "f1".</summary>
     public const string WordF1 = "f1";
+
+    /// <summary>The error rates' option: marks that combine with a letter removed from both texts first ("true" or "false").</summary>
+    public const string StripDiacritics = "strip_diacritics";
+
+    /// <summary>The error rates' option: both texts lower-cased invariantly first ("true" or "false").</summary>
+    public const string IgnoreCase = "ignore_case";
+
+    /// <summary>The library's metrics' names, in this order: cer, wer, number, exact, contains, f1.</summary>
+    public static IReadOnlyList<string> Names { get; } = [CharacterErrorRate, WordErrorRate, NumberMatch, ExactMatch, ContainsMatch, WordF1];
+
+    /// <summary>
+    /// The library's metric <paramref name="name"/> (case ignored), made with <paramref name="options"/>: the error rates
+    /// take <see cref="StripDiacritics"/> and <see cref="IgnoreCase"/> (true or false, also 1/0, yes/no, on/off); the answer
+    /// metrics take none.
+    /// </summary>
+    /// <exception cref="ArgumentException">The name is not one of the library's (the message names them), or an option is
+    /// not the metric's or not true or false.</exception>
+    public static ITuningMetric Of(string name, IReadOnlyDictionary<string, string>? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (string known in Names)
+        {
+            if (!name.Equals(known, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (known is CharacterErrorRate or WordErrorRate)
+            {
+                bool strip = false, fold = false;
+                if (options is not null)
+                {
+                    foreach (var (key, value) in options)
+                    {
+                        switch (key)
+                        {
+                            case StripDiacritics: strip = Flag(key, value); break;
+                            case IgnoreCase: fold = Flag(key, value); break;
+                            default: throw new ArgumentException($"The tuning metric {known} does not take the option '{key}'; it takes: {StripDiacritics}, {IgnoreCase}.", nameof(options));
+                        }
+                    }
+                }
+
+                return new ErrorRateMetric(known == WordErrorRate, strip, fold);
+            }
+
+            if (options is { Count: > 0 })
+            {
+                throw new ArgumentException($"The tuning metric {known} takes no options; given: {string.Join(", ", options.Keys)}.", nameof(options));
+            }
+
+            return new AnswerMatchMetric(known);
+        }
+
+        throw new ArgumentException($"The tuning metric '{name}' is not registered (the library's: {string.Join(", ", Names)}).", nameof(name));
+    }
+
+    /// <summary>The score of every answer against its reference together (<see cref="TuningScore.Sum"/>), by <paramref name="metric"/>.</summary>
+    public static TuningScore Score(ITuningMetric metric, IEnumerable<(string Answer, string Reference)> pairs)
+    {
+        ArgumentNullException.ThrowIfNull(metric);
+        ArgumentNullException.ThrowIfNull(pairs);
+        return TuningScore.Sum(pairs.Select(p => metric.Score(p.Answer, p.Reference)));
+    }
+
+    private static bool Flag(string key, string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "true" or "1" or "yes" or "on" => true,
+        "false" or "0" or "no" or "off" => false,
+        _ => throw new ArgumentException($"The tuning metric option {key} is true or false, not '{value}'."),
+    };
 
     /// <summary>
     /// The number <paramref name="text"/> ends with, as <see cref="NumberMatch"/> reads it: the first number after "####"

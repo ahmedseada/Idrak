@@ -109,11 +109,20 @@ public interface IFeatureCache : IDisposable
 }
 
 /// <summary>
-/// What the kinds of feature cache share. The library's are Idrak.Text's ("memory", "disk"); picking one by its name is
-/// not on the new design yet.
+/// What the kinds of feature cache share. The library's are Idrak.Text's, <see cref="Memory"/> and <see cref="Disk"/>,
+/// made by their name there (Idrak.Text's <c>TextFeatureCaches.Create</c>).
 /// </summary>
 public static class FeatureCaches
 {
+    /// <summary>"memory": in this process's memory, the least recently used entries evicted to stay within a byte budget.</summary>
+    public const string Memory = "memory";
+
+    /// <summary>"disk": one safetensors file per entry in a folder, which serves later runs and other processes.</summary>
+    public const string Disk = "disk";
+
+    /// <summary>The library's caches' names.</summary>
+    public static IReadOnlyList<string> Names { get; } = [Memory, Disk];
+
     /// <summary>
     /// The folder the disk cache uses unless told otherwise: <c>features</c> under the library's cache folder
     /// (<see cref="ComputeResources.CacheFolder"/>: <c>IDRAK_CACHE</c>, or <c>~/.cache/idrak</c>).

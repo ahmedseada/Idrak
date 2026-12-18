@@ -18,8 +18,8 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VisionTuningContractGroup =
     [
-        ("vision tuning contracts: cer and wer on known strings (English, Arabic with and without its marks, NFC, a character outside the basic plane, case), corpus sums, options checked; the edit distance takes memory of the shorter text only and equals the row-by-row table (random sequences across 64-element blocks and past 512 symbols, edge cases, characters outside the basic plane); an app's metric registers and an unknown one names the registry", TuningMetricValues),
-        ("vision tuning contracts: the memory and disk feature caches pass the kit's suite; the memory budget is measured and the least recently used goes first; disk entries are safetensors files that outlive the cache, a file under another key is a miss; an unknown cache names the registry", FeatureCacheRoundTrips),
+        ("vision tuning contracts: cer and wer on known strings (English, Arabic with and without its marks, NFC, a character outside the basic plane, case), corpus sums, options checked; the edit distance takes memory of the shorter text only and equals the row-by-row table (random sequences across 64-element blocks and past 512 symbols, edge cases, characters outside the basic plane); the metrics by name (TuningMetrics.Of), an unknown one refused naming the library's", TuningMetricValues),
+        ("vision tuning contracts: the memory and disk feature caches pass the kit's suite; the memory budget is measured and the least recently used goes first; disk entries are safetensors files that outlive the cache, a file under another key is a miss; the caches by name (TextFeatureCaches.Create), an unknown one refused naming the library's", FeatureCacheRoundTrips),
     ];
 
     // ------------------------------------------------------------------------------------------------ data formats
@@ -31,8 +31,8 @@ internal abstract partial class Tests
     internal static void TuningMetricValues(Device device)
     {
         _ = device;
-        var cer = new ErrorRateMetric(words: false);
-        var wer = new ErrorRateMetric(words: true);
+        var cer = TuningMetrics.Of("CER");
+        var wer = TuningMetrics.Of(TuningMetrics.WordErrorRate);
         void Is(TuningScore score, double numerator, double denominator, string what) =>
             Check(score.Numerator == numerator && score.Denominator == denominator, $"{what}: {score}, expected {numerator} / {denominator}");
 
@@ -44,17 +44,22 @@ internal abstract partial class Tests
 
         // Arabic: harakat are characters (6 missing of 15) unless stripped; NFC joins alef and hamza above.
         Is(cer.Score("كتب الولد", "كَتَبَ الوَلَدُ"), 6, 15, "cer Arabic without its marks");
-        Is(new ErrorRateMetric(words: false, stripDiacritics: true).Score("كتب الولد", "كَتَبَ الوَلَدُ"), 0, 9, "cer Arabic, marks stripped");
+        Is(TuningMetrics.Of("cer", new Dictionary<string, string> { ["strip_diacritics"] = "true" }).Score("كتب الولد", "كَتَبَ الوَلَدُ"), 0, 9, "cer Arabic, marks stripped");
         Is(wer.Score("كتب الولد", "كَتَبَ الوَلَدُ"), 2, 2, "wer Arabic without its marks");
         Is(cer.Score("أحمد", "أحمد"), 0, 4, "cer: alef + hamza above equals أ (NFC)");
         Is(cer.Score("été", "été"), 0, 3, "cer: e + acute equals é (NFC)");
-        Is(new ErrorRateMetric(words: false, stripDiacritics: true).Score("cafe", "café"), 0, 4, "cer: accents stripped when asked");
+        Is(TuningMetrics.Of("cer", new Dictionary<string, string> { ["strip_diacritics"] = "yes" }).Score("cafe", "café"), 0, 4, "cer: accents stripped when asked");
         Is(cer.Score("a😀b", "ab"), 1, 2, "cer: an emoji is one character");
         Is(cer.Score("ABC", "abc"), 3, 3, "cer: case counts");
-        Is(new ErrorRateMetric(words: false, ignoreCase: true).Score("ABC", "abc"), 0, 3, "cer: case ignored when asked");
+        Is(TuningMetrics.Of("cer", new Dictionary<string, string> { ["ignore_case"] = "true" }).Score("ABC", "abc"), 0, 3, "cer: case ignored when asked");
         Is(cer.Score("abc", ""), 3, 0, "cer: an empty reference");
         Check(cer.Score("abc", "").Value == 1 && cer.Score("", "").Value == 0, "an empty reference: all wrong, or nothing to get wrong");
-        Check(cer.LowerIsBetter && wer.LowerIsBetter, "error rates: lower is better");
+        Is(TuningMetrics.Score(TuningMetrics.Of("cer"), [("kitten", "sitting"), ("abc", "abc")]), 3, 10, "the corpus: errors over every reference's characters");
+        Check(Math.Abs(TuningMetrics.Score(TuningMetrics.Of("cer"), [("kitten", "sitting"), ("abc", "abc")]).Value - 0.3) < 1e-12 && cer.LowerIsBetter && wer.LowerIsBetter,
+            "the corpus value; error rates: lower is better");
+        var option = Failure<ArgumentException>(() => TuningMetrics.Of("cer", new Dictionary<string, string> { ["normalize"] = "nfkc" }));
+        Check(option.Message.Contains("strip_diacritics", StringComparison.Ordinal) && option.Message.Contains("'normalize'", StringComparison.Ordinal), $"an unknown option names the keys: {option.Message}");
+        Check(Failure<ArgumentException>(() => TuningMetrics.Of("cer", new Dictionary<string, string> { ["ignore_case"] = "maybe" })).Message.Contains("true or false", StringComparison.Ordinal), "a bad flag");
 
         // The edit distance in linear memory: two texts of 4,000 characters (a full table would be 64 MB).
         var random = new Random(3);
@@ -105,6 +110,9 @@ internal abstract partial class Tests
         string misread = emoji.Remove(4, 2).Insert(30, "x") + "😀";
         Is(cer.Score(misread, emoji), TableDistance([.. misread.EnumerateRunes().Select(r => r.Value)], [.. emoji.EnumerateRunes().Select(r => r.Value)]),
             emoji.EnumerateRunes().Count(), "cer over characters outside the basic plane, as the table counts them");
+
+        var notRegistered = Failure<ArgumentException>(() => TuningMetrics.Of("bleu"));
+        Check(notRegistered.Message.Contains("'bleu' is not registered", StringComparison.Ordinal) && notRegistered.Message.Contains("cer, wer", StringComparison.Ordinal), notRegistered.Message);
     }
 
     // A format's conversations through ReadPending, every one taken in order (the kit's reading delegate).
@@ -140,25 +148,25 @@ internal abstract partial class Tests
         string folder = TempFolder();
         try
         {
-            using (var memory = new MemoryFeatureCache(new FeatureCacheOptions()))
+            using (var memory = TextFeatureCaches.Create("memory"))
             {
                 Conformance.CheckFeatureCache(memory, device).ThrowIfFailed();
             }
 
-            using (var disk = new DiskFeatureCache(new FeatureCacheOptions { Folder = Path.Combine(folder, "disk") }))
+            using (var disk = TextFeatureCaches.Create(FeatureCaches.Disk, new FeatureCacheOptions { Folder = Path.Combine(folder, "disk") }))
             {
                 Conformance.CheckFeatureCache(disk, device).ThrowIfFailed();
             }
 
             // The memory budget: half of what the machine reports free, unless given; the least recently used goes first.
-            using (var measured = new MemoryFeatureCache(new FeatureCacheOptions()))
+            using (var measured = (MemoryFeatureCache)TextFeatureCaches.Create("memory"))
             {
                 long available = Device.Cpu.Backend.AvailableMemory() ?? 0;
                 Check(measured.Budget > 0 && measured.Budget <= available && measured.Name == "memory", $"budget {measured.Budget:N0} of {available:N0} available");
             }
 
             static FeatureCacheKey Key(string image) => new(image, "", "none", "Tiny", "c0ffee", "float32");
-            using (var small = new MemoryFeatureCache(new FeatureCacheOptions { Budget = 48 }))
+            using (var small = TextFeatureCaches.Create("memory", new FeatureCacheOptions { Budget = 48 }))
             {
                 foreach (string k in new[] { "1", "2", "3" })
                 {
@@ -182,7 +190,7 @@ internal abstract partial class Tests
             // Disk: files under the folder, read by a new cache; a file under another key's name is a miss.
             string diskFolder = Path.Combine(folder, "persist");
             var key = Key("persisted");
-            using (var disk = new DiskFeatureCache(new FeatureCacheOptions { Folder = diskFolder }))
+            using (var disk = TextFeatureCaches.Create("disk", new FeatureCacheOptions { Folder = diskFolder }))
             using (var value = Tensor.From([.. Enumerable.Range(0, 24).Select(i => i * 0.5f)], [2, 3, 4], Device.Cpu))
             {
                 Check(disk.Put(key, value) && disk.Count == 1 && disk.Bytes > 96, $"disk put: {disk.Count} files, {disk.Bytes} bytes");
@@ -195,7 +203,7 @@ internal abstract partial class Tests
                 Check(reader.Tensors["features"].Shape.SequenceEqual([2, 3, 4]) && reader.Metadata["key"] == key.ToJson().ToJsonString(), "a safetensors file with the key in its metadata");
             }
 
-            using (var again = new DiskFeatureCache(new FeatureCacheOptions { Folder = diskFolder }))
+            using (var again = TextFeatureCaches.Create("DISK", new FeatureCacheOptions { Folder = diskFolder }))
             {
                 Check(again.TryGet(key, device, out var back) && back.Shape.SequenceEqual([2, 3, 4]) && back.ToArray()[23] == 11.5f, "a new cache reads the file");
                 back!.Dispose();
@@ -205,7 +213,7 @@ internal abstract partial class Tests
                 File.Copy(file, misplaced);
                 Check(again.Contains(other) && !again.TryGet(other, device, out _), "a file whose metadata names another key is a miss");
                 using var big = Tensor.From(new float[1000], [1000], Device.Cpu);
-                using var bounded = new DiskFeatureCache(new FeatureCacheOptions { Folder = diskFolder, Budget = 1000 });
+                using var bounded = TextFeatureCaches.Create("disk", new FeatureCacheOptions { Folder = diskFolder, Budget = 1000 });
                 Check(!bounded.Put(Key("big"), big), "a bounded disk cache refuses what does not fit");
                 again.Clear();
                 Check(again.Count == 0 && !again.Contains(key), "cleared");
@@ -214,6 +222,8 @@ internal abstract partial class Tests
             Check(FeatureCaches.DefaultFolder.EndsWith("features", StringComparison.Ordinal)
                   && (Environment.GetEnvironmentVariable("IDRAK_CACHE") is not { Length: > 0 } cache || FeatureCaches.DefaultFolder.StartsWith(cache, StringComparison.Ordinal)),
                 $"the default folder {FeatureCaches.DefaultFolder}");
+            var notRegistered = Failure<ArgumentException>(() => TextFeatureCaches.Create("redis"));
+            Check(notRegistered.Message.Contains("'redis' is not registered", StringComparison.Ordinal) && notRegistered.Message.Contains("memory, disk", StringComparison.Ordinal), notRegistered.Message);
             Check(Key("a").Id != (Key("a") with { Stage = "features" }).Id && Key("a").Id == Key("a").Id && Key("a").Id.Length == 64, "ids follow the fields");
         }
         finally

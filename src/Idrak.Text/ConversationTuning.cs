@@ -190,8 +190,8 @@ public sealed class ConversationTuning : IDisposable
     /// <summary>The settings <see cref="Train"/> uses (the options' tuning with the image side, the scorer and a length within the model's context).</summary>
     public FineTuningOptions Tuning { get; set; } = new();
 
-    // Picking the feature caches by name is not on the new design yet.
-    private static IFeatureCache FeatureCacheNamed(string name, FeatureCacheOptions options) => throw new NotSupportedException($"The feature cache '{name}' by name is not on the new design yet.");
+    // The library's feature cache of a name (TextFeatureCaches: memory, disk).
+    private static IFeatureCache FeatureCacheNamed(string name, FeatureCacheOptions options) => TextFeatureCaches.Create(name, options);
 
     /// <summary>
     /// Reads the data files, builds the image side, holds out the evaluation share and tokenizes the conversations.

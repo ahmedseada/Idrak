@@ -7,6 +7,34 @@ using Idrak.Text.Abstractions;
 
 namespace Idrak.Text;
 
+/// <summary>
+/// The library's feature caches by name, case ignored: <see cref="FeatureCaches.Memory"/> (in this process's memory, a
+/// byte budget) and <see cref="FeatureCaches.Disk"/> (a safetensors file per entry in <see cref="FeatureCacheOptions.Folder"/>,
+/// or <see cref="FeatureCaches.DefaultFolder"/>). A cache of one's own implements <see cref="IFeatureCache"/> and is handed
+/// over where a cache is taken; another name is not registered.
+/// </summary>
+public static class TextFeatureCaches
+{
+    /// <summary>A new cache of the library's kind <paramref name="name"/> (case ignored), made with <paramref name="options"/> (the defaults when null). Dispose it when done.</summary>
+    /// <exception cref="ArgumentException">The name is not one of the library's: the message names them.</exception>
+    public static IFeatureCache Create(string name, FeatureCacheOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        options ??= new FeatureCacheOptions();
+        if (name.Equals(FeatureCaches.Memory, StringComparison.OrdinalIgnoreCase))
+        {
+            return new MemoryFeatureCache(options);
+        }
+
+        if (name.Equals(FeatureCaches.Disk, StringComparison.OrdinalIgnoreCase))
+        {
+            return new DiskFeatureCache(options);
+        }
+
+        throw new ArgumentException($"The feature cache '{name}' is not registered (the library's: {FeatureCaches.Memory}, {FeatureCaches.Disk}).", nameof(name));
+    }
+}
+
 // The "memory" feature cache: copies of the values on the host, the least recently used evicted to stay within a byte
 // budget (given, or half of the system memory the machine reports available when the cache is made).
 internal sealed class MemoryFeatureCache : IFeatureCache

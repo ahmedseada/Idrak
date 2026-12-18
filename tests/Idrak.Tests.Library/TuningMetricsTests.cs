@@ -12,12 +12,13 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TuningMetricsGroup =
     [
-        ("tuning metrics: number, exact, contains and f1 (AnswerMatchMetric; higher is better, each answer out of 1) score as ChatEvaluation scored them; their sum over answers is the mean; the final-answer marker", AnswerMetricsAsTuningMetrics),
+        ("tuning metrics: number, exact, contains and f1 (AnswerMatchMetric; higher is better, each answer out of 1) score as ChatEvaluation scored them, by name (TuningMetrics.Of, case ignored); their sum over answers is the mean; the final-answer marker; auto; another name not registered", AnswerMetricsAsTuningMetrics),
     ];
 
     internal static void AnswerMetricsAsTuningMetrics(Device device)
     {
         _ = device;
+        Check(TuningMetrics.Names.SequenceEqual(["cer", "wer", "number", "exact", "contains", "f1"]), $"the library's metrics: {string.Join(", ", TuningMetrics.Names)}");
         string longAnswer = string.Concat(Enumerable.Repeat("Word  ", 80)) + "END!", longReference = string.Concat(Enumerable.Repeat("word ", 80)) + "end";
         (string Metric, string Answer, string Reference, double Score)[] cases =
         [
@@ -31,19 +32,24 @@ internal abstract partial class Tests
         ];
         foreach (var (metric, answer, reference, score) in cases)
         {
-            var scored = new AnswerMatchMetric(metric).Score(answer, reference);
-            Check(Math.Abs(scored.Value - score) < 1e-12 && scored.Denominator == 1, $"{metric}: '{answer}' against '{reference}' scored {scored}, expected {score}");
+            var scored = TuningMetrics.Of(metric).Score(answer, reference);
+            Check(Math.Abs(scored.Value - score) < 1e-12 && scored.Denominator == 1 && Math.Abs(ChatEvaluation.Score(metric.ToUpperInvariant(), answer, reference) - score) < 1e-12,
+                $"{metric}: '{answer}' against '{reference}' scored {scored}, expected {score}");
         }
 
         foreach (string name in new[] { TuningMetrics.NumberMatch, TuningMetrics.ExactMatch, TuningMetrics.ContainsMatch, TuningMetrics.WordF1 })
         {
-            var metric = new AnswerMatchMetric(name);
-            Check(!metric.LowerIsBetter && metric.Name == name, $"{name}: higher is better");
+            var metric = TuningMetrics.Of(name);
+            Check(!metric.LowerIsBetter && metric is AnswerMatchMetric { Name: var made } && made == name, $"{name}: higher is better, the library's answer metric");
+            ThrowsNaming<ArgumentException>(() => TuningMetrics.Of(name, new Dictionary<string, string> { ["ignore_case"] = "true" }), $"{name} with an option", "takes no options", "ignore_case");
+            Check(TuningMetrics.Of(name, new Dictionary<string, string>()).Score("1", "1").Value == 1, $"{name}: no options given is fine");
         }
 
-        var exact = new AnswerMatchMetric(TuningMetrics.ExactMatch);
-        var corpus = TuningScore.Sum(new[] { ("a", "a"), ("b", "c"), ("Yes.", "yes") }.Select(p => exact.Score(p.Item1, p.Item2)));
+        var corpus = TuningMetrics.Score(TuningMetrics.Of("exact"), [("a", "a"), ("b", "c"), ("Yes.", "yes")]);
         Check(corpus.Numerator == 2 && corpus.Denominator == 3 && Math.Abs(corpus.Value - 2.0 / 3) < 1e-12, $"the sum over answers is the share right: {corpus}");
+        Check(ChatEvaluation.Score(ChatEvaluation.Auto, "so it is 14", "#### 14") == 1 && Math.Abs(ChatEvaluation.Score("AUTO", "the cat sat", "the cat ran") - 2.0 / 3) < 1e-12,
+            "auto: number for #### references, else f1");
         Check(TuningMetrics.HasFinalAnswer("work\n#### 5") && !TuningMetrics.HasFinalAnswer("5") && !TuningMetrics.HasFinalAnswer("####"), "the final-answer marker");
+        ThrowsNaming<ArgumentException>(() => ChatEvaluation.Score("bleu", "a", "a"), "an unknown metric", "'bleu' is not registered (the library's: cer, wer, number, exact, contains, f1)");
     }
 }

@@ -348,8 +348,8 @@ public static partial class Pretrainer
             ? new AllReduceSyncProvider(new PlainCompression()).Create(collectives, optimizer, options)
             : throw new NotSupportedException($"The gradient sync '{options.GradientSyncName}' with the '{options.CompressionName}' compression, picked by the cluster options, is not on the new design yet.");
 
-    // Picking the feature caches by name is not on the new design yet.
-    private static IFeatureCache FeatureCacheNamed(string name) => throw new NotSupportedException($"The feature cache '{name}' by name is not on the new design yet.");
+    // The library's feature cache of a name (TextFeatureCaches: memory, disk).
+    private static IFeatureCache FeatureCacheNamed(string name) => TextFeatureCaches.Create(name);
 
     /// <summary>
     /// Runs <paramref name="options"/>' stages on <paramref name="model"/>, writing checkpoints to

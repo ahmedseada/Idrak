@@ -58,10 +58,10 @@ public sealed record TuningAnswerReport(string Metric, bool LowerIsBetter, Tunin
 /// </example>
 public sealed class TuningAnswerScorer
 {
-    private readonly ITuningMetric _metric;
+    private ITuningMetric? _metric;
 
-    // Picking the tuning metrics by name, made with their options, is not on the new design yet.
-    private static ITuningMetric MetricNamed(string name) => throw new NotSupportedException($"The tuning metric '{name}' by name is not on the new design yet.");
+    // The metric as scored: the library's of the name, made with MetricOptions (set after the constructor), once.
+    private ITuningMetric Scoring => _metric ??= TuningMetrics.Of(Metric, MetricOptions);
 
     /// <summary>
     /// A scorer of the conversations in <paramref name="transcripts"/> that end with an assistant message (text, no tool
@@ -70,13 +70,13 @@ public sealed class TuningAnswerScorer
     /// <param name="transcripts">Held-out conversations (their images as image parts).</param>
     /// <param name="metric">The metric's name in <see cref="TuningMetrics"/>.</param>
     /// <param name="samples">Score the first this many conversations only (0: all of them).</param>
-    /// <exception cref="NotSupportedException">Picking the metric by its name is not on the new design yet.</exception>
+    /// <exception cref="ArgumentException">The metric is not one of the library's: the message names them.</exception>
     public TuningAnswerScorer(IEnumerable<ChatTranscript> transcripts, string metric = TuningMetrics.CharacterErrorRate, int samples = 0)
     {
         ArgumentNullException.ThrowIfNull(transcripts);
         ArgumentException.ThrowIfNullOrWhiteSpace(metric);
         ArgumentOutOfRangeException.ThrowIfNegative(samples);
-        _metric = MetricNamed(metric);
+        _ = TuningMetrics.Of(metric);                                       // a name not the library's refused at once
         Metric = metric;
         var items = transcripts.Select(Split).OfType<(IReadOnlyList<ChatMessage> Prompt, string Reference, IReadOnlyList<ToolDefinition> Tools, bool? Think)>();
         Items = [.. samples > 0 ? items.Take(samples) : items];
@@ -86,7 +86,7 @@ public sealed class TuningAnswerScorer
     public string Metric { get; }
 
     /// <summary>Whether a lower score is better (the metric's <see cref="ITuningMetric.LowerIsBetter"/>).</summary>
-    public bool LowerIsBetter => _metric.LowerIsBetter;
+    public bool LowerIsBetter => Scoring.LowerIsBetter;
 
     /// <summary>The metric's options, or null for its defaults.</summary>
     public IReadOnlyDictionary<string, string>? MetricOptions { get; init; }
@@ -193,8 +193,8 @@ public sealed class TuningAnswerScorer
                     var reply = chat.Chat(request, cancellationToken);
                     string answer = reply.Message?.Content ?? "";
                     var score = AnswerText is { } text
-                        ? _metric.Score(AnswerTexts.Normalize(AnswerTextNamed(text).Text(answer)), AnswerTexts.Normalize(AnswerTextNamed(text).Text(reference)))
-                        : _metric.Score(answer, reference);
+                        ? Scoring.Score(AnswerTexts.Normalize(AnswerTextNamed(text).Text(answer)), AnswerTexts.Normalize(AnswerTextNamed(text).Text(reference)))
+                        : Scoring.Score(answer, reference);
                     var scored = new TuningAnswer(prompt, reference, answer, score, reply.Stats?.GeneratedTokens ?? 0);
                     answers.Add(scored);
                     progress?.Report(scored);

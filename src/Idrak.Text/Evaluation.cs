@@ -47,8 +47,8 @@ public static class ChatEvaluation
     /// </summary>
     public const string Auto = "auto";
 
-    // Picking the tuning metrics by name is not on the new design yet.
-    private static ITuningMetric MetricNamed(string name) => throw new NotSupportedException($"The tuning metric '{name}' by name is not on the new design yet.");
+    // The library's metric of a name (TuningMetrics.Of: case ignored; another is not registered).
+    private static ITuningMetric MetricNamed(string name) => TuningMetrics.Of(name);
 
     /// <summary>
     /// Evaluates <paramref name="chat"/> on <paramref name="conversations"/> (rows {"messages": [...]} as datasets give them;
@@ -57,7 +57,7 @@ public static class ChatEvaluation
     /// With <paramref name="batchSize"/> above 1, that many conversations are answered together
     /// (<see cref="ChatGenerator.ChatBatch"/>: the same greedy answers, generated in one pass per token).
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the metric by its name is not on the new design yet (said before anything is generated).</exception>
+    /// <exception cref="ArgumentException">The metric is not one of the library's (said before anything is generated).</exception>
     public static EvaluationReport Run(ChatGenerator chat, IEnumerable<JsonObject> conversations, string metric = Auto,
         int maxNewTokens = 512, bool? think = null, IProgress<EvaluatedAnswer>? progress = null, int contextLength = 4096, CancellationToken cancellationToken = default,
         int batchSize = 1)
@@ -117,7 +117,7 @@ public static class ChatEvaluation
     /// The score of <paramref name="answer"/> against <paramref name="reference"/> by the metric <paramref name="metric"/> (a
     /// name in <see cref="TuningMetrics"/>, or <see cref="Auto"/>, chosen from this reference).
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the metric by its name is not on the new design yet.</exception>
+    /// <exception cref="ArgumentException">The metric is not one of the library's.</exception>
     public static double Score(string metric, string answer, string reference)
     {
         ArgumentNullException.ThrowIfNull(metric);

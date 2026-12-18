@@ -22,7 +22,7 @@ internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GenericVisionComponentGroup =
     [
-        ("generic components: image blocks: the library's image-blocks rule sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 name it", GenericImageBlocks),
+        ("generic components: image blocks: the library's rules by name (ImageAttentionRules.Of, causal and image-blocks; another refused); the image-blocks rule sees each image whole and keeps the window (KeySpans.ImageBlocks); IdrakVision and Gemma 3 name it", GenericImageBlocks),
         ("generic components: noise: PixelNoise (std, p) gives the Arabic OCR app's pixels for the same seed, clamped to [0, 1], keeps the objects, does nothing at p=0 and passes the augmentation suite", GenericNoise),
         ("generic components: line segmentation: the projection segmenter passes the line segmenter suite; its options (no deskew, padding) apply and are checked", GenericLineSegmentation),
         ("generic components: text matching: the semi-global matcher passes the text matcher suite (with and without word boundaries); Align snaps the Arabic OCR app's drafts as it did, MaxError applies", GenericTextMatching),
@@ -35,8 +35,11 @@ internal abstract partial class DesktopTests : Tests
     private static void GenericImageBlocks(Device device)
     {
         _ = device;
-        var rule = new ImageBlocksRule();
-        Check(rule.Name == "image-blocks" && !rule.Causal, "the library's image-blocks rule");
+        var rule = ImageAttentionRules.Of(ImageAttentionRules.ImageBlocks);
+        Check(rule is ImageBlocksRule && rule.Name == "image-blocks" && !rule.Causal && ImageAttentionRules.Of("CAUSAL") is CausalRule { Causal: true }
+              && ImageAttentionRules.Names.SequenceEqual([ImageAttentionRules.Causal, ImageAttentionRules.ImageBlocks]), "the library's rules by name: image-blocks beside causal");
+        var unknown = Failure<ArgumentException>(() => ImageAttentionRules.Of("sliding-blocks"));
+        Check(unknown.Message.Contains("'sliding-blocks' is not registered", StringComparison.Ordinal) && unknown.Message.Contains("causal, image-blocks", StringComparison.Ordinal), unknown.Message);
         (int Start, int Length)[] blocks = [(2, 3), (7, 2)];
         foreach (int window in new[] { 0, 3, 12 })
         {

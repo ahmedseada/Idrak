@@ -20,7 +20,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] MoePlacementGroup =
     [
         ("moe placement: auto keeps every expert resident when the model fits the measured free memory and offloads when it does not, the device's experts sized by the free memory or IDRAK_MOE_DEVICE_EXPERTS_MB; IDRAK_MOE_COLD takes copy or cpu", MoePlacementPlans),
-        ("moe placement: a layer whose experts are placed apart (caches of 1, 2 and every expert; cold experts copied in or computed by the CPU; routed on the device and on the host) gives the resident layer's results bit for bit (a GPU's cold rows computed by the CPU within 1e-5: the CPU's activation), keeps at most its capacity on the device, keeps the most picked, and routes on the device once every expert is resident", MoePlacementLayer),
+        ("moe placement: a layer whose experts are placed apart (caches of 1, 2 and every expert; cold experts copied in or computed by the CPU; routed on the device and on the host) gives the resident layer's results bit for bit (a CUDA or Vulkan device's cold rows computed by the CPU within 1e-5: the CPU's activation), keeps at most its capacity on the device, keeps the most picked, and routes on the device once every expert is resident", MoePlacementLayer),
         ("moe placement: under a device memory limit below every expert's bytes, the layer with its experts placed apart runs and holds less device memory, the time per token measured cold and warm", MoePlacementLimit),
         ("moe placement: a checkpoint loaded with the experts offloaded (each layer's cache) or lazily (each expert read the first time the router picks it, those never picked never read) predicts the whole load's logits bit for bit", MoePlacementLoad),
     ];
@@ -87,7 +87,7 @@ internal abstract partial class Tests
             base.ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);
     }
 
-    // The device the placement tests run on: a GPU itself, or the test device beside the CPU (a kind of its own, made here:
+    // The device the placement tests run on: a CUDA or Vulkan device itself, or the test device beside the CPU (a kind of its own, made here:
     // one device whose backend is PlacementBackend).
     private static Device PlacementDevice(Device device) => device.Type != DeviceType.Cpu ? device : PlacementKind.Instance.Devices[0];
 
@@ -239,7 +239,7 @@ internal abstract partial class Tests
                         var first = PlacementRun(moe, input, onDevice);                // cold: experts copied in
                         var second = PlacementRun(moe, input, onDevice);               // warm
                         // Bit for bit wherever the experts compute on the device (copied in), and on the test device (whose
-                        // operations are the CPU's); a GPU's cold rows computed by the CPU take the CPU's activation, within
+                        // operations are the CPU's); a CUDA or Vulkan device's cold rows computed by the CPU take the CPU's activation, within
                         // the device-against-CPU tolerance.
                         bool exact = !cold || cache.CpuRows == 0 || device.Type == DeviceType.Cpu;
                         float worst = first.Zip(expected, (a, b) => MathF.Abs(a - b) / MathF.Max(1f, MathF.Abs(b))).Concat(second.Zip(expected, (a, b) => MathF.Abs(a - b) / MathF.Max(1f, MathF.Abs(b)))).Max();
