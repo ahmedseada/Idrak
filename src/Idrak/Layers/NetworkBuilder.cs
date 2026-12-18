@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Idrak.Layers.Abstractions;
 
@@ -41,9 +40,8 @@ public static class Network
     /// </summary>
     public static NetworkBuilder FromJson(JsonNode description) => NetworkBuilder.Replay(description);
 
-    /// <summary>The description of a network made by <see cref="NetworkBuilder.Build"/>, or null for networks built another way.</summary>
-    public static JsonObject? ArchitectureOf(Module model) =>
-        NetworkBuilder.Architectures.TryGetValue(model, out var description) ? (JsonObject)description.DeepClone() : null;
+    /// <summary>The description of a network made by <see cref="NetworkBuilder.Build"/> (held by the network itself), or null for networks built another way.</summary>
+    public static JsonObject? ArchitectureOf(Module model) => model is Sequential { Architecture: { } description } ? (JsonObject)description.DeepClone() : null;
 
     private static int Positive(int value)
     {
@@ -102,8 +100,6 @@ public enum Activation
 /// </summary>
 public sealed class NetworkBuilder
 {
-    internal static readonly ConditionalWeakTable<Module, JsonObject> Architectures = new();
-
     private readonly List<(Func<Module> Create, JsonObject? Step)> _steps = [];
     private readonly InputKind _kind;
     private readonly int[] _input;
@@ -731,13 +727,8 @@ public sealed class NetworkBuilder
         }
 
         _buildRandom = _seed is { } seed ? new Random(seed) : _random;
-        var model = new Sequential(_steps.Select(s => s.Create()).ToList()) { Name = _name };
+        var model = new Sequential(_steps.Select(s => s.Create()).ToList()) { Name = _name, Architecture = _describable ? ToJson() : null };
         _buildRandom = null;
-        if (_describable)
-        {
-            Architectures.AddOrUpdate(model, ToJson());
-        }
-
         return model;
     }
 

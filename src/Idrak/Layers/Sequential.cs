@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Collections;
+using System.Text.Json.Nodes;
 using Idrak.Layers.Abstractions;
 
 namespace Idrak.Layers;
@@ -33,6 +34,12 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
 
     /// <summary>The number of layers.</summary>
     public int Count => _modules.Count;
+
+    /// <summary>
+    /// The description of the network <see cref="NetworkBuilder.Build"/> made this from (its <see cref="NetworkBuilder.ToJson"/>,
+    /// held by the network itself; read with <see cref="Network.ArchitectureOf"/>), or null for a network built another way.
+    /// </summary>
+    internal JsonObject? Architecture { get; init; }
 
     /// <summary>The layer at <paramref name="index"/>.</summary>
     public Module this[int index] => _modules[index];
