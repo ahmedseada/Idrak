@@ -190,7 +190,7 @@ internal sealed unsafe partial class CudaBackend
         {
             if (!module.Tried)
             {
-                var ((moduleName, names, _), text) = Ptx(() => PtxKernels.SpanFloatModule(d), made => made.Source);
+                var ((moduleName, names, _), text) = Ptx(header => PtxKernels.SpanFloatModule(header, d), made => made.Source);
                 int dynamicBytes = PtxKernels.SpanFloatShared(d);
                 var kernels = LoadDynamicModule(moduleName, names, text, [dynamicBytes, dynamicBytes], out module.Error);
                 (module.First, module.Second, module.Tried) = (kernels?[0], kernels?[1], true);   // SpanFloatModule's order: the kernel, its strided twin

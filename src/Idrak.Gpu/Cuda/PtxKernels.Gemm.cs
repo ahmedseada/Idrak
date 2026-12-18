@@ -25,9 +25,9 @@ internal static partial class PtxKernels
     internal static string GemmTiledName(int shape) => string.Create(CultureInfo.InvariantCulture, $"gemmt_{GemmTiles[shape].Rows}x{GemmTiles[shape].Columns}_f32");
 
     /// <summary>The module of the register-tiled float32 product's kernels, one a tile shape.</summary>
-    internal static (string[] Names, string Source) GemmTiledModule()
+    internal static (string[] Names, string Source) GemmTiledModule(PtxHeader header)
     {
-        var sb = new StringBuilder($".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n\n");
+        var sb = new StringBuilder($".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n\n");
         var names = new string[GemmTiles.Length];
         for (int shape = 0; shape < GemmTiles.Length; shape++)
         {

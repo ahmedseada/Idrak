@@ -343,7 +343,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             if (DescribedPlan.ElementRead(description) is { } read)
             {
                 string moduleName = PtxKernels.StoredGainNormsName(description);
-                if (LoadModuleText(moduleName, Ptx(() => PtxKernels.StoredGainNorms(read)), out string? reason) is { } loaded)
+                if (LoadModuleText(moduleName, Ptx(header => PtxKernels.StoredGainNorms(header, read)), out string? reason) is { } loaded)
                 {
                     using var quiet = DeviceException.Handled();
                     try
@@ -460,7 +460,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         {
             if (!functions.GainRowsTried)
             {
-                var ((name, _), text) = Ptx(() => PtxKernels.GainRowsModule(plan, align, pairs), made => made.Source);
+                var ((name, _), text) = Ptx(header => PtxKernels.GainRowsModule(header, plan, align, pairs), made => made.Source);
                 CudaFunction? loaded = null;
                 if (LoadModuleText(name, text, out string? reason) is { } module)
                 {

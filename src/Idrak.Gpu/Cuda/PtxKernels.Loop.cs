@@ -15,9 +15,9 @@ internal static partial class PtxKernels
     /// <c>cudaGraphSetConditional</c>, a function the driver's own JIT provides (no device runtime library is linked).
     /// PTX 8.3: conditional nodes come with a CUDA 12.3 driver, which takes it; on any target.
     /// </summary>
-    internal static string TokenLoopTick() => $$"""
-        .version {{PtxVersion("8.3")}}
-        .target {{PtxTarget("sm_50")}}
+    internal static string TokenLoopTick(PtxHeader header) => $$"""
+        .version {{header.Version("8.3")}}
+        .target {{header.Target("sm_50")}}
         .address_size 64
         .extern .func cudaGraphSetConditional (.param .b64 handle, .param .b32 value);
         .visible .entry {{TokenLoopTickName}}(

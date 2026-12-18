@@ -25,4 +25,23 @@ public sealed class KernelUnavailableException : DeviceException
 
     /// <summary>The kernel refused, by name.</summary>
     public string Kernel { get; }
+
+    /// <summary>
+    /// The throwing device's own record of the refusal (what it tried, and what ran instead), carried to the dispatcher
+    /// that catches the error and handed back with it to the device (Backend.KernelFellBack); null where none was given.
+    /// </summary>
+    internal IKernelRefusal? Refusal { get; init; }
+}
+
+/// <summary>
+/// A device's own record of a kernel it refused (<see cref="KernelUnavailableException.Refusal"/>): the backend that keeps
+/// it, and where what ran instead of the kernel is noted.
+/// </summary>
+internal interface IKernelRefusal
+{
+    /// <summary>The backend that refused the kernel and keeps this record.</summary>
+    Backend Owner { get; }
+
+    /// <summary>Notes that <paramref name="operation"/> ran <paramref name="fallback"/> instead of the refused kernel.</summary>
+    void FellBack(string operation, string fallback);
 }

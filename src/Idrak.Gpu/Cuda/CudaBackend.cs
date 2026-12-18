@@ -219,15 +219,16 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // written where IDRAK_CUDA_HIDE=plain keeps the driver to the plain texts.
     private PtxKernels.PtxForm FirstForm => _limits.PlainOnly ? PtxKernels.PtxForm.AsWritten : new(DependentLaunches, _limits.PtxVersion, _limits.Target);
 
-    // A module's text generated in this device's first form (PtxText: generated again in another where that does not load).
-    private PtxText Ptx(Func<string> build) => new(FirstForm, build);
+    // A module's text generated in this device's first form (PtxText: generated again in another where that does not load),
+    // its header written through the PtxHeader its generator is handed.
+    private PtxText Ptx(Func<PtxKernels.PtxHeader, string> build) => new(FirstForm, build);
 
     // A module's text and what its generator made with it (`made`: its kernels' names, roles, parameters), the text
     // generated in this device's first form; another form's text is generated anew from the same call.
-    private (T Made, PtxText Text) Ptx<T>(Func<T> build, Func<T, string> textOf)
+    private (T Made, PtxText Text) Ptx<T>(Func<PtxKernels.PtxHeader, T> build, Func<T, string> textOf)
     {
         T made = default!;
-        var text = new PtxText(FirstForm, () => textOf(made = build()));
+        var text = new PtxText(FirstForm, header => textOf(made = build(header)));
         return (made, text);
     }
 
@@ -467,7 +468,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
         // The main module, generated for the shapes in this device's first form: its kernels' static shared memory within
         // what a block may declare, its text the tuning identity's kernels (TuningIdentity).
-        var main = Ptx(() => PtxKernels.MainModule(_shapes));
+        var main = Ptx(header => PtxKernels.MainModule(header, _shapes));
         if (PtxKernels.Fits(main.Text, _limits) is { } tooLarge)
         {
             throw new CudaException($"{Marshal.PtrToStringAnsi((IntPtr)name)} cannot run the Idrak kernels: {tooLarge}.");

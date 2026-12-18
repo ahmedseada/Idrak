@@ -85,7 +85,7 @@ internal static partial class PtxKernels
     /// <paramref name="sharedLimit"/> (with the pragma too where <paramref name="features"/> has it). Its PTX ISA the least
     /// its instructions need at that target (8.7 at sm_NNa, 8.8 at sm_NNf, 9.3 with the pragma).
     /// </summary>
-    internal static (DescribedKernel[] Kernels, string Source) Float4Module(DescribedPlan p, string target, CudaFeatures features, int sharedLimit)
+    internal static (DescribedKernel[] Kernels, string Source) Float4Module(PtxHeader header, DescribedPlan p, string target, CudaFeatures features, int sharedLimit)
     {
         bool throughput = (features & CudaFeatures.MmaThroughput) != 0;
         string version = throughput ? "9.3" : target.EndsWith('f') ? "8.8" : "8.7";
@@ -94,7 +94,7 @@ internal static partial class PtxKernels
         try
         {
             var sb = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
-                $".version {PtxVersion(version)}\n.target {PtxTarget(target)}\n.address_size 64\n\n.extern .shared .align 16 .b8 float4_smem[];\n.extern .shared .align 4 .b8 norm_chunks[];\n\n"));
+                $".version {header.Version(version)}\n.target {header.Target(target)}\n.address_size 64\n\n.extern .shared .align 16 .b8 float4_smem[];\n.extern .shared .align 4 .b8 norm_chunks[];\n\n"));
             var kernels = new List<DescribedKernel>();
             int start = sb.Length;
             DescribedFloat4Quant(sb, p);

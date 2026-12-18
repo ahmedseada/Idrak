@@ -61,7 +61,7 @@ internal static partial class PtxKernels
     /// element read where the float32 kernel loads a word), for <paramref name="shapes"/> as the main module is; a module of
     /// its own (PTX 6.0, sm_50).
     /// </summary>
-    internal static string StoredOperands(ElementGain read, KernelShapes shapes)
+    internal static string StoredOperands(PtxHeader header, ElementGain read, KernelShapes shapes)
     {
         var previous = t_shapes;
         t_shapes = shapes;
@@ -69,8 +69,8 @@ internal static partial class PtxKernels
         {
             var inv = CultureInfo.InvariantCulture;
             var sb = new StringBuilder();
-            sb.AppendLine($".version {PtxVersion("6.0")}");
-            sb.AppendLine($".target {PtxTarget("sm_50")}");
+            sb.AppendLine($".version {header.Version("6.0")}");
+            sb.AppendLine($".target {header.Target("sm_50")}");
             sb.AppendLine(".address_size 64");
             sb.AppendLine();
             StoredTable(sb, "stored_table", read);

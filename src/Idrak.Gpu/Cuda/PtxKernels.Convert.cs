@@ -24,9 +24,9 @@ internal static partial class PtxKernels
     /// magnitude past which a value is out of range, <c>p_tinf</c> its code, <c>p_tnan</c> a NaN's, <c>p_tsign</c> the sign's
     /// bit, <c>p_tzero</c> and <c>p_tzneg</c> a zero's). Plain PTX (6.0, sm_50): it loads everywhere.
     /// </summary>
-    internal static string ConvertValues() => $$"""
-        .version {{PtxVersion("6.0")}}
-        .target {{PtxTarget("sm_50")}}
+    internal static string ConvertValues(PtxHeader header) => $$"""
+        .version {{header.Version("6.0")}}
+        .target {{header.Target("sm_50")}}
         .address_size 64
         .visible .entry {{ConvertValuesName}}(
             .param .u64 p_x, .param .u64 p_y, .param .u32 p_n, .param .u32 p_from, .param .s32 p_fbias, .param .u32 p_to, .param .s32 p_tbias,

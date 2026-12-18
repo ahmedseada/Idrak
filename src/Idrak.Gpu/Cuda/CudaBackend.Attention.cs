@@ -70,16 +70,16 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
     {
         // Each generator lists the kernels it writes (each text generated again in another form lists them anew).
         var plain = new List<PtxKernels.AttentionKernel>();
-        Load(Ptx(() => PtxKernels.AttentionPlain(dim, Anew(plain))), plain, lanes.Plain, $"the attention lanes of head size {dim}", refusable: false);
+        Load(Ptx(header => PtxKernels.AttentionPlain(header, dim, Anew(plain))), plain, lanes.Plain, $"the attention lanes of head size {dim}", refusable: false);
         var tensor = new List<PtxKernels.AttentionKernel>();
-        if (Ptx(() => PtxKernels.AttentionTensor(dim, _limits.Features, Anew(tensor)), made => made ?? "") is ({ }, var text))
+        if (Ptx(header => PtxKernels.AttentionTensor(header, dim, _limits.Features, Anew(tensor)), made => made ?? "") is ({ }, var text))
         {
             Load(text, tensor, lanes.Tensor, $"the tensor-core attention lanes of head size {dim}", refusable: _limits.PlainOnly);
         }
 
         // The clusters in a module of their own: one the driver refuses leaves the lanes above (its slots stay empty).
         var clustered = new List<PtxKernels.AttentionKernel>();
-        if (Ptx(() => PtxKernels.AttentionClustered(dim, _limits.Features, Anew(clustered)), made => made ?? "") is ({ }, var clusters))
+        if (Ptx(header => PtxKernels.AttentionClustered(header, dim, _limits.Features, Anew(clustered)), made => made ?? "") is ({ }, var clusters))
         {
             Load(clusters, clustered, lanes.Tensor, $"the clustered attention lanes of head size {dim}", refusable: _limits.PlainOnly);
         }
@@ -339,7 +339,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             {
                 if (!slot.Loaded)
                 {
-                    var ((name, _), text) = Ptx(() => PtxKernels.SpanHalfGenericModule(d), made => made.Source);
+                    var ((name, _), text) = Ptx(header => PtxKernels.SpanHalfGenericModule(header, d), made => made.Source);
                     LoadHalfSpans(slot, name, text, PtxKernels.SpanHalfGenericName(d), PtxKernels.SpanHalfGenericShared(d), PtxKernels.HalfWriteAnyName);
                     Volatile.Write(ref slot.Loaded, true);
                 }
@@ -359,7 +359,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             {
                 if (!slot.Loaded)
                 {
-                    var ((name, _), text) = Ptx(() => PtxKernels.SpanHalfModule(d), made => made.Source);
+                    var ((name, _), text) = Ptx(header => PtxKernels.SpanHalfModule(header, d), made => made.Source);
                     LoadHalfSpans(slot, name, text, PtxKernels.SpanHalfName(d), PtxKernels.SpanHalfShared(d), null);
                     Volatile.Write(ref slot.Loaded, true);
                 }

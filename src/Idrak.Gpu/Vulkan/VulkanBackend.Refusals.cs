@@ -43,10 +43,6 @@ internal sealed unsafe partial class VulkanBackend
     private long _refusedWidths;
     private volatile bool _anyRefused;
 
-    // The refusal this thread threw last (ThrowIfRefused, Refuse): the fallback the caller takes is noted on it (KernelFellBack).
-    [ThreadStatic]
-    private static KernelRefusal? t_thrown;
-
     // The refusal this backend holds for `kernel` (at this device's ordinal), or null.
     private KernelRefusal? RefusalOf(VulkanKernel kernel) =>
         Volatile.Read(ref kernel.Refusals) is { } slots && slots[_ordinal] is KernelRefusal mine && ReferenceEquals(mine.Owner, this) ? mine : null;
@@ -55,24 +51,45 @@ internal sealed unsafe partial class VulkanBackend
     private static (string Name, bool SizedOnly)[] Injected() =>
         RefuseKernels is { } names ? [.. names.Select(n => n.EndsWith(":sized", StringComparison.Ordinal) ? (n[..^":sized".Length], true) : (n, false))] : [];
 
-    /// <summary>A refused kernel: what was tried, the error every later dispatch of it gets, and what ran instead.</summary>
-    private sealed class KernelRefusal(VulkanBackend owner, string kernel, int width, string tried, KernelUnavailableException error, bool injected)
+    /// <summary>
+    /// A refused kernel: what was tried, the error every later dispatch of it gets (carrying this record: the dispatcher
+    /// that catches it hands it back to KernelFellBack), and what ran instead.
+    /// </summary>
+    private sealed class KernelRefusal : IKernelRefusal
     {
-        public VulkanBackend Owner { get; } = owner;
+        // `message`: the error's (made here, inside the caller's DeviceException.Handled: reported once, by Refuse).
+        public KernelRefusal(VulkanBackend owner, string kernel, int width, string tried, string message, bool injected)
+        {
+            (Owner, Kernel, Width, Tried, Injected) = (owner, kernel, width, tried, injected);
+            Error = new KernelUnavailableException("vulkan", kernel, message) { Refusal = this };
+        }
 
-        public string Kernel { get; } = kernel;
+        public VulkanBackend Owner { get; }
+
+        Backend IKernelRefusal.Owner => Owner;
+
+        public string Kernel { get; }
 
         // Whether the tests' injection (RefuseKernels) refused it, not the driver: no failure of the kernels (KernelFailures).
-        public bool Injected { get; } = injected;
+        public bool Injected { get; }
 
-        public int Width { get; } = width;
+        public int Width { get; }
 
-        public string Tried { get; } = tried;
+        public string Tried { get; }
 
-        public KernelUnavailableException Error { get; } = error;
+        public KernelUnavailableException Error { get; }
 
         // What ran instead ("BatchedMatMul: the host"), in the order found; guarded by itself.
         public List<string> Instead { get; } = [];
+
+        // Each fallback once: Backend.FellBack reports one the first time its operation takes it for this kernel.
+        public void FellBack(string operation, string fallback)
+        {
+            lock (Instead)
+            {
+                Instead.Add($"{operation}: {fallback}");
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -247,29 +264,32 @@ internal sealed unsafe partial class VulkanBackend
     {
         string message = string.Create(CultureInfo.InvariantCulture,
             $"{Name} could not build Vulkan kernel '{kernel.Name}' at width {kernel.LocalSizeX} ({tried}); it is unavailable on this device, and what uses it runs another variant or its fallback");
-        KernelUnavailableException error;
-        using (DeviceException.Handled())
-        {
-            error = new KernelUnavailableException("vulkan", kernel.Name, message);
-        }
-
         bool injected = _injected.Length > 0 && Injects(kernel.Name, sized: false);
         KernelRefusal refusal;
+        bool made = false;
         lock (_refusing)
         {
-            refusal = RefusalOf(kernel) ?? new KernelRefusal(this, kernel.Name, kernel.LocalSizeX, tried, error, injected);
-            if (ReferenceEquals(refusal.Error, error))
+            if (RefusalOf(kernel) is { } kept)
             {
+                refusal = kept;                                            // refused already (another thread's build)
+            }
+            else
+            {
+                using (DeviceException.Handled())
+                {
+                    refusal = new KernelRefusal(this, kernel.Name, kernel.LocalSizeX, tried, message, injected);
+                }
+
                 var slots = Volatile.Read(ref kernel.Refusals) ?? Interlocked.CompareExchange(ref kernel.Refusals, new object?[DeviceCount], null) ?? kernel.Refusals!;
                 slots[_ordinal] = refusal;
                 _refused.Add(refusal);
                 _refusedWidths |= 1L << System.Numerics.BitOperations.Log2((uint)Math.Max(1, kernel.LocalSizeX));
+                made = true;
             }
         }
 
         _anyRefused = true;
-        t_thrown = refusal;
-        if (Telemetry.IsEnabled(TelemetryLevel.Devices) && ReferenceEquals(refusal.Error, error))
+        if (made && Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
             Telemetry.DeviceFailed(new DeviceFailed("vulkan", null, message, RetriedOnHost: false, Hint: null));
         }
@@ -282,25 +302,17 @@ internal sealed unsafe partial class VulkanBackend
     {
         if (_anyRefused && RefusalOf(kernel) is { } refusal)
         {
-            t_thrown = refusal;
             throw refusal.Error;
         }
     }
 
     /// <inheritdoc />
-    protected override void KernelFellBack(string operation, KernelUnavailableException refused, string fallback) =>
-        NoteInstead(refused.Kernel, $"{operation}: {fallback}");
-
-    // Records what ran instead of the refused kernel `name`: on the refusal this thread threw for it (the caller falls back
-    // right after), each fallback once (a fallback is noted the first time its operation takes it: Backend.FellBack).
-    private void NoteInstead(string name, string instead)
+    /// <remarks>Noted on the refusal the error carries (KernelRefusal: this backend's own, for the kernel it refused).</remarks>
+    protected override void KernelFellBack(string operation, KernelUnavailableException refused, string fallback)
     {
-        if (t_thrown is { } refusal && refusal.Kernel == name)
+        if (refused.Refusal is { } refusal && ReferenceEquals(refusal.Owner, this))
         {
-            lock (refusal.Instead)
-            {
-                refusal.Instead.Add(instead);
-            }
+            refusal.FellBack(operation, fallback);
         }
     }
 
@@ -325,7 +337,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             return string.Join("; ", Grouped().Select(run =>
             {
-                // Each fallback is noted once, on the refusal thrown (NoteInstead): the run's together.
+                // Each fallback is noted once, on the refusal its error carried (KernelFellBack): the run's together.
                 var instead = new List<string>();
                 foreach (var member in run)
                 {

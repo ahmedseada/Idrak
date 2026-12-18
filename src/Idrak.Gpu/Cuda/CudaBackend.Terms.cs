@@ -73,7 +73,7 @@ internal sealed unsafe partial class CudaBackend
             }
 
             TermFunctions? functions = null;
-            var ((kernels, _), text) = Ptx(() => PtxKernels.TermModule(plan, _limits.Features, _limits.SharedPerBlockOptin), made => made.Source);
+            var ((kernels, _), text) = Ptx(header => PtxKernels.TermModule(header, plan, _limits.Features, _limits.SharedPerBlockOptin), made => made.Source);
             if (kernels.Length > 0 && BelowTarget(text.Target) is null)
             {
                 string moduleName = PtxKernels.TermModuleName(plan);

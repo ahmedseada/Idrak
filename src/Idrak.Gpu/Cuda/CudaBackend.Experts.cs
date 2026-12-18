@@ -60,7 +60,7 @@ internal sealed unsafe partial class CudaBackend
             string? reason = null;
             foreach (var tried in (ReadOnlySpan<CudaFeatures>)[_limits.Features, CudaFeatures.None])
             {
-                var ((kernels, _), text) = Ptx(() => PtxKernels.ExpertRowsModule(plan, align, pairs, _limits.SharedPerBlockOptin, tried), made => made.Source);
+                var ((kernels, _), text) = Ptx(header => PtxKernels.ExpertRowsModule(header, plan, align, pairs, _limits.SharedPerBlockOptin, tried), made => made.Source);
                 if (kernels.Length == 0)
                 {
                     continue;

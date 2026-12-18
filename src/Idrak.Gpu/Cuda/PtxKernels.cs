@@ -40,15 +40,16 @@ internal static partial class PtxKernels
 
     /// <summary>
     /// The main module generated for <paramref name="shapes"/> in the form the generating thread is in (<see cref="Generate"/>;
-    /// as written outside one): made where it is wanted (the backend loads its own once), never kept here.
+    /// as written outside one), its header written through <paramref name="header"/>: made where it is wanted (the backend
+    /// loads its own once), never kept here.
     /// </summary>
-    public static string MainModule(KernelShapes shapes)
+    public static string MainModule(PtxHeader header, KernelShapes shapes)
     {
         var previous = t_shapes;
         t_shapes = shapes;
         try
         {
-            return Build();
+            return Build(header);
         }
         finally
         {
@@ -57,7 +58,7 @@ internal static partial class PtxKernels
     }
 
     /// <summary>The main module for the shapes every CUDA device so far derives (KernelShapes.Default), as written.</summary>
-    public static string Source => MainModule(KernelShapes.Default);
+    public static string Source => MainModule(PtxHeader.Written(), KernelShapes.Default);
 
     /// <summary>Parameters each kernel of <paramref name="source"/> declares (its <c>.param</c>s), in the order declared (tests).</summary>
     public static List<(string Name, int Parameters)> ParameterCountsOf(string source)
@@ -93,96 +94,111 @@ internal static partial class PtxKernels
         public static PtxForm AsWritten => default;
     }
 
-    // The form the generating thread writes in (Generate), and the PTX ISA and target the module declares, recorded by its
-    // header (PtxVersion, PtxTarget: the first of each a module writes is its header's; null until written).
+    // The form the generating thread writes in (Generate): the kernels' entries and wait points read it (EntryOpen,
+    // WaitPoint), as the kernels' shapes are read from t_shapes.
     [ThreadStatic]
     private static PtxForm t_form;
 
-    [ThreadStatic]
-    private static string? t_declaredVersion, t_declaredTarget;
-
     /// <summary>
     /// The text <paramref name="build"/> generates in <paramref name="form"/>, with the PTX ISA and target its header
-    /// declares as written ("6.0", "sm_50"; "?" and "" where it writes none).
+    /// declares as written ("6.0", "sm_50"; "?" and "" where it writes none): the header it writes through the
+    /// <see cref="PtxHeader"/> handed to it keeps them.
     /// </summary>
-    internal static (string Text, string Version, string Target) Generate(PtxForm form, Func<string> build)
+    internal static (string Text, string Version, string Target) Generate(PtxForm form, Func<PtxHeader, string> build)
     {
-        var (previous, version, target) = (t_form, t_declaredVersion, t_declaredTarget);
-        (t_form, t_declaredVersion, t_declaredTarget) = (form, null, null);
+        var previous = t_form;
+        t_form = form;
         try
         {
-            string text = build();
-            return (text, t_declaredVersion ?? "?", t_declaredTarget ?? "");
+            var header = new PtxHeader(form);
+            string text = build(header);
+            return (text, header.DeclaredVersion ?? "?", header.DeclaredTarget ?? "");
         }
         finally
         {
-            (t_form, t_declaredVersion, t_declaredTarget) = (previous, version, target);
+            t_form = previous;
         }
     }
 
     /// <summary>
-    /// The PTX ISA a module's header declares (<c>.version</c>), as written <paramref name="declared"/> ("6.0"), in the
-    /// generating thread's form: PTX 7.8 at least for a dependent text, and the form's own where it is more. Only a module's
-    /// first is its header's; a later one is written as declared.
+    /// A module's header lines (<c>.version</c>, <c>.target</c>) in the form its text is generated in: its generator writes
+    /// each through it, handed in by <see cref="Generate"/>, and keeps on it what it declared as written
+    /// (<see cref="DeclaredVersion"/>, <see cref="DeclaredTarget"/>) for Generate to read when the generator returns. Only
+    /// a module's first of each is its header's; a later one is written as declared.
     /// </summary>
-    internal static string PtxVersion(string declared)
+    internal sealed class PtxHeader(PtxForm form)
     {
-        if (t_declaredVersion is not null)
+        /// <summary>A header written as its generator declares it (a text made outside <see cref="Generate"/>: tests, listings).</summary>
+        public static PtxHeader Written() => new(PtxForm.AsWritten);
+
+        /// <summary>The PTX ISA the header declared as written ("6.0"), or null before it is written.</summary>
+        public string? DeclaredVersion { get; private set; }
+
+        /// <summary>The target the header declared as written ("sm_50", "sm_90a"), or null before it is written.</summary>
+        public string? DeclaredTarget { get; private set; }
+
+        /// <summary>
+        /// The PTX ISA the header declares (<c>.version</c>), as written <paramref name="declared"/> ("6.0"), in the form: PTX
+        /// 7.8 at least for a dependent text, and the form's own where it is more.
+        /// </summary>
+        public string Version(string declared)
         {
-            return declared;
+            if (DeclaredVersion is not null)
+            {
+                return declared;
+            }
+
+            DeclaredVersion = declared;
+            string version = declared;
+            if (form.Dependent)
+            {
+                version = System.Version.TryParse(version, out var v) && v >= new System.Version(7, 8) ? version : "7.8";
+            }
+
+            if (form.Version > 0)
+            {
+                bool known = System.Version.TryParse(version, out var v);
+                version = known && v!.Major * 10 + v.Minor >= form.Version ? version
+                    : string.Create(CultureInfo.InvariantCulture, $"{form.Version / 10}.{form.Version % 10}");
+            }
+
+            return version;
         }
 
-        t_declaredVersion = declared;
-        string version = declared;
-        if (t_form.Dependent)
+        /// <summary>
+        /// The target the header declares (<c>.target</c>), as written <paramref name="declared"/> ("sm_50", "sm_90a"), in
+        /// the form: sm_90 at least for a dependent text, and the form's own where it is more (an architecture-specific
+        /// target, sm_NNa or sm_NNf, kept: that target alone has its instructions).
+        /// </summary>
+        public string Target(string declared)
         {
-            version = Version.TryParse(version, out var v) && v >= new Version(7, 8) ? version : "7.8";
+            if (DeclaredTarget is not null || !declared.StartsWith("sm_", StringComparison.Ordinal))
+            {
+                return declared;
+            }
+
+            DeclaredTarget = declared;
+            int end = 3;
+            while (end < declared.Length && char.IsAsciiDigit(declared[end]))
+            {
+                end++;
+            }
+
+            string digits = declared[3..end], suffix = declared[end..];
+            if (form.Dependent)
+            {
+                digits = int.TryParse(digits, out int sm) && sm >= 90 ? digits : "90";
+            }
+
+            if (form.Target > 0)
+            {
+                bool specific = suffix.Length > 0 && char.IsAsciiLetter(suffix[0]);
+                bool known = int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out int sm);
+                digits = specific || (known && sm >= form.Target) ? digits : form.Target.ToString(CultureInfo.InvariantCulture);
+            }
+
+            return "sm_" + digits + suffix;
         }
-
-        if (t_form.Version > 0)
-        {
-            bool known = Version.TryParse(version, out var v);
-            version = known && v!.Major * 10 + v.Minor >= t_form.Version ? version
-                : string.Create(CultureInfo.InvariantCulture, $"{t_form.Version / 10}.{t_form.Version % 10}");
-        }
-
-        return version;
-    }
-
-    /// <summary>
-    /// The target a module's header declares (<c>.target</c>), as written <paramref name="declared"/> ("sm_50", "sm_90a"),
-    /// in the generating thread's form: sm_90 at least for a dependent text, and the form's own where it is more (an
-    /// architecture-specific target, sm_NNa or sm_NNf, kept: that target alone has its instructions). Only a module's
-    /// first is its header's; a later one is written as declared.
-    /// </summary>
-    internal static string PtxTarget(string declared)
-    {
-        if (t_declaredTarget is not null || !declared.StartsWith("sm_", StringComparison.Ordinal))
-        {
-            return declared;
-        }
-
-        t_declaredTarget = declared;
-        int end = 3;
-        while (end < declared.Length && char.IsAsciiDigit(declared[end]))
-        {
-            end++;
-        }
-
-        string digits = declared[3..end], suffix = declared[end..];
-        if (t_form.Dependent)
-        {
-            digits = int.TryParse(digits, out int sm) && sm >= 90 ? digits : "90";
-        }
-
-        if (t_form.Target > 0)
-        {
-            bool specific = suffix.Length > 0 && char.IsAsciiLetter(suffix[0]);
-            bool known = int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out int sm);
-            digits = specific || (known && sm >= t_form.Target) ? digits : t_form.Target.ToString(CultureInfo.InvariantCulture);
-        }
-
-        return "sm_" + digits + suffix;
     }
 
     /// <summary>
@@ -288,11 +304,11 @@ internal static partial class PtxKernels
             or UnicodeCategory.TitlecaseLetter or UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter
             or UnicodeCategory.NonSpacingMark or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation);
 
-    private static string Build()
+    private static string Build(PtxHeader header)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($".version {PtxVersion("6.0")}");
-        sb.AppendLine($".target {PtxTarget("sm_50")}");
+        sb.AppendLine($".version {header.Version("6.0")}");
+        sb.AppendLine($".target {header.Target("sm_50")}");
         sb.AppendLine(".address_size 64");
         sb.AppendLine();
 

@@ -18,7 +18,7 @@ internal static partial class PtxKernels
     private static string R(string prefix, int number) => string.Create(CultureInfo.InvariantCulture, $"{prefix}{number}");
 
     /// <summary>y[e] = part[0, e] + part[1, e] + ... in split order: a product's k splits ([splits, count]) added once.</summary>
-    internal static (string Name, string Source) SplitSum() => ("split_sum_parts", $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n" + $$"""
+    internal static (string Name, string Source) SplitSum(PtxHeader header) => ("split_sum_parts", $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n" + $$"""
         .visible .entry split_sum_parts(
             .param .u64 p_part, .param .u64 p_y, .param .u32 p_count, .param .u32 p_splits
         )
@@ -1146,10 +1146,10 @@ internal static partial class PtxKernels
 
     // A generation module's head: the arch-specific target where it converts float4 pairs (ConvertFloat4: PTX 9.2), sm_80
     // where it copies by cp.async, sm_61 where it has dp4a, else sm_50.
-    private static string GenerationHeader(bool dot, bool convert, string? specific) =>
-        convert && specific is not null ? $".version {PtxVersion("9.2")}\n.target {PtxTarget(specific)}\n.address_size 64\n"
-        : t_asyncCopy ? $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n"
-        : dot ? $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_61")}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n";
+    private static string GenerationHeader(PtxHeader header, bool dot, bool convert, string? specific) =>
+        convert && specific is not null ? $".version {header.Version("9.2")}\n.target {header.Target(specific)}\n.address_size 64\n"
+        : t_asyncCopy ? $".version {header.Version("7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n"
+        : dot ? $".version {header.Version("6.0")}\n.target {header.Target("sm_61")}\n.address_size 64\n" : $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n";
 
     /// <summary>Whether the plan's generation decode converts e2m1 pairs (ConvertFloat4 here, an arch-specific target that loads).</summary>
     internal static bool DecodeConverts(DescribedPlan p, CudaFeatures features, string? specific) =>
@@ -1169,7 +1169,7 @@ internal static partial class PtxKernels
     /// plan and fits <paramref name="sharedLimit"/>; with <paramref name="quant"/>, x's rounding to int8 (DescribedQuant:
     /// butterflies below sm_80) for a device whose described module has none. Null kernels where it has none.
     /// </summary>
-    internal static (DescribedKernel[] Kernels, string Source) DescribedGenerationModule(DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features,
+    internal static (DescribedKernel[] Kernels, string Source) DescribedGenerationModule(PtxHeader header, DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features,
         string? specific, bool quant)
     {
         bool before = t_asyncCopy;
@@ -1177,7 +1177,7 @@ internal static partial class PtxKernels
         try
         {
             bool dot = DotReads(p, features), convert = DecodeConverts(p, features, specific), decode = DecodeReads(p, features, specific);
-            var sb = new StringBuilder(GenerationHeader(dot, convert && decode, specific));
+            var sb = new StringBuilder(GenerationHeader(header, dot, convert && decode, specific));
             int words = DescribedModuleTables(sb, p);
             var kernels = new List<DescribedKernel>();
             int start = sb.Length;
@@ -1472,7 +1472,7 @@ internal static partial class PtxKernels
     /// names it) in sizes <paramref name="sizes"/>, with the plan's tables: a measured candidate's kernel, loaded only where
     /// it is timed or chosen. Its features as <see cref="DescribedModule"/>'s.
     /// </summary>
-    internal static (string Name, string Source) DescribedRowsModule(DescribedPlan p, int align, bool pairs, int rows, string kind, RowsSizes sizes,
+    internal static (string Name, string Source) DescribedRowsModule(PtxHeader header, DescribedPlan p, int align, bool pairs, int rows, string kind, RowsSizes sizes,
         CudaFeatures features = CudaFeatures.Every, string? specific = null)
     {
         bool before = t_asyncCopy;
@@ -1483,8 +1483,8 @@ internal static partial class PtxKernels
             var form = kind.StartsWith(FormSuffix(RowsForm.Dot), StringComparison.Ordinal) ? RowsForm.Dot
                 : kind.StartsWith(FormSuffix(RowsForm.Decode), StringComparison.Ordinal) ? RowsForm.Decode : RowsForm.Float;
             bool convert = form == RowsForm.Decode && DecodeConverts(p, features, specific);
-            var sb = new StringBuilder(form == RowsForm.Float ? (t_asyncCopy ? $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n")
-                : GenerationHeader(form == RowsForm.Dot, convert, specific));
+            var sb = new StringBuilder(form == RowsForm.Float ? (t_asyncCopy ? $".version {header.Version("7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n" : $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n")
+                : GenerationHeader(header, form == RowsForm.Dot, convert, specific));
             int words = DescribedModuleTables(sb, p);
             bool direct = kind.EndsWith("_direct", StringComparison.Ordinal), many = kind.StartsWith("_many", StringComparison.Ordinal);
             var epilogue = kind == EpilogueSuffix(Epilogue.Gated) ? Epilogue.Gated : kind == EpilogueSuffix(Epilogue.AddNorm) ? Epilogue.AddNorm : Epilogue.None;
@@ -1516,14 +1516,14 @@ internal static partial class PtxKernels
     /// memory are cp.async where the features have it, else a load and a store; the module declares sm_80 where any of
     /// its instructions needs it (cp.async, the mma shapes, ldmatrix), else sm_50 as the main module does.
     /// </summary>
-    internal static (DescribedKernel[] Kernels, string Source) DescribedModule(DescribedPlan p, int align, bool pairs, int sharedLimit = int.MaxValue,
+    internal static (DescribedKernel[] Kernels, string Source) DescribedModule(PtxHeader header, DescribedPlan p, int align, bool pairs, int sharedLimit = int.MaxValue,
         CudaFeatures features = CudaFeatures.Every)
     {
         bool before = t_asyncCopy;
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            return DescribedModuleText(p, align, pairs, sharedLimit, features);
+            return DescribedModuleText(header, p, align, pairs, sharedLimit, features);
         }
         finally
         {
@@ -1577,7 +1577,7 @@ internal static partial class PtxKernels
         return new DescribedKernel(name, role, index, CountParams(text.AsSpan(parameters)), sharedBytes);
     }
 
-    private static (DescribedKernel[] Kernels, string Source) DescribedModuleText(DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
+    private static (DescribedKernel[] Kernels, string Source) DescribedModuleText(PtxHeader header, DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
     {
         bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
         // A kernel no lane can offer is not made: the tensor-core products and the whole-byte integer product only where the
@@ -1597,7 +1597,7 @@ internal static partial class PtxKernels
         // The least ISA and target the module's instructions need (the loader raises both to the driver's and the device's):
         // PTX 9.3 where a kernel carries the mma_throughput pragma.
         bool newer = t_asyncCopy || mma || whole || narrow;
-        var sb = new StringBuilder(newer ? $".version {PtxVersion(throughput ? "9.3" : "7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n");
+        var sb = new StringBuilder(newer ? $".version {header.Version(throughput ? "9.3" : "7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n" : $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n");
         int tableWords = DescribedModuleTables(sb, p);
         var words = new int[tableWords];
         var kernels = new List<DescribedKernel>();

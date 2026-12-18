@@ -62,7 +62,7 @@ internal static partial class PtxKernels
     /// its copies as <see cref="DescribedRowsModule"/>'s float product's (cp.async where <paramref name="features"/> has it).
     /// None where the rows product does not read the plan.
     /// </summary>
-    internal static (DescribedKernel[] Kernels, string Source) ExpertRowsModule(DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
+    internal static (DescribedKernel[] Kernels, string Source) ExpertRowsModule(PtxHeader header, DescribedPlan p, int align, bool pairs, int sharedLimit, CudaFeatures features)
     {
         if (p.RowsReason is not null)
         {
@@ -73,7 +73,7 @@ internal static partial class PtxKernels
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            var sb = new StringBuilder(t_asyncCopy ? $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n" : $".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n");
+            var sb = new StringBuilder(t_asyncCopy ? $".version {header.Version("7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n" : $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n");
             int words = DescribedModuleTables(sb, p);
             var kernels = new List<DescribedKernel>();
             int start = sb.Length;

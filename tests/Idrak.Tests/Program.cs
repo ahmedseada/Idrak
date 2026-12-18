@@ -148,10 +148,10 @@ if (args is ["--dump-ptx", var ptxPath])
     File.WriteAllText(ptxPath, PtxKernels.Source);
     for (int d = 8; d <= PtxKernels.SpanMaxDim; d += d < PtxKernels.FlashMaxDim ? 8 : 16)   // the span modules, one per padded head size
     {
-        File.WriteAllText(Path.ChangeExtension(ptxPath, $".spans_f32_d{d}.ptx"), PtxKernels.SpanFloatModule(d).Source);
+        File.WriteAllText(Path.ChangeExtension(ptxPath, $".spans_f32_d{d}.ptx"), PtxKernels.SpanFloatModule(PtxKernels.PtxHeader.Written(), d).Source);
     }
 
-    File.WriteAllText(Path.ChangeExtension(ptxPath, ".spans_bwd_wide.ptx"), PtxKernels.SpanBackwardWideModule().Source);
+    File.WriteAllText(Path.ChangeExtension(ptxPath, ".spans_bwd_wide.ptx"), PtxKernels.SpanBackwardWideModule(PtxKernels.PtxHeader.Written()).Source);
     Console.WriteLine($"Wrote {PtxKernels.Source.Length} characters of PTX to {ptxPath}");
     return 0;
 }

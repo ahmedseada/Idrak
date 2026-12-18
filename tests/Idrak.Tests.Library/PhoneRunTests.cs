@@ -421,6 +421,9 @@ internal abstract partial class Tests
                     Console.WriteLine($"    vulkan:{ordinal}: refused kernels: {refused}");
                     Check(refused.Contains("the host", StringComparison.Ordinal) && refused.Contains("softmax", StringComparison.Ordinal),
                         "the facts say they fell back to the host");
+                    // Noted on the refusal its error carried, once per operation and kernel: the two calls above list it once.
+                    int told = refused.Split("Softmax: the host").Length - 1, kernels = refused.Split(" at width ").Length - 1;
+                    Check(told >= 1 && told <= kernels, $"each refused kernel lists Softmax's host fallback once ({told} for {kernels} refused kernels)");
                 }
                 finally
                 {

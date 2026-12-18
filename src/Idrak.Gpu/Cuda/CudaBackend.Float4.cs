@@ -83,7 +83,7 @@ internal sealed unsafe partial class CudaBackend
                 && _limits.SpecificTarget is { } target)
             {
                 string moduleName = PtxKernels.Float4ModuleName(plan);
-                var ((kernels, _), text) = Ptx(() => PtxKernels.Float4Module(plan, target, _limits.Features, _limits.SharedPerBlockOptin), made => made.Source);
+                var ((kernels, _), text) = Ptx(header => PtxKernels.Float4Module(header, plan, target, _limits.Features, _limits.SharedPerBlockOptin), made => made.Source);
                 if (LoadModuleText(moduleName, text, out string? reason) is { } loaded)
                 {
                     using var quiet = DeviceException.Handled();

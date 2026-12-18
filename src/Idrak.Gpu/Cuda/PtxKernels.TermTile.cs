@@ -91,7 +91,7 @@ internal static partial class PtxKernels
     /// ldmatrix where <paramref name="features"/> has it (else 32-bit loads), its copies cp.async where it has them. Empty
     /// where the device has not the kind's mma.
     /// </summary>
-    internal static (DescribedKernel[] Kernels, string Source) TermModule(DescribedPlan p, CudaFeatures features, int sharedLimit)
+    internal static (DescribedKernel[] Kernels, string Source) TermModule(PtxHeader header, DescribedPlan p, CudaFeatures features, int sharedLimit)
     {
         if (TermForm(p) is not { } form || (features & (form.Half ? CudaFeatures.MmaHalf : CudaFeatures.MmaBFloat16)) == 0)
         {
@@ -104,7 +104,7 @@ internal static partial class PtxKernels
         {
             bool matrix = (features & CudaFeatures.LoadMatrix) != 0;
             var sb = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
-                $".version {PtxVersion("7.0")}\n.target {PtxTarget(TensorCoreTarget)}\n.address_size 64\n\n.extern .shared .align 16 .b8 terms_smem[];\n\n"));
+                $".version {header.Version("7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n\n.extern .shared .align 16 .b8 terms_smem[];\n\n"));
             var kernels = new List<DescribedKernel>();
             for (int shape = 0; shape < TermTiles.Length; shape++)
             {

@@ -56,11 +56,11 @@ internal static partial class PtxKernels
     /// The plain module of head size <paramref name="dim"/> (PTX 6.0, sm_50: any device): SIMT decoding over either cache
     /// form, the splits' combine, and the float16 cache's write. <paramref name="kernels"/>: what it declares.
     /// </summary>
-    public static string AttentionPlain(int dim, List<AttentionKernel> kernels)
+    public static string AttentionPlain(PtxHeader header, int dim, List<AttentionKernel> kernels)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($".version {PtxVersion("6.0")}");
-        sb.AppendLine($".target {PtxTarget("sm_50")}");
+        sb.AppendLine($".version {header.Version("6.0")}");
+        sb.AppendLine($".target {header.Target("sm_50")}");
         sb.AppendLine(".address_size 64");
         for (int form = 0; form < 2; form++)
         {
@@ -81,7 +81,7 @@ internal static partial class PtxKernels
     /// 7.8 and sm_80. The decoding combine in a cluster is a module of its own (<see cref="AttentionClustered"/>), so a
     /// driver or device that refuses it leaves these.
     /// </summary>
-    public static string? AttentionTensor(int dim, CudaFeatures features, List<AttentionKernel> kernels)
+    public static string? AttentionTensor(PtxHeader header, int dim, CudaFeatures features, List<AttentionKernel> kernels)
     {
         bool moves = (features & CudaFeatures.MoveMatrix) != 0;
         bool half = moves && (features & CudaFeatures.MmaHalf) != 0, brain = moves && (features & CudaFeatures.MmaBFloat16) != 0;
@@ -91,8 +91,8 @@ internal static partial class PtxKernels
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine($".version {PtxVersion("7.8")}");
-        sb.AppendLine($".target {PtxTarget("sm_80")}");
+        sb.AppendLine($".version {header.Version("7.8")}");
+        sb.AppendLine($".target {header.Target("sm_80")}");
         sb.AppendLine(".address_size 64");
         if (half)
         {
@@ -116,7 +116,7 @@ internal static partial class PtxKernels
     /// movmatrix and clusters (<see cref="CudaFeatures.Clusters"/>: barrier.cluster's release and acquire, PTX 8.0), else
     /// null. It declares PTX 8.0 and sm_90.
     /// </summary>
-    public static string? AttentionClustered(int dim, CudaFeatures features, List<AttentionKernel> kernels)
+    public static string? AttentionClustered(PtxHeader header, int dim, CudaFeatures features, List<AttentionKernel> kernels)
     {
         const CudaFeatures needs = CudaFeatures.MoveMatrix | CudaFeatures.MmaHalf | CudaFeatures.Clusters;
         if (dim % 32 != 0 || dim > AttentionMmaMaxDim || (features & needs) != needs)
@@ -125,8 +125,8 @@ internal static partial class PtxKernels
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine($".version {PtxVersion("8.0")}");
-        sb.AppendLine($".target {PtxTarget("sm_90")}");
+        sb.AppendLine($".version {header.Version("8.0")}");
+        sb.AppendLine($".target {header.Target("sm_90")}");
         sb.AppendLine(".address_size 64");
         for (int c = 1; c < AttentionClusters.Length; c++)
         {

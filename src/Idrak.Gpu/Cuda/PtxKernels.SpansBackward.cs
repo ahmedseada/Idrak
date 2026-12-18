@@ -145,8 +145,8 @@ internal static partial class PtxKernels
     /// 8 dimensions per lane, their tiles in dynamic shared memory (<see cref="SpanBackwardWideKeysShared"/>, <see cref="SpanBackwardWideQueriesShared"/>): loaded the first
     /// time a head size over 128 needs them, when the device's reported shared memory per block holds them.
     /// </summary>
-    public static (string Name, string[] Kernels, string Source) SpanBackwardWideModule() =>
-        Module("attention spans backward f32 wide", [SpanBackwardWideKeysName, SpanBackwardWideQueriesName], sb =>
+    public static (string Name, string[] Kernels, string Source) SpanBackwardWideModule(PtxHeader header) =>
+        Module(header, "attention spans backward f32 wide", [SpanBackwardWideKeysName, SpanBackwardWideQueriesName], sb =>
         {
             AttentionSpansBackwardKeys(sb, SpanBackwardWideKeysName, SpanWideSlots);
             AttentionSpansBackwardQueries(sb, SpanBackwardWideQueriesName, SpanWideSlots);

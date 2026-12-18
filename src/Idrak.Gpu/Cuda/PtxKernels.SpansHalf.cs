@@ -61,9 +61,9 @@ internal static partial class PtxKernels
     /// The generic float16 span module of class <paramref name="d"/> (PTX 6.0, sm_50): <see cref="SpanHalfGenericName"/>
     /// (<see cref="SpanHalfParameterCount"/> parameters) and <see cref="HalfWriteAnyName"/> (<see cref="HalfWriteAnyParameterCount"/>).
     /// </summary>
-    public static (string Name, string Source) SpanHalfGenericModule(int d)
+    public static (string Name, string Source) SpanHalfGenericModule(PtxHeader header, int d)
     {
-        var (name, _, source) = Module(string.Create(CultureInfo.InvariantCulture, $"attention spans f16 generic d{d}"), [SpanHalfGenericName(d), HalfWriteAnyName], sb =>
+        var (name, _, source) = Module(header, string.Create(CultureInfo.InvariantCulture, $"attention spans f16 generic d{d}"), [SpanHalfGenericName(d), HalfWriteAnyName], sb =>
         {
             SpanHalfGeneric(sb, d);
             HalfWriteAny(sb);

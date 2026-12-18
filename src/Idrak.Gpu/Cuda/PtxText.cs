@@ -10,9 +10,9 @@ namespace Idrak.Gpu.Cuda;
 /// </summary>
 internal sealed class PtxText
 {
-    private readonly Func<string> _build;
+    private readonly Func<PtxKernels.PtxHeader, string> _build;
 
-    public PtxText(PtxKernels.PtxForm form, Func<string> build)
+    public PtxText(PtxKernels.PtxForm form, Func<PtxKernels.PtxHeader, string> build)
     {
         _build = build;
         Form = form;

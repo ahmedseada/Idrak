@@ -320,7 +320,7 @@ internal abstract partial class Tests
         var old = documented with { SharedPerBlockOptin = 48 << 10 };
         for (int d = 8; d <= Idrak.Gpu.Cuda.PtxKernels.SpanMaxDim; d += d < Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim ? 8 : 16)
         {
-            var (_, kernels, source) = Idrak.Gpu.Cuda.PtxKernels.SpanFloatModule(d);
+            var (_, kernels, source) = Idrak.Gpu.Cuda.PtxKernels.SpanFloatModule(Idrak.Gpu.Cuda.PtxKernels.PtxHeader.Written(), d);
             var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source).ToDictionary(e => e.Name, e => e.Parameters);
             Check(kernels.SequenceEqual([Idrak.Gpu.Cuda.PtxKernels.SpanFloatName(d), Idrak.Gpu.Cuda.PtxKernels.SpanFloatStridedName(d)]) && counts[kernels[0]] == 14
                   && counts[kernels[1]] == 25, $"f32 d{d}: the kernel (14 parameters) and its strided twin (25)");
@@ -337,7 +337,7 @@ internal abstract partial class Tests
         int slot = 0;
         for (int d = 8; d <= Idrak.Gpu.Cuda.PtxKernels.SpanMaxDim; d += d < Idrak.Gpu.Cuda.PtxKernels.FlashMaxDim ? 8 : 16)
         {
-            var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfModule(d);
+            var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfModule(Idrak.Gpu.Cuda.PtxKernels.PtxHeader.Written(), d);
             var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source).ToDictionary(e => e.Name, e => e.Parameters);
             Check(counts.Count == 1 && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.SpanHalfName(d)) == Idrak.Gpu.Cuda.PtxKernels.SpanHalfParameterCount
                   && source.ReplaceLineEndings("\n").StartsWith(".version 6.0\n.target sm_50", StringComparison.Ordinal)
@@ -349,7 +349,7 @@ internal abstract partial class Tests
         for (int c = 0; c < Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericClasses; c++)
         {
             int d = 128 << c;
-            var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericModule(d);
+            var (_, source) = Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericModule(Idrak.Gpu.Cuda.PtxKernels.PtxHeader.Written(), d);
             var counts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(source).ToDictionary(e => e.Name, e => e.Parameters);
             Check(counts.Count == 2 && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.SpanHalfGenericName(d)) == Idrak.Gpu.Cuda.PtxKernels.SpanHalfParameterCount
                   && counts.GetValueOrDefault(Idrak.Gpu.Cuda.PtxKernels.HalfWriteAnyName) == Idrak.Gpu.Cuda.PtxKernels.HalfWriteAnyParameterCount
@@ -369,7 +369,7 @@ internal abstract partial class Tests
         // The wide gradient (head sizes over 128): two kernels of the gradient's 18 parameters, no static shared memory, their
         // tiles within what the documented device opts in to; the head sizes a device runs on its own kernels follow from
         // the shared memory it reports.
-        var wide = Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideModule();
+        var wide = Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideModule(Idrak.Gpu.Cuda.PtxKernels.PtxHeader.Written());
         var wideCounts = Idrak.Gpu.Cuda.PtxKernels.ParameterCountsOf(wide.Source).ToDictionary(e => e.Name, e => e.Parameters);
         var wideStatic = Idrak.Gpu.Cuda.PtxKernels.StaticSharedBytes(wide.Source).ToDictionary(e => e.Name, e => e.Bytes);
         Check(wide.Kernels.SequenceEqual([Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideKeysName, Idrak.Gpu.Cuda.PtxKernels.SpanBackwardWideQueriesName])

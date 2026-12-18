@@ -368,7 +368,7 @@ internal sealed unsafe partial class CudaBackend
                     continue;
                 }
 
-                var ((kernels, _), text) = Ptx(() => PtxKernels.DescribedGenerationModule(plan, align, pairs, _limits.SharedPerBlockOptin, tried, specific, functions.Quant is null),
+                var ((kernels, _), text) = Ptx(header => PtxKernels.DescribedGenerationModule(header, plan, align, pairs, _limits.SharedPerBlockOptin, tried, specific, functions.Quant is null),
                     made => made.Source);
                 if (kernels.Length == 0)
                 {
@@ -543,7 +543,7 @@ internal sealed unsafe partial class CudaBackend
             // A module that does not load so loads plain (no feature: the rows product and the lookup, synchronous copies, PTX
             // 6.0 and sm_50 at least), never failing the type there; KernelPaths says so.
             string moduleName = PtxKernels.DescribedModuleName(plan, align, pairs);
-            var ((kernels, _), text) = Ptx(() => PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features), made => made.Source);
+            var ((kernels, _), text) = Ptx(header => PtxKernels.DescribedModule(header, plan, align, pairs, _limits.SharedPerBlockOptin, _limits.Features), made => made.Source);
             bool tried = BelowTarget(text.Target) is null;
             var functions = BelowTarget(text.Target) is { } below ? null : LoadDescribedText(plan, moduleName, kernels, text, out below);
             if (functions is null && tried)
@@ -554,7 +554,7 @@ internal sealed unsafe partial class CudaBackend
 
             if (functions is null && (_limits.Features & ~CudaFeatures.Graphs) != CudaFeatures.None)
             {
-                ((kernels, _), text) = Ptx(() => PtxKernels.DescribedModule(plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None), made => made.Source);
+                ((kernels, _), text) = Ptx(header => PtxKernels.DescribedModule(header, plan, align, pairs, _limits.SharedPerBlockOptin, CudaFeatures.None), made => made.Source);
                 functions = LoadDescribedText(plan, moduleName, kernels, text, out string? plain);
                 string why = (below ?? "").Replace(moduleName + ": ", "", StringComparison.Ordinal);
                 KeepPath(functions is null ? $"{moduleName}: did not load ({why}); plain neither ({plain})" : $"{moduleName}: plain, no feature (its features' text did not load: {why})");
@@ -722,7 +722,7 @@ internal sealed unsafe partial class CudaBackend
             CudaFunction? loaded = null;
             if (shared <= _limits.SharedPerBlockOptin)
             {
-                var ((kernel, _), text) = Ptx(() => PtxKernels.DescribedRowsModule(plan, align, pairs, rows, PtxKernels.RowsKindSuffix(kind), sizes, _limits.Features, _limits.SpecificTarget),
+                var ((kernel, _), text) = Ptx(header => PtxKernels.DescribedRowsModule(header, plan, align, pairs, rows, PtxKernels.RowsKindSuffix(kind), sizes, _limits.Features, _limits.SpecificTarget),
                     made => made.Source);
                 if (BelowTarget(text.Target) is null && LoadDynamicModule(kernel, [kernel], text, [shared], out _, Carveout(plan)) is { } kernels)
                 {
@@ -752,7 +752,7 @@ internal sealed unsafe partial class CudaBackend
             CudaFunction? function = null;
             if (shared <= _limits.SharedPerBlockOptin)
             {
-                var ((kernel, _), text) = Ptx(() => PtxKernels.DescribedRowsModule(plan, align, pairs, rows, PtxKernels.RowsKindSuffix(kind), sizes, _limits.Features, _limits.SpecificTarget),
+                var ((kernel, _), text) = Ptx(header => PtxKernels.DescribedRowsModule(header, plan, align, pairs, rows, PtxKernels.RowsKindSuffix(kind), sizes, _limits.Features, _limits.SpecificTarget),
                     made => made.Source);
                 if (BelowTarget(text.Target) is null && LoadDynamicModule(kernel, [kernel], text, [shared], out _, Carveout(plan)) is { } kernels)
                 {

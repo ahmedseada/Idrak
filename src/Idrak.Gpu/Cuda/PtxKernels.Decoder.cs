@@ -688,11 +688,11 @@ internal static partial class PtxKernels
     /// (the same names, parameters, blocks and sums: RegisterNorm), each gain value read from its own bytes as stored and
     /// made float32 in registers where the norm reads it, never staged; a module of its own (PTX 6.0, sm_50).
     /// </summary>
-    internal static string StoredGainNorms(ElementGain read)
+    internal static string StoredGainNorms(PtxHeader header, ElementGain read)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($".version {PtxVersion("6.0")}");
-        sb.AppendLine($".target {PtxTarget("sm_50")}");
+        sb.AppendLine($".version {header.Version("6.0")}");
+        sb.AppendLine($".target {header.Target("sm_50")}");
         sb.AppendLine(".address_size 64");
         sb.AppendLine();
         sb.AppendLine(".extern .shared .align 4 .b8 norm_chunks[];");
@@ -717,9 +717,9 @@ internal static partial class PtxKernels
     /// table's row (DescribedGather), its tables the module's own; plain PTX (6.0, sm_50). Its one kernel takes 7
     /// parameters: the gain, y, the rows, the row's values, its bytes, the blocks a row and the offset.
     /// </summary>
-    internal static (string Name, string Source) GainRowsModule(DescribedPlan p, int align, bool pairs)
+    internal static (string Name, string Source) GainRowsModule(PtxHeader header, DescribedPlan p, int align, bool pairs)
     {
-        var sb = new StringBuilder($".version {PtxVersion("6.0")}\n.target {PtxTarget("sm_50")}\n.address_size 64\n");
+        var sb = new StringBuilder($".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n");
         int words = DescribedModuleTables(sb, p);
         DescribedGather(sb, p, align, pairs, words, gainRows: true);
         return (GainRowsName(p, align, pairs), sb.ToString());
