@@ -38,7 +38,7 @@ internal static class DocumentBenchReadBack
         IDocument document;
         try
         {
-            document = NotOnTheNewDesign.Yet<IDocument>($"Picking the document format of {file}");
+            document = Idrak.Data.DocumentFiles.Open(output, Path.GetFileName(file), read);
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException)
         {
@@ -183,7 +183,7 @@ internal static class DocumentBenchReadBack
             c.Colour(image.Stencil);
             try
             {
-                c.Image(NotOnTheNewDesign.Yet<ImageData>("Decoding a document's image by its format"));
+                c.Image(image.Decode());
                 var mask = image.Mask();
                 c.Bool(mask is not null);
                 if (mask is not null)

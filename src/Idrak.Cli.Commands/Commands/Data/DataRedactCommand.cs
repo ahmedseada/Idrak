@@ -85,7 +85,7 @@ internal sealed class DataRedactCommand : Command
         string temporary = output + ".partial";
         try
         {
-            using var document = NotOnTheNewDesign.Yet<IDocument>($"Picking the document format of {input}");
+            using var document = Idrak.Data.DocumentFiles.Open(input, options);
             if (boxes.Any(b => b.Page > document.PageCount))
             {
                 throw new UsageException($"{boxesFile}: an area is on page {boxes.Max(b => b.Page)}, and {input} has {document.PageCount} pages.");

@@ -66,11 +66,12 @@ public sealed class PdfWriter : IDocumentWriter
     }
 
     /// <summary>
-    /// The PDF document <paramref name="document"/> is: the writer reads its objects to edit it or copy its pages.
+    /// The PDF document <paramref name="document"/> is (behind the file wrapper of <see cref="DocumentFiles.Open(string, DocumentOptions?, IReadOnlyList{IDocumentFormat}?)"/>,
+    /// <see cref="DocumentFiles.Unwrap"/>): the writer reads its objects to edit it or copy its pages.
     /// </summary>
     /// <exception cref="NotSupportedException">It is not a document the library's pdf format opened (the message names its format).</exception>
     internal static PdfDocument Own(IDocument document, string what) =>
-        document as PdfDocument
+        DocumentFiles.Unwrap(document) as PdfDocument
         ?? throw new NotSupportedException(
             $"The PDF writer {what} PDF documents the library's pdf format opened, whose objects it reads; this one is a '{document.Format}' document another reader opened: open the file with the library's pdf format.");
 }

@@ -321,8 +321,8 @@ public interface IDocumentFormat
 }
 
 /// <summary>
-/// What the document formats share. A format decides from a file's first bytes; picking one for a file is not on the
-/// new design yet.
+/// What the document formats share. A format decides from a file's first bytes; Idrak.Data's DocumentFiles picks one for a
+/// file: the first that takes its first bytes.
 /// </summary>
 public static class DocumentFormats
 {
