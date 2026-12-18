@@ -54,7 +54,8 @@ internal static class GgufTokenizerFormats
 
         string pre = file.Get("tokenizer.ggml.pre", "default");
         string? pattern = null;
-        bool found = false;
+        // The library's own names (gpt2, gpt-2, default, and a file that names none): byte-level BPE's own pattern.
+        bool found = pre is "gpt2" or "gpt-2" or "default";
         foreach (var candidate in pres)
         {
             if (!found && candidate.Names.Contains(pre, StringComparer.Ordinal))

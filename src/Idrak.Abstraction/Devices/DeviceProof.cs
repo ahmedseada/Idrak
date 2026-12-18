@@ -208,9 +208,9 @@ public static class DeviceProof
     /// <exception cref="DeviceException">The whole device was refused, or (IDRAK_DEVICE_PROOF=throw) a case differs.</exception>
     internal static ProofReport? Opened(Device device, Backend backend)
     {
-        if (ReferenceEquals(device.DeviceKind, CpuDevices.Kind) || backend is CpuBackend)
+        if (ReferenceEquals(device.DeviceKind, CpuDevices.Kind) || backend is CpuBackend or DeferredBackend)
         {
-            return null;
+            return null;                                                   // the deferred device holds no memory: nothing to prove
         }
 
         var (depth, throws) = Setting(Environment.GetEnvironmentVariable("IDRAK_DEVICE_PROOF"));

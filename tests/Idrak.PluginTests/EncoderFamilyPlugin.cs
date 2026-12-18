@@ -51,6 +51,18 @@ public static class ToyEncoderPlugin
     private static readonly EncoderFamily Encoders = new();
     private static readonly Seq2SeqFamily Seq2Seq = new();
 
+    /// <summary>Its encoder and encoder-decoder families, handed over to a load (<c>PretrainedEncoderOptions.Families</c>).</summary>
+    public static IFamilyProvider Families { get; } = new Provider();
+
+    private sealed class Provider : IFamilyProvider
+    {
+        public IReadOnlyList<IPretrainedArchitecture> Families => [];
+
+        public IReadOnlyList<IPretrainedEncoderFamily> EncoderFamilies => [Encoders];
+
+        public IReadOnlyList<IPretrainedSeq2SeqFamily> Seq2SeqFamilies => [Seq2Seq];
+    }
+
     /// <summary>Writes a toy encoder checkpoint (config.json and model.safetensors) into <paramref name="folder"/>.</summary>
     public static string WriteEncoder(string folder, ToySizes sizes)
     {

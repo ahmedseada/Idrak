@@ -20,6 +20,7 @@ internal abstract partial class DesktopTests : Tests
         ("onnx: a TransformerEncoderLayer with its own activation (ExactGELU, QuickGELU, ReLU; pre- and post-norm) matches; one without a translator is refused naming it, and exports with the exporter's", OnnxEncoderActivation),
         ("onnx: LoRA merged on export, custom lambda translator, metadata, names, errors, predictor", OnnxExtras),
         ("onnx import: MLP, CNN, LSTM/GRU, transformer, GPT round-trip into Idrak layers on the device", OnnxImportRoundTrip),
+        ("onnx import: an operator the importer has no layer for is refused naming it and how to hand a translator over; handed over (OnnxImport.Load's operators), the chain takes it, its step written as the network's own", OnnxImportOperators),
         ("onnx import: PyTorch-style Gemm and erf GELU; .ikm package; unsupported ops are named", OnnxImportForeign),
         ("onnx import: ResNet blocks, concat branches and shape-arithmetic flatten become a GraphModule (weights, gradients, .ikm)", OnnxImportGraph),
         ("onnx graphs: an imported ResNet graph exports again (ONNX Runtime and a second import match), also rebuilt from JSON", OnnxGraphRoundTrip),
@@ -201,6 +202,37 @@ internal abstract partial class DesktopTests : Tests
         CheckImport(attention, [6, 8], RandomInput(device, r, 2, 6, 8), "attention alone");
         using var cls = Network.Sequence(5, 3).OnDevice(device).Seed(21).GRU(4, returnSequences: true).FirstStep().Build();
         CheckImport(cls, [5, 3], RandomInput(device, r, 2, 5, 3), "first step");
+    }
+
+    // A module the exporter writes as ONNX's Softplus, which the importer has no layer of its own for.
+    private sealed class SoftplusLike : Module
+    {
+        protected override Tensor ForwardCore(Tensor input) => input.Relu();
+    }
+
+    private static void OnnxImportOperators(Device device)
+    {
+        using var model = new Sequential { new Linear(4, 3, device: device, random: new Random(31)), new SoftplusLike() };
+        model.Eval();
+        var bytes = OnnxExport.For(model).Input(4).Module<SoftplusLike>((g, _, x, shape) => g.Node("Softplus", [x], shape)).ToBytes();
+        try
+        {
+            using var refused = OnnxImport.Load(bytes, device);
+            Check(false, "an operator without a layer must be refused");
+        }
+        catch (NotSupportedException e)
+        {
+            Check(e.Message.Contains("Softplus", StringComparison.Ordinal) && e.Message.Contains("not registered", StringComparison.Ordinal)
+                  && e.Message.Contains("OnnxImportOperator", StringComparison.Ordinal), e.Message);
+        }
+
+        // Handed over: the node becomes a ReLU step of the chain (the module's own forward), the network's description says so.
+        using var imported = OnnxImport.Load(bytes, device, operators: [new OnnxImportOperator("Softplus", c => c.Add("relu"))]);
+        var input = Tensor.From([0.5f, -1f, 2f, 0.25f, -0.75f, 1.5f, 0f, -2f], [2, 4], device);
+        using var expected = model.Predict(input);
+        using var actual = imported.Model.Predict(input);
+        Check(actual.ToArray().Zip(expected.ToArray(), (a, b) => MathF.Abs(a - b)).Max() < 1e-5f, "the handed-over translator's step computes the module's output");
+        Check(imported.Network is { } network && network.ToJson().ToJsonString().Contains("\"relu\"", StringComparison.Ordinal), "the step is written as the network's own");
     }
 
     private static void OnnxImportForeign(Device device)

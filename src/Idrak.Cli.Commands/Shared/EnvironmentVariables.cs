@@ -479,6 +479,7 @@ internal static class EnvironmentVariables
         new("IDRAK_RL_TEACHER", Reinforcement, "none", "A teacher model for idrak reinforce: its distributions on the model's own replies, a term beside the reward (or alone with --algorithm distill)", ReinforcementRun),
         new("IDRAK_RL_TEACHER_DEVICE", Reinforcement, "the model's device", "The device idrak reinforce loads the teacher on (cpu, cuda:N, vulkan:N)", ReinforcementRun),
         new("IDRAK_CODING_LANGUAGES", Sandbox, "all", "The coding languages the coding tools and agent work with (programs, folders skipped, prompt lines): all, detected in the workspace, none, or names such as csharp,typescript", SandboxRun),
+        new("IDRAK_OOM_POLICY", Memory, "split", "What a training step that runs out of memory does (OutOfMemoryPolicies): split (cut into twice as many parts after each failure, their gradients added up) or none (the failure is thrown)", OnDevice),
         new("IDRAK_FONT_MAPS", Fonts, "on", "0, off, false or no: the library's font maps are not matched against fonts read, so a legacy font is used as it is (--font-maps builtin=off)", FontCommands),
         new("IDRAK_FONT_MAP_SIDECARS", Fonts, "on", "0, off, false or no: a map beside a font (FONT.map.json) is not applied (--font-maps sidecars=off)", FontCommands),
         new("IDRAK_FONT_MAP_DIGITS", Fonts, "on", "0, off, false or no: Latin digits are not drawn into mapped fonts that lack them (--font-maps digits=off)", FontCommands),

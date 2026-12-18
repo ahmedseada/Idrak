@@ -60,4 +60,7 @@ public sealed class BuiltInFamilies : IFamilyProvider
         new GgufPreTokenizer(["qwen2", "qwen35", "megrez", "hunyuan"], QwenArchitectures.SplitPattern),
         new GgufPreTokenizer(["llama3", "llama-bpe", "llama-v3", "smaug-bpe", "falcon3", "pixtral"], LlamaArchitectures.SplitPattern),
     ]);
+
+    /// <inheritdoc />
+    public IReadOnlyList<IGgufChatTemplate> GgufChatTemplates { get; } = Array.AsReadOnly<IGgufChatTemplate>([LlamaArchitectures.ChatTemplateFallback()]);
 }

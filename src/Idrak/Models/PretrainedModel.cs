@@ -102,11 +102,14 @@ public sealed record CreateOptions
     public string? Decoder { get; init; }
 
     /// <summary>
-    /// Parts stored beside the decoder, by kind ("audio"): each description read by the part of that kind
-    /// (<see cref="IModelPart.Create"/>; picking it by its kind is not on the new design yet), its tensors, config keys and
-    /// files written with the model's; null or empty for none.
+    /// Parts stored beside the decoder, by kind ("audio"): each description read by the part of that kind among
+    /// <see cref="ModelParts"/> (<see cref="IModelPart.Create"/>), its tensors, config keys and files written with the
+    /// model's; null or empty for none. A kind no part handed over has is refused as not registered.
     /// </summary>
     public IReadOnlyDictionary<string, JsonObject>? Parts { get; init; }
+
+    /// <summary>The parts <see cref="Parts"/>' kinds are made by (Idrak.Audio's audio encoder part, say), each asked by its <see cref="IModelPart.Kind"/>.</summary>
+    public IReadOnlyList<IModelPart> ModelParts { get; init; } = [];
 
     /// <summary>
     /// The families the architecture's name (and a decoder folder's, and a vision part's) is matched against, walked in
@@ -166,6 +169,13 @@ public sealed record PretrainedOptions
     /// names compared; null: none (give <see cref="Family"/>).
     /// </summary>
     public IFamilyProvider? Families { get; init; }
+
+    /// <summary>
+    /// The parts stored beside the decoder the checkpoint may hold (Idrak.Audio's audio encoder part, say): each asked in
+    /// turn whether the config has it (<see cref="IModelPart.In"/>); the ones it has are read with the model, counted as
+    /// used, saved with it and opened by <see cref="PretrainedModel.OpenPart"/>. None by default: no part is read.
+    /// </summary>
+    public IReadOnlyList<IModelPart> ModelParts { get; init; } = [];
 
     /// <summary>
     /// The format the checkpoint is read by, handed over directly; null: the library's safetensors format
@@ -538,7 +548,7 @@ public sealed class PretrainedModel : IDisposable
         using var adapter = options.MergeAdapter is { } adapterFolder ? new AdapterMerge(adapterFolder) : null;
         var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Deferred = options.Deferred, Progress = LoadProgress.Of(reader, options.Progress), Writes = options.Weights };
         weights.Progress?.Begin();
-        var buildDevice = options.Deferred ? NotOnTheNewDesign.Yet<Device>("The deferred device (picked by its name)") : options.Device;
+        var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         // W2: layers built on first use (the checkpoint kept open for them), and layers following the memory at step boundaries.
         bool buildsOwnNetwork = architecture is INetworkBuildingArchitecture;
         bool lazy = (options.LazyLayers ?? WeightPlacements.DefaultLazy) && !options.Deferred && options.MergeAdapter is null && !buildsOwnNetwork;
@@ -580,9 +590,19 @@ public sealed class PretrainedModel : IDisposable
             weights.Used.UnionWith(vision.StoredTensors);
         }
 
-        // The parts stored beside the decoder (an audio encoder): finding them is not on the new design yet, so none is
-        // read.
+        // The parts stored beside the decoder (an audio encoder): each part handed over asked whether the config has it.
         var partTensors = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        var partsRead = new List<IModelPart>();
+        foreach (var part in options.ModelParts)
+        {
+            if (part.In(config))
+            {
+                var owned = part.StoredTensors(new ModelPartCheckpoint(name, config, reader, folder, () => format.Open(folder), notes));
+                partTensors[part.Kind] = owned;
+                weights.Used.UnionWith(owned);
+                partsRead.Add(part);
+            }
+        }
 
         var unused = lazy ? new List<string>() : reader.Names.Where(k => !weights.Used.Contains(k) && !k.EndsWith("rotary_emb.inv_freq", StringComparison.Ordinal)).ToList();
         if (unused.Count > 0)
@@ -625,6 +645,8 @@ public sealed class PretrainedModel : IDisposable
         {
             model._partTensors[kind] = owned;
         }
+
+        model._modelParts.AddRange(partsRead);
 
         foreach (var (stored, value) in partTrained ?? [])
         {
@@ -715,8 +737,7 @@ public sealed class PretrainedModel : IDisposable
         var parts = new List<CreatedModelPart>();
         foreach (var (kind, partDescription) in options.Parts ?? new Dictionary<string, JsonObject>())
         {
-            var made = NotOnTheNewDesign.Yet<IModelPart>($"Picking the model part '{kind}' by its name")
-                .Create(new ModelPartRequest(architecture, partDescription, spec.Dim, tokenizer, options.Seed));
+            var made = PartOfKind(options.ModelParts, kind).Create(new ModelPartRequest(architecture, partDescription, spec.Dim, tokenizer, options.Seed));
             foreach (var (key, value) in made.Config)
             {
                 config[key] = value?.DeepClone();
@@ -867,6 +888,23 @@ public sealed class PretrainedModel : IDisposable
     // The parts stored beside the decoder (ModelParts), by kind: the checkpoint tensors each owns.
     private readonly Dictionary<string, IReadOnlySet<string>> _partTensors = new(StringComparer.Ordinal);
 
+    // The parts the model was read with (PretrainedOptions.ModelParts that its config has), in their order.
+    private readonly List<IModelPart> _modelParts = [];
+
+    // The part of `kind` among `parts`, each asked by its own Kind.
+    private static IModelPart PartOfKind(IReadOnlyList<IModelPart> parts, string kind)
+    {
+        foreach (var part in parts)
+        {
+            if (string.Equals(part.Kind, kind, StringComparison.Ordinal))
+            {
+                return part;
+            }
+        }
+
+        throw new NotSupportedException($"The model part '{kind}' is not registered (the parts handed over: {(parts.Count == 0 ? "none" : string.Join(", ", parts.Select(p => p.Kind)))}).");
+    }
+
     // The parts' trained tensors (a training run's kept encoder and projector), by their checkpoint names and layout.
     private readonly Dictionary<string, (int[] Shape, float[] Values)> _parts = new(StringComparer.Ordinal);
 
@@ -909,7 +947,6 @@ public sealed class PretrainedModel : IDisposable
     /// (<see cref="TrainedPartTensors"/>). Dispose it when done.
     /// </summary>
     /// <exception cref="InvalidOperationException">The model has no such part.</exception>
-    /// <exception cref="NotSupportedException">Picking the part's kind by its name is not on the new design yet.</exception>
     public ITrainableSoftParts OpenPart(string kind, Device? device = null, IFeatureCache? cache = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(kind);
@@ -918,7 +955,7 @@ public sealed class PretrainedModel : IDisposable
             throw new InvalidOperationException($"The model has no '{kind}' part ({(_partTensors.Count == 0 ? "none" : string.Join(", ", _partTensors.Keys))}).");
         }
 
-        var part = NotOnTheNewDesign.Yet<IModelPart>($"Picking the model part '{kind}' by its name");
+        var part = PartOfKind(_modelParts, kind);                          // the part the model was read with
         var format = Format;
         using var tensors = format.Open(Folder);
         string architecture = (string?)Config["architectures"]?[0] ?? throw new InvalidDataException($"{Folder}/config.json names no architecture.");

@@ -5,9 +5,17 @@ namespace Idrak.Onnx.Abstractions;
 
 /// <summary>
 /// Translates one ONNX node of a chain into network steps and returns the value the chain continues from: one of the
-/// importer's built-in translators (<c>OnnxImport</c> in Idrak).
+/// importer's built-in translators (<c>OnnxImport</c> in Idrak), or one handed over (<see cref="OnnxImportOperator"/>).
 /// </summary>
 public delegate string OnnxImportTranslator(OnnxImportContext context);
+
+/// <summary>
+/// A translator of one's own for the ONNX operator <paramref name="Op"/>, handed over to an import (<c>OnnxImport.Load</c>):
+/// asked before the built-in translator of that operator, when the node is part of a chain of layers.
+/// </summary>
+/// <param name="Op">The operator's name, as the file names it ("Softplus").</param>
+/// <param name="Translate">Its translator.</param>
+public sealed record OnnxImportOperator(string Op, OnnxImportTranslator Translate);
 
 /// <summary>
 /// The node being imported and what a translator may do with it: read its attributes and constant inputs, add notes,
@@ -59,4 +67,13 @@ public abstract class OnnxImportContext
 
     /// <summary>The exception for a node this translator cannot import; <paramref name="what"/> says what is missing.</summary>
     public abstract NotSupportedException Unsupported(string what);
+
+    /// <summary>
+    /// Adds the network step <paramref name="step"/> (an idrak-network/1 step id such as "linear", "relu" or "reshape") with
+    /// <paramref name="arguments"/> (the keys of its JSON besides "op", for example <c>{"out": 10, "bias": true}</c>), and
+    /// returns <paramref name="output"/> (the node's <see cref="Output"/> when null). <paramref name="load"/>, when given,
+    /// fills the first layer the step creates with the file's weights. The imported network writes to JSON as any other.
+    /// </summary>
+    /// <exception cref="System.IO.InvalidDataException">A step id the network description does not write.</exception>
+    public abstract string Add(string step, System.Text.Json.Nodes.JsonObject? arguments = null, Action<Module>? load = null, string? output = null);
 }

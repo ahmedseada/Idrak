@@ -22,6 +22,12 @@ public static class DeferredTensors
     /// <summary>The device kind ("deferred").</summary>
     public const string Kind = "deferred";
 
+    /// <summary>
+    /// The deferred device: the one device of its own kind (never listed, never the default), whose storages hold no
+    /// memory; a model built on it reads each tensor from its source when the tensor moves to a real device.
+    /// </summary>
+    public static Device Device { get; } = DeferredKind.Instance.Devices[0];
+
     [ThreadStatic]
     private static float[]?[]? _placeholders;
 
@@ -162,6 +168,61 @@ internal sealed class DeferredStorage(DeferredBackend backend, int length) : Sto
         {
             target.Clear();
         }
+    }
+}
+
+// The deferred device's kind: one device, never listed (a model's tensors before they are read).
+internal sealed class DeferredKind : IDeviceKind
+{
+    public static readonly DeferredKind Instance = new();
+
+    private Device[]? _devices;
+
+    public string Name => DeferredTensors.Kind;
+
+    public string Display => "deferred";
+
+    public string Summary => "a model's tensors before they are read (a pipeline stage's or a shard's load), each read from its source when it moves to a device";
+
+    public DeviceType Type => DeviceType.Other;
+
+    public IReadOnlyList<Device> Devices => _devices ??= MakeOnce();
+
+    public string? UnavailableReason => null;
+
+    public string? Fix => null;
+
+    public string Why => "A model is built on it to hold no memory until its tensors move to the device that runs it.";
+
+    private Device[] MakeOnce()
+    {
+        var made = new[] { new Device(this, new DeferredFound()) };
+        return Interlocked.CompareExchange(ref _devices, made, null) ?? made;
+    }
+
+    private sealed class DeferredFound : IFoundDevice
+    {
+        public int Ordinal => 0;
+
+        public string Name => DeferredTensors.Kind;
+
+        public DeviceType Type => DeviceType.Other;
+
+        public Guid? Uuid => null;
+
+        public long? MemoryBytes => null;
+
+        public string? Driver => null;
+
+        public bool Listed => false;
+
+        public string? Note => "a model's tensors before they are read: by name only";
+
+        public bool IsOpen => true;
+
+        public Backend Open() => DeferredBackend.Instance;
+
+        public Backend? OpenSeparate(SeparateBackendOptions options) => null;
     }
 }
 

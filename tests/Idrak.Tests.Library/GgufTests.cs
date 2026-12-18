@@ -17,6 +17,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] GgufGroup =
     [
         ("evaluation: final numbers (#### n), exact, contains and F1 scores of answers", EvaluationMetrics),
+        ("gguf: chat templates: a file's own chat template is written as it is, with no note", GgufChatTemplateFallbacks),
         ("gguf: a Qwen3 file loads by its own names (its architecture, tokenizer model and pre-tokenizer), its weights as stored, as its Hugging Face twin reads; its own chat template read by the reader handed over", GgufQwen3Loads),
         ("gguf: a Llama file's interleaved query and key rows put back on their stored bytes: every projection kept as stored, the bytes and logits of the float32 file written as that type", GgufLlamaRowsAsStored),
         ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
@@ -594,5 +595,46 @@ internal abstract partial class Tests
               && Score(TuningMetrics.NumberMatch, "#### 9", "#### 8") == 0, "number");
         Check(Score(TuningMetrics.ExactMatch, "  Paris. ", "paris") == 1 && Score(TuningMetrics.ContainsMatch, "It is Paris, France", "paris") == 1, "exact, contains");
         Check(Math.Abs(Score(TuningMetrics.WordF1, "the cat sat", "the cat ran") - 2.0 / 3) < 1e-9 && Score(TuningMetrics.WordF1, "dog", "cat") == 0, "f1");
+    }
+
+    internal static void GgufChatTemplateFallbacks(Device device)
+    {
+        _ = device;
+        var root = Directory.CreateTempSubdirectory("idrak-gguf-template-");
+        try
+        {
+            // A GGUF tokenizer of these tokens and its own template, prepared: the chat template written, and the notes.
+            var notes = new List<string>();
+            List<KeyValuePair<string, object>> metadata =
+                [new("tokenizer.ggml.model", "gpt2"), new("tokenizer.ggml.tokens", new[] { "a", "b", "<|im_start|>", "<|im_end|>" }), new("tokenizer.chat_template", "{{ 'own' }}")];
+            string folder = PrepareGgufTokenizer(root.FullName, "t0", metadata, notes, Idrak.Text.Plugins.BuiltInFamilies.All);
+            string? written = (string?)JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "tokenizer_config.json")))!["chat_template"];
+            Check(written == "{{ 'own' }}" && notes.Count == 0, $"a file's own template is kept, no fallback asked: {written}; {string.Join("; ", notes)}");
+
+            // Without one: the library's ChatML for ChatML's tokens, else the families' own (Llama 3's), else none.
+            int count = 1;
+            (string? Template, List<string> Notes, string Folder) Prepared(string[] tokens, IFamilyProvider? families)
+            {
+                var noted = new List<string>();
+                string made = PrepareGgufTokenizer(root.FullName, $"t{count++}", [new("tokenizer.ggml.model", "gpt2"), new("tokenizer.ggml.tokens", tokens)], noted, families);
+                return ((string?)JsonNode.Parse(File.ReadAllText(Path.Combine(made, "tokenizer_config.json")))!["chat_template"], noted, made);
+            }
+
+            var builtIn = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string[] chatMl = ["a", "b", "<|im_start|>", "<|im_end|>"], llama3 = ["a", "b", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"];
+            var (chat, chatNotes, _) = Prepared(chatMl, builtIn);
+            Check(chat == GgufModel.ChatML && chatNotes.Any(n => n.Contains("the library's ChatML", StringComparison.Ordinal)), $"ChatML's tokens: {string.Join("; ", chatNotes)}");
+            var (llama, llamaNotes, _) = Prepared(llama3, builtIn);
+            Check(llama == Idrak.Text.Plugins.Llama.LlamaArchitectures.ChatTemplateText && llamaNotes.Any(n => n.Contains("its family's fallback", StringComparison.Ordinal)),
+                $"Llama 3's tokens, through the families: {string.Join("; ", llamaNotes)}");
+            Check(Prepared([.. chatMl, .. llama3[2..]], builtIn).Template == GgufModel.ChatML, "both: the library's ChatML, asked first");
+            var (none, why, _) = Prepared(llama3, null);
+            Check(none is null && why.Any(n => n.Contains("no fallback", StringComparison.Ordinal) && n.Contains("chat is not available", StringComparison.Ordinal)),
+                $"no families handed over: no template, as a folder without one: {string.Join("; ", why)}");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 }

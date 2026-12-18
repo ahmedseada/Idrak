@@ -42,10 +42,14 @@ public sealed record TokenizerOptions
     public const int DefaultSamplingBest = -1;
 
     /// <summary>
-    /// The reader (<see cref="TokenizerFiles"/>: "tokenizer.json", "sentencepiece" or "vocab.txt") to use when a folder
-    /// holds the files of several; null takes IDRAK_TOKENIZER_FORMAT. Picking a reader by name is not on the new design yet.
+    /// The reader (<see cref="TokenizerFiles"/>: "tokenizer.json", "sentencepiece" or "vocab.txt", or one of
+    /// <see cref="Readers"/>, by its name) to use when a folder holds the files of several; null takes
+    /// IDRAK_TOKENIZER_FORMAT, and none named asks each reader in turn.
     /// </summary>
     public string? Format { get; init; }
+
+    /// <summary>Tokenizer file readers of one's own, asked before the library's (and named by <see cref="Format"/> as theirs are).</summary>
+    public IReadOnlyList<ITokenizerFileReader> Readers { get; init; } = [];
 
     /// <summary>
     /// How many encoded pieces (words) a tokenizer caches, so a repeated piece is looked up instead of encoded again (0:

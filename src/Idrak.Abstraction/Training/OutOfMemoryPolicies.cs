@@ -27,8 +27,9 @@ public interface IOutOfMemoryPolicy
 
 /// <summary>
 /// The out-of-memory policies of training steps. The library's: <see cref="Split"/> (the step cut in twice as many parts
-/// after each failure, down to one sample a part) and <see cref="None"/> (no recovery). Picking a trainer's policy by
-/// its name is not on the new design yet. An allocation failure is told apart from
+/// after each failure, down to one sample a part) and <see cref="None"/> (no recovery), chosen by name with
+/// <see cref="Of"/>; a trainer takes its policy from its options, else <see cref="EnvironmentVariable"/>
+/// (IDRAK_OOM_POLICY), else <see cref="Split"/>. An allocation failure is told apart from
 /// any other error by its type alone (<see cref="IsAllocationFailure"/>, rule 90), and every recovery is reported to
 /// the
 /// telemetry (<see cref="Report"/>, <see cref="OutOfMemoryRecovered"/>) by every trainer that recovers, whatever its
@@ -41,6 +42,25 @@ public static class OutOfMemoryPolicies
 
     /// <summary>No recovery: the failure reaches the caller.</summary>
     public const string None = "none";
+
+    /// <summary>The variable a trainer's policy comes from when its options set none: "IDRAK_OOM_POLICY".</summary>
+    public const string EnvironmentVariable = "IDRAK_OOM_POLICY";
+
+    /// <summary>The policy named by <see cref="EnvironmentVariable"/>, or <see cref="Split"/> when it is not set.</summary>
+    public static string DefaultName => Environment.GetEnvironmentVariable(EnvironmentVariable) is { } name && name.Trim().Length > 0 ? name.Trim() : Split;
+
+    private static readonly SplitPolicy SplitKind = new();
+    private static readonly NonePolicy NoneKind = new();
+
+    /// <summary>The library's policy <paramref name="name"/> (split or none, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the two.</exception>
+    public static IOutOfMemoryPolicy Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Split, StringComparison.OrdinalIgnoreCase) ? SplitKind
+            : string.Equals(name, None, StringComparison.OrdinalIgnoreCase) ? NoneKind
+            : throw new ArgumentException($"The out-of-memory policy '{name}' is not registered (the library's: {Split}, {None}).", nameof(name));
+    }
 
     /// <summary>
     /// Whether <paramref name="error"/> is an allocation failure, by its type: the library's <see cref="ResourceLimitExceededException"/>

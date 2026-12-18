@@ -423,10 +423,15 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         return values;
     }
 
-    public Tensor? ReadStored(string name, IReadOnlyList<int> stored, Device device) => Kept(name, stored, device, Writes, weight: true);
+    public Tensor? ReadStored(string name, IReadOnlyList<int> stored, Device device) => Kept(name, stored, device, Writes, weight: true, device);
+
+    // A weight matrix made on `device` for the device that runs it, `runsOn` (an expert made on the host while a cache on
+    // the layer's device runs it): kept in the form runsOn's product takes (float32 as values where its stored product reads
+    // no float32 rows), so the copy it runs is the one a load onto runsOn would have made.
+    internal Tensor? ReadStoredFor(string name, IReadOnlyList<int> stored, Device device, Device runsOn) => Kept(name, stored, device, Writes, weight: true, runsOn);
 
     // A vector the layers read as it is (a norm's gain or shift, a bias): its stored type, whatever the weights are written as.
-    public Tensor? ReadAsStored(string name, IReadOnlyList<int> shape, Device device) => Kept(name, shape, device, writes: null, weight: false);
+    public Tensor? ReadAsStored(string name, IReadOnlyList<int> shape, Device device) => Kept(name, shape, device, writes: null, weight: false, device);
 
     // What the checkpoint's format added to the stored values (a GGUF converter's 1 on a norm's gain): a vector read as stored
     // holds it, the layer applies it at use.
@@ -434,8 +439,9 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 
     // The tensor as kept: of writes (as it gives itself for this tensor's rows) where given and its rows are whole groups
     // of that type's blocks, else of its stored type; null where that is the device's own float32 (read as values then),
-    // but a weight matrix where the device's stored product reads float32 rows itself (Backend.StoredFloat32).
-    private Tensor? Kept(string name, IReadOnlyList<int> stored, Device device, IElementType? writes, bool weight)
+    // but a weight matrix where the stored product of the device that runs it (`runsOn`) reads float32 rows itself
+    // (Backend.StoredFloat32).
+    private Tensor? Kept(string name, IReadOnlyList<int> stored, Device device, IElementType? writes, bool weight, Device runsOn)
     {
         if (Deferred || architecture.TensorName(name) is not { } storedName || !reader.Contains(storedName) || !reader.ShapeOf(storedName).SequenceEqual(stored)
             || Adapter is not null && storedName.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(storedName[..^".weight".Length]))
@@ -458,7 +464,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         }
 
         var target = writes?.ForRow(columns) is { } asked && asked.ByteCount(2L * columns) == 2 * asked.ByteCount(columns) ? asked : type;
-        if (target.Native == NativeKind.Float32 && !(weight && stored.Count == 2 && device.Backend.StoredFloat32) && added == 0)
+        if (target.Native == NativeKind.Float32 && !(weight && stored.Count == 2 && runsOn.Backend.StoredFloat32) && added == 0)
         {
             return null;                                                    // the device's own float32: read as values
         }

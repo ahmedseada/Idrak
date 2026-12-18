@@ -34,6 +34,15 @@ internal abstract partial class Tests
 
     internal static string TinyLlama => PretrainData("tiny-llama");
 
+    // The tiny Llama's files: its tokenizer and special tokens (what a created model is given).
+    internal static ModelFiles TinyFiles() => new()
+    {
+        Tokenizer = BpeTokenizer.Load(PretrainData("tokenizer")),
+        BosToken = "<s>",
+        PadToken = "<pad>",
+        StopTokens = ["</s>"],
+    };
+
     internal static DecoderSpec TinyLlamaSpec()
     {
         var config = JsonNode.Parse(File.ReadAllText(Path.Combine(TinyLlama, "config.json")))!.AsObject();

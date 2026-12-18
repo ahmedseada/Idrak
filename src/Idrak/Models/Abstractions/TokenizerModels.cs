@@ -4,9 +4,9 @@
 namespace Idrak.Models.Abstractions;
 
 /// <summary>
-/// The tokenizer model types a tokenizer.json names (<c>model.type</c>). Building a tokenizer by the type a file names is
-/// not on the new design yet: each model's class builds its own (<see cref="BpeTokenizer"/>, <c>WordPieceTokenizer</c>,
-/// <c>UnigramTokenizer</c>).
+/// The tokenizer model types a tokenizer.json names (<c>model.type</c>). PretrainedTokenizers builds the one a file names
+/// by a fixed switch over these (<see cref="BpeTokenizer"/>, <c>WordPieceTokenizer</c>, <c>UnigramTokenizer</c>); another
+/// is not registered.
 /// </summary>
 public static class TokenizerModels
 {

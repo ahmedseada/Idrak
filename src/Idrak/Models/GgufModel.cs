@@ -227,10 +227,14 @@ public static class GgufModel
         string? template = file.Get<string?>("tokenizer.chat_template", null);
         if (template is null)
         {
-            // No template, as a model folder without one: picking a fallback for the file's tokens is not on the new
-            // design yet.
-            notes.Add("the file has no chat template, and picking a fallback for its tokens is not on the new design yet: "
-                + "chat is not available (plain text generation and fine-tuning on text work).");
+            // A fallback for the file's tokens: the library's ChatML, then the families' own (each asked whether the
+            // file's vocabulary holds the tokens it writes); with none, no template, as a model folder without one.
+            var fallback = ChatMLFallback.Matches(file, tokens) ? ChatMLFallback : FallbackOf(families?.GgufChatTemplates ?? [], file, tokens);
+            template = fallback?.Template;
+            notes.Add(fallback is null
+                ? "the file has no chat template, and no fallback (the library's ChatML, the families' handed over) is for its tokens: "
+                  + "chat is not available (plain text generation and fine-tuning on text work)."
+                : $"the file has no chat template; {(ReferenceEquals(fallback, ChatMLFallback) ? "the library's ChatML" : "its family's fallback")} for its tokens was used.");
         }
 
         var tokenizerConfig = new JsonObject { ["bos_token"] = Token("tokenizer.ggml.bos_token_id"), ["eos_token"] = Token("tokenizer.ggml.eos_token_id") };
@@ -271,6 +275,27 @@ public static class GgufModel
         ("general.sampling.temp", "temperature"), ("general.sampling.top_k", "top_k"), ("general.sampling.top_p", "top_p"),
         ("general.sampling.min_p", "min_p"), ("general.sampling.penalty_repeat", "repetition_penalty"),
     ];
+
+    // The library's fallback chat template's text: ChatML turns.
+    internal const string ChatML = "{%- for message in messages %}{{ '<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>' + '\\n' }}{%- endfor %}"
+                                   + "{%- if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{%- endif %}";
+
+    // The library's fallback chat template: ChatML turns, for a file whose vocabulary holds <|im_start|> (the file's own tokens).
+    private static readonly GgufChatTemplate ChatMLFallback = new() { Matches = (_, tokens) => tokens.Contains("<|im_start|>"), Template = ChatML };
+
+    // The first of `templates` that takes the file's tokens, or null.
+    private static IGgufChatTemplate? FallbackOf(IReadOnlyList<IGgufChatTemplate> templates, GgufFile file, IReadOnlyList<string> tokens)
+    {
+        foreach (var candidate in templates)
+        {
+            if (candidate.Matches(file, tokens))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 

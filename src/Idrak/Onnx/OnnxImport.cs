@@ -93,26 +93,27 @@ public static class OnnxImport
     /// <param name="path">The .onnx file.</param>
     /// <param name="device">Where the layers are created.</param>
     /// <param name="sampleShape">The shape of one input sample, when the file leaves dimensions other than the batch dynamic.</param>
-    public static ImportedNetwork Load(string path, Device? device = null, int[]? sampleShape = null) =>
-        Load(File.ReadAllBytes(path), device, sampleShape);
+    /// <param name="operators">Translators of one's own, each asked by its operator's name before the built-in one (in a chain of layers).</param>
+    public static ImportedNetwork Load(string path, Device? device = null, int[]? sampleShape = null, IReadOnlyList<OnnxImportOperator>? operators = null) =>
+        Load(File.ReadAllBytes(path), device, sampleShape, operators);
 
     /// <summary>Imports a model from the bytes of an .onnx file.</summary>
-    public static ImportedNetwork Load(byte[] model, Device? device = null, int[]? sampleShape = null)
+    public static ImportedNetwork Load(byte[] model, Device? device = null, int[]? sampleShape = null, IReadOnlyList<OnnxImportOperator>? operators = null)
     {
         var onnx = OnnxModel.Read(model);
         try
         {
-            return new Importer(onnx, device ?? Device.Default, sampleShape).Run();
+            return new Importer(onnx, device ?? Device.Default, sampleShape, operators ?? []).Run();
         }
         catch (NotSupportedException)
         {
             // Not a chain of layers (skip connections, branches, shape arithmetic): import it as a graph instead.
-            return new Importer(onnx, device ?? Device.Default, sampleShape).RunGraph();
+            return new Importer(onnx, device ?? Device.Default, sampleShape, operators ?? []).RunGraph();
         }
     }
 }
 
-internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShape)
+internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShape, IReadOnlyList<OnnxImportOperator> operators)
 {
     private static readonly int[] LstmOrder = [0, 3, 1, 2];   // ONNX gate g holds our gate LstmOrder[g] (ONNX i, o, f, c; ours i, f, c, o)
     private static readonly int[] GruOrder = [1, 0, 2];       // ONNX z, r, h; ours r, z, h
@@ -206,7 +207,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
 
         var node = users[0];
         Consume(node);
-        var translate = BuiltInOps.TryGetValue(node.Op, out var builtIn) ? builtIn : throw UnknownOperator(node);
+        var translate = HandedOver(node.Op) ?? (BuiltInOps.TryGetValue(node.Op, out var builtIn) ? builtIn : throw UnknownOperator(node));
         return translate(new ImportContext(this, node, x));
     }
 
@@ -342,9 +343,24 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
 
     private static string UnsupportedText(OnnxNode node, string what) => $"Cannot import {node}: {what} has no Idrak layer.";
 
-    private static NotSupportedException UnknownOperator(OnnxNode node) =>
-        new($"Cannot import {node}: the {node.Op} operator has no Idrak layer (imported one node at a time: {string.Join(", ", BuiltInOps.Keys)}); "
-            + "translators of other operators are not on the new design yet.");
+    private NotSupportedException UnknownOperator(OnnxNode node) =>
+        new($"Cannot import {node}: the {node.Op} operator is not registered: it has no Idrak layer (imported one node at a time: {string.Join(", ", BuiltInOps.Keys)}"
+            + $"{(operators.Count == 0 ? "" : "; handed over: " + string.Join(", ", operators.Select(o => o.Op)))}); give the import a translator for it "
+            + $"(OnnxImport.Load's operators: new OnnxImportOperator(\"{node.Op}\", ...)).");
+
+    // The translator handed over for `op` (each asked by its operator's name), or null.
+    private OnnxImportTranslator? HandedOver(string op)
+    {
+        foreach (var handed in operators)
+        {
+            if (string.Equals(handed.Op, op, StringComparison.Ordinal))
+            {
+                return handed.Translate;
+            }
+        }
+
+        return null;
+    }
 
     // The other input of a binary node whose one input is `x`.
     private static string? Other(OnnxNode node, string x) =>

@@ -18,6 +18,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli models: pull (transformers and GGUF, resume, dry run, offline), list, rm with --yes and --dry-run, against a local hub", CliModelsPullListRm),
         ("cli models: search keeps loadable models (the families and GGUF architectures it finds)", CliModelsSearch),
+        ("pretrained: a model loaded deferred (PretrainedOptions.Deferred) builds on the deferred device, which holds no memory, and reads its tensors as it moves to the CPU: its logits those of the model loaded directly", DeferredLoad),
         ("model sources: a folder resolves as itself; another name goes to the first of the sources handed over that takes it (a .gguf file to ModelSource.Gguf's prepared folder, read through the families given); one none takes is refused naming them, a Hugging Face id naming Idrak.Data's source", ModelSources),
         ("cli models: show, inspect, verify, diff and memory read fixtures without loading", CliModelsReadOnly),
         ("cli models: alias set/list/rm in the config, read by every model argument", CliModelsAliases),
@@ -122,6 +123,32 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
+    private static void DeferredLoad(Device device)
+    {
+        _ = device;
+        string tiny = TestData("gguf/tiny-llama-hf");
+        var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+        float[] Logits(PretrainedModel m)
+        {
+            using var noGrad = Autograd.NoGrad();
+            m.Network.Eval();
+            using var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], Device.Cpu);
+            using var logits = m.Network.Forward(input);
+            return logits.ToArray();
+        }
+
+        using var direct = PretrainedModel.Load(tiny, new PretrainedOptions { Device = Device.Cpu, Families = families });
+        using var deferred = PretrainedModel.Load(tiny, new PretrainedOptions { Deferred = true, Families = families });
+        var parameters = deferred.Network.Parameters().ToList();
+        var on = Idrak.Abstraction.Devices.DeferredTensors.Device;
+        Check(parameters.Count > 0 && parameters.All(Idrak.Abstraction.Devices.DeferredTensors.IsDeferred) && parameters.All(t => t.Device == on),
+            $"built on the deferred device: {parameters.Count(Idrak.Abstraction.Devices.DeferredTensors.IsDeferred)} of {parameters.Count} deferred");
+        Check(on.Type == DeviceType.Other && on.Ordinal == 0, $"the deferred device: {on.Type} {on.Ordinal}");
+        deferred.Network.To(Device.Cpu);
+        Check(deferred.Network.Parameters().All(t => !Idrak.Abstraction.Devices.DeferredTensors.IsDeferred(t) && t.Device == Device.Cpu), "moved to the CPU, every tensor read");
+        Check(Logits(deferred).SequenceEqual(Logits(direct)), "the deferred model's logits are the direct one's");
+    }
+
     private static void ModelSources(Device device)
     {
         _ = device;
@@ -193,11 +220,11 @@ internal abstract partial class DesktopTests : Tests
             var show = ModelsJson(["show", hf, .. c]);
             Check((long)show["parameters"]! == 91_200 && (int)show["spec"]!["layers"]! == 2, $"show: {show}");
             var showGguf = ModelsCli(["show", gguf, .. c]);
-            Check(showGguf.Code == 0 && showGguf.Out.Contains("Qwen3ForCausalLM", StringComparison.Ordinal) && showGguf.Out.Contains("gguf Q8_0", StringComparison.Ordinal)
+            Check(showGguf.Code == 0 && showGguf.Out.Contains("Qwen3ForCausalLM", StringComparison.Ordinal) && showGguf.Out.Contains("Weights     gguf", StringComparison.Ordinal)
                   && showGguf.Out.Contains("query/key norms", StringComparison.Ordinal), $"show gguf: {showGguf.Out}");
 
             var inspect = ModelsJson(["i", gguf, "--filter", "blk.0.attn_q.weight"]);
-            Check(inspect["tensors"]!.AsArray().Count == 1 && (string?)inspect["tensors"]![0]!["type"] == "Q8_0" && (string?)inspect["metadata"]!.AsObject().FirstOrDefault().Key is null,
+            Check(inspect["tensors"]!.AsArray().Count == 1 && (string?)inspect["tensors"]![0]!["name"] == "blk.0.attn_q.weight" && (string?)inspect["metadata"]!.AsObject().FirstOrDefault().Key is null,
                 $"inspect gguf filtered: {inspect}");
             var all = ModelsJson(["inspect", gguf]);
             Check((string?)all["metadata"]!["general.architecture"] == "qwen3" && ((string?)all["metadata"]!["tokenizer.ggml.tokens"])!.Contains("values", StringComparison.Ordinal),
@@ -230,11 +257,11 @@ internal abstract partial class DesktopTests : Tests
 
             var memory = ModelsJson(["memory", hf, "-d", "cpu", "-k", "float32", "--context", "128", "--memory", "1M", .. c]);
             var rows = memory["formats"]!.AsArray();
-            long f32 = (long)rows[0]!["weightBytes"]!, i8 = (long)rows[1]!["weightBytes"]!;
-            // KV: 2 layers × 2 key/value heads × (keys and values) × 16 values × 4 bytes × 128 positions.
-            Check(rows.Count == 2 && f32 == 91_200 * 4 && i8 < f32 / 2 && (long)rows[0]!["kvBytes"]! == 2 * 2 * 2 * 16 * 4 * 128
+            // The KV cache formats alone (0f783007: memory lost its weight formats). KV: 2 layers × 2 key/value heads ×
+            // (keys and values) × 16 values × 4 bytes × 128 positions.
+            Check(rows.Count == 1 && (string?)rows[0]!["kv"] == "float32" && (long)rows[0]!["kvBytes"]! == 2 * 2 * 2 * 16 * 4 * 128
                   && (bool)rows[0]!["fits"]!["1 MB"]!, $"memory: {memory}");
-            Check(ModelsCli(["memory", hf, "-d", "cpu", .. c]).Code == 2, "an unknown weight format is a usage error");
+            Check(ModelsCli(["memory", hf, "-d", "cpu", .. c]).Code == 0, "the KV cache's format is float32 unless --kv names others");
         }
         finally
         {

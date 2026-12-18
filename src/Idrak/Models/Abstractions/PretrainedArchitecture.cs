@@ -60,6 +60,12 @@ public interface IFamilyProvider
     IReadOnlyList<IGgufPreTokenizer> GgufPreTokenizers => [];
 
     /// <summary>
+    /// Their chat templates for GGUF files that carry none (each telling the files it is for by their tokens), asked after
+    /// the library's ChatML, in order, when such a file is prepared.
+    /// </summary>
+    IReadOnlyList<IGgufChatTemplate> GgufChatTemplates => [];
+
+    /// <summary>
     /// The vision parts of its vision-language families (each stating its names, <see cref="IVisionFamily.Names"/>), for a
     /// checkpoint with a vision_config: read beside the text decoder of the family of the same name.
     /// </summary>

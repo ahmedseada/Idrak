@@ -802,6 +802,18 @@ public sealed class NetworkBuilder
     // One step of an idrak-network/1 description: the format's own step id read here (its reader), each to the builder
     // method that wrote it, in the overload whose JSON it is (the (height, width) overloads where a pair, or a key only they
     // write, is present). An id the format does not write is refused naming it.
+    /// <summary>
+    /// Adds the step <paramref name="step"/> describes, as <see cref="Network.FromJson"/> replays it: an idrak-network/1
+    /// step ({"op": "linear", "out": 10, "bias": true}), the format's own step ids (linear, relu, conv2d, ...).
+    /// </summary>
+    /// <exception cref="InvalidDataException">A step the format does not write (the message names the ids it does).</exception>
+    public NetworkBuilder Step(JsonObject step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        ReplayStep(this, step);
+        return this;
+    }
+
     private static void ReplayStep(NetworkBuilder b, JsonObject step)
     {
         var a = new StepArguments(step);

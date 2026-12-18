@@ -10,7 +10,7 @@ namespace Idrak.Text.Plugins.Llama;
 /// <see cref="LlamaArchitectures.Llama"/>) and llama.cpp's "llama" (<see cref="LlamaArchitectures.Gguf"/>; Mistral's GGUF
 /// files too). Its GGUF pre-tokenizers' split pattern (<see cref="LlamaArchitectures.SplitPattern"/>), Llama 3's RoPE
 /// scaling (<see cref="LlamaRopeScaling"/>) and Llama 3's chat template for GGUF files without one
-/// (<see cref="LlamaArchitectures.ChatTemplateFallback"/>) are its parts. Registering them is not on the new design yet.
+/// (<see cref="LlamaArchitectures.ChatTemplateFallback"/>) are its parts, handed over by BuiltInFamilies.
 /// </summary>
 public static class LlamaPlugin
 {

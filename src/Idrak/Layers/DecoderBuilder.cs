@@ -39,6 +39,9 @@ public static class DecoderBuilder
 
         var mainDevice = options.Device ?? Device.Default;
         var device = mainDevice;                                         // where the part being made goes (the local functions read it)
+        // The device that runs the part, where it is made elsewhere (an expert made on the host for the layer's device and
+        // its cache): its weights take that device's form. Null: the part runs where it is made.
+        Device? runsOn = null;
         // A weight placement's split: the first DeviceLayers layers on the device, the rest on the host device.
         var hostDevice = options.HostDevice ?? Device.Cpu;
         int deviceLayers = Math.Clamp(options.DeviceLayers ?? spec.Layers, 0, spec.Layers);
@@ -111,7 +114,10 @@ public static class DecoderBuilder
                         : throw new InvalidDataException($"The weights have no '{name}.weight' [{inputs}, {outputs}]."));
                 var b = bias ? KeptVector($"{name}.bias", outputs, () => new float[outputs]) : null;
                 // A weight its checkpoint stores in a type of its own: kept as stored, [out, in], never widened.
-                if (tiedTable is null && weights?.ReadStored($"{name}.weight", [outputs, inputs], device) is { } stored)
+                var kept = tiedTable is not null ? null
+                    : runsOn is { } runner && weights is Idrak.Models.CheckpointWeights checkpoint ? checkpoint.ReadStoredFor($"{name}.weight", [outputs, inputs], device, runner)
+                    : weights?.ReadStored($"{name}.weight", [outputs, inputs], device);
+                if (kept is { } stored)
                 {
                     return Linear.FromStored(stored, b);
                 }
@@ -222,15 +228,16 @@ public static class DecoderBuilder
                     bool lazyExperts = options.LazyExperts && weights is not null;
                     FeedForward Expert(int j, Device on)
                     {
-                        var outer = device;
-                        device = on;
+                        var (outer, outerRuns) = (device, runsOn);
+                        // Made on the host for the layer's device: in the form the layer's device runs (its cache copies it in).
+                        (device, runsOn) = (on, on == layerDevice ? outerRuns : layerDevice);
                         try
                         {
                             return Dense($"{p}.mlp.experts.{j}", spec.ExpertHidden);
                         }
                         finally
                         {
-                            device = outer;
+                            (device, runsOn) = (outer, outerRuns);
                         }
                     }
 
@@ -257,7 +264,7 @@ public static class DecoderBuilder
                 {
                     using (DeferredTensors.Build())
                     {
-                        var on = NotOnTheNewDesign.Yet<Device>("The deferred device (picked by its name)");
+                        var on = DeferredTensors.Device;
                         Linear Unread(int inputs, int outputs) => Linear.FromWeights(
                             Idrak.Abstraction.Tensor.Persistent(DeferredTensors.Placeholder(inputs * outputs), [inputs, outputs], on, requiresGrad: true),
                             spec.FeedForwardBias ? Idrak.Abstraction.Tensor.Persistent(DeferredTensors.Placeholder(outputs), [outputs], on, requiresGrad: true) : null);

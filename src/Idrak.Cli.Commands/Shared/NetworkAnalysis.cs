@@ -88,13 +88,9 @@ internal sealed class NetworkAnalysis
             {
                 var step = node as JsonObject ?? throw new InvalidDataException("Each network step is a JSON object.");
                 string op = (string?)step["op"] ?? throw new InvalidDataException("A network step has no \"op\".");
-                if (op.Length > 0)
-                {
-                    throw new NotSupportedException($"Replaying the network step '{op}' is not on the new design yet.");
-                }
-
                 int[] before = [.. builder.CurrentShape];
                 int modules = builder.Count;
+                builder.Step(step);                                       // the format's own step id, as Network.FromJson replays it
                 int[] after = [.. builder.CurrentShape];
                 long? parameters = CountParameters(op, step, before, after);
                 if (parameters is null)

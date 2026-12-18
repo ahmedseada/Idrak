@@ -639,9 +639,35 @@ public interface ISavableTokenizer : ITokenizer
     void Save(Stream stream);
 }
 
-/// <summary></summary>
+/// <summary>
+/// Saved tokenizers (<see cref="ISavableTokenizer"/>): written by the tokenizer itself, read back by the "type" its JSON
+/// names, a fixed switch over the library's ("char": <see cref="CharTokenizer"/>, "word": <see cref="WordTokenizer"/>).
+/// </summary>
 public static class Tokenizers
 {
+    /// <summary>Loads a saved tokenizer from a file.</summary>
+    /// <exception cref="InvalidDataException">The JSON is not an object, or names a type that is not registered.</exception>
+    public static ITokenizer Load(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Load(stream);
+    }
+
+    /// <summary>Reads a saved tokenizer from <paramref name="stream"/>, by the "type" its JSON names.</summary>
+    /// <exception cref="InvalidDataException">The JSON is not an object, or names a type that is not registered.</exception>
+    public static ITokenizer Load(Stream stream)
+    {
+        var json = JsonNode.Parse(stream) as JsonObject ?? throw new InvalidDataException("A tokenizer file must contain a JSON object.");
+        return (string?)json["type"] switch
+        {
+            "char" => json["code_points"] is JsonValue points && (bool)points
+                ? new CharTokenizer((string)json["vocabulary"]!, new CharTokenizerOptions { CodePoints = true, UnknownCharacter = (string?)json["unknown"] })
+                : new CharTokenizer((string)json["vocabulary"]!, ((string?)json["unknown"]) is { Length: 1 } u ? u[0] : null),
+            "word" => new WordTokenizer([.. json["words"]!.AsArray().Select(w => (string)w!)], (string)json["unknown"]!, (bool)json["lowercase"]!),
+            var type => throw new InvalidDataException($"The tokenizer type '{type}' is not registered (the library's: char, word)."),
+        };
+    }
+
     /// <summary>Saves <paramref name="tokenizer"/>, one that saves itself (<see cref="ISavableTokenizer"/>: the library's <see cref="CharTokenizer"/> and <see cref="WordTokenizer"/>).</summary>
     /// <exception cref="NotSupportedException">The tokenizer does not save itself.</exception>
     public static void Save(ITokenizer tokenizer, Stream stream)

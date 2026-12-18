@@ -8,9 +8,11 @@ using System.Runtime.Intrinsics.X86;
 namespace Idrak.Abstraction.Devices.Cpu;
 
 // float32's own products: c = op(a) · op(b) + β · c, written once over the float lanes. Each output starts at β · c (0
-// where β is 0, or the bias of MatMulBias) and takes a fused multiply-add of each term in k's order, so the tiles, the
-// threads and the width change its speed alone: tiles of six rows by two vectors of columns over B packed a block of k at
-// a time, the width measured per shape (every width that runs here timed alike).
+// where β is 0) and takes a fused multiply-add of each term in k's order, so the tiles, the threads and the width change
+// its speed alone: tiles of six rows by two vectors of columns over B packed a block of k at a time, the width measured
+// per shape (every width that runs here timed alike). MatMulBias's bias is added to each output after its last term, while
+// the item's outputs are still near: the bits of MatMul and then AddRowVector, which every other path of a layer's product
+// and bias gives (MatMulMany, the experts' grouped products, a device with no fused pass).
 internal sealed unsafe partial class CpuBackend
 {
     // Rows a tile takes, and values of k a packed block of B holds.
@@ -86,7 +88,7 @@ internal sealed unsafe partial class CpuBackend
             var tbias = new TypedInput(bias, wbias, 0, n, "MatMulBias");
             float* pbias = tbias.Range(0, n);
             var bType = NativeFloats(b) ? null : TypedB(b, "MatMulBias");
-            // A typed A read through its type a block of rows at a time (each output row its own sum, from the bias).
+            // A typed A read through its type a block of rows at a time (each output row its own sum, the bias added after it).
             int step = NativeFloats(a) ? m : Math.Max(TileRows, ChunkValues / Math.Max(1, k) / TileRows * TileRows);
             var ta = new TypedInput(a, wa, 1, (long)Math.Min(step, m) * k, "MatMulBias");
             for (int i = 0; i < m; i += step)
@@ -256,6 +258,8 @@ internal sealed unsafe partial class CpuBackend
                         }
                     }
                 }
+
+                Finish<TV, TF>(s, c, i0, i1, j0, columns);
             }
         }
 
@@ -352,6 +356,8 @@ internal sealed unsafe partial class CpuBackend
                         }
                     }
                 }
+
+                Finish<TV, TF>(s, c - j0, 0, s.M, j0, columns);
             }
         }
 
@@ -360,17 +366,13 @@ internal sealed unsafe partial class CpuBackend
         private static float A(float* a, in ProductShape s, int i, int p) => s.TransA ? a[(long)p * s.Lda + i] : a[(long)i * s.Lda + p];
     }
 
-    // Each output's start: β · c (0 where β is 0), or the bias.
+    // Each output's start: β · c (0 where β is 0, and where a bias is added after the sum).
     private static void Start(in ProductShape s, float* c, int i0, int i1, int j0, int columns)
     {
         for (int i = i0; i < i1; i++)
         {
             var row = new Span<float>(c + (long)i * s.N + j0, columns);
-            if (s.Bias != null)
-            {
-                new ReadOnlySpan<float>(s.Bias + j0, columns).CopyTo(row);
-            }
-            else if (s.Beta == 0f)
+            if (s.Bias != null || s.Beta == 0f)
             {
                 row.Clear();
             }
@@ -380,6 +382,34 @@ internal sealed unsafe partial class CpuBackend
                 {
                     row[j] *= s.Beta;
                 }
+            }
+        }
+    }
+
+    // MatMulBias's bias added to rows [i0, i1) × columns [j0, j0 + columns) of c after their last term: one rounding of
+    // the sum and one of the addition, as AddRowVector after MatMul gives.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Finish<TV, TF>(in ProductShape s, float* c, int i0, int i1, int j0, int columns) where TV : unmanaged where TF : struct, IFloats<TV>
+    {
+        if (s.Bias == null)
+        {
+            return;
+        }
+
+        int w = TF.Count, whole = columns / w * w;
+        float* bias = s.Bias + j0;
+        for (int i = i0; i < i1; i++)
+        {
+            float* row = c + (long)i * s.N + j0;
+            int j = 0;
+            for (; j < whole; j += w)
+            {
+                TF.Store(row + j, TF.Add(TF.Load(row + j), TF.Load(bias + j)));
+            }
+
+            for (; j < columns; j++)
+            {
+                row[j] += bias[j];
             }
         }
     }

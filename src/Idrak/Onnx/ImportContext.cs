@@ -50,6 +50,14 @@ internal sealed class ImportContext : OnnxImportContext
 
     public override int[]? ConstantShape(string value) => Importer.Constant(value)?.Dims;
 
+    public override string Add(string step, System.Text.Json.Nodes.JsonObject? arguments = null, Action<Module>? load = null, string? output = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(step);
+        var json = arguments?.DeepClone().AsObject() ?? new System.Text.Json.Nodes.JsonObject();
+        json["op"] = step;
+        return Add(b => b.Step(json), load, output);
+    }
+
     // Builder steps of the built-in translators (for example b => b.ReLU()).
     public string Add(Func<NetworkBuilder, NetworkBuilder> step, Action<Module>? load = null, string? output = null)
     {

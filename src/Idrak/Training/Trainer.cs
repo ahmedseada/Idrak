@@ -247,10 +247,12 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
     /// part, gives another step); <see cref="OutOfMemoryPolicies.None"/> throws. The parts found stay for the rest of the
     /// run, and each recovery is reported to the telemetry (<c>OutOfMemoryRecovered</c>). An allocation failure is told by
     /// its type alone (<see cref="OutOfMemoryPolicies.IsAllocationFailure"/>); any other error is thrown as it is. A
-    /// data-parallel run (<see cref="Cluster"/>) does not split: its ranks would no longer run the same steps. Picking a
-    /// policy by its name is not on the new design yet; null (the default) recovers from none: the failure reaches the caller.
+    /// data-parallel run (<see cref="Cluster"/>) does not split: its ranks would no longer run the same steps. The name is
+    /// one of the library's (<see cref="OutOfMemoryPolicies.Of"/>: split, none), refused before any step when it is not;
+    /// by default the one <see cref="OutOfMemoryPolicies.EnvironmentVariable"/> names, else split; null recovers from none:
+    /// the failure reaches the caller.
     /// </summary>
-    public string? OutOfMemoryPolicy { get; init; }
+    public string? OutOfMemoryPolicy { get; init; } = OutOfMemoryPolicies.DefaultName;
 
     /// <summary>The cluster settings a <see cref="Cluster"/> run uses (the synchronisation, the wire, the starting state), or null: <see cref="Abstraction.Cluster.ClusterOptions.FromEnvironment"/>.</summary>
     public ClusterOptions? ClusterOptions { get; init; }
@@ -307,8 +309,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
         bool lead = sync is null || sync.Rank == 0;                         // the rank that publishes telemetry
         List<Tensor> buffers = sync is null ? [] : [.. Model.Buffers().Where(b => b.Size > 0)];
         using var seeds = sync is null ? null : Layers.Dropout.SeedsForRank(sync.Rank);
-        var outOfMemory = sync is null && OutOfMemoryPolicy is { } policyName
-            ? NotOnTheNewDesign.Yet<IOutOfMemoryPolicy>($"The out-of-memory policy '{policyName}', picked by its name,") : null;
+        var outOfMemory = sync is null && OutOfMemoryPolicy is { } policyName ? OutOfMemoryPolicies.Of(policyName) : null;
         int parts = 1;                                                      // one process: the parts a step runs in (more after running out of memory)
         long resumeStep = 0;
         if (ResumeFrom is { } from)

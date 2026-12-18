@@ -26,8 +26,8 @@ public interface ITokenizerFileReader
 /// <summary>
 /// The names of the tokenizer file readers (<see cref="ITokenizerFileReader.Name"/>): "tokenizer.json" (Hugging Face's,
 /// any model type), "sentencepiece" (a SentencePiece model: tokenizer.model, spiece.model or sentencepiece.bpe.model) and
-/// "vocab.txt" (BERT's, with tokenizer_config.json). Picking a reader by name, or asking each for a folder's file, is not
-/// on the new design yet.
+/// "vocab.txt" (BERT's, with tokenizer_config.json). PretrainedTokenizers takes the one a name gives, or asks each in turn for
+/// a folder's file.
 /// </summary>
 public static class TokenizerFiles
 {
