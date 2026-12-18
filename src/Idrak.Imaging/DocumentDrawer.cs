@@ -284,9 +284,8 @@ internal static class FontFolder
 {
     private static readonly ConcurrentDictionary<string, Lazy<IReadOnlyList<IFontFace>>> Folders = new(StringComparer.Ordinal);
 
-    // A fonts folder was read through the font formats (FontFormats): not on the new design yet.
-    private static IReadOnlyList<IFontFace> FontsIn(string folder) =>
-        throw new NotSupportedException($"{folder}: reading fonts by their format is not on the new design yet.");
+    // A fonts folder's faces, read through Idrak.Imaging's own font formats (FontFiles).
+    private static IReadOnlyList<IFontFace> FontsIn(string folder) => FontFiles.ReadFolder(folder);
 
     public static IFontFace? Match(string folder, string? font, string text)
     {

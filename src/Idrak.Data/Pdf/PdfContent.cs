@@ -1421,14 +1421,19 @@ internal sealed partial class PdfContentReader : IDisposable
         xy[7] = g.Y + x0 * s.B + y1 * s.D;
     }
 
-    // Picking the text layouts by the options' name is not on the new design yet. The default, "lines" with the
-    // bidirectional reading order (Idrak.Imaging's BidiReadingOrder, the reading order's default), is reached directly;
-    // another layout by name ("content", "tagged", one of an app's) stops.
-    private static readonly LinesLayout Lines = new(new Idrak.Imaging.Shaping.BidiReadingOrder());
+    // The text layouts by the options' name (DocumentTextLayouts.Of: lines, content, tagged), each made once with the
+    // bidirectional reading order (Idrak.Imaging's BidiReadingOrder, the reading order's default); another name is refused
+    // as not registered.
+    private static readonly Idrak.Imaging.Shaping.BidiReadingOrder BidiOrder = new();
+    private static readonly IDocumentTextLayout Lines = DocumentTextLayouts.Of(DocumentTextLayouts.Lines, BidiOrder);
+    private static readonly IDocumentTextLayout Content = DocumentTextLayouts.Of(DocumentTextLayouts.Content, BidiOrder);
+    private static readonly IDocumentTextLayout Tagged = DocumentTextLayouts.Of(DocumentTextLayouts.Tagged, BidiOrder);
 
     private static DocumentText Arrange(IReadOnlyList<DocumentTextRun> runs, float width, float height, DocumentOptions options) =>
-        options.Layout.Equals(DocumentTextLayouts.Lines, StringComparison.OrdinalIgnoreCase) ? Lines.Arrange(runs, width, height, options)
-        : throw new NotSupportedException($"The text layout '{options.Layout}' by name is not on the new design yet.");
+        (options.Layout.Equals(DocumentTextLayouts.Lines, StringComparison.OrdinalIgnoreCase) ? Lines
+            : options.Layout.Equals(DocumentTextLayouts.Content, StringComparison.OrdinalIgnoreCase) ? Content
+            : options.Layout.Equals(DocumentTextLayouts.Tagged, StringComparison.OrdinalIgnoreCase) ? Tagged
+            : DocumentTextLayouts.Of(options.Layout, BidiOrder)).Arrange(runs, width, height, options);
 
     /// <summary>
     /// The page's lines and text through the layout the options name. The layout is given the runs as pieces in the frame

@@ -40,8 +40,8 @@ public interface IDocumentTextLayout
 /// grouped into lines by baseline and size, each line's direction from its first strong character by Unicode's rule
 /// through the reading order, runs ordered by their places in that direction, words split where a gap passes a share of
 /// the font size, then the reading order for logical order), <see cref="Content"/> (the runs in content order, joined,
-/// no layout) and <see cref="Tagged"/> (the order a tagged document's author gave). Picking one by its name is not on
-/// the new design yet.
+/// no layout) and <see cref="Tagged"/> (the order a tagged document's author gave), chosen by its name with
+/// <see cref="Of"/> (a fixed switch over these three, case ignored).
 /// </summary>
 public static class DocumentTextLayouts
 {
@@ -57,6 +57,18 @@ public static class DocumentTextLayouts
     /// after them, artifacts left out; a page with no tagged run is laid out by <see cref="Lines"/>.
     /// </summary>
     public const string Tagged = "tagged";
+
+    /// <summary>The library's layout <paramref name="name"/> (lines, content or tagged, case ignored), lines and tagged putting a line's text in logical order by <paramref name="order"/>.</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the three.</exception>
+    public static IDocumentTextLayout Of(string name, IReadingOrder order)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(order);
+        return name.Equals(Lines, StringComparison.OrdinalIgnoreCase) ? new LinesLayout(order)
+            : name.Equals(Content, StringComparison.OrdinalIgnoreCase) ? new ContentLayout()
+            : name.Equals(Tagged, StringComparison.OrdinalIgnoreCase) ? new TaggedLayout(order)
+            : throw new ArgumentException($"The text layout '{name}' is not registered (the library's are {Lines}, {Content} and {Tagged}).", nameof(name));
+    }
 }
 
 /// <summary>

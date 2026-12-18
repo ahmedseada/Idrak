@@ -154,7 +154,7 @@ public interface IFontFormat
 /// <summary>
 /// What the font file formats share. The library's (Idrak.Imaging): "opentype" (.ttf, .otf, .ttc: TrueType and CFF
 /// outlines, single fonts and collections), and "cff" and "type1" (bare CFF and Type 1 programs, as documents embed
-/// them: read by their first bytes, no file extension). Picking one for a file is not on the new design yet.
+/// them: read by their first bytes, no file extension). Idrak.Imaging's FontFiles picks one for a file: the first that takes its first bytes.
 /// </summary>
 public static class FontFormats
 {
