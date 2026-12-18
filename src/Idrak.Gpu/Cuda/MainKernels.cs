@@ -66,6 +66,7 @@ internal sealed class MainKernels(Func<string, CudaFunction> load)
     public readonly CudaFunction GatedActQuant2F32 = load("gated_act_quant2_f32");
     public readonly CudaFunction GatedActQuantF32 = load("gated_act_quant_f32");
     public readonly CudaFunction GatherF32 = load("gather_f32");
+    public readonly CudaFunction GatherOutsideZeroF32 = load("gather_outside_zero_f32");
     public readonly CudaFunction GeluBwdF32 = load("gelu_bwd_f32");
     public readonly CudaFunction GeluErfBwdF32 = load("gelu_erf_bwd_f32");
     public readonly CudaFunction GeluErfF32 = load("gelu_erf_f32");
@@ -87,6 +88,7 @@ internal sealed class MainKernels(Func<string, CudaFunction> load)
     public readonly CudaFunction GruStepF32 = load("gru_step_f32");
     public readonly CudaFunction HistoryPushF32 = load("history_push_f32");
     public readonly CudaFunction Im2colF32 = load("im2col_f32");
+    public readonly CudaFunction IndexWordsF32 = load("index_words_f32");
     public readonly CudaFunction InterpolateBwdF32 = load("interpolate_bwd_f32");
     public readonly CudaFunction InterpolateF32 = load("interpolate_f32");
     public readonly CudaFunction InvSqrtF32 = load("inv_sqrt_f32");

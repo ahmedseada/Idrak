@@ -15,7 +15,7 @@ internal static partial class PtxKernels
         "softmax_f32", "softmax_bwd_f32", "argmax_f32", "log_softmax_topk_f32", "class_match_f32",
         "norm_stats_f32", "norm_apply_f32", "norm_bwd_f32", "group_scale_shift_f32", "group_reduce_f32",
         "norm_stats_part_f32", "norm_stats_final_f32", "group_reduce_part_f32", "group_reduce_final_f32", "weight_norm_f32", "weight_norm_bwd_f32",
-        "gather_f32", "one_hot_f32", "convert_f32_i32", "convert_i32_f32", "scatter_chain_u32", "scatter_walk_f32", "im2col_f32", "col2im_f32", "maxpool_f32", "maxpool_bwd_f32", "maxpool_bwd_gather_f32",
+        "gather_f32", "gather_outside_zero_f32", "index_words_f32", "one_hot_f32", "convert_f32_i32", "convert_i32_f32", "scatter_chain_u32", "scatter_walk_f32", "im2col_f32", "col2im_f32", "maxpool_f32", "maxpool_bwd_f32", "maxpool_bwd_gather_f32",
         "permute_f32", "copy2d_f32", "sum_axis_f32", "sum_axis_rows_f32", "broadcast_axis_f32",
     ];
 
@@ -1033,6 +1033,34 @@ internal static partial class PtxKernels
             add.u64 %rd3, %b_table, %rd3;
             ld.global.f32 %f2, [%rd3];
             st.global.f32 [%a_y], %f2;
+            """);
+
+        // float32 ids made int32 words for a kernel that reads index words (the gather, the penalties' history): each as the
+        // CPU reads an index (CpuBackend.IndicesOf: truncated toward zero, NaN as -1), saturating at int32's ends (cvt.rzi),
+        // where a Copy would round.
+        Elementwise(sb, "index_words_f32", ["x", "y"], [], """
+            ld.global.f32 %f1, [%a_x];
+            cvt.rzi.s32.f32 %r5, %f1;
+            setp.nan.f32 %p1, %f1, %f1;
+            selp.s32 %r5, -1, %r5, %p1;
+            st.global.s32 [%a_y], %r5;
+            """);
+
+        // After a gather over float32 ids made int32 words (index_words_f32):
+        // each row whose float id the CPU reads as outside the table (NaN, -1 or below, the vocabulary or past it) made a zero
+        // row, as the CPU's gather gives it. Element i: its row's id above -1 (false for NaN) and its word below the vocabulary
+        // keep the gathered value; else 0.
+        Elementwise(sb, "gather_outside_zero_f32", ["ids", "words", "y"], [("u32", "dim"), ("u32", "vocab")], """
+            div.u32 %r5, %i, %s_dim;
+            mul.wide.u32 %rd1, %r5, 4;
+            add.u64 %rd2, %b_ids, %rd1;
+            ld.global.f32 %f1, [%rd2];
+            add.u64 %rd3, %b_words, %rd1;
+            ld.global.u32 %r6, [%rd3];
+            setp.gt.f32 %p1, %f1, 0fBF800000;
+            setp.lt.u32 %p2, %r6, %s_vocab;
+            and.pred %p3, %p1, %p2;
+            @!%p3 st.global.f32 [%a_y], 0f00000000;
             """);
 
         // One-hot rows: element i is 1 where its column equals its row's index (clamped as in gather_f32), else 0.

@@ -1136,6 +1136,12 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // through its description, each row decoded in registers (VulkanBackend.Described.cs).
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
+        if (!IndexWords(indices) && FloatIds(indices) && count > 0 && Fit(indices, y))
+        {
+            GatherFloatIds(table, indices, y, count, dim, vocabulary);     // float32 ids: made int32 words here, any table
+            return;
+        }
+
         if (IndexWords(indices) && table.Typed && table.Type.Native != NativeKind.Float32 && DescribedGather(table, indices, y, count, dim, vocabulary))
         {
             return;
@@ -1161,6 +1167,31 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
         Span<byte> b = stackalloc byte[20];
         Grid(VulkanKernels.GatherKernel, (long)count * dim, [table, indices, y], new Push(b).I(count).I(dim).I(vocabulary).I(0).I(vocabulary).Bytes);
+    }
+
+    // Whether ids are float32 values (a float tensor's: a public form of Gather's ids).
+    private static bool FloatIds(Storage indices) => !indices.Typed || indices.Type.Native == NativeKind.Float32;
+
+    // Gather over float32 ids on the device, as the CPU's gather reads them: the ids made int32 words as the CPU reads an
+    // index (index_words: truncated toward zero, NaN as -1, saturating; where a Copy would round), the
+    // gather over the words (any table: as stored, typed or in windows), then the rows whose id the CPU reads as outside the
+    // table (NaN, -1 or below, the vocabulary or past it: its zero rows) made zeros, where the device's gather over a word
+    // clamps it into the table.
+    private void GatherFloatIds(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
+    {
+        var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
+        try
+        {
+            Span<byte> c = stackalloc byte[4];
+            Grid(VulkanKernels.IndexWordsKernel, count, [indices, words], new Push(c).I(count).Bytes);
+            GatherKernel(table, words, y, count, dim, vocabulary);
+            Span<byte> b = stackalloc byte[12];
+            Grid(VulkanKernels.GatherOutsideZeroKernel, (long)count * dim, [indices, words, y], new Push(b).I(count).I(dim).I(vocabulary).Bytes);
+        }
+        finally
+        {
+            words.Release();                                                  // reused in queue order
+        }
     }
 
     public override void KeyValueWriteKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)

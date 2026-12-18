@@ -149,6 +149,12 @@ internal sealed unsafe partial class CudaBackend
 
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
+        if (!IndexWords(indices) && FloatIds(indices) && count > 0)
+        {
+            GatherFloatIds(table, indices, y, count, dim, vocabulary);     // float32 ids: made int32 words here, any table
+            return;
+        }
+
         if (table.Typed && table.Type.Native != NativeKind.Float32)
         {
             // A table stored as its type: its rows read through the type by the described lane, else the host's described read.
@@ -162,12 +168,35 @@ internal sealed unsafe partial class CudaBackend
 
         if (!IndexWords(indices))
         {
-            base.GatherKernel(table, indices, y, count, dim, vocabulary);  // gather_f32 reads int32 words: another index type, the host's
+            base.GatherKernel(table, indices, y, count, dim, vocabulary);  // gather_f32 reads int32 words: a 64-bit index, the host's
             return;
         }
 
         int n = count * dim;
         Launch1D(_k.GatherF32, n, P(table), P(indices), P(y), U(dim), U(vocabulary - 1), U(n));
+    }
+
+    // Whether ids are float32 values (a float tensor's: a public form of Gather's ids).
+    private static bool FloatIds(Storage indices) => !indices.Typed || indices.Type.Native == NativeKind.Float32;
+
+    // Gather over float32 ids on the device, as the CPU's gather reads them: the ids made int32 words as the CPU reads an
+    // index (index_words_f32: truncated toward zero, NaN as -1, saturating; where a Copy would round),
+    // the gather over the words, then the rows whose id the CPU reads as outside the table (NaN, -1 or below, the vocabulary
+    // or past it: its zero rows) made zeros, where the device's gather over a word clamps it into the table.
+    private void GatherFloatIds(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
+    {
+        var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
+        try
+        {
+            Launch1D(_k.IndexWordsF32, count, P(indices), P(words), U(count));
+            GatherKernel(table, words, y, count, dim, vocabulary);
+            int n = count * dim;
+            Launch1D(_k.GatherOutsideZeroF32, n, P(indices), P(words), P(y), U(dim), U(vocabulary), U(n));
+        }
+        finally
+        {
+            words.Release();                                                  // reused in stream order
+        }
     }
 
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)

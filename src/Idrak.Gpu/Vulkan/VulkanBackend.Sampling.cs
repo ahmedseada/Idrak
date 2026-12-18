@@ -36,6 +36,25 @@ internal sealed partial class VulkanBackend
             return;
         }
 
+        if (!IndexWords(history) && (!history.Typed || history.Type.Native == NativeKind.Float32))
+        {
+            // A float32 history's ids made int32 words first, as the CPU reads them (index_words: truncated toward zero, NaN as
+            // -1, which the kernel skips as an id outside the vocabulary), the kernel reading index words.
+            var words = Allocate(Idrak.Abstraction.Types.I32.Type, (long)rows * capacity, zeroed: false);
+            try
+            {
+                Span<byte> c = stackalloc byte[4];
+                Grid(VulkanKernels.IndexWordsKernel, (long)rows * capacity, [history, words], new Push(c).I(rows * capacity).Bytes);
+                PenalizeRowsKernel(logits, work, words, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
+            }
+            finally
+            {
+                words.Release();                                              // reused in queue order
+            }
+
+            return;
+        }
+
         Span<byte> b = stackalloc byte[36];
         bool narrow = vocabulary <= VulkanKernels.NarrowVocabulary;          // an invocation per row, no barriers
         Run(narrow ? VulkanKernels.PenalizeRowsNarrowKernel : VulkanKernels.PenalizeRowsKernel, narrow ? GridGroups(rows) : RowGroups(rows), 1, 1, [logits, work, history, length], new Push(b).I(rows).I(vocabulary).I(rowStride).I(rowOffset)

@@ -93,6 +93,7 @@ internal abstract partial class Tests
             ParameterGradCheck(ln, x, y => (y * w).Sum());
         }),
         ("embedding lookup and gradient: repeated ids add up, each id's rows in position order on every device (the CPU's gradient bit for bit, the same on every run)", EmbeddingBehaviour),
+        ("index words from float32 values: Gather's ids (whole, between whole numbers, -0.5, -1, NaN, infinities, the vocabulary and past it) over a float32 table and a stored one, bit for bit, and the penalties' history (repeats, ids outside the vocabulary, NaN, a fraction), read on every device as the CPU reads them (truncated toward zero, NaN as -1; a zero row outside the table), with no host fallback on a device", GatherFloatIds),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
         {
@@ -298,6 +299,80 @@ internal abstract partial class Tests
         bn.Eval();
         using var eval = bn.Forward(input);
         Check(!eval.ToArray().SequenceEqual(y), "evaluation mode uses running statistics");
+    }
+
+    internal static void GatherFloatIds(Device device)
+    {
+        const int Vocabulary = 37, Dim = 32;
+        float[] ids = [0f, 5f, 36f, 2.7f, -0.5f, 36.99f, 12f, -1f, float.NaN, float.PositiveInfinity, float.NegativeInfinity, 37f, 1e10f];
+        int[] rows = [0, 5, 36, 2, 0, 36, 12, -1, -1, -1, -1, -1, -1];    // the CPU's reading: -1 a zero row
+        var values = RandomArray(new Random(41), Vocabulary * Dim);
+        var cpu = Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance;
+        foreach (var type in new Idrak.Abstraction.IElementType?[] { null, Idrak.Types.Q8_0.Type })
+        {
+            string what = type is null ? "a float32 table" : $"a {type.Name} table";
+            float[] Gathered(Device on, out long hostCalls)
+            {
+                using var table = type is null ? Tensor.From(values, [Vocabulary, Dim], on) : Tensor.Stored(type, values, [Vocabulary, Dim], on);
+                using var idTensor = Tensor.From(ids, [ids.Length], on);
+                using var y = Tensor.Empty([ids.Length, Dim], on);
+                var backend = on.Backend;
+                long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+                backend.Gather(table.Storage, idTensor.Storage, y.Storage, ids.Length, Dim, Vocabulary);
+                hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+                return y.ToArray();
+            }
+
+            var expected = Gathered(Device.Cpu, out _);
+            using (var decoded = type is null ? Tensor.From(values, [Vocabulary, Dim], Device.Cpu) : Tensor.Stored(type, values, [Vocabulary, Dim], Device.Cpu))
+            {
+                var stored = decoded.ToArray();
+                var rule = new float[ids.Length * Dim];
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    if (rows[i] >= 0)
+                    {
+                        Array.Copy(stored, rows[i] * Dim, rule, i * Dim, Dim);
+                    }
+                }
+
+                BitsEqual(rule, expected, $"{what}: the CPU's gather of float ids (truncated toward zero, a zero row outside the table)");
+            }
+
+            if (device.Type == DeviceType.Cpu)
+            {
+                continue;
+            }
+
+            var got = Gathered(device, out long calls);
+            BitsEqual(expected, got, $"{what}: {device}'s gather of float ids against the CPU's");
+            Check(calls == 0, $"{what}: {device}'s gather of float ids took the host fallback ({calls} host calls)");
+        }
+
+        // The penalties' history as float32 values: a window of 6 of 11 tokens seen in a ring of 8 a row (row 0: -2, NaN, 49,
+        // 3, 7, 7; row 1: -0.5, 7, 1, 0, 0, 12): the CPU's penalties.
+        const int V = 50, Ring = 8, Rows = 2;
+        var logits = RandomArray(new Random(43), Rows * V, 3f);
+        float[] history = [3f, 7f, 7f, 2.6f, 500f, -2f, float.NaN, 49f, 0f, 0f, 12f, 3f, 48.9f, -0.5f, 7f, 1f];
+        float[] Penalized(Device on, out long hostCalls)
+        {
+            using var x = Tensor.From(logits, [Rows, V], on);
+            using var work = Tensor.Empty([Rows, V], on);
+            using var ring = Tensor.From(history, [Rows * Ring], on);
+            using var length = Tensor.From([11f], [1], on);
+            var backend = on.Backend;
+            long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+            backend.PenalizeRows(x.Storage, work.Storage, ring.Storage, length.Storage, Rows, V, V, 0, Ring, 6, 1.3f, 0.2f, 0.05f);
+            hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+            return work.ToArray();
+        }
+
+        var penalized = Penalized(Device.Cpu, out _);
+        if (device.Type != DeviceType.Cpu)
+        {
+            AssertClose(penalized, Penalized(device, out long penaltyCalls), 1e-6f, $"{device}'s penalties over a float32 history against the CPU's");
+            Check(penaltyCalls == 0, $"{device}'s penalties over a float32 history took the host fallback ({penaltyCalls} host calls)");
+        }
     }
 
     internal static void EmbeddingBehaviour(Device device)

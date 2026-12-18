@@ -34,7 +34,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-    // y[i, :] = table[indices[i], :]; indices outside [0, vocabulary) are clamped into it (the CPU throws). The table's
+    // y[i, :] = table[indices[i], :]; indices outside [0, vocabulary) are clamped into it (the CPU gives a zero row there,
+    // which float32 ids keep: index_words before, gather_outside_zero after). The table's
     // binding holds rows [first, first + rows) (the whole table, or one window of a table larger than a binding:
     // VulkanBackend.LargeStorage.cs); outputs whose row is elsewhere are left to the other windows' dispatches.
     internal static readonly VulkanKernelSpec GatherKernel = new("gather", () =>
@@ -48,6 +49,43 @@ internal static partial class VulkanKernels
                 var (row, d) = (i / dim, i % dim);
                 var index = k.Clamp(indices.Int(row), k.Int(0), vocabulary - 1) - first;
                 k.If((index >= 0) & (index < rows), () => y[i] = table[index * dim + d]);
+            });
+            return k.Build();
+        });
+
+    // float32 ids made int32 words for a kernel that reads index words (the gather, the penalties' history): each as the CPU
+    // reads an index (CpuBackend.IndicesOf: truncated toward zero, NaN as -1), saturating at int32's ends, where a Copy would
+    // round. A NaN is told by its bits (a driver may assume floats finite).
+    internal static readonly VulkanKernelSpec IndexWordsKernel = new("index_words", () =>
+        {
+            var k = new KernelBuilder("index_words", Block);
+            var (ids, words) = (k.Buffer("ids"), k.Buffer("words"));
+            var count = k.PushInt("count");
+            Grid(k, count, i =>
+            {
+                var id = ids[i];
+                var nan = (id.AsUInt() & k.UInt(0x7FFFFFFFu)) > k.UInt(0x7F800000u);
+                var held = k.Min(k.Max(id, k.Float(-2147483648f)), k.Float(2147483520f));   // the largest float below 2^31
+                words[i] = k.Select(nan, k.Int(-1), held.ToInt()).AsFloat();
+            });
+            return k.Build();
+        });
+
+    // After a gather over float32 ids made int32 words (index_words): each row whose float id the CPU reads as outside the
+    // table (NaN, -1 or below, the vocabulary or past it) made a zero row, as the CPU's gather gives it, where the gather over
+    // its word clamped it into the table. A NaN is told by its bits (a driver may assume floats finite).
+    internal static readonly VulkanKernelSpec GatherOutsideZeroKernel = new("gather_outside_zero", () =>
+        {
+            var k = new KernelBuilder("gather_outside_zero", Block);
+            var (ids, words, y) = (k.Buffer("ids"), k.Buffer("words"), k.Buffer("y"));
+            var (count, dim, vocabulary) = (k.PushInt("count"), k.PushInt("dim"), k.PushInt("vocabulary"));
+            Grid(k, count * dim, i =>
+            {
+                var row = i / dim;
+                var id = ids[row];
+                var nan = (id.AsUInt() & k.UInt(0x7FFFFFFFu)) > k.UInt(0x7F800000u);
+                var inside = !nan & (id > -1f) & (words.Int(row) < vocabulary);
+                k.If(!inside, () => y[i] = k.Float(0f));
             });
             return k.Build();
         });
@@ -119,7 +157,7 @@ internal static partial class VulkanKernels
         });
 
     // The specs of this file, in the order the catalog lists them (VulkanKernels.All).
-    private static VulkanKernelSpec[] DecodingKernels() => [RopeKernel, GatherKernel, KeyValueWriteKernel, DecoderMaskKernel, AttentionDecodeKernel, AttentionRowsF32Kernel, AttentionCombineKernel];
+    private static VulkanKernelSpec[] DecodingKernels() => [RopeKernel, GatherKernel, IndexWordsKernel, GatherOutsideZeroKernel, KeyValueWriteKernel, DecoderMaskKernel, AttentionDecodeKernel, AttentionRowsF32Kernel, AttentionCombineKernel];
 
     /// <summary>Fewest positions a split of a split attention dispatch takes, per workgroup width (an eighth of a tile;
     /// shorter contexts use fewer splits).</summary>

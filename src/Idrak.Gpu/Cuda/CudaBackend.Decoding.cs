@@ -158,9 +158,30 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
     internal static bool GreedyRows { get; set; } = true;
 
     public override void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
-        int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency) =>
+        int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
+    {
+        if (!IndexWords(history) && (!history.Typed || history.Type.Native == NativeKind.Float32) && rows > 0)
+        {
+            // A float32 history's ids made int32 words first, as the CPU reads them (index_words_f32: truncated toward zero,
+            // NaN as -1, which the kernel skips as an id outside the vocabulary), penalize_rows_f32 reading index words.
+            int n = rows * capacity;
+            var words = Allocate(Idrak.Abstraction.Types.I32.Type, n, zeroed: false);
+            try
+            {
+                Launch1D(_k.IndexWordsF32, n, P(history), P(words), U(n));
+                PenalizeRowsKernel(logits, work, words, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
+            }
+            finally
+            {
+                words.Release();                                              // reused in stream order
+            }
+
+            return;
+        }
+
         LaunchRows(_k.PenalizeRowsF32, rows, P(logits), P(work), P(history), P(length),
             U(vocabulary), U(rowStride), U(rowOffset), U(capacity), U(Math.Min(lastN, capacity)), F(repeat), F(presence), F(frequency), U(rows), U(rows));
+    }
 
     public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity) =>
         Launch1D(_k.HistoryPushF32, rows, P(ids), P(history), P(length), U(capacity), U(rows), U(rows));
