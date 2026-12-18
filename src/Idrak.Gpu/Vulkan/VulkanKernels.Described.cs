@@ -104,6 +104,13 @@ internal sealed record NarrowReading(int Shift, int Chunk, int Digits, NarrowMap
 }
 
 /// <summary>
+/// The float16 reading of a description (<see cref="VulkanReader.Half"/>): the values of k a step of the cooperative_matrix2
+/// float16 lane takes (<paramref name="Depth"/>: 32, or 16 where the pattern block is not a whole number of 32) and x's
+/// float16 terms that pass the type's gate (<paramref name="XTerms"/>).
+/// </summary>
+internal sealed record HalfReading(int Depth, int XTerms);
+
+/// <summary>
 /// A description compiled for the Vulkan kernels (<see cref="Of"/>): the pattern block (whole units and a whole number of 16
 /// values), how its code and factors read (<see cref="NumberReading"/>), the tables the kernels hold in workgroup memory
 /// (<see cref="TableWords"/>) and the steps its factor products repeat at. Null with the reason where a value does not read
@@ -137,6 +144,7 @@ internal sealed class VulkanReader
         MinStep = step;
         (Narrow, NarrowReason) = NarrowOf(this);
         CodeBytes = CodeBytesOf(this);
+        Half = HalfOf(this);
         (PlaceWords, _places) = PlacesOf(description);
         SplitSteps = new int[]?[VulkanKernels.DescribedSplits.Length];
         for (int s = 0; s < SplitSteps.Length; s++)
@@ -292,6 +300,37 @@ internal sealed class VulkanReader
 
     /// <summary>Why the integer lanes do not read the description, or null where they do.</summary>
     public string? NarrowReason { get; }
+
+    /// <summary>
+    /// The float16 reading of the cooperative_matrix2 float16 lane (VulkanKernels.Coop2Half.cs), or null where the
+    /// description does not read so: B is each value's int8 code (<see cref="Narrow"/>) as a float16 (exact: within ±127),
+    /// every factor one number a pattern block (applied once a block).
+    /// </summary>
+    public HalfReading? Half { get; }
+
+    // The float16 reading: the codes exact int8s (Narrow, no vector factor), some scale, every factor constant over the
+    // pattern block (none changes inside it: a factor that does would be part of B, read again for every value, where it
+    // was measured to cost more than the int8 lanes' chunk factors), x's float16 terms that pass the type's gate, and x
+    // more than one int8 digit by the gate (with one, the int8 lanes take half the products and digits, and they were
+    // measured faster).
+    private static HalfReading? HalfOf(VulkanReader r)
+    {
+        if (r.Narrow is not { VectorFactors: false, Digits: not 1 } || r.Wide || r.ScaleCount == 0 || r.PatternValues % 16 != 0)
+        {
+            return null;
+        }
+
+        for (int q = 0; q < r.Factors.Length; q++)
+        {
+            if (r.Factor(q).Values < r.PatternValues)
+            {
+                return null;
+            }
+        }
+
+        int xTerms = ProductPrecision.Terms(r.Description, XForm.Float16);
+        return xTerms is 1 or 2 ? new HalfReading(r.PatternValues % 32 == 0 ? 32 : 16, xTerms) : null;
+    }
 
     // The int8 reading: every code's number plus the code offset an int8 at one power of two (a code of at most 8 bits read
     // as an integer, a table or a small float; a radix's digit; a codebook entry's value), values not float64. With it what
@@ -1065,6 +1104,60 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
     /// fields placed at run time, mapped as <see cref="Int8"/> maps them. Null where the codes are not exact int8s.
     /// </summary>
     public (Val Code, int Shift)? Int8At(Val u) => reader.Narrow is { } narrow ? (Int8CodeAt(CodeBitsAt(u), u, narrow), narrow.Shift) : null;
+
+    /// <summary>
+    /// <see cref="Int8At"/> of value <paramref name="first"/> + <paramref name="r"/> of a run of <paramref name="count"/>
+    /// values whose first a kernel knows as it is made and <paramref name="r"/> only as it runs (a per-element function's
+    /// row within a step): where every plane's field over the run lies at bit a + c · r of the block, within one word (the
+    /// description's own placement, <see cref="VulkanReader.Field"/>, checked value by value), each field is that word's
+    /// bits there (one word read, no run-time placement); else <see cref="Int8At"/>. The same int8 bit for bit. Null where
+    /// the codes are not exact int8s.
+    /// </summary>
+    public (Val Code, int Shift)? Int8InRun(Val r, int first, int count)
+    {
+        if (reader.Narrow is not { } narrow)
+        {
+            return null;
+        }
+
+        var k = _k;
+        var d = reader.Description;
+        var u = r.AsInt() + first;
+        if (d.Code.Bits > 32 || count < 2)
+        {
+            return Int8At(u);
+        }
+
+        var steps = new (int At, int Step)[d.Planes.Count];
+        for (int p = 0; p < steps.Length; p++)
+        {
+            var plane = d.Planes[p];
+            int at = reader.Field(first, p).Bit, step = reader.Field(first + 1, p).Bit - at;
+            for (int v = 0; v < count; v++)
+            {
+                int bit = reader.Field(first + v, p).Bit;
+                if (plane.Radix != 0 || bit != at + step * v || (bit & 31) + plane.Bits > 32)
+                {
+                    return Int8At(u);                                        // not affine within words: placed at run time
+                }
+            }
+
+            steps[p] = (at, step);
+        }
+
+        Val? code = null;
+        int low = 0;
+        for (int p = 0; p < steps.Length; p++)
+        {
+            var (at, step) = steps[p];
+            var bit = r.AsInt() * step + at;                                 // at least 0: every value's field is in the block
+            var field = k.BitFieldUExtract(words.WordAt(bit >> 5), bit & 31, k.Int(d.Planes[p].Bits));
+            code = code is { } before ? before | (low == 0 ? field : field << low) : low == 0 ? field : field << low;
+            low += d.Planes[p].Bits;
+        }
+
+        return (Int8CodeAt(code!.Value, u, narrow), narrow.Shift);
+    }
 
     /// <summary><see cref="ScaleProduct"/> at a run-time value <paramref name="u"/> (each factor's field placed at run time), or null where the description has none.</summary>
     public Val? ScaleProductAt(Val u) => reader.ScaleStep > 0 ? Widen(ProductAt(u, 0, reader.ScaleCount)) : null;

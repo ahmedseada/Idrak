@@ -12,9 +12,164 @@ internal abstract partial class Tests
     [
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
-        ("vulkan described: the reader's reads at a run-time position (Int8At, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
+        ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
+        ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
     ];
+
+    internal static void VulkanCoop2HalfLane(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        var random = new Random(37);
+        var ran = new List<string>();
+        const int M = 67, N = 72;
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            if (backend.ReaderOf(type.Description) is not { Half: { } half } reader)
+            {
+                continue;
+            }
+
+            int k = (768 + reader.PatternValues - 1) / reader.PatternValues * reader.PatternValues;
+            var ways = backend.Coop2HalfWaysForTests(type.Description, k);
+            if (ways.Length == 0)
+            {
+                continue;
+            }
+
+            var xs = new float[M * k];
+            for (int i = 0; i < xs.Length; i++)
+            {
+                int row = i / k;
+                xs[i] = (float)(random.NextDouble() * 2 - 1) * (row == 1 && i % k % 70 == 7 ? 1000f : row == 2 ? 1e-6f : 1f);
+            }
+
+            // x as the lane takes it: each row in the power of two that puts its largest magnitude in [2^14, 2^15), its
+            // float16 terms (each the rest rounded to nearest even), scaled back.
+            var taken = new double[xs.Length];
+            for (int r = 0; r < M; r++)
+            {
+                float most = 0f;
+                for (int j = 0; j < k; j++)
+                {
+                    most = MathF.Max(most, MathF.Abs(xs[r * k + j]));
+                }
+
+                int exponent = (int)((BitConverter.SingleToUInt32Bits(most) >> 23) & 0xFF);
+                float scale = exponent is 0 or 255 ? 1f : BitConverter.UInt32BitsToSingle((uint)Math.Clamp(268 - Math.Max(exponent, 1), 1, 254) << 23);
+                for (int j = 0; j < k; j++)
+                {
+                    float rest = xs[r * k + j] * scale;
+                    double value = 0;
+                    for (int t = 0; t < half.XTerms; t++)
+                    {
+                        float term = (float)(System.Half)rest;
+                        value += term;
+                        rest -= term;
+                    }
+
+                    taken[r * k + j] = value / scale;
+                }
+            }
+
+            long bytes = type.ByteCount((long)N * k);
+            var stored = new byte[(bytes + 3) / 4 * 4];
+            if (type.Unwritable is null)
+            {
+                var values = new float[N * k];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    values[i] = (float)(random.NextDouble() * 2 - 1);
+                }
+
+                type.Write(values, stored.AsSpan(0, (int)bytes));
+            }
+            else
+            {
+                random.NextBytes(stored.AsSpan(0, (int)bytes));
+            }
+
+            var w = new double[(long)N * k];
+            type.Read(stored.AsSpan(0, (int)bytes), w);
+            var (rounded, magnitude, exact) = (new double[M * N], new double[M * N], new double[M * N]);
+            for (int r = 0; r < M; r++)
+            {
+                for (int c = 0; c < N; c++)
+                {
+                    double sum = 0, size = 0, whole = 0;
+                    for (int j = 0; j < k; j++)
+                    {
+                        double weight = w[(long)c * k + j];
+                        sum += taken[r * k + j] * weight;
+                        size += Math.Abs(taken[r * k + j] * weight);
+                        whole += xs[r * k + j] * weight;
+                    }
+
+                    (rounded[r * N + c], magnitude[r * N + c], exact[r * N + c]) = (sum, size, whole);
+                }
+            }
+
+            var made = new List<Storage>();
+            try
+            {
+                var xV = backend.Allocate(xs.Length, zeroed: false);
+                made.Add(xV);
+                backend.Upload(xs, xV);
+                var wV = backend.Allocate(type, (long)N * k, zeroed: false);
+                made.Add(wV);
+                backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), wV);
+                var yV = backend.Allocate(M * N, zeroed: true);
+                made.Add(yV);
+                double gate = ProductPrecision.Gate(type.Description);
+                var got = new float[M * N];
+                foreach (var (way, splits) in ways)
+                {
+                    backend.Upload(new float[M * N], yV);
+                    string what = $"{type.Name}: the float16 lane, k in {splits}";
+                    Check(backend.StoredProductWay(way, xV, wV, yV, M, N, k) is not null, $"{what}: it ran");
+                    backend.Download(yV, got);
+                    double agree = 0, worst = 0;
+                    for (int r = 0; r < M; r++)
+                    {
+                        double err2 = 0, exact2 = 0;
+                        for (int c = 0; c < N; c++)
+                        {
+                            int i = r * N + c;
+                            agree = Math.Max(agree, float.IsFinite(got[i]) ? Math.Abs(got[i] - rounded[i]) / Math.Max(magnitude[i], double.Epsilon) : double.PositiveInfinity);
+                            err2 += (got[i] - exact[i]) * (got[i] - exact[i]);
+                            exact2 += exact[i] * exact[i];
+                        }
+
+                        worst = Math.Max(worst, exact2 > 0 ? Math.Sqrt(err2 / exact2) : err2 > 0 ? double.PositiveInfinity : 0);
+                    }
+
+                    Check(agree <= 1e-5, $"{what}: {agree:E2} of the terms' magnitudes off the float64 product of x as the lane rounds it");
+                    Check(worst <= gate, $"{what}: a row's relative error {worst:E2} against the float64 product of x as it is (the gate {gate:E2})");
+                }
+
+                ran.Add($"{type.Name} ({ways.Length})");
+            }
+            finally
+            {
+                foreach (var s in made)
+                {
+                    s.Release();
+                }
+            }
+        }
+
+        if (ran.Count == 0)
+        {
+            Skip($"{device}: no cooperative_matrix2 float16 lane here (no workgroup-scope float16 shape, or IDRAK_VULKAN_HIDE coop2, float16 or coop2half)");
+        }
+
+        Console.WriteLine($"    {device}: the float16 lane ran for {ran.Count} types (ways each): {string.Join(", ", ran)}");
+    }
 
     internal static void VulkanExpertLanes(Device device)
     {
@@ -187,10 +342,11 @@ internal abstract partial class Tests
                 var block = new DescribedBlock(reader, Words(), tables, places);
                 for (int u = 0; u < values; u++)
                 {
-                    var at = (b * values + u) * 3;
+                    var at = (b * values + u) * 4;
                     if (int8)
                     {
                         exact[at] = block.Int8(u)!.Value.Code.AsFloat();
+                        exact[at + 3] = block.Int8(u)!.Value.Code.AsFloat();
                     }
 
                     if (scales)
@@ -207,7 +363,7 @@ internal abstract partial class Tests
                 k.For(k.Int(0), k.Int(values), 1, u =>
                 {
                     var runtime = new DescribedBlock(reader, Words(), tables, places);
-                    var at = (b * values + u) * 3;
+                    var at = (b * values + u) * 4;
                     if (int8)
                     {
                         got[at] = runtime.Int8At(u)!.Value.Code.AsFloat();
@@ -223,6 +379,18 @@ internal abstract partial class Tests
                         got[at + 2] = runtime.MinProductAt(u)!.Value;
                     }
                 });
+
+                // The int8s a run at a time (its first known as the kernel is made, its value at run time).
+                int run = values % 32 == 0 ? 32 : 16;
+                for (int first = 0; int8 && first < values; first += run)
+                {
+                    int from = first;
+                    k.For(k.Int(0), k.Int(run), 1, r =>
+                    {
+                        var runtime = new DescribedBlock(reader, Words(), tables, places);
+                        got[(b * values + from + r) * 4 + 3] = runtime.Int8InRun(r, from, run)!.Value.Code.AsFloat();
+                    });
+                }
             }, k.GridStrideX);
             var built = k.Build();
             var kernel = new VulkanKernel(built.Words, built.Bindings, built.PushBytes, built.Name, built.Writes) { DefaultSubgroupSize = true };
@@ -230,7 +398,7 @@ internal abstract partial class Tests
             long bytes = (long)Blocks * reader.PatternBytes + shift;
             var stored = new byte[(bytes + 3) / 4 * 4];
             random.NextBytes(stored);
-            var outputs = new float[Blocks * values * 3];
+            var outputs = new float[Blocks * values * 4];
             Storage[] made = [backend.Allocate(stored.Length / 4, zeroed: false), backend.Allocate(outputs.Length, zeroed: true), backend.Allocate(outputs.Length, zeroed: true)];
             try
             {
@@ -248,7 +416,7 @@ internal abstract partial class Tests
                     }
                 }
 
-                Check(differs == 0, differs == 0 ? "" : $"{type.Name}: {differs} reads differ, the first value {first / 3 % values} of block {first / 3 / values} ({(first % 3 == 0 ? "int8" : first % 3 == 1 ? "scales' product" : "minimums' product")}): {BitConverter.SingleToUInt32Bits(read[first]):x8} against {BitConverter.SingleToUInt32Bits(expected[first]):x8}");
+                Check(differs == 0, differs == 0 ? "" : $"{type.Name}: {differs} reads differ, the first value {first / 4 % values} of block {first / 4 / values} ({(first % 4) switch { 0 => "int8", 1 => "scales' product", 2 => "minimums' product", _ => "int8 of a run" }}): {BitConverter.SingleToUInt32Bits(read[first]):x8} against {BitConverter.SingleToUInt32Bits(expected[first]):x8}");
             }
             finally
             {

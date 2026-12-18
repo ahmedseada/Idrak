@@ -23,7 +23,8 @@ internal readonly record struct Coop2Spec(int Threads, bool Grouped = false, int
 // 64 rows) is made in registers by a per-element function, once a block of 32 for every tile of x: element (r, c) the
 // int8 of value r of the block's run of 32 in W row c, read from the staged words at that run-time position
 // (DescribedBlock.Int8At: nothing widened in memory); where the factors change every 16 values each half of B is kept apart
-// (the other half zeros). Each digit's products into an int32 matrix, the digits joined 254 · s₁ + s₂, made float32, and a
+// (the other half zeros; each code's field read where the description places it, DescribedBlock.Int8InRun: one word a value
+// where a run's fields are affine within words). Each digit's products into an int32 matrix, the digits joined 254 · s₁ + s₂, made float32, and a
 // per-element function multiplies each element by its row's x scale (over 254 for two digits) and its column's scales'
 // product (less, or plus where the minimums are added, its minimums' product times x's scale and chunk sum), added into
 // the tile's float32 sums: W's factors read from the column's staged block and made float32 in registers by that function
@@ -88,7 +89,7 @@ internal static partial class VulkanKernels
             decode[s] = k.Function(ScalarKind.SByte, byteElement, p =>
             {
                 var block = new DescribedBlock(reader, new DescribedWords(k, i => ws[i], (p[1] * wStride).AsInt()), tables, places);
-                return k.Convert(block.Int8At(p[0] + Depth * run)!.Value.Code, ScalarKind.SByte);
+                return k.Convert(block.Int8InRun(p[0], Depth * run, Depth)!.Value.Code, ScalarKind.SByte);
             });
         }
 
