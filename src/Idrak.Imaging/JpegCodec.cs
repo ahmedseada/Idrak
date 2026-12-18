@@ -91,6 +91,12 @@ public sealed class JpegCodec : IImageCodec
     /// <inheritdoc/>
     public ImageData Decode(ReadOnlySpan<byte> file) => ToImage(JpegDecoder.Decode(file));
 
+    /// <summary>
+    /// <see cref="Decode(ReadOnlySpan{byte})"/> of a file held in memory, read where it is when the memory is an array's
+    /// (no copy of the file is made; it is only read), else copied as a span is.
+    /// </summary>
+    public ImageData DecodeInPlace(ReadOnlyMemory<byte> file) => ToImage(JpegDecoder.DecodeInPlace(file));
+
     // An 8-bit image of the decoded planes (each cut to the image when it holds whole blocks), its values the bytes times
     // 1/255 as before, made only if someone reads them as floats: a file's, or a round trip's (JpegEncoder.RoundTrip).
     internal static ImageData ToImage((byte[][] Planes, int Height, int Width) decoded)
@@ -135,8 +141,8 @@ internal sealed class JpegDecoder
     // jdcolor.c's YCbCr to RGB tables (16 fractional bits, rounded as libjpeg rounds them).
     private static readonly int[] CrToR = new int[256], CbToB = new int[256], CrToG = new int[256], CbToG = new int[256];
 
-    private readonly byte[] data;                                                       // pooled: its first `fileSize` bytes are the file
-    private readonly int fileSize;
+    private readonly byte[] data;                                                       // its bytes [origin, fileSize) are the file, only read
+    private readonly int origin, fileSize;                                              // where the file starts and ends in `data`
     private readonly int[][] quant = new int[4][];                                       // natural order
     private readonly Huffman?[] dcTables = new Huffman?[4], acTables = new Huffman?[4];
     private Component[] components = [];
@@ -220,7 +226,7 @@ internal sealed class JpegDecoder
         (c.Pooled, c.Whole, c.BlockRow0) = (true, true, 0);
     }
 
-    private JpegDecoder(byte[] data, int fileSize) => (this.data, this.fileSize) = (data, fileSize);
+    private JpegDecoder(byte[] data, int origin, int end) => (this.data, this.origin, this.fileSize) = (data, origin, end);
 
     /// <summary>Whether <paramref name="marker"/> starts a frame (SOF0 to SOF15, but DHT, JPG and DAC).</summary>
     public static bool IsFrame(byte marker) => marker is >= 0xC0 and <= 0xCF and not 0xC4 and not 0xC8 and not 0xCC;
@@ -229,17 +235,38 @@ internal sealed class JpegDecoder
     public static (byte[][] Planes, int Height, int Width) Decode(ReadOnlySpan<byte> file)
     {
         byte[] data = ArrayPool<byte>.Shared.Rent(file.Length);
-        JpegDecoder? decoder = null;
         try
         {
             file.CopyTo(data);
-            decoder = new JpegDecoder(data, file.Length);
+            return Decode(data, 0, file.Length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(data);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Decode(ReadOnlySpan{byte})"/> of a file in memory: read where it is when the memory is an array's (its
+    /// bytes only read, never written), else copied.
+    /// </summary>
+    public static (byte[][] Planes, int Height, int Width) DecodeInPlace(ReadOnlyMemory<byte> file) =>
+        MemoryMarshal.TryGetArray(file, out var segment) && segment.Array is { } array
+            ? Decode(array, segment.Offset, segment.Offset + segment.Count)
+            : Decode(file.Span);
+
+    // The file in data[origin, end).
+    private static (byte[][] Planes, int Height, int Width) Decode(byte[] data, int origin, int end)
+    {
+        JpegDecoder? decoder = null;
+        try
+        {
+            decoder = new JpegDecoder(data, origin, end);
             decoder.ReadSegments();
             return (decoder.Output(), decoder.height, decoder.width);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(data);
             decoder?.ReturnCoefficients();
         }
     }
@@ -252,7 +279,7 @@ internal sealed class JpegDecoder
     /// </summary>
     internal static JpegDecoder ForFrame(ReadOnlySpan<byte> frame, ReadOnlySpan<byte> tables)
     {
-        var decoder = new JpegDecoder([], 0) { sawJfif = true };
+        var decoder = new JpegDecoder([], 0, 0) { sawJfif = true };
         try
         {
             decoder.Frame(frame, isProgressive: false);
@@ -278,7 +305,7 @@ internal sealed class JpegDecoder
     /// </summary>
     internal short[] Coefficients(int component) => components[component].Coefficients;
 
-    /// <summary>The image of the coefficients written (as <see cref="Decode"/> gives a file's), the coefficients back to the pool.</summary>
+    /// <summary>The image of the coefficients written (as <see cref="Decode(ReadOnlySpan{byte})"/> gives a file's), the coefficients back to the pool.</summary>
     internal (byte[][] Planes, int Height, int Width) Pixels()
     {
         try
@@ -295,12 +322,12 @@ internal sealed class JpegDecoder
 
     private void ReadSegments()
     {
-        if (fileSize < 4 || data[0] != 0xFF || data[1] != 0xD8)
+        if (fileSize - origin < 4 || data[origin] != 0xFF || data[origin + 1] != 0xD8)
         {
             throw new InvalidDataException("not a JPEG file (no start-of-image marker).");
         }
 
-        int at = 2;
+        int at = origin + 2;
         bool scanned = false;
         while (true)
         {

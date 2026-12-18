@@ -808,7 +808,8 @@ internal sealed class PdfImage
         ImageData image;
         try
         {
-            image = codec.Decode(bytes);
+            // The JPEG codec reads the stream's data where it is (no copy of the file); another codec through its span.
+            image = ReferenceEquals(codec, Jpeg) ? Jpeg.DecodeInPlace(data.Memory) : codec.Decode(bytes);
         }
         catch (InvalidDataException e)
         {
