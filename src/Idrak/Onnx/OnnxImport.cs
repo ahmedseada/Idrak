@@ -85,8 +85,7 @@ public sealed class ImportedNetwork : IDisposable
 /// on a weight table → Embedding; sinusoidal position tables → PositionalEncoding; LSTM and GRU (forward or
 /// bidirectional, stacked, PyTorch-style GRU, zero initial states); an image's columns as a sequence; ReduceMean over time;
 /// first/last time step; Reshape; Dropout and Identity (skipped); and the attention and transformer-layer blocks
-/// Idrak exports. Anything else is reported with the node that could not be imported. A graph's operations beyond the
-/// structural ones of <see cref="GraphModule"/> are not on the new design yet.
+/// Idrak exports. Anything else is reported with the node that could not be imported.
 /// </summary>
 public static class OnnxImport
 {

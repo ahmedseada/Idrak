@@ -9,8 +9,10 @@ namespace Idrak.Layers;
 /// <summary>
 /// A network whose layers form a graph rather than a chain: values can be used several times (skip connections,
 /// branches) and combined. Nodes run in order; each is a layer (<see cref="Linear"/>, <see cref="Conv2d"/>,
-/// <see cref="BatchNorm"/>, … or your own) or one of the structural operations (identity, cast, add, sub, mul, div,
-/// concat, shape, gather, slice, unsqueeze, squeeze, reshape), following the ONNX operators of the same names. Integer
+/// <see cref="BatchNorm"/>, … or your own) or one of the graph's operations (the structural identity, cast, add, sub, mul,
+/// div, concat, shape, gather, slice, unsqueeze, squeeze, reshape; and matmul, relu, tanh, sigmoid, exp, log, abs, neg,
+/// sqrt, pow, clip, leaky_relu, elu, hard_sigmoid, hard_swish, max, min, softmax, flatten, transpose, reduce_mean,
+/// global_average_pool), following the ONNX operators of the same names. Values are read by position. Integer
 /// values such as shapes are computed on the host, so shape arithmetic works for any batch size. Constants are buffers:
 /// they move with the model and are saved with its weights. <see cref="ToJson"/> and <see cref="FromJson"/> describe a
 /// graph without layers. The ONNX importer creates these for models with skip connections, and the ONNX exporter writes
@@ -18,17 +20,24 @@ namespace Idrak.Layers;
 /// </summary>
 public sealed class GraphModule : Module
 {
-    // The operations a node can run besides "layer": the structural ones, which also work on integer values computed on the host.
-    internal static readonly HashSet<string> Core = new(StringComparer.Ordinal)
-    {
-        "layer", "identity", "cast", "add", "sub", "mul", "div", "concat", "shape", "gather", "slice", "unsqueeze", "squeeze", "reshape",
-    };
+    // The operations a node can run, following the ONNX operators of the same names: a layer, the structural ones (which
+    // also work on integer values computed on the host) and the element-wise and tensor ones.
+    private const string Operations = "layer, identity, cast, add, sub, mul, div, concat, shape, gather, slice, unsqueeze, squeeze, reshape, matmul, "
+        + "relu, tanh, sigmoid, exp, log, abs, neg, sqrt, pow, clip, leaky_relu, elu, hard_sigmoid, hard_swish, max, min, softmax, flatten, "
+        + "transpose, reduce_mean, global_average_pool";
 
     private const string Format = "idrak-graph/1";
     private readonly List<GraphNode> _nodes;
-    private readonly List<string> _constantNames;
-    private readonly Dictionary<string, Tensor> _constants;
-    private readonly Dictionary<string, GraphValues.HostValue> _integers;
+
+    // The values by position (their slots): the integer constants, the float constants, the input, then each node's output
+    // in order. A pass reads every value by its slot; the names stay only for the description and the messages.
+    private readonly string[] _integerNames;
+    private readonly GraphValues.HostValue[] _integers;
+    private readonly string[] _constantNames;
+    private readonly Tensor[] _constants;
+    private readonly int[][] _inputSlots;                                   // each node's inputs' slots (-1: an omitted optional input)
+    private readonly int _inputSlot;
+    private readonly int _outputSlot;
 
     /// <summary>Creates the graph.</summary>
     /// <param name="input">Name of the input value.</param>
@@ -36,6 +45,8 @@ public sealed class GraphModule : Module
     /// <param name="nodes">The operations, in an order where every input is available when its node runs.</param>
     /// <param name="constants">Float constants (the module takes ownership).</param>
     /// <param name="integers">Integer constants (shapes, axes, indices) with their dimensions.</param>
+    /// <exception cref="ArgumentException">A node uses a value before it is computed, is a layer node without a layer or
+    /// runs an operation that is not registered; or the output is never computed.</exception>
     public GraphModule(string input, string output, IEnumerable<GraphNode> nodes, IEnumerable<(string Name, Tensor Value)>? constants = null,
         IEnumerable<(string Name, long[] Values, int[] Dims)>? integers = null)
     {
@@ -43,15 +54,31 @@ public sealed class GraphModule : Module
         Output = output;
         _nodes = [.. nodes];
         var floats = constants?.ToList() ?? [];
+        var whole = integers?.ToList() ?? [];
+        _integerNames = [.. whole.Select(c => c.Name)];
+        _integers = [.. whole.Select(c => new GraphValues.HostValue(c.Values, c.Dims))];
         _constantNames = [.. floats.Select(c => c.Name)];
-        _constants = floats.ToDictionary(c => c.Name, c => c.Value);
-        _integers = (integers ?? []).ToDictionary(c => c.Name, c => new GraphValues.HostValue(c.Values, c.Dims));
-        var known = new HashSet<string>([input, .. _constants.Keys, .. _integers.Keys]);
-        foreach (var node in _nodes)
+        _constants = [.. floats.Select(c => c.Value)];
+        _inputSlot = _integers.Length + _constants.Length;
+
+        // The names, resolved once here where they come in: each input to the latest value of its name defined before its
+        // node (the slots walked back from the last defined), as a pass by name would read it.
+        var names = new string[_inputSlot + 1 + _nodes.Count];
+        _integerNames.CopyTo(names, 0);
+        _constantNames.CopyTo(names, _integers.Length);
+        names[_inputSlot] = input;
+        _inputSlots = new int[_nodes.Count][];
+        for (int n = 0; n < _nodes.Count; n++)
         {
-            if (node.Inputs.FirstOrDefault(i => i.Length > 0 && !known.Contains(i)) is { } missing)
+            var node = _nodes[n];
+            int defined = _inputSlot + 1 + n;
+            var slots = new int[node.Inputs.Count];
+            for (int i = 0; i < slots.Length; i++)
             {
-                throw new ArgumentException($"Node '{node.Output}' ({node.Op}) uses '{missing}' before it is computed.");
+                string name = node.Inputs[i];
+                slots[i] = name.Length == 0 ? -1
+                    : SlotOf(names, defined, name) is int slot ? slot
+                    : throw new ArgumentException($"Node '{node.Output}' ({node.Op}) uses '{name}' before it is computed.");
             }
 
             if (node.Op == "layer" && node.Layer is null)
@@ -59,18 +86,16 @@ public sealed class GraphModule : Module
                 throw new ArgumentException($"Node '{node.Output}' is a layer node without a layer.");
             }
 
-            if (!Core.Contains(node.Op))
+            if (!IsOperation(node.Op))
             {
-                throw new ArgumentException($"Node '{node.Output}' uses the operation '{node.Op}': graph operations beyond the structural ones ({string.Join(", ", Core)}) are not on the new design yet.");
+                throw new ArgumentException($"Node '{node.Output}' uses the operation '{node.Op}', which is not registered (a graph runs {Operations}).");
             }
 
-            known.Add(node.Output);
+            _inputSlots[n] = slots;
+            names[defined] = node.Output;
         }
 
-        if (!known.Contains(output))
-        {
-            throw new ArgumentException($"The output '{output}' is never computed.");
-        }
+        _outputSlot = SlotOf(names, names.Length, output) ?? throw new ArgumentException($"The output '{output}' is never computed.");
     }
 
     /// <summary>Name of the input value.</summary>
@@ -86,22 +111,22 @@ public sealed class GraphModule : Module
     public override IEnumerable<Module> Children() => _nodes.Where(n => n.Layer is not null).Select(n => n.Layer!);
 
     /// <inheritdoc />
-    public override IEnumerable<Tensor> Buffers() => base.Buffers().Concat(_constantNames.Select(n => _constants[n]));
+    public override IEnumerable<Tensor> Buffers() => base.Buffers().Concat(_constants);
 
     /// <inheritdoc />
     protected override void MoveTo(Device device)
     {
         base.MoveTo(device);
-        foreach (var name in _constantNames)
+        for (int i = 0; i < _constants.Length; i++)
         {
-            _constants[name] = MoveTensor(_constants[name], device);
+            _constants[i] = MoveTensor(_constants[i], device);
         }
     }
 
     /// <inheritdoc />
     public override void Dispose()
     {
-        foreach (var constant in _constants.Values)
+        foreach (var constant in _constants)
         {
             constant.Dispose();
         }
@@ -114,63 +139,99 @@ public sealed class GraphModule : Module
 
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) =>
-        Trace(input)[Output] as Tensor ?? throw new InvalidOperationException($"The output '{Output}' is an integer value, not a tensor.");
+        Trace(input)[_outputSlot] as Tensor ?? throw new InvalidOperationException($"The output '{Output}' is an integer value, not a tensor.");
 
-    // Every value the graph computes for `input`, by name: tensors, and integers computed on the host (GraphValues.HostValue).
-    internal Dictionary<string, object> Trace(Tensor input)
+    // Every value the graph computes for `input`, by slot (InputSlot, NodeSlot, OutputSlot): tensors, and integers
+    // computed on the host (GraphValues.HostValue).
+    internal object[] Trace(Tensor input)
     {
-        var values = new Dictionary<string, object> { [Input] = input };
-        Func<string, object?> lookup = name => values.TryGetValue(name, out var v) ? v           // one delegate for every node
-            : _constants.TryGetValue(name, out var c) ? c
-            : _integers.TryGetValue(name, out var h) ? h
-            : null;
-        var reader = new NodeInputs(lookup);                                // one input reader for every node, not one per node
-        foreach (var node in _nodes)
+        var values = new object[_inputSlot + 1 + _nodes.Count];
+        _integers.CopyTo(values, 0);
+        _constants.CopyTo(values, _integers.Length);
+        values[_inputSlot] = input;
+        var reader = new SlotInputs(values);                                // one input reader for every node, not one per node
+        for (int n = 0; n < _nodes.Count; n++)
         {
-            reader.Node = node;
-            values[node.Output] = RunNode(reader);
+            reader.Node = _nodes[n];
+            reader.Slots = _inputSlots[n];
+            values[_inputSlot + 1 + n] = RunNode(reader.Node, reader.Arg);
         }
 
         return values;
     }
 
-    // Reads the inputs of the node being run, by position, through a lookup by name: one instance and one delegate serve a
-    // whole pass (each node is run before the next is set).
-    private sealed class NodeInputs
-    {
-        private readonly Func<string, object?> _lookup;
+    // The input's slot, a node's output's, the output's, and a node's inputs' (-1 for an omitted one).
+    internal int InputSlot => _inputSlot;
 
-        public NodeInputs(Func<string, object?> lookup)
+    internal int OutputSlot => _outputSlot;
+
+    internal int NodeSlot(int node) => _inputSlot + 1 + node;
+
+    internal IReadOnlyList<int> InputSlots(int node) => _inputSlots[node];
+
+    // The name of the value in `slot` (an integer constant, a float constant, the input or a node's output).
+    internal string NameOf(int slot) =>
+        slot < _integers.Length ? _integerNames[slot]
+        : slot < _inputSlot ? _constantNames[slot - _integers.Length]
+        : slot == _inputSlot ? Input
+        : _nodes[slot - _inputSlot - 1].Output;
+
+    // Reads the inputs of the node being run by their slots: one instance and one delegate serve a whole pass (each node is
+    // run before the next is set).
+    private sealed class SlotInputs
+    {
+        private readonly object[] _values;
+
+        public SlotInputs(object[] values)
         {
-            _lookup = lookup;
+            _values = values;
             Arg = Read;
         }
 
         public GraphNode Node { get; set; } = null!;
 
+        public int[] Slots { get; set; } = [];
+
         public Func<int, object> Arg { get; }
 
-        private object Read(int i)
-        {
-            string name = Node.Inputs[i];
-            return _lookup(name) ?? throw new InvalidOperationException($"Value '{name}' is not available.");
-        }
+        private object Read(int i) => Slots[i] >= 0 ? _values[Slots[i]] : throw new InvalidOperationException($"Value '{Node.Inputs[i]}' is not available.");
     }
 
-    // The float constants in order, and the integer constants.
-    internal IReadOnlyList<(string Name, Tensor Value)> Constants => [.. _constantNames.Select(n => (n, _constants[n]))];
-
-    internal IReadOnlyList<(string Name, long[] Values, int[] Dims)> IntegerConstants => [.. _integers.Select(p => (p.Key, p.Value.Values, p.Value.Dims))];
-
-    // Runs one node, reading its inputs through `lookup` (null for a value that is not available).
-    internal static object RunNode(GraphNode node, Func<string, object?> lookup) => RunNode(new NodeInputs(lookup) { Node = node });
-
-    private static object RunNode(NodeInputs inputs)
+    // The latest of the first `count` names equal to `name`, or null.
+    private static int? SlotOf(string[] names, int count, string name)
     {
-        var node = inputs.Node;
+        for (int i = count - 1; i >= 0; i--)
+        {
+            if (string.Equals(names[i], name, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return null;
+    }
+
+    // Whether a node may run `op`: a fixed switch over the graph's own operations.
+    private static bool IsOperation(string op) => op is "layer" or "identity" or "cast" or "add" or "sub" or "mul" or "div" or "concat" or "shape"
+        or "gather" or "slice" or "unsqueeze" or "squeeze" or "reshape" or "matmul" or "relu" or "tanh" or "sigmoid" or "exp" or "log" or "abs"
+        or "neg" or "sqrt" or "pow" or "clip" or "leaky_relu" or "elu" or "hard_sigmoid" or "hard_swish" or "max" or "min" or "softmax"
+        or "flatten" or "transpose" or "reduce_mean" or "global_average_pool";
+
+    // The float constants in order, and the integer constants.
+    internal IReadOnlyList<(string Name, Tensor Value)> Constants => [.. _constantNames.Select((n, i) => (n, _constants[i]))];
+
+    internal IReadOnlyList<(string Name, long[] Values, int[] Dims)> IntegerConstants => [.. _integerNames.Select((n, i) => (n, _integers[i].Values, _integers[i].Dims))];
+
+    // Runs one node of a graph being read (the ONNX importer's), its inputs by name through the reader's own `lookup` (null
+    // for a value that is not available).
+    internal static object RunNode(GraphNode node, Func<string, object?> lookup) =>
+        RunNode(node, i => lookup(node.Inputs[i]) ?? throw new InvalidOperationException($"Value '{node.Inputs[i]}' is not available."));
+
+    private static object RunNode(GraphNode node, Func<int, object> arg)
+    {
         try
         {
-            return Run(node, inputs.Arg, node.Inputs.Count);
+            return Run(node, arg, node.Inputs.Count);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
         {
@@ -194,6 +255,8 @@ public sealed class GraphModule : Module
         long[] Ints(int i) => AsIntegers(arg(i));
         long[]? Axes(int inputIndex) => a?["axes"] is JsonArray axes ? [.. axes.Select(v => (long)v!)] : count > inputIndex && node.Inputs[inputIndex].Length > 0 ? Ints(inputIndex) : null;
         long Int(string name, long fallback) => a?[name] is JsonValue v ? (long)v : fallback;
+        float Float(string name, float fallback) => a?[name] is JsonValue v ? (float)v : fallback;
+        bool Has(int i) => count > i && node.Inputs[i].Length > 0;
 
         switch (node.Op)
         {
@@ -227,9 +290,122 @@ public sealed class GraphModule : Module
                 return Unsqueeze(arg(0), Axes(1) ?? throw new InvalidOperationException("unsqueeze needs axes"));
             case "squeeze":
                 return Squeeze(arg(0), Axes(1));
+            case "matmul":
+                return T(0).MatMul(T(1));
+            case "relu":
+                return T(0).Relu();
+            case "tanh":
+                return T(0).Tanh();
+            case "sigmoid":
+                return T(0).Sigmoid();
+            case "exp":
+                return T(0).Exp();
+            case "log":
+                return T(0).Log();
+            case "abs":
+                return T(0).Abs();
+            case "neg":
+                return -T(0);
+            case "sqrt":
+                return (T(0).Log() * 0.5f).Exp();
+            case "pow":
+                return Pow(T(0), Single(T(1), "pow", "exponent"));
+            case "clip":
+                return Clip(T(0), Has(1) ? Single(T(1), "clip", "minimum") : a?["min"] is not null ? Float("min", 0f) : null,
+                    Has(2) ? Single(T(2), "clip", "maximum") : a?["max"] is not null ? Float("max", 0f) : null);
+            case "leaky_relu":
+                return T(0).Relu() - (-T(0)).Relu() * Float("alpha", 0.01f);
+            case "elu":
+                return T(0).Relu() + ((-(-T(0)).Relu()).Exp() - 1f) * Float("alpha", 1f);
+            case "hard_sigmoid":
+                return Clip(T(0) * Float("alpha", 0.2f) + Float("beta", 0.5f), 0f, 1f);
+            case "hard_swish":
+                return T(0) * Clip(T(0) * (1f / 6f) + 0.5f, 0f, 1f);
+            case "max":
+                return Fold(arg, count, (x, y) => Binary("add", y, Relu(Binary("sub", x, y))));     // y + relu(x − y)
+            case "min":
+                return Fold(arg, count, (x, y) => Binary("sub", x, Relu(Binary("sub", x, y))));     // x − relu(x − y)
+            case "softmax":
+                var s = T(0);
+                long softmaxAxis = Int("axis", -1);
+                return softmaxAxis == -1 || softmaxAxis == s.Rank - 1 ? s.Softmax() : throw new NotSupportedException("softmax over an axis other than the last");
+            case "flatten":
+                var f = T(0);
+                int at = Normalize((int)Int("axis", 1), f.Rank), outer = 1;
+                for (int i = 0; i < at; i++)
+                {
+                    outer *= f.Shape[i];
+                }
+
+                return f.Reshape(outer, f.Size / Math.Max(outer, 1));
+            case "transpose":
+                var x0 = T(0);
+                int[] perm = a?["perm"] is JsonArray p ? [.. p.Select(v => (int)v!)] : [.. Enumerable.Range(0, x0.Rank).Reverse()];
+                return x0.Permute(perm);
+            case "reduce_mean":
+                var r = T(0);
+                long[] reduceAxes = a?["axes"] is JsonArray given ? [.. given.Select(v => (long)v!)] : Has(1) ? Ints(1) : [.. Enumerable.Range(0, r.Rank).Select(i => (long)i)];
+                bool keep = Int("keepdims", 1) == 1;
+                foreach (int reduce in reduceAxes.Select(v => Normalize((int)v, r.Rank)).OrderDescending())
+                {
+                    r = r.Mean(reduce, keep);
+                }
+
+                return r;
+            case "global_average_pool":
+                var g = T(0);
+                return g.Reshape(g.Shape[0], g.Shape[1], -1).Mean(2).Reshape(g.Shape[0], g.Shape[1], 1, 1);
             default:
-                throw new NotSupportedException($"the graph operation '{node.Op}' is not on the new design yet");
+                throw new NotSupportedException($"the graph operation '{node.Op}' is not registered (a graph runs {Operations})");
         }
+    }
+
+    // A single value's float (a pow's exponent, a clip's bound given as an input).
+    private static float Single(Tensor t, string op, string what) => t.Size == 1 ? t.ToArray()[0] : throw new NotSupportedException($"{op} with a {what} that is not a single value");
+
+    // x^e from multiplications for small whole exponents (any sign of x), otherwise exp(e · log x) (x must be positive).
+    private static Tensor Pow(Tensor x, float e)
+    {
+        if (e == MathF.Floor(e) && e is >= 0f and <= 8f)
+        {
+            if (e == 0f)
+            {
+                return x * 0f + 1f;
+            }
+
+            var result = x;
+            for (int i = 1; i < (int)e; i++)
+            {
+                result *= x;
+            }
+
+            return result;
+        }
+
+        return (x.Log() * e).Exp();
+    }
+
+    // min(max(x, lo), hi) from two ReLUs: lo + relu(x − lo) − relu(x − hi).
+    private static Tensor Clip(Tensor x, float? lo, float? hi) => (lo, hi) switch
+    {
+        ({ } l, { } h) => (x - l).Relu() - (x - h).Relu() + l,
+        ({ } l, null) => (x - l).Relu() + l,
+        (null, { } h) => h - (h - x).Relu(),
+        _ => x,
+    };
+
+    private static object Relu(object value) => ((Tensor)value).Relu();
+
+    // The inputs combined left to right.
+    private static Tensor Fold(Func<int, object> arg, int count, Func<object, object, object> combine)
+    {
+        object result = arg(0);
+        for (int i = 1; i < count; i++)
+        {
+            result = combine(result, arg(i));
+        }
+
+        return result as Tensor ?? throw new InvalidOperationException("expected a tensor");
     }
 
     internal static int Normalize(int axis, int rank) => axis < 0 ? axis + rank : axis;
@@ -374,8 +550,18 @@ public sealed class GraphModule : Module
     private static object Squeeze(object data, long[]? axes)
     {
         int[] dims = data is Tensor t ? t.Shape.ToArray() : ((GraphValues.HostValue)data).Dims;
-        var drop = axes?.Select(v => Normalize((int)v, dims.Length)).ToHashSet() ?? [.. Enumerable.Range(0, dims.Length).Where(i => dims[i] == 1)];
-        int[] result = [.. dims.Where((d, i) => !drop.Contains(i))];
+        var drop = new bool[dims.Length];                                  // the dropped axes, by position
+        for (int i = 0; i < dims.Length; i++)
+        {
+            drop[i] = axes is null && dims[i] == 1;
+        }
+
+        foreach (long axis in axes ?? [])
+        {
+            drop[Normalize((int)axis, dims.Length)] = true;
+        }
+
+        int[] result = [.. dims.Where((d, i) => !drop[i])];
         return data is Tensor tensor ? tensor.Reshape(result) : new GraphValues.HostValue(((GraphValues.HostValue)data).Values, result);
     }
 
@@ -391,16 +577,16 @@ public sealed class GraphModule : Module
         ["format"] = Format,
         ["input"] = Input,
         ["output"] = Output,
-        ["constants"] = new JsonArray([.. _constantNames.Select(n => (JsonNode)new JsonObject
+        ["constants"] = new JsonArray([.. _constantNames.Select((n, i) => (JsonNode)new JsonObject
         {
             ["name"] = n,
-            ["shape"] = new JsonArray([.. _constants[n].Shape.ToArray().Select(d => (JsonNode)d)]),
+            ["shape"] = new JsonArray([.. _constants[i].Shape.ToArray().Select(d => (JsonNode)d)]),
         })]),
-        ["integers"] = new JsonArray([.. _integers.Select(p => (JsonNode)new JsonObject
+        ["integers"] = new JsonArray([.. _integerNames.Select((n, i) => (JsonNode)new JsonObject
         {
-            ["name"] = p.Key,
-            ["values"] = new JsonArray([.. p.Value.Values.Select(v => (JsonNode)v)]),
-            ["dims"] = new JsonArray([.. p.Value.Dims.Select(d => (JsonNode)d)]),
+            ["name"] = n,
+            ["values"] = new JsonArray([.. _integers[i].Values.Select(v => (JsonNode)v)]),
+            ["dims"] = new JsonArray([.. _integers[i].Dims.Select(d => (JsonNode)d)]),
         })]),
         ["nodes"] = new JsonArray([.. _nodes.Select(n =>
         {
