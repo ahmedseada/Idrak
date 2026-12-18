@@ -1547,10 +1547,10 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         for (int shape = 0; shape < PtxKernels.GemmTiles.Length; shape++)
         {
             // Splits up to four waves of blocks on the device's multiprocessors (two steps of 8 a split at least): more
-            // only add partial sums to write and add.
+            // only add partial sums to write and add. A k of one step (8 or less) takes no split: one at most.
             var (rows, columns) = PtxKernels.GemmTiles[shape];
             long tiles = (long)((p.Rows + rows - 1) / rows) * ((p.N + columns - 1) / columns);
-            int most = p.Beta == 0f ? (int)Math.Clamp(4L * Math.Max(1, _multiprocessors) / Math.Max(1, tiles), 1, Math.Min(64, steps / 2)) : 1;
+            int most = p.Beta == 0f ? (int)Math.Clamp(4L * Math.Max(1, _multiprocessors) / Math.Max(1, tiles), 1, Math.Max(1, Math.Min(64, steps / 2))) : 1;
             int splitCount = SplitCounts(Math.Max(1, most), splits);
             for (int i = 0; i < splitCount; i++)
             {
