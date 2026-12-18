@@ -179,6 +179,19 @@ internal sealed unsafe partial class CudaBackend
     // Whether ids are float32 values (a float tensor's: a public form of Gather's ids).
     private static bool FloatIds(Storage indices) => !indices.Typed || indices.Type.Native == NativeKind.Float32;
 
+    // float32 values' indices as int32 words on the device (index_words_f32: truncated toward zero, NaN as -1, saturating),
+    // as the CPU reads them; another pair of types, the host's.
+    internal override void MakeIndexWords(Storage values, Storage words, int n)
+    {
+        if (n > 0 && FloatIds(values) && IndexWords(words))
+        {
+            Launch1D(_k.IndexWordsF32, n, P(values), P(words), U(n));
+            return;
+        }
+
+        base.MakeIndexWords(values, words, n);
+    }
+
     // Gather over float32 ids on the device, as the CPU's gather reads them: the ids made int32 words as the CPU reads an
     // index (index_words_f32: truncated toward zero, NaN as -1, saturating; where a Copy would round),
     // the gather over the words, then the rows whose id the CPU reads as outside the table (NaN, -1 or below, the vocabulary
@@ -188,7 +201,7 @@ internal sealed unsafe partial class CudaBackend
         var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
         try
         {
-            Launch1D(_k.IndexWordsF32, count, P(indices), P(words), U(count));
+            MakeIndexWords(indices, words, count);
             GatherKernel(table, words, y, count, dim, vocabulary);
             int n = count * dim;
             Launch1D(_k.GatherOutsideZeroF32, n, P(indices), P(words), P(y), U(dim), U(vocabulary), U(n));

@@ -168,7 +168,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             var words = Allocate(Idrak.Abstraction.Types.I32.Type, n, zeroed: false);
             try
             {
-                Launch1D(_k.IndexWordsF32, n, P(history), P(words), U(n));
+                MakeIndexWords(history, words, n);
                 PenalizeRowsKernel(logits, work, words, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
             }
             finally
@@ -183,8 +183,36 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             U(vocabulary), U(rowStride), U(rowOffset), U(capacity), U(Math.Min(lastN, capacity)), F(repeat), F(presence), F(frequency), U(rows), U(rows));
     }
 
-    public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity) =>
+    public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity)
+    {
+        if (rows > 0 && IndexWords(ids) != IndexWords(history) && (IndexWords(ids) || FloatIds(ids)) && (IndexWords(history) || FloatIds(history)))
+        {
+            // The ids in the history's form first, as the CPU writes an id into a history of the other form: int32 ids made
+            // float values (Copy: each its nearest float), float32 ids made int32 words (truncated toward zero, NaN as -1).
+            var held = IndexWords(history) ? Allocate(Idrak.Abstraction.Types.I32.Type, rows, zeroed: false) : Allocate(rows, zeroed: false);
+            try
+            {
+                if (IndexWords(history))
+                {
+                    MakeIndexWords(ids, held, rows);
+                }
+                else
+                {
+                    Copy(ids, held, rows);
+                }
+
+                HistoryPushKernel(held, history, length, rows, capacity);
+            }
+            finally
+            {
+                held.Release();                                               // reused in stream order
+            }
+
+            return;
+        }
+
         Launch1D(_k.HistoryPushF32, rows, P(ids), P(history), P(length), U(capacity), U(rows), U(rows));
+    }
 
     // The recording's operation scope (the move guard), from BeginCapture to its end: no move while it records, and its own
     // operations never wait for one.

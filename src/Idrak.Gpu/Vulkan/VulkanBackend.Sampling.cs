@@ -18,6 +18,32 @@ internal sealed partial class VulkanBackend
             return;
         }
 
+        if (rows > 0 && IndexWords(ids) != IndexWords(history) && (IndexWords(ids) || FloatIds(ids)) && (IndexWords(history) || FloatIds(history)))
+        {
+            // The ids in the history's form first, as the CPU writes an id into a history of the other form: int32 ids made
+            // float values (Copy: each its nearest float), float32 ids made int32 words (truncated toward zero, NaN as -1).
+            var held = IndexWords(history) ? Allocate(Idrak.Abstraction.Types.I32.Type, rows, zeroed: false) : Allocate(rows, zeroed: false);
+            try
+            {
+                if (IndexWords(history))
+                {
+                    MakeIndexWords(ids, held, rows);
+                }
+                else
+                {
+                    Copy(ids, held, rows);
+                }
+
+                HistoryPushKernel(held, history, length, rows, capacity);
+            }
+            finally
+            {
+                held.Release();                                               // reused in queue order
+            }
+
+            return;
+        }
+
         Span<byte> b = stackalloc byte[8];
         Grid(VulkanKernels.HistoryPushKernel, rows, [ids, history, length], new Push(b).I(rows).I(capacity).Bytes);
     }
@@ -43,8 +69,7 @@ internal sealed partial class VulkanBackend
             var words = Allocate(Idrak.Abstraction.Types.I32.Type, (long)rows * capacity, zeroed: false);
             try
             {
-                Span<byte> c = stackalloc byte[4];
-                Grid(VulkanKernels.IndexWordsKernel, (long)rows * capacity, [history, words], new Push(c).I(rows * capacity).Bytes);
+                MakeIndexWords(history, words, rows * capacity);
                 PenalizeRowsKernel(logits, work, words, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
             }
             finally

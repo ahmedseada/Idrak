@@ -61,6 +61,20 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
+    /// <summary>words[i] = values[i]'s index as the CPU reads one (<see cref="IndicesOf"/>), saturated to int32's ends, for i &lt; n.</summary>
+    internal static void IndexWordsOnHost(Storage values, Storage words, int n)
+    {
+        fixed (float* pv = D(values), pw = D(words))
+        {
+            var from = IndicesOf(values, pv);
+            var into = IndicesOf(words, pw);
+            for (int i = 0; i < n; i++)
+            {
+                into.Set(i, Math.Clamp(from[i], int.MinValue, int.MaxValue));
+            }
+        }
+    }
+
     // Whether an index storage holds int32 words (its type's native kind Int32), else float values (the device's floats,
     // or a type native float32); int64 words are read by IndicesOf; any other type is refused.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

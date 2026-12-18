@@ -1172,6 +1172,20 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // Whether ids are float32 values (a float tensor's: a public form of Gather's ids).
     private static bool FloatIds(Storage indices) => !indices.Typed || indices.Type.Native == NativeKind.Float32;
 
+    // float32 values' indices as int32 words on the device (index_words: truncated toward zero, NaN as -1, saturating), as
+    // the CPU reads them; another pair of types, the host's.
+    internal override void MakeIndexWords(Storage values, Storage words, int n)
+    {
+        if (n > 0 && FloatIds(values) && IndexWords(words) && Fit(values, words))
+        {
+            Span<byte> c = stackalloc byte[4];
+            Grid(VulkanKernels.IndexWordsKernel, n, [values, words], new Push(c).I(n).Bytes);
+            return;
+        }
+
+        base.MakeIndexWords(values, words, n);
+    }
+
     // Gather over float32 ids on the device, as the CPU's gather reads them: the ids made int32 words as the CPU reads an
     // index (index_words: truncated toward zero, NaN as -1, saturating; where a Copy would round), the
     // gather over the words (any table: as stored, typed or in windows), then the rows whose id the CPU reads as outside the
@@ -1182,8 +1196,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
         try
         {
-            Span<byte> c = stackalloc byte[4];
-            Grid(VulkanKernels.IndexWordsKernel, count, [indices, words], new Push(c).I(count).Bytes);
+            MakeIndexWords(indices, words, count);
             GatherKernel(table, words, y, count, dim, vocabulary);
             Span<byte> b = stackalloc byte[12];
             Grid(VulkanKernels.GatherOutsideZeroKernel, (long)count * dim, [indices, words, y], new Push(b).I(count).I(dim).I(vocabulary).Bytes);

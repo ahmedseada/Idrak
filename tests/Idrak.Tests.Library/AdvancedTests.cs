@@ -94,6 +94,8 @@ internal abstract partial class Tests
         }),
         ("embedding lookup and gradient: repeated ids add up, each id's rows in position order on every device (the CPU's gradient bit for bit, the same on every run)", EmbeddingBehaviour),
         ("index words from float32 values: Gather's ids (whole, between whole numbers, -0.5, -1, NaN, infinities, the vocabulary and past it) over a float32 table and a stored one, bit for bit, and the penalties' history (repeats, ids outside the vocabulary, NaN, a fraction), read on every device as the CPU reads them (truncated toward zero, NaN as -1; a zero row outside the table), with no host fallback on a device", GatherFloatIds),
+        ("index words: an embedding's float ids between whole numbers (2.7, 0.5, -0.5, 4.99) read the rows the CPU reads, truncated toward zero, forward and in the gradient on every device", EmbeddingFractionalIds),
+        ("index words: a history push across index types (int32 ids into a float32 history, float32 ids with a fraction and NaN into an int32 one) writes the CPU's values on every device, with no host fallback on a device", HistoryPushAcrossTypes),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
         {
@@ -372,6 +374,63 @@ internal abstract partial class Tests
         {
             AssertClose(penalized, Penalized(device, out long penaltyCalls), 1e-6f, $"{device}'s penalties over a float32 history against the CPU's");
             Check(penaltyCalls == 0, $"{device}'s penalties over a float32 history took the host fallback ({penaltyCalls} host calls)");
+        }
+    }
+
+    internal static void EmbeddingFractionalIds(Device device)
+    {
+        float[] ids = [2.7f, 0.5f, -0.5f, 4.99f, 3f, 1.2f];
+        int[] rows = [2, 0, 0, 4, 3, 1];                                    // truncated toward zero
+        var embedding = new Embedding(5, 4, device: device, random: new Random(7));
+        var table = embedding.Weight.ToArray();
+        using var x = Tensor.From(ids, [2, 3], device);
+        var y = embedding.Forward(x);
+        var expected = new float[rows.Length * 4];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            Array.Copy(table, rows[i] * 4, expected, i * 4, 4);
+        }
+
+        BitsEqual(expected, y.ToArray(), $"{device}: an embedding's fractional float ids read the CPU's rows");
+        embedding.Weight.ZeroGrad();
+        (y * 2f).Sum().Backward();
+        AssertClose([4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2], embedding.Weight.Grad!.ToArray(), 0,
+            $"{device}: the gradient adds into the rows the CPU reads (row 0 twice: 0.5 and -0.5)");
+    }
+
+    internal static void HistoryPushAcrossTypes(Device device)
+    {
+        const int Rows = 3, Capacity = 4;
+        foreach (bool intIds in new[] { true, false })
+        {
+            string what = intIds ? "int32 ids into a float32 history" : "float32 ids into an int32 history";
+            float[] Pushed(Device on, out long hostCalls)
+            {
+                using var ids = intIds ? Tensor.Indices([7, 299, 70000], on) : Tensor.From([7.9f, float.NaN, -0.5f], [Rows], on);
+                using var history = intIds ? Tensor.From(new float[Rows * Capacity], [Rows * Capacity], on) : Tensor.Indices(new int[Rows * Capacity], on);
+                using var length = Tensor.From([6f], [1], on);
+                var backend = on.Backend;
+                long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+                backend.HistoryPush(ids.Storage, history.Storage, length.Storage, Rows, Capacity);
+                hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+                return history.ToArray();
+            }
+
+            // Position 6 of a ring of 4 is 2: each row's id there, as the CPU writes it into the history's form.
+            float[] pushed = intIds ? [7f, 299f, 70000f] : [7f, -1f, 0f];
+            var rule = new float[Rows * Capacity];
+            for (int r = 0; r < Rows; r++)
+            {
+                rule[r * Capacity + 2] = pushed[r];
+            }
+
+            var cpu = Pushed(Device.Cpu, out _);
+            BitsEqual(rule, cpu, $"{what}: the CPU's push");
+            if (device.Type != DeviceType.Cpu)
+            {
+                BitsEqual(cpu, Pushed(device, out long calls), $"{what}: {device}'s push against the CPU's");
+                Check(calls == 0, $"{what}: {device}'s push took the host fallback ({calls} host calls)");
+            }
         }
     }
 

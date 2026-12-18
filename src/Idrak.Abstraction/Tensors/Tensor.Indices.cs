@@ -78,7 +78,7 @@ public sealed partial class Tensor
         var ids = new Tensor([.. _shape], Backend.Allocate(Types.I32.Type, Size, zeroed: false), Device, track: false);
         try
         {
-            Backend.Copy(storage, ids.Storage, Size);                     // float32 values written as int32 (Copy converts between types)
+            Backend.MakeIndexWords(storage, ids.Storage, Size);           // float32 values read as the CPU reads indices (truncated toward zero), not rounded
         }
         catch
         {

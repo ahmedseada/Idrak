@@ -1163,6 +1163,18 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         Cpu.CpuBackend.Instance.Copy(h[x], h[y], n);
     }
 
+    /// <summary>
+    /// words[i] = the index values[i] holds as the CPU reads one (a float truncated toward zero, NaN as -1; an integer as it
+    /// is), saturated to int32's ends, for i &lt; n: indices made the int32 words a device's index kernels read, where a
+    /// <see cref="Copy"/> writes a value as its type's own number (a fractional float rounded). The host's here; a device's
+    /// own where it has one.
+    /// </summary>
+    internal virtual void MakeIndexWords(Storage values, Storage words, int n)
+    {
+        using var h = HostCall.OfCopy(this);
+        Cpu.CpuBackend.IndexWordsOnHost(h[values], h[words], n);
+    }
+
     /// <summary>y = op(x).</summary>
     public virtual void UnaryKernel(UnaryOp op, Storage x, Storage y, int n)
     {
