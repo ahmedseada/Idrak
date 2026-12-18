@@ -10,8 +10,12 @@ namespace Idrak.Layers;
 /// forget-gate bias starts at 1 so the layer remembers by default, which helps long sequences train. Optionally
 /// bidirectional and stacked (<see cref="RecurrentModule"/>).
 /// </summary>
-public sealed class LSTM : RecurrentModule
+public sealed class LSTM : RecurrentModule, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Lstm(graph, this, input, outputShape);
+
     /// <summary>Creates a one-direction, one-layer LSTM.</summary>
     /// <param name="inputSize">Features per step.</param>
     /// <param name="hiddenSize">Hidden/cell state size.</param>
@@ -79,8 +83,12 @@ public sealed class LSTM : RecurrentModule
 /// stacked (<see cref="RecurrentModule"/>), and with the candidate's recurrent bias kept apart (PyTorch's <c>b_hn</c>), so
 /// PyTorch's weights load exactly.
 /// </summary>
-public sealed class GRU : RecurrentModule
+public sealed class GRU : RecurrentModule, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Gru(graph, this, input, outputShape);
+
     /// <summary>Creates a one-direction, one-layer GRU without a separate candidate bias.</summary>
     /// <param name="inputSize">Features per step.</param>
     /// <param name="hiddenSize">Hidden state size.</param>

@@ -10,8 +10,12 @@ namespace Idrak.Layers;
 /// (exact up to 16,777,216) and must lie in [0, vocabulary). On the CPU an invalid id throws; on CUDA, Vulkan and HIP
 /// it is clamped to the valid range, so validate ids when loading data.
 /// </summary>
-public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
+public sealed class Embedding : Module, INamedWeights, IOffloadableLayer, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Embedding(graph, this, input, outputShape);
+
     /// <summary>Creates a table of <paramref name="vocabulary"/> vectors of size <paramref name="dim"/>, initialized N(0, 1).</summary>
     public Embedding(int vocabulary, int dim, Device? device = null, Random? random = null)
     {

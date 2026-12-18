@@ -6,8 +6,12 @@ using Idrak.Layers.Abstractions;
 namespace Idrak.Layers;
 
 /// <summary>Logistic sigmoid activation; squashes values into (0, 1).</summary>
-public sealed class Sigmoid : Module
+public sealed class Sigmoid : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Sigmoid(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => input.Sigmoid();
 
@@ -16,8 +20,12 @@ public sealed class Sigmoid : Module
 }
 
 /// <summary>Hyperbolic tangent activation; squashes values into (-1, 1).</summary>
-public sealed class Tanh : Module
+public sealed class Tanh : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Tanh(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => input.Tanh();
 
@@ -26,8 +34,12 @@ public sealed class Tanh : Module
 }
 
 /// <summary>Rectified linear unit activation: max(x, 0).</summary>
-public sealed class ReLU : Module
+public sealed class ReLU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Relu(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => input.Relu();
 
@@ -39,8 +51,12 @@ public sealed class ReLU : Module
 /// Randomly zeroes a fraction <see cref="Probability"/> of the inputs during training (and scales the
 /// rest by 1 / (1 - p)) to reduce overfitting. In evaluation mode it passes inputs through unchanged.
 /// </summary>
-public sealed class Dropout : Module
+public sealed class Dropout : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Dropout(input);
+
     private readonly Random _random;
 
     /// <summary>Creates the layer.</summary>
@@ -108,8 +124,12 @@ public sealed class Dropout : Module
 }
 
 /// <summary>Gaussian error linear unit, the standard activation in transformers.</summary>
-public sealed class GELU : Module
+public sealed class GELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Gelu(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => input.Gelu();
 
@@ -123,8 +143,12 @@ public sealed class GELU : Module
 /// runs and is differentiated on every device without a kernel of its own; <see cref="GELU"/> (the tanh form) is the
 /// fused one.
 /// </summary>
-public sealed class ExactGELU : Module
+public sealed class ExactGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.ExactGelu(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => Apply(input);
 
@@ -151,8 +175,12 @@ public sealed class ExactGELU : Module
 }
 
 /// <summary>Quick GELU, x · sigmoid(1.702 · x): the activation of OpenAI's CLIP (transformers' "quick_gelu").</summary>
-public sealed class QuickGELU : Module
+public sealed class QuickGELU : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.QuickGelu(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => input * (input * 1.702f).Sigmoid();
 
@@ -164,8 +192,12 @@ public sealed class QuickGELU : Module
 /// Softmax over the last dimension, turning scores into probabilities. Use it for inference output only:
 /// train with raw scores and <see cref="Losses.CrossEntropy(Tensor, Tensor)"/>, which applies log-softmax itself.
 /// </summary>
-public sealed class Softmax : Module
+public sealed class Softmax : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Softmax(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => input.Softmax();
 
@@ -176,8 +208,12 @@ public sealed class Softmax : Module
 /// <summary>Wraps any tensor function as a layer, e.g. <c>new Lambda(x =&gt; x.Mean(1), "MeanOverTime")</c>.</summary>
 /// <param name="function">The computation; it may use any tensor operation and is differentiated automatically.</param>
 /// <param name="name">Display name for summaries.</param>
-public sealed class Lambda(Func<Tensor, Tensor> function, string name = "Lambda") : Module, INamedLambda
+public sealed class Lambda(Func<Tensor, Tensor> function, string name = "Lambda") : Module, INamedLambda, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Lambda(graph, this, input, outputShape);
+
     /// <inheritdoc />
     string INamedLambda.Name => name;
 

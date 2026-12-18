@@ -20,8 +20,12 @@ namespace Idrak.Layers;
 /// };
 /// </code>
 /// </summary>
-public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule
+public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Sequential(graph, this, input);
+
     private readonly List<Module> _modules = [];
 
     /// <summary>Creates an empty container; add layers with <see cref="Add"/> or a collection initializer.</summary>

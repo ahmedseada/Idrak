@@ -10,8 +10,12 @@ namespace Idrak.Layers;
 /// (any leading dimensions, e.g. [batch, time, features] for sequences).
 /// Weights start Xavier/Glorot-uniform and the bias starts at zero.
 /// </summary>
-public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INamedWeights, IOffloadableLayer
+public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INamedWeights, IOffloadableLayer, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Linear(graph, this, input, outputShape);
+
     /// <summary>Creates the layer on <paramref name="device"/> (default: <see cref="Device.Default"/>).</summary>
     /// <param name="inFeatures">Size of each input row.</param>
     /// <param name="outFeatures">Size of each output row.</param>

@@ -13,8 +13,12 @@ namespace Idrak.Layers;
 /// whichever is measured faster for the shape. In inference, a following <see cref="BatchNorm"/> (evaluation mode) and
 /// activation fold into the same pass (see <see cref="Sequential"/>). Weights start He-uniform (suited to ReLU).
 /// </summary>
-public sealed partial class Conv2d : Module
+public sealed partial class Conv2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Conv(graph, this, input, outputShape);
+
     /// <summary>Creates the layer.</summary>
     /// <param name="inChannels">Input channels (1 for grayscale, 3 for RGB).</param>
     /// <param name="outChannels">Number of filters.</param>
@@ -240,8 +244,12 @@ public sealed partial class Conv2d : Module
 /// product, whichever is measured faster), and its gradient as the convolution. The weight is PyTorch's [inChannels,
 /// outChannels / groups, kh, kw], flattened.
 /// </summary>
-public sealed class ConvTranspose2d : Module
+public sealed class ConvTranspose2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.ConvTranspose(graph, this, input, outputShape);
+
     /// <summary>Creates the layer with a square filter.</summary>
     /// <param name="inChannels">Input channels.</param>
     /// <param name="outChannels">Output channels.</param>
@@ -470,8 +478,12 @@ public sealed class ConvTranspose2d : Module
 /// below and right than above and left (ONNX's four pads), and <see cref="CeilMode"/> keeps a last, partial window as
 /// PyTorch's <c>ceil_mode</c>.
 /// </summary>
-public sealed class MaxPool2d : Module
+public sealed class MaxPool2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.MaxPool(graph, this, input, outputShape);
+
     /// <summary>Creates the layer with a square window.</summary>
     /// <param name="kernelSize">Window height and width.</param>
     /// <param name="stride">Step between windows; defaults to the window size (non-overlapping).</param>
@@ -567,8 +579,12 @@ public sealed class MaxPool2d : Module
 /// covers); with <see cref="CeilMode"/> a last, partial window counts, divided by the positions it covers up to the padded
 /// end. Padding may be larger below and right than above and left (ONNX's four pads).
 /// </summary>
-public sealed class AvgPool2d : Module
+public sealed class AvgPool2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.AvgPool(graph, this, input, outputShape);
+
     /// <summary>Creates the layer with a square window.</summary>
     /// <param name="kernelSize">Window height and width.</param>
     /// <param name="stride">Step between windows; defaults to the window size (non-overlapping).</param>
@@ -705,8 +721,12 @@ internal static class Pool
 }
 
 /// <summary>Averages each channel over all positions: [N, C, H, W] → [N, C]. A common head before the classifier.</summary>
-public sealed class GlobalAveragePool2d : Module
+public sealed class GlobalAveragePool2d : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.GlobalAveragePool(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
     {
@@ -719,8 +739,12 @@ public sealed class GlobalAveragePool2d : Module
 }
 
 /// <summary>Flattens everything after the batch dimension: [N, ...] → [N, features].</summary>
-public sealed class Flatten : Module
+public sealed class Flatten : Module, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Flatten(graph, input, outputShape);
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) => input.Flatten(1);
 

@@ -42,10 +42,11 @@ public static class OnnxExport
 }
 
 /// <summary>
-/// Configures an ONNX export. Every module needs a translator given to this export (<see cref="Module{T}"/>, or
-/// <see cref="Lambda"/> for the lambdas of one name; <see cref="OnnxExport.MeanOverTime"/>, <see cref="OnnxExport.FirstStep"/>,
-/// <see cref="OnnxExport.LastStep"/>, <see cref="OnnxExport.Reshape"/> and <see cref="OnnxExport.ColumnsToSequence"/> are
-/// the builder's): the built-in layers' translators are not on the new design yet. Inputs are float32 (token ids too, as
+/// Configures an ONNX export. A module is written by the translator given to this export for it (<see cref="Module{T}"/>,
+/// or <see cref="Lambda"/> for the lambdas of one name), else by itself (<see cref="IOnnxExportable"/>: every built-in
+/// layer, and the builder's lambdas <see cref="OnnxExport.MeanOverTime"/>, <see cref="OnnxExport.FirstStep"/>,
+/// <see cref="OnnxExport.LastStep"/>, <see cref="OnnxExport.Reshape"/> and <see cref="OnnxExport.ColumnsToSequence"/>); any
+/// other module is refused naming it. Inputs are float32 (token ids too, as
 /// in Idrak); the batch dimension is dynamic. The graph has one input and one output, as an Idrak module does.
 /// </summary>
 public sealed class OnnxExporter
@@ -154,7 +155,8 @@ public sealed class OnnxExporter
         }
 
         return module is INamedLambda named && _lambdas.TryGetValue(named.Name, out var forLambda) ? forLambda(g, module, x, shape)
-            : throw new NotSupportedException($"{module.GetType().Name} ({module.DisplayName}) has no translator in this export (give it one with Module<{module.GetType().Name}>(...)); "
-                + "the built-in layers' translators are not on the new design yet.");
+            : module is IOnnxExportable exportable ? exportable.ExportOnnx(g, x, shape)
+            : throw new NotSupportedException($"{module.GetType().Name} ({module.DisplayName}) has no translator in this export and does not write itself "
+                + $"(IOnnxExportable): give it one with Module<{module.GetType().Name}>(...).");
     }
 }

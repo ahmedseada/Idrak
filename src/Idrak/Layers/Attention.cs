@@ -19,8 +19,12 @@ namespace Idrak.Layers;
 /// (<see cref="FromWeights"/>: [dim, 3 · heads · headDim]).
 /// </para>
 /// </summary>
-public sealed class MultiHeadAttention : Module, ICachedModule, IAttentionCacheInfo
+public sealed class MultiHeadAttention : Module, ICachedModule, IAttentionCacheInfo, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.Attention(graph, this, input, outputShape);
+
     private readonly Linear _qkv;
     private readonly Linear _output;
     private readonly Dropout? _dropout;
@@ -474,8 +478,12 @@ public enum BlockNormalization
 /// (or the block's own activation) of width ffDim between two projections, or a <see cref="Layers.FeedForward"/> block of its own
 /// (gated or plain, with or without biases).
 /// </summary>
-public sealed class TransformerEncoderLayer : Module, ICachedModule
+public sealed class TransformerEncoderLayer : Module, ICachedModule, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.EncoderLayer(graph, this, input, outputShape);
+
     private readonly NormPlacement _placement;
     private Module _norm1;                                                  // a LayerNorm or an RMSNorm (Normalization)
     private readonly MultiHeadAttention _attention;
@@ -778,8 +786,12 @@ public sealed class TransformerEncoderLayer : Module, ICachedModule
 /// Adds fixed sinusoidal position information to [batch, time, dim] embeddings, so attention can tell
 /// positions apart. Supports sequences up to <see cref="MaxLength"/>.
 /// </summary>
-public sealed class PositionalEncoding : Module, ICachedModule, IPositionAware
+public sealed class PositionalEncoding : Module, ICachedModule, IPositionAware, Idrak.Onnx.Abstractions.IOnnxExportable
 {
+    /// <inheritdoc />
+    Idrak.Onnx.Abstractions.OnnxValue Idrak.Onnx.Abstractions.IOnnxExportable.ExportOnnx(Idrak.Onnx.Abstractions.OnnxGraph graph, Idrak.Onnx.Abstractions.OnnxValue input,
+        IReadOnlyList<int> outputShape) => Idrak.Onnx.OnnxLayerExports.PositionalEncoding(graph, this, input, outputShape);
+
     private Tensor _table;
 
     /// <summary>Precomputes the encodings.</summary>
