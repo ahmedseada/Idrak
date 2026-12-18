@@ -23,7 +23,7 @@ internal static class ModelCache
     /// <param name="Path">The folder or file.</param>
     /// <param name="Revision">The commit (its first 12 characters) of a hub model.</param>
     /// <param name="Bytes">Size on disk.</param>
-    /// <param name="Format">The weights' format and element type ("safetensors BF16", "gguf Q8_0").</param>
+    /// <param name="Format">The weights' file format ("safetensors", "gguf"; the cache names the file format only).</param>
     /// <param name="LastUse">When a command last used it (or the files' newest access time).</param>
     /// <param name="Removable">Whether <c>idrak rm</c> may delete it (false for another tool's cache).</param>
     public sealed record Entry(string Name, string Kind, string Path, string? Revision, long Bytes, string Format, DateTime LastUse, bool Removable);

@@ -69,9 +69,9 @@ internal sealed class SearchCommand : Command
         bool all = context.Flag("--all");
         var found = Shared.Hub.SearchAsync(query, Math.Min(1000, all ? limit : Math.Max(50, limit * 5)), Shared.Hub.Token(context), ModelCache.Downloader(context))
             .GetAwaiter().GetResult();
-        // The families and GGUF architectures: listing them is not on the new design yet, so none is known.
-        var families = new HashSet<string>(StringComparer.Ordinal);
-        var ggufArchitectures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // The families and GGUF architectures this tool reads: the built-in ones (Idrak.Text.Plugins' BuiltInFamilies, the
+        // families the model cache reads GGUF files through), each asked whether it states the checkpoint's name.
+        var families = Idrak.Text.Plugins.BuiltInFamilies.All;
         var rows = new List<Result>();
         foreach (var item in found.OfType<JsonObject>())
         {
@@ -88,9 +88,9 @@ internal sealed class SearchCommand : Command
             }
 
             string? why = isGguf
-                ? ggufArchitecture is null ? "GGUF architecture not reported" : ggufArchitectures.Contains(ggufArchitecture) ? null : $"GGUF architecture {ggufArchitecture}: finding it is not on the new design yet"
+                ? ggufArchitecture is null ? "GGUF architecture not reported" : ReadsGguf(families, ggufArchitecture) ? null : $"GGUF architecture {ggufArchitecture} not registered"
                 : isSafetensors
-                    ? family is null ? "no family in config.json" : families.Contains(family) ? null : $"family {family}: finding it is not on the new design yet"
+                    ? family is null ? "no family in config.json" : Reads(families, family) ? null : $"family {family} not registered"
                     : "neither safetensors nor GGUF weights";
             if (why is not null && !all)
             {
@@ -136,4 +136,39 @@ internal sealed class SearchCommand : Command
     }
 
     private sealed record Result(string Id, string Kind, string? Family, long Downloads, long Likes, string? Problem);
+
+    // Whether one of the families states the architecture name (config.json's "architectures" entry), each asked in turn.
+    private static bool Reads(IFamilyProvider families, string name)
+    {
+        foreach (var family in families.Families)
+        {
+            foreach (string own in family.Names)
+            {
+                if (string.Equals(own, name, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // Whether one of the families' GGUF mappings states the architecture (a .gguf file's general.architecture, its case
+    // as llama.cpp's names have it or not), each asked in turn.
+    private static bool ReadsGguf(IFamilyProvider families, string name)
+    {
+        foreach (var architecture in families.GgufArchitectures)
+        {
+            foreach (string own in architecture.Names)
+            {
+                if (string.Equals(own, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 }

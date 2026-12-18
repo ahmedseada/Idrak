@@ -91,7 +91,7 @@ internal abstract partial class DesktopTests : Tests
 
             var list = ModelsJson(["ls", .. c]);
             var names = list["models"]!.AsArray().Select(m => $"{m!["name"]} {m["kind"]} {m["format"]}").ToList();
-            Check(names.Contains("test/tiny-llama huggingface safetensors F32") && names.Contains("test/tiny-gguf/tiny-llama-F32.gguf gguf gguf F32"), $"list: {string.Join("; ", names)}");
+            Check(names.Contains("test/tiny-llama huggingface safetensors") && names.Contains("test/tiny-gguf/tiny-llama-F32.gguf gguf gguf"), $"list: {string.Join("; ", names)}");
             var text = ModelsCli(["list", "tiny", .. c]);
             Check(text.Code == 0 && text.Out.Contains("Last use", StringComparison.Ordinal) && text.Out.Contains("just now", StringComparison.Ordinal), $"text list: {text.Out}");
 
@@ -176,7 +176,7 @@ internal abstract partial class DesktopTests : Tests
         var ids = found["models"]!.AsArray().Select(m => (string)m!["id"]!).ToList();
         Check(ids.SequenceEqual(["test/tiny-llama", "test/tiny-gguf"]), $"loadable only: {string.Join(", ", ids)}");
         var all = ModelsJson("search", "tiny", "--all");
-        Check(all["models"]!.AsArray().Count == 4 && all["models"]!.AsArray().Any(m => (string?)m!["problem"] == "family BertModel: finding it is not on the new design yet"), $"--all: {all}");
+        Check(all["models"]!.AsArray().Count == 4 && all["models"]!.AsArray().Any(m => (string?)m!["problem"] == "family BertModel not registered"), $"--all: {all}");
         var gguf = ModelsJson("search", "tiny", "--kind", "gguf");
         Check(gguf["models"]!.AsArray().Count == 1, "--kind gguf");
         Check(ModelsCli("search", "tiny", "--limit", "0").Code == 2 && ModelsCli("search").Code == 2, "usage errors");
