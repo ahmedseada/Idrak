@@ -1,12 +1,15 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Models.Abstractions;
+
 namespace Idrak.Models;
 
 /// <summary>
 /// Where a model comes from: a local folder, a GGUF file, a model of the local model store ("store:qwen3:8b", see
-/// <see cref="LocalStoreModel"/>), or a Hugging Face model id such as "Qwen/Qwen3-0.6B". Picking the source that resolves
-/// a name is not on the new design yet.
+/// <see cref="LocalStoreModel"/>), or a Hugging Face model id such as "Qwen/Qwen3-0.6B". A folder is itself; any other name
+/// goes to the sources the caller hands over (<see cref="ModelSourceOptions.Sources"/>), asked in order: <see cref="Gguf"/>
+/// and <see cref="Store"/> here, Idrak.Data's <c>HuggingFaceModels.Source</c> for Hugging Face ids.
 /// </summary>
 public static class ModelSource
 {
@@ -54,24 +57,83 @@ public static class ModelSource
         !Directory.Exists(model) && !Path.IsPathRooted(model) && model.Count(c => c == '/') == 1 && !model.StartsWith('.') && !model.Contains('\\');
 
     /// <summary>
-    /// The local folder of <paramref name="model"/>: the folder itself, a .gguf file's prepared folder, or what another
-    /// source makes of it (a Hugging Face id found in a cache or downloaded, with Idrak.Data). With
-    /// <paramref name="download"/> false, only the caches are searched. Picking the source is not on the new design yet.
+    /// The local folder of <paramref name="model"/>: the folder itself, or what the first of <paramref name="sources"/> that
+    /// takes the name makes of it (a .gguf file's prepared folder, a Hugging Face id found in a cache or downloaded, with
+    /// Idrak.Data). With <paramref name="download"/> false, only the caches are searched.
     /// </summary>
-    public static string Resolve(string model, string revision = "main", string? token = null, IDownloader? downloader = null, bool download = true) =>
-        Resolve(model, Options(revision, token, downloader, download));
+    /// <exception cref="DirectoryNotFoundException">Not a folder, and none of the sources takes the name.</exception>
+    public static string Resolve(string model, string revision = "main", string? token = null, IDownloader? downloader = null, bool download = true,
+        IReadOnlyList<IModelSource>? sources = null) =>
+        Resolve(model, Options(revision, token, downloader, download, sources));
 
     /// <summary>
-    /// <see cref="Resolve(string, string, string?, IDownloader?, bool)"/> with the source's options given whole: their
+    /// <see cref="Resolve(string, string, string?, IDownloader?, bool, IReadOnlyList{IModelSource}?)"/> with the source's options given whole: their
     /// <see cref="ModelSourceOptions.Progress"/> told how a download goes (a model found in a cache reports nothing).
     /// </summary>
+    /// <exception cref="DirectoryNotFoundException">Not a folder, and none of the options' sources takes the name.</exception>
     public static string Resolve(string model, ModelSourceOptions options)
     {
+        ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(options);
-        return NotOnTheNewDesign.Yet<IModelSource>($"Picking the source that resolves '{model}'").Resolve(model, options);
+        if (Directory.Exists(model))
+        {
+            return model;
+        }
+
+        foreach (var source in options.Sources)
+        {
+            if (source.CanResolve(model))
+            {
+                return source.Resolve(model, options);
+            }
+        }
+
+        string handed = options.Sources.Count == 0 ? "none" : string.Join(", ", options.Sources.Select(s => s.Name));
+        throw new DirectoryNotFoundException(IsModelId(model)
+            ? $"'{model}' reads as a Hugging Face model id, but none of the sources handed over resolves those ({handed}); give Idrak.Data's HuggingFaceModels.Source in ModelSourceOptions.Sources."
+            : $"'{model}' is neither a folder nor a name one of the sources handed over resolves ({handed}).");
     }
 
-    /// <summary>The options <see cref="Resolve(string, string, string?, IDownloader?, bool)"/> passes to a source: the revision, token, downloader and download switch.</summary>
-    public static ModelSourceOptions Options(string revision = "main", string? token = null, IDownloader? downloader = null, bool download = true) =>
-        new() { Revision = revision, Token = token, Download = download, Downloader = downloader };
+    /// <summary>The options <see cref="Resolve(string, string, string?, IDownloader?, bool, IReadOnlyList{IModelSource}?)"/> passes to a source: the revision, token, downloader, download switch and the sources.</summary>
+    public static ModelSourceOptions Options(string revision = "main", string? token = null, IDownloader? downloader = null, bool download = true,
+        IReadOnlyList<IModelSource>? sources = null) =>
+        new() { Revision = revision, Token = token, Download = download, Downloader = downloader, Sources = sources ?? [] };
+
+    /// <summary>
+    /// The source of a .gguf file: the folder describing it in the Hugging Face layout, made once (<see cref="GgufModel.Prepare"/>)
+    /// under <paramref name="cacheRoot"/> (default: the library's cache folder), read through <paramref name="families"/>' GGUF mappings.
+    /// </summary>
+    public static IModelSource Gguf(IFamilyProvider families, string? cacheRoot = null)
+    {
+        ArgumentNullException.ThrowIfNull(families);
+        return new DelegateModelSource("gguf", model => File.Exists(model) && model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase),
+            (model, _) => GgufModel.Prepare(model, cacheRoot, families));
+    }
+
+    /// <summary>
+    /// The source of the local model store's names ("store:qwen3:8b"): the model's GGUF file (<see cref="LocalStoreModel"/>),
+    /// read in place and prepared as <see cref="Gguf"/> prepares one.
+    /// </summary>
+    public static IModelSource Store(IFamilyProvider families, string? cacheRoot = null)
+    {
+        ArgumentNullException.ThrowIfNull(families);
+        return new DelegateModelSource("store", model => StorePrefix(model) > 0, (model, options) =>
+        {
+            string blob = LocalStoreModel(model[StorePrefix(model)..]);
+            options.Downloader?.Log?.Invoke($"{model}: the local model store's file {blob}");
+            return GgufModel.Prepare(blob, cacheRoot, families);
+        });
+    }
+
+    // The length of the local model store's prefix on a model name ("store:"), else 0.
+    private static int StorePrefix(string model) => model.StartsWith("store:", StringComparison.OrdinalIgnoreCase) ? 6 : 0;
+
+    private sealed class DelegateModelSource(string name, Func<string, bool> canResolve, Func<string, ModelSourceOptions, string> resolve) : IModelSource
+    {
+        public string Name => name;
+
+        public bool CanResolve(string model) => canResolve(model);
+
+        public string Resolve(string model, ModelSourceOptions options) => resolve(model, options);
+    }
 }

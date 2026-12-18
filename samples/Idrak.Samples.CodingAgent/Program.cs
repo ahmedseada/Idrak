@@ -143,7 +143,7 @@ static Func<Optimizer, int, ILearningRateScheduler> ScheduleNamed(string name) =
 
 // A model folder, or a Hugging Face model id (owner/name): found in a cache or downloaded (with progress) on first use.
 static string ResolveModel(string model) =>
-    ModelSource.Resolve(model, downloader: new Idrak.Data.ConsoleStatus().CreateDownloader());
+    ModelSource.Resolve(model, downloader: new Idrak.Data.ConsoleStatus().CreateDownloader(), sources: [Idrak.Data.HuggingFaceModels.Source]);
 
 // npm packages of the tasks' shared projects, installed once (each run links them instead of installing).
 static async Task InstallDependencies(IEnumerable<CodingTask> tasks)

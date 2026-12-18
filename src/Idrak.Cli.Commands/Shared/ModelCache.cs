@@ -233,7 +233,7 @@ internal static class ModelCache
             try
             {
                 // Hugging Face's own cache too (models fetched with other tools), as loading does.
-                string folder = ModelSource.Resolve(model, downloader: Downloader(context), download: false);
+                string folder = ModelSource.Resolve(model, downloader: Downloader(context), download: false, sources: Sources(context.CacheFolder));
                 return new Local(model, folder, null);
             }
             catch (DirectoryNotFoundException)
@@ -243,6 +243,14 @@ internal static class ModelCache
 
         return null;
     }
+
+    /// <summary>
+    /// The sources a model name resolves through in this tool, asked in order: a .gguf file and the local model store's names
+    /// (prepared under <paramref name="cacheFolder"/>, null for the library's cache folder, read through the built-in
+    /// families), then Hugging Face ids.
+    /// </summary>
+    public static IReadOnlyList<IModelSource> Sources(string? cacheFolder) =>
+        [ModelSource.Gguf(Idrak.Text.Plugins.BuiltInFamilies.All, cacheFolder), ModelSource.Store(Idrak.Text.Plugins.BuiltInFamilies.All, cacheFolder), HuggingFaceModels.Source];
 
     /// <summary>The checkpoint's tensors by Hugging Face name (safetensors or GGUF), through the format that opens the path (<see cref="FormatOf"/>).</summary>
     public static ITensorStore OpenTensors(string path)

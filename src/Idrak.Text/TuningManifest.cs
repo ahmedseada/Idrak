@@ -90,7 +90,11 @@ public sealed record TuningManifest
     public PretrainedModel LoadModel(string folder, Device? device = null, PretrainedOptions? options = null)
     {
         device ??= options?.Device ?? Device.Cpu;
-        var model = PretrainedModel.Load(ModelSource.Resolve(BaseModel), (options ?? new PretrainedOptions()) with
+        // The base: a folder, a Hugging Face id (Idrak.Data's source), or a .gguf file or store name when the options hand families over.
+        IReadOnlyList<Idrak.Abstraction.Formats.IModelSource> sources = options?.Families is { } families
+            ? [ModelSource.Gguf(families), ModelSource.Store(families), Idrak.Data.HuggingFaceModels.Source]
+            : [Idrak.Data.HuggingFaceModels.Source];
+        var model = PretrainedModel.Load(ModelSource.Resolve(BaseModel, sources: sources), (options ?? new PretrainedOptions()) with
         {
             Device = device, MergeAdapter = folder, ChatTemplateReader = options?.ChatTemplateReader ?? JinjaChatTemplate.Reader,
         });

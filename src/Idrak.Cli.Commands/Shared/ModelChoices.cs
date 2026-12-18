@@ -286,7 +286,7 @@ internal static class ModelChoices
             throw new InvalidOperationException($"{model} is not in the cache ({context.CacheFolder}). Download it first: idrak pull {model}");
         }
 
-        string folder = ModelSource.Resolve(model, token: Hub.Token(context), downloader: Http.Downloader(context));
+        string folder = ModelSource.Resolve(model, token: Hub.Token(context), downloader: Http.Downloader(context), sources: ModelCache.Sources(context.CacheFolder));
         ModelCache.Touch(context.CacheFolder, folder);
         return folder;
     }

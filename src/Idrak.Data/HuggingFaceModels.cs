@@ -28,8 +28,12 @@ public static class HuggingFaceModels
     /// </summary>
     public const string PullMarker = ".idrak-pull";
 
-    // It leaves Idrak's own sources the names they own (a .gguf file, "store:…").
-    internal static IModelSource Source { get; } = new HubSource();
+    /// <summary>
+    /// The source of Hugging Face model ids ("owner/name"): the Hugging Face cache, then Idrak's downloads, or a download
+    /// when <see cref="ModelSourceOptions.Download"/> allows one. Hand it over in <see cref="ModelSourceOptions.Sources"/>
+    /// (or <c>ModelSource.Resolve</c>'s sources); it leaves Idrak's own sources the names they own (a .gguf file, "store:…").
+    /// </summary>
+    public static IModelSource Source { get; } = new HubSource();
 
     /// <summary>Downloads the files the library reads of a Hugging Face model (once) and returns their folder.</summary>
     public static Task<string> DownloadAsync(string repo, string revision = "main", string? token = null, IDownloader? downloader = null,

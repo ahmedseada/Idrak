@@ -29,6 +29,14 @@ public sealed record ModelSourceOptions
     /// cache downloads nothing and reports nothing.
     /// </summary>
     public IProgress<ModelPullProgress>? Progress { get; init; }
+
+    /// <summary>
+    /// The sources a name that is not a folder is resolved through, asked in order: the first whose
+    /// <see cref="IModelSource.CanResolve"/> takes the name resolves it (Idrak's <c>ModelSource.Gguf</c> and
+    /// <c>ModelSource.Store</c>, Idrak.Data's <c>HuggingFaceModels.Source</c> for Hugging Face ids). None by default: then
+    /// only a folder resolves, and any other name is refused naming the sources handed over.
+    /// </summary>
+    public IReadOnlyList<IModelSource> Sources { get; init; } = [];
 }
 
 /// <summary>How far a model's download is: the bytes received of all its files to download, the files done, the file now.</summary>
@@ -47,7 +55,7 @@ public sealed record ModelPullProgress(string Model, long Received, long Total, 
 /// <summary>
 /// A kind of model name ("store:qwen3:8b", "owner/name", a folder …) that loading a model resolves: it says which names
 /// are its own and turns one into a local folder (or a path a checkpoint format reads, such as a .gguf file's prepared
-/// folder). Picking the source of a name among several is not on the new design yet.
+/// folder). The caller hands its sources over (<see cref="ModelSourceOptions.Sources"/>), and they are asked in order.
 /// </summary>
 public interface IModelSource
 {

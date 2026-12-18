@@ -84,7 +84,7 @@ var cacheFormat = KeyValueFormat.Float32;
 
 // A model folder, or a Hugging Face model id (owner/name): found in a cache or downloaded (with progress) on first use.
 static string ResolveModel(string model) =>
-    ModelSource.Resolve(model, downloader: new Idrak.Data.ConsoleStatus().CreateDownloader());
+    ModelSource.Resolve(model, downloader: new Idrak.Data.ConsoleStatus().CreateDownloader(), sources: [Idrak.Data.HuggingFaceModels.Source]);
 
 // The sampling chat uses (Qwen3's recommended settings for thinking mode).
 GenerationOptions ChatSampling() => new() { Temperature = 0.6f, TopK = 20, TopP = 0.95f, RepeatPenalty = 1f, NumCtx = context };

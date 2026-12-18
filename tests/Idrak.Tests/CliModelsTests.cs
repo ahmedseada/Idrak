@@ -18,6 +18,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli models: pull (transformers and GGUF, resume, dry run, offline), list, rm with --yes and --dry-run, against a local hub", CliModelsPullListRm),
         ("cli models: search keeps loadable models (the families and GGUF architectures it finds)", CliModelsSearch),
+        ("model sources: a folder resolves as itself; another name goes to the first of the sources handed over that takes it (a .gguf file to ModelSource.Gguf's prepared folder, read through the families given); one none takes is refused naming them, a Hugging Face id naming Idrak.Data's source", ModelSources),
         ("cli models: show, inspect, verify, diff and memory read fixtures without loading", CliModelsReadOnly),
         ("cli models: alias set/list/rm in the config, read by every model argument", CliModelsAliases),
         ("cli models: every model command has help with examples, distinct short forms, no provider names", CliModelsHelp),
@@ -119,6 +120,52 @@ internal abstract partial class DesktopTests : Tests
         {
             Directory.Delete(cache, true);
         }
+    }
+
+    private static void ModelSources(Device device)
+    {
+        _ = device;
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-sources-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            Check(ModelSource.Resolve(folder) == folder, "a folder resolves as itself, with no source handed over");
+            var first = new TestSource("first", m => m.StartsWith("a/", StringComparison.Ordinal), folder);
+            var second = new TestSource("second", _ => true, "elsewhere");
+            Check(ModelSource.Resolve("a/b", sources: [first, second]) == folder && ModelSource.Resolve("c/d", sources: [first, second]) == "elsewhere"
+                  && first.Asked == 2 && second.Asked == 1, $"the first source that takes a name resolves it ({first.Asked}, {second.Asked} asked)");
+            ThrowsNaming<DirectoryNotFoundException>(() => ModelSource.Resolve("owner/name"), "a Hugging Face id with no source", "(none)", "HuggingFaceModels.Source");
+            ThrowsNaming<DirectoryNotFoundException>(() => ModelSource.Resolve("no-such-model", sources: [first]), "a name no source takes", "(first)");
+
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string gguf = TestData("gguf/tiny-llama.gguf");
+            string prepared = ModelSource.Resolve(gguf, sources: [ModelSource.Store(families, folder), ModelSource.Gguf(families, folder)]);
+            Check(GgufModel.IsPrepared(prepared) && GgufModel.SourceOf(prepared) == Path.GetFullPath(gguf) && prepared.StartsWith(folder, StringComparison.Ordinal),
+                $"a .gguf file prepared under the cache root given: {prepared}");
+            Check(ModelSource.Store(families).CanResolve("store:qwen3:8b") && !ModelSource.Gguf(families).CanResolve("store:qwen3:8b")
+                  && Idrak.Data.HuggingFaceModels.Source.CanResolve("owner/name") && !Idrak.Data.HuggingFaceModels.Source.CanResolve("store:owner/name")
+                  && !Idrak.Data.HuggingFaceModels.Source.CanResolve(gguf), "each source takes its own names only");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // A source of names that `takes` accepts, each resolved to `folder`; it counts the names it was asked about.
+    private sealed class TestSource(string name, Func<string, bool> takes, string folder) : Idrak.Abstraction.Formats.IModelSource
+    {
+        public int Asked { get; private set; }
+
+        public string Name => name;
+
+        public bool CanResolve(string model)
+        {
+            Asked++;
+            return takes(model);
+        }
+
+        public string Resolve(string model, Idrak.Abstraction.Formats.ModelSourceOptions options) => folder;
     }
 
     private static void CliModelsSearch(Device device)

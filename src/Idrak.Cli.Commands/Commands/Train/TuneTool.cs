@@ -478,7 +478,7 @@ internal sealed class TuneTool(ToolConsole console)
                 case "download":
                     foreach (var id in positional.Skip(1))
                     {
-                        string folder = ModelSource.Resolve(id, downloader: downloads);
+                        string folder = ModelSource.Resolve(id, downloader: downloads, sources: ModelCache.Sources(null));
                         _out.WriteLine($"{id}: {folder}");
                         foreach (var file in Directory.GetFiles(folder).Order(StringComparer.Ordinal))
                         {
@@ -1423,7 +1423,7 @@ internal sealed class TuneTool(ToolConsole console)
     // The model: the base, with the adapter merged as the weights are read (full speed) or kept separate (to train it).
     private PretrainedModel Load(bool merge)
     {
-        string folder = ModelSource.Resolve(baseModel, downloader: downloads);
+        string folder = ModelSource.Resolve(baseModel, downloader: downloads, sources: ModelCache.Sources(null));
         var watch = Stopwatch.StartNew();
         // Training keeps every layer on the device (a split model's crossings record no gradient): --offload stages what
         // does not fit, as before. Chat and evaluate take the weight placement (a split with the CPU when it does not fit).
