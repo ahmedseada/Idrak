@@ -285,9 +285,8 @@ internal sealed class CmsRevocationCheck
         return (null, first ?? $"{named}'s indirect list, whose issuer's certificate is neither trusted nor among the certificates the signature and the document carry");
     }
 
-    // Picking the signature services by their scheme is not on the new design yet.
-    private static byte[] Send(SignatureServiceRequest request) =>
-        throw new NotSupportedException("A timestamp or revocation request through the signature services by scheme is not on the new design yet.");
+    // A request through the check's own services, then the library's http and https.
+    private byte[] Send(SignatureServiceRequest request) => HttpSignatureService.Send(request, _options.Services);
 
     // Revocation data fetched from the addresses the certificate names (OCSP first, then its lists with their deltas), through
     // SignatureServices.

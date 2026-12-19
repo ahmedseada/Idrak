@@ -205,7 +205,7 @@ internal sealed class DataSynthCommand : Command
             };
             if (pageOutput != SyntheticPageOutput.Images)
             {
-                _ = NotOnTheNewDesign.Yet<IDocumentWriter>($"Picking the document writer '{options.Writer}' by its name");
+                _ = Idrak.Data.DocumentFiles.WriterOf(options.Writer);       // the library's writers by name ("pdf"): another is refused here
                 if (options.PagesPerDocument < 1)
                 {
                     throw new UsageException($"--pdf-pages needs a number of pages from 1, not {options.PagesPerDocument}.");

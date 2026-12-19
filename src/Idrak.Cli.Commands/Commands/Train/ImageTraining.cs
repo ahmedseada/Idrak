@@ -708,13 +708,15 @@ internal static class ImageTraining
         string layout;
         try
         {
-            var reader = NotOnTheNewDesign.Yet<IAnnotationFormat>(format == "auto" ? $"Picking the annotation format of {path}" : $"Picking the annotation format '{format}' by its name");
+            var reader = format == "auto"
+                ? Idrak.Data.AnnotationFormats.For(path) ?? throw new NotSupportedException("no annotation format reads it (coco, yolo, voc)")
+                : Idrak.Data.AnnotationFormats.Named(format);
             layout = reader.Name;
             dataset = reader.Read(path);
         }
         catch (NotSupportedException e)
         {
-            throw new UsageException($"{option} {path}: {e.Message}; --data-format takes auto, folder, masks or an annotation format.");
+            throw new UsageException($"{option} {path}: {e.Message}; --data-format takes auto, folder, masks or an annotation format (coco, yolo, voc).");
         }
 
         bool segment = task == ImageTask.Segmentation;

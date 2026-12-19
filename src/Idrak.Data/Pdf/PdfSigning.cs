@@ -474,9 +474,8 @@ internal static class PdfSigning
         }
     }
 
-    // Picking the signature services by their scheme is not on the new design yet.
-    private static byte[] Send(SignatureServiceRequest request) =>
-        throw new NotSupportedException("A timestamp or revocation request through the signature services by scheme is not on the new design yet.");
+    // A request through the signing's own services, then the library's http and https.
+    private static byte[] Send(SignatureServiceRequest request, SigningOptions options) => HttpSignatureService.Send(request, options.Services);
 
     // The signature's value timestamped by the authority the app named.
     private static (byte[] Token, CmsTimestamp Read) Timestamp(byte[] value, SigningOptions options, long maxBytes)
@@ -487,7 +486,7 @@ internal static class PdfSigning
         byte[] response = Send(new SignatureServiceRequest(authority, SignatureServiceKind.Timestamp)
         {
             Body = CmsTimestamp.Request(options.Digest, imprint, nonce), Timeout = options.Timeout, MaxResponseBytes = maxBytes,
-        });
+        }, options);
         var (token, read) = CmsTimestamp.FromResponse(response, imprint, nonce, authority.ToString());
         if (read.CheckToken() is { } broken)
         {
@@ -1070,7 +1069,7 @@ internal static class PdfSigning
                     byte[] answer = Send(new SignatureServiceRequest(new Uri(address), SignatureServiceKind.Ocsp)
                     {
                         Body = CmsRevocation.Request(certificate, issuer), Timeout = options.Timeout, MaxResponseBytes = maxBytes,
-                    });
+                    }, options);
                     if (CmsOcsp.Parse(answer).Failure is null)
                     {
                         ocsps.Add(answer);
@@ -1091,7 +1090,7 @@ internal static class PdfSigning
                     byte[] list = Send(new SignatureServiceRequest(new Uri(address), SignatureServiceKind.RevocationList)
                     {
                         Timeout = options.Timeout, MaxResponseBytes = maxBytes,
-                    });
+                    }, options);
                     CmsCrl.Parse(list);
                     crls.Add(list);
                     break;

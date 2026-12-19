@@ -99,4 +99,17 @@ public sealed record ReadOptions
     /// <c>node_modules</c>, …) to skip them too.
     /// </summary>
     public IReadOnlyCollection<string> SkippedFolders { get; init; } = DefaultSkippedFolders;
+
+    /// <summary>
+    /// Data file formats of one's own, asked in order before the library's: by extension (a file, a folder's files, an
+    /// archive's entries) and by name (a <see cref="Format"/> value, a dataset spec's <c>format=</c>). One with a library
+    /// format's name or extension takes its place. Empty (the default): the library's only.
+    /// </summary>
+    public IReadOnlyList<IDataFileFormat> FileFormats { get; init; } = [];
+
+    /// <summary>
+    /// Parquet codecs of one's own, asked in order by their id before the library's (uncompressed, Snappy, Gzip, Brotli,
+    /// LZ4 raw). Empty (the default): the library's only.
+    /// </summary>
+    public IReadOnlyList<IParquetCodec> ParquetCodecs { get; init; } = [];
 }

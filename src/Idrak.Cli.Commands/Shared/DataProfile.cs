@@ -305,7 +305,7 @@ internal sealed class DataProfile
         else if (File.Exists(full))
         {
             data = DatasetRows.FromFile(full, CodeFolders.Read);
-            format = System.IO.Path.GetExtension(full).TrimStart('.');      // naming its format by a lookup is not on the new design yet
+            format = DataFiles.FormatFor(full)?.Name.ToLowerInvariant() ?? System.IO.Path.GetExtension(full).TrimStart('.');
         }
         else
         {

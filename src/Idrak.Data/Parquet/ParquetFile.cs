@@ -26,8 +26,18 @@ public static class ParquetFile
         return (metadata.Long(3) ?? 0, [.. root.Children.Select(c => c.Name)]);
     }
 
-    /// <summary>The rows of a seekable Parquet stream, row group by row group; only <paramref name="columns"/> (top-level names) when given.</summary>
-    public static IEnumerable<JsonObject> ReadRows(Stream stream, IReadOnlyCollection<string>? columns = null)
+    /// <summary>
+    /// The codec of the Parquet compression id <paramref name="id"/> (a column chunk's "codec"): the first of
+    /// <paramref name="own"/> with that id, else the library's (0 uncompressed, 1 Snappy, 2 Gzip, 4 Brotli, 7 LZ4 raw).
+    /// </summary>
+    /// <exception cref="NotSupportedException">Another id: not registered.</exception>
+    public static IParquetCodec CodecOf(int id, IReadOnlyList<IParquetCodec>? own = null) => Codecs.Of(id, own);
+
+    /// <summary>
+    /// The rows of a seekable Parquet stream, row group by row group; only <paramref name="columns"/> (top-level names) when
+    /// given. Pages are decompressed by the first of <paramref name="codecs"/> with their codec's id, else the library's.
+    /// </summary>
+    public static IEnumerable<JsonObject> ReadRows(Stream stream, IReadOnlyCollection<string>? columns = null, IReadOnlyList<IParquetCodec>? codecs = null)
     {
         if (!stream.CanSeek)
         {
@@ -57,7 +67,7 @@ public static class ParquetFile
             {
                 var chunk = chunks.GetValueOrDefault(string.Join('\0', leaf.Path))
                             ?? throw new InvalidDataException($"Parquet row group has no column {string.Join('.', leaf.Path)}.");
-                data.Add(ReadColumn(stream, chunk.Struct(3)!, leaf));
+                data.Add(ReadColumn(stream, chunk.Struct(3)!, leaf, codecs));
             }
 
             var cursors = new int[data.Count];
@@ -393,15 +403,11 @@ public static class ParquetFile
 
     // ------------------------------------------------------------------ column chunks and pages
 
-    // Picking the codecs by their Parquet id is not on the new design yet.
-    private static IParquetCodec CodecOf(int id) =>
-        throw new NotSupportedException($"Parquet compression codec {id}: a codec by its id is not on the new design yet.");
-
-    private static ColumnData ReadColumn(Stream stream, ThriftStruct meta, Leaf leaf)
+    private static ColumnData ReadColumn(Stream stream, ThriftStruct meta, Leaf leaf, IReadOnlyList<IParquetCodec>? codecs)
     {
         int codec = meta.Int(4) ?? 0;
-        IParquetCodec? decoder = null;                              // looked up once, at the chunk's first compressed page
-        byte[] Decompress(ReadOnlySpan<byte> input, int size) => (decoder ??= CodecOf(codec)).Decompress(input, size);
+        IParquetCodec? decoder = null;                              // chosen once, at the chunk's first compressed page
+        byte[] Decompress(ReadOnlySpan<byte> input, int size) => (decoder ??= Codecs.Of(codec, codecs)).Decompress(input, size);
         long total = meta.Long(5) ?? 0;
         long dataOffset = meta.Long(9) ?? throw new InvalidDataException("Parquet column without a data page offset.");
         long start = meta.Long(11) is { } dict && dict > 0 && dict < dataOffset ? dict : dataOffset;

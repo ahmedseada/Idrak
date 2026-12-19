@@ -236,7 +236,7 @@ internal sealed class TrainCommand : Command
 
         return options || builder.CurrentShape.Count == 3
                || Directory.Exists(Path.Combine(data, "images")) && Directory.Exists(Path.Combine(data, "masks"))
-               || (File.Exists(data) || Directory.Exists(data)) && NotOnTheNewDesign.Yet<bool>($"Picking the annotation format of {data}");
+               || (File.Exists(data) || Directory.Exists(data)) && Idrak.Data.AnnotationFormats.For(data) is not null;
     }
 
     private static string NewRunFolder(CommandContext context, string name)

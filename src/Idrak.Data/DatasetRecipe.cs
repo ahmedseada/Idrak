@@ -13,11 +13,15 @@ public static class DatasetSpecExtensions
     {
         /// <summary>
         /// The rows of this source, with take / skip / columns applied (not yet normalized to chat or text); folders and
-        /// archives skip <paramref name="skippedFolders"/> (null: <see cref="ReadOptions.DefaultSkippedFolders"/>).
+        /// archives skip <paramref name="skippedFolders"/> (null: <see cref="ReadOptions.DefaultSkippedFolders"/>). The
+        /// source is opened by the first of <paramref name="sources"/> that takes it, else by the library's
+        /// (<see cref="DatasetSources"/>); its files are read with <paramref name="formats"/> and <paramref name="codecs"/>
+        /// of one's own before the library's (<see cref="ReadOptions.FileFormats"/>, <see cref="ReadOptions.ParquetCodecs"/>).
         /// </summary>
-        public DatasetRows Open(IDownloader? downloader = null, IReadOnlyCollection<string>? skippedFolders = null)
+        public DatasetRows Open(IDownloader? downloader = null, IReadOnlyCollection<string>? skippedFolders = null, IReadOnlyList<IDatasetSource>? sources = null,
+                                IReadOnlyList<IDataFileFormat>? formats = null, IReadOnlyList<IParquetCodec>? codecs = null)
         {
-            var data = spec.OpenSource(downloader, skippedFolders);
+            var data = spec.OpenSource(downloader, skippedFolders, sources, formats, codecs);
             if (spec.GetInt64("skip") is { } skip)
             {
                 data = data.Skip(skip);
@@ -36,22 +40,22 @@ public static class DatasetSpecExtensions
             return data;
         }
 
-        /// <summary>Downloads the source's files into the cache (without reading rows) and returns their local paths (folders skip <paramref name="skippedFolders"/>, as <see cref="Open"/>).</summary>
-        public IReadOnlyList<string> Download(IDownloader? downloader = null, IReadOnlyCollection<string>? skippedFolders = null) => spec.OpenSource(downloader, skippedFolders).Download();
+        /// <summary>
+        /// Downloads the source's files into the cache (without reading rows) and returns their local paths (folders skip
+        /// <paramref name="skippedFolders"/>, and the source is opened by <paramref name="sources"/> first, as <see cref="Open"/>).
+        /// </summary>
+        public IReadOnlyList<string> Download(IDownloader? downloader = null, IReadOnlyCollection<string>? skippedFolders = null, IReadOnlyList<IDatasetSource>? sources = null) =>
+            spec.OpenSource(downloader, skippedFolders, sources, null, null).Download();
 
         /// <summary>The chat mapping given by the user / assistant / system options, or null to detect the layout.</summary>
         public ChatMapping? Mapping => spec.Get("user") is { } user
             ? new ChatMapping { User = user, Assistant = spec.Get("assistant") ?? throw new ArgumentException($"{spec.Source}: user= needs assistant= too."), System = spec.Get("system") }
             : null;
 
-        // Trying the dataset sources (hf:, github:, kaggle:, zenodo:, http(s)://, folders, files) in order is not on the new
-        // design yet.
-        private static IDatasetSource? SourceFor(string source) =>
-            throw new NotSupportedException($"'{source}': a dataset source picked by its name or prefix is not on the new design yet.");
-
-        private DatasetRows OpenSource(IDownloader? downloader, IReadOnlyCollection<string>? skippedFolders)
+        private DatasetRows OpenSource(IDownloader? downloader, IReadOnlyCollection<string>? skippedFolders, IReadOnlyList<IDatasetSource>? sources,
+                                       IReadOnlyList<IDataFileFormat>? formats, IReadOnlyList<IParquetCodec>? codecs)
         {
-            var opener = SourceFor(spec.Source);
+            var opener = DatasetSources.For(spec.Source, sources);
             foreach (var key in spec.Options.Keys.Where(k => !DatasetSpec.CommonOptions.Contains(k, StringComparer.OrdinalIgnoreCase)
                                                              && opener?.Options.Contains(k, StringComparer.OrdinalIgnoreCase) != true))
             {
@@ -68,19 +72,31 @@ public static class DatasetSpecExtensions
                     var other => throw new ArgumentException($"{spec.Source}: text={other}: use lines, paragraphs or document."),
                 },
 
-                // A built-in format by its DataFormat name, or any one by its name.
-                Format = spec.Get("format") is { } format && Enum.TryParse<DataFormat>(format, ignoreCase: true, out var builtIn) ? builtIn : null,
-                FileFormat = spec.Get("format") is { } named && !Enum.TryParse<DataFormat>(named, ignoreCase: true, out _)
-                    ? throw new NotSupportedException($"{spec.Source}: the data file format '{named}' by name is not on the new design yet.")
-                    : (IDataFileFormat?)null,
+                // The format by its name: one of one's own first, else the library's (DataFormat's names).
+                FileFormat = spec.Get("format") is { } named ? Named(named, formats) : null,
+                FileFormats = formats ?? [],
+                ParquetCodecs = codecs ?? [],
                 JsonProperty = spec.Get("json_property"),
                 Documents = spec.Flag("documents"),
                 SkippedFolders = skippedFolders ?? ReadOptions.DefaultSkippedFolders,
             };
 
             var rows = opener?.Open(spec, read, downloader)
-                ?? throw new FileNotFoundException($"'{spec.Source}' is not a file, a folder or a known source (hf:, github:, kaggle:, zenodo:, http(s)://).");
+                ?? throw new FileNotFoundException($"'{spec.Source}' is not a file, a folder or a known source (hf:, github:, kaggle:, zenodo:, http(s)://"
+                                                   + $"{(sources is { Count: > 0 } ? $"; handed over: {string.Join(", ", sources.Select(s => s.Name))}" : "")}).");
             return DatasetRows.From(rows);
+
+            IDataFileFormat Named(string name, IReadOnlyList<IDataFileFormat>? own)
+            {
+                try
+                {
+                    return DataFiles.FormatNamed(name, own);
+                }
+                catch (NotSupportedException e)
+                {
+                    throw new ArgumentException($"{spec.Source}: format={name}: {e.Message}", e);
+                }
+            }
         }
     }
 }
@@ -148,6 +164,15 @@ public sealed record DatasetRecipe
     /// <see cref="ReadOptions.DefaultSkippedFolders"/>); as JSON, "skip_folders": [...].
     /// </summary>
     public IReadOnlyCollection<string>? SkippedFolders { get; init; }
+
+    /// <summary>Dataset sources of one's own, asked in order before the library's (<see cref="DatasetSources.Library"/>); empty: the library's only.</summary>
+    public IReadOnlyList<IDatasetSource> DataSources { get; init; } = [];
+
+    /// <summary>Data file formats of one's own, asked before the library's by extension and by name (<see cref="ReadOptions.FileFormats"/>).</summary>
+    public IReadOnlyList<IDataFileFormat> FileFormats { get; init; } = [];
+
+    /// <summary>Parquet codecs of one's own, asked by their id before the library's (<see cref="ReadOptions.ParquetCodecs"/>).</summary>
+    public IReadOnlyList<IParquetCodec> ParquetCodecs { get; init; } = [];
 
     /// <summary>A recipe of the given sources with the defaults.</summary>
     public static DatasetRecipe Of(params string[] sources) => new() { Sources = [.. sources.Select(DatasetSpec.Parse)] };
@@ -217,7 +242,7 @@ public sealed record DatasetRecipe
             throw new InvalidOperationException("The recipe has no sources.");
         }
 
-        var parts = Sources.Select(s => (Data: ChatRows.Normalize(s.Open(downloader, SkippedFolders), Kind, s.Mapping, System), s.Weight)).ToList();
+        var parts = Sources.Select(s => (Data: ChatRows.Normalize(s.Open(downloader, SkippedFolders, DataSources, FileFormats, ParquetCodecs), Kind, s.Mapping, System), s.Weight)).ToList();
         bool mix = MixByWeight ?? Sources.Any(s => s.Options.ContainsKey("weight"));
         var data = parts.Count == 1 ? parts[0].Data : mix ? DatasetRows.Mix(parts, Seed, Stop) : DatasetRows.Concat([.. parts.Select(p => p.Data)]);
         if (counts is not null)

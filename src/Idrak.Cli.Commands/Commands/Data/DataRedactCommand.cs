@@ -92,7 +92,7 @@ internal sealed class DataRedactCommand : Command
             }
 
             using (var destination = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var editor = NotOnTheNewDesign.Yet<IDocumentWriter>($"Picking the document writer 'pdf' by its name").Edit(document, destination, new DocumentWriteOptions()))
+            using (var editor = Idrak.Data.DocumentFiles.WriterOf(document.Format).Edit(document, destination, new DocumentWriteOptions()))
             {
                 int areas = 0;
                 using (var line = new ProgressLine(context, $"redacting {Path.GetFileName(input)}", document.PageCount, ProgressUnit.Items))

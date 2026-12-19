@@ -25,7 +25,35 @@ internal sealed class HttpSignatureService : ISignatureService
         Timeout = Timeout.InfiniteTimeSpan,                                     // each request's own timeout bounds it
     });
 
+    private static readonly HttpSignatureService HttpService = new(SignatureServices.Http);
+    private static readonly HttpSignatureService HttpsService = new(SignatureServices.Https);
+
     public HttpSignatureService(string scheme) => Name = scheme;
+
+    /// <summary>
+    /// Sends <paramref name="request"/> through the first of <paramref name="own"/> serving its address's scheme, else the
+    /// library's "http" or "https" service.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Another scheme: not registered.</exception>
+    internal static byte[] Send(SignatureServiceRequest request, IReadOnlyList<ISignatureService> own)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string scheme = request.Address.Scheme;
+        foreach (var service in own)
+        {
+            if (service.Name.Equals(scheme, StringComparison.OrdinalIgnoreCase))
+            {
+                return service.Send(request);
+            }
+        }
+
+        ISignatureService library = scheme.Equals(SignatureServices.Http, StringComparison.OrdinalIgnoreCase) ? HttpService
+            : scheme.Equals(SignatureServices.Https, StringComparison.OrdinalIgnoreCase) ? HttpsService
+            : throw new NotSupportedException($"No signature service serves '{scheme}' ({request.Address}): not registered (the library's: {SignatureServices.Http}, "
+                                              + $"{SignatureServices.Https}{(own.Count > 0 ? $"; handed over: {string.Join(", ", own.Select(s => s.Name))}" : "")}); "
+                                              + "a service of one's own goes in SigningOptions.Services or SignatureCheckOptions.Services.");
+        return library.Send(request);
+    }
 
     public string Name { get; }
 

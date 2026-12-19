@@ -18,7 +18,7 @@ namespace Idrak.Data.Abstractions;
 /// Options for any source: take, skip, weight, text (lines | paragraphs | document), documents (every file one row),
 /// columns (a,b,…), format (a data file format's name), json_property, and the chat
 /// mapping system, user, assistant (templates over columns such as <c>user={question}</c>). Idrak.Data opens it
-/// (<c>spec.Open()</c>; picking the source is not on the new design yet).
+/// (<c>spec.Open()</c>: the first of the sources a caller hands over that takes it, else the library's, <c>DatasetSources</c>).
 /// </summary>
 public sealed class DatasetSpec
 {

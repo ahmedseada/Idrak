@@ -46,7 +46,8 @@ internal sealed class DataCodeCommand : Command
               --max-time SECONDS    the longest the run takes before it writes what it has; 0 for none (IDRAK_CODE_MAX_TIME)
               --formats A,B         the row formats (IDRAK_CODE_FORMATS; JsonLines, the one Idrak.Data writes)
               --concurrency N       drafts proven at once; 0 for the CPU threads (IDRAK_CODE_CONCURRENCY)
-              --verifier NAME       the verifier that proves drafts, or none (IDRAK_CODE_VERIFIER)
+              --verifier NAME       the verifier that proves drafts, or none (IDRAK_CODE_VERIFIER; coding)
+              --list                the task families and verifiers (nothing is run)
 
         The split settings are recorded in the manifest; the group splits and the leakage check come with plan 36's G2.
 
@@ -64,8 +65,28 @@ internal sealed class DataCodeCommand : Command
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
+    public override IReadOnlyCollection<string> Flags { get; } = ["--list"];
+
     public override int Run(CommandContext context)
     {
+        if (context.Flag("--list"))
+        {
+            var names = new CodeExtractor { AvailableFamilies = CodingChoices.CodeTaskFamilies }.FamiliesFor(null);
+            context.Write("task families:");
+            foreach (var family in names)
+            {
+                context.Write($"  {family.Name}: {(family.Languages.Count == 0 ? "any language" : string.Join(", ", family.Languages))}");
+            }
+
+            context.Write(CodingChoices.CodeTaskVerifiers.Count == 0 ? "verifiers: none (drafts are written unproven)" : "verifiers:");
+            foreach (var verifier in CodingChoices.CodeTaskVerifiers)
+            {
+                context.Write("  " + verifier.Name);
+            }
+
+            return ExitCodes.Ok;
+        }
+
         if (context.Positional is not [var repository])
         {
             throw new UsageException("Give one repository or project folder: idrak data code REPO -o OUT.");
@@ -94,7 +115,10 @@ internal sealed class DataCodeCommand : Command
         CodeExtraction result;
         using (var line = new ProgressLine(context, $"data code {root}"))
         {
-            var extractor = new CodeExtractor(options) { Progress = line };
+            var extractor = new CodeExtractor(options)
+            {
+                Progress = line, AvailableFamilies = CodingChoices.CodeTaskFamilies, AvailableVerifiers = CodingChoices.CodeTaskVerifiers,
+            };
             result = extractor.RunAsync(source, output, context.TimeoutToken).GetAwaiter().GetResult();
             line.Finish();
         }
@@ -186,12 +210,12 @@ internal sealed class DataCodeCommand : Command
         return options;
     }
 
-    // The folders skipped unless named: the reader's own and the plain folder names the repository's .gitignore lists
-    // (test-output/, bin/ …: what the repository keeps out of itself). The coding languages' build and dependency folders
-    // came from the languages: listing them is not on the new design yet.
+    // The folders skipped unless named: the reader's own, the coding languages' build and dependency folders (the tool's
+    // languages, CodeFolders), and the plain folder names the repository's .gitignore lists (test-output/, bin/ …: what the
+    // repository keeps out of itself).
     internal static IReadOnlyList<string> DefaultSkipped(string root)
     {
-        var folders = new List<string>(ReadOptions.DefaultSkippedFolders);
+        var folders = new List<string>(CodeFolders.Skipped);
 
         string ignore = Path.Combine(root, ".gitignore");
         if (File.Exists(ignore))

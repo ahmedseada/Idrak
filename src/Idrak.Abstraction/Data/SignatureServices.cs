@@ -52,19 +52,31 @@ public sealed record SignatureServiceRequest(Uri Address, SignatureServiceKind K
 /// <summary>
 /// Reaches the services a signature needs on a network: a timestamp authority, a revocation list's distribution point, a
 /// status responder, for the address scheme it serves ("http", "https"). A service is asked only for what the app named
-/// (a timestamp authority) or turned on (fetching revocation data).
+/// (a timestamp authority) or turned on (fetching revocation data). An app reaches them its own way (a proxy,
+/// credentials, an offline cache) by handing its own to the signing or the check (<see cref="SigningOptions.Services"/>,
+/// <see cref="SignatureCheckOptions.Services"/>): one serving a library scheme takes the library's place.
 /// </summary>
 public interface ISignatureService
 {
+    /// <summary>The address scheme it serves ("http", "https"; ignoring case).</summary>
+    string Name { get; }
+
     /// <summary>Sends <paramref name="request"/> and gives back the answer's bytes (the service's DER answer).</summary>
     /// <exception cref="IOException">The service could not be reached, refused the request or answered past the request's limits (the message says which).</exception>
     byte[] Send(SignatureServiceRequest request, CancellationToken cancellation = default);
 }
 
 /// <summary>
-/// The signature services. The library's (Idrak.Data): "http" and "https", over the base library's HTTP client. Picking
-/// one by the address scheme it serves is not on the new design yet.
+/// The signature services. The library's (Idrak.Data): "http" and "https", over the base library's HTTP client. A request
+/// goes to the first service the signing or the check was handed (<see cref="SigningOptions.Services"/>,
+/// <see cref="SignatureCheckOptions.Services"/>) that serves its address's scheme, else to the library's; another scheme
+/// is not registered.
 /// </summary>
 public static class SignatureServices
 {
+    /// <summary>The library's scheme "http".</summary>
+    public const string Http = "http";
+
+    /// <summary>The library's scheme "https".</summary>
+    public const string Https = "https";
 }

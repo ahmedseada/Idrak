@@ -184,6 +184,9 @@ internal sealed class TuneCommand : Command
         return code;
     }
 
+    // Whether `name` is a tuning data format's (the library's: messages, sharegpt, transcripts).
+    private static bool IsDataFormat(string name) => TuningDataFormats.Library.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
     // The tune.json given with --config (only when given: the default config file holds no tune settings).
     private JsonObject? ReadSettings(CommandContext context)
     {
@@ -198,9 +201,11 @@ internal sealed class TuneCommand : Command
         if (json["format"] is { } format && (format.GetValueKind() != JsonValueKind.String || (string?)format != Format))
         {
             string? name = format.GetValueKind() == JsonValueKind.String ? (string?)format : null;
-            if (name is null || json.ContainsKey("data-format") || json.ContainsKey("data_format"))
+            if (name is null || !name.Equals("auto", StringComparison.OrdinalIgnoreCase) && !IsDataFormat(name)
+                || json.ContainsKey("data-format") || json.ContainsKey("data_format"))
             {
-                throw new UsageException($"{path}: format {format.ToJsonString()} is not a tune.json ({Format}) nor a data format (auto, or a data format's name).");
+                throw new UsageException($"{path}: format {format.ToJsonString()} is not a tune.json ({Format}) nor a data format "
+                                         + $"(auto, {string.Join(", ", TuningDataFormats.Library.Select(f => f.Name))}).");
             }
 
             json.Remove("format");

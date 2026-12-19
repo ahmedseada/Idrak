@@ -163,6 +163,12 @@ public sealed record SignatureCheckOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Signature services of one's own, asked in order by the scheme they serve (<see cref="ISignatureService.Name"/>)
+    /// before the library's "http" and "https" (<see cref="SignatureServices"/>); empty (the default): the library's only.
+    /// </summary>
+    public IReadOnlyList<ISignatureService> Services { get; init; } = [];
+
+    /// <summary>
     /// The fewest bits an RSA key of a signer's path may have, the signer's own and the trusted one's included (2048, as
     /// pyHanko's default policy; <see cref="MinimumRsaKeyBitsVariable"/>): a path with a shorter key fails the chain step,
     /// naming the key and its size, while its signatures still verify. 0 takes a key of any size (an archive of old
@@ -443,6 +449,12 @@ public sealed record SigningOptions(X509Certificate2 Certificate)
 
     /// <summary>How long a service asked (the timestamp authority, a revocation address) may take to answer (30 seconds).</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Signature services of one's own, asked in order by the scheme they serve (<see cref="ISignatureService.Name"/>)
+    /// before the library's "http" and "https" (<see cref="SignatureServices"/>); empty (the default): the library's only.
+    /// </summary>
+    public IReadOnlyList<ISignatureService> Services { get; init; } = [];
 
     /// <summary>Why it is signed, or null.</summary>
     public string? Reason { get; init; }

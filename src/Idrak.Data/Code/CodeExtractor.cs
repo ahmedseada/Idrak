@@ -53,11 +53,94 @@ public sealed record CodeExtraction(string Output, string ManifestPath, JsonObje
 /// <param name="options">The run's settings; null for the defaults.</param>
 public sealed class CodeExtractor(CodeExtractorOptions? options = null)
 {
-    // Looking up the task families by name is not on the new design yet.
-    private static ITaskFamily FamilyNamed(string name) => throw new NotSupportedException($"The task family '{name}' by name is not on the new design yet.");
+    // The library's language-neutral family.
+    private static readonly FileTextFamily FileText = new();
 
     /// <summary>The run's settings.</summary>
     public CodeExtractorOptions Options { get; } = options ?? new CodeExtractorOptions();
+
+    /// <summary>
+    /// Task families of one's own (a language plug-in's, such as Idrak.Text.Plugins' C# families), asked by name
+    /// (<see cref="CodeExtractorOptions.Families"/>) before the library's "file-text" (<see cref="FileTextFamily"/>); with
+    /// no names, the library's and every one of these run, in that order.
+    /// </summary>
+    public IReadOnlyList<ITaskFamily> AvailableFamilies { get; init; } = [];
+
+    /// <summary>
+    /// Verifiers of one's own (Idrak.Reinforcement.Plugins' "coding"), asked by name (<see cref="CodeExtractorOptions.Verifier"/>);
+    /// with no name, the first of them; none handed over, or "none": the drafts are written unproven.
+    /// </summary>
+    public IReadOnlyList<ITaskVerifier> AvailableVerifiers { get; init; } = [];
+
+    /// <summary>The row filters every family's rows pass through, in order; empty (the default): none.</summary>
+    public IReadOnlyList<IRowFilter> RowFilters { get; init; } = [];
+
+    /// <summary>The families a run of <paramref name="names"/> (null: all) runs: each by name, the handed-over ones first, then the library's.</summary>
+    /// <exception cref="NotSupportedException">A name that is neither: not registered.</exception>
+    public IReadOnlyList<ITaskFamily> FamiliesFor(IReadOnlyList<string>? names)
+    {
+        if (names is null)
+        {
+            var all = new List<ITaskFamily> { FileText };
+            foreach (var family in AvailableFamilies)
+            {
+                if (!family.Name.Equals(FileTextFamily.FamilyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    all.Add(family);
+                }
+                else
+                {
+                    all[0] = family;                                          // one's own under the library's name takes its place
+                }
+            }
+
+            return all;
+        }
+
+        return [.. names.Distinct(StringComparer.OrdinalIgnoreCase).Select(FamilyNamed)];
+    }
+
+    /// <summary>The verifier of the name <paramref name="name"/> (null: the first handed over; "none": no verifier).</summary>
+    /// <exception cref="NotSupportedException">A name none handed over has: not registered.</exception>
+    public ITaskVerifier? VerifierFor(string? name)
+    {
+        if (name is null)
+        {
+            return AvailableVerifiers.Count > 0 ? AvailableVerifiers[0] : null;
+        }
+
+        if (name.Trim().Equals(TaskVerifiers.None, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        foreach (var verifier in AvailableVerifiers)
+        {
+            if (verifier.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return verifier;
+            }
+        }
+
+        throw new NotSupportedException($"The task verifier '{name}' is not registered (handed over: {(AvailableVerifiers.Count == 0 ? "none" : string.Join(", ", AvailableVerifiers.Select(v => v.Name)))}; "
+                                        + $"or {TaskVerifiers.None}).");
+    }
+
+    // A family by name: one handed over first, then the library's file-text.
+    private ITaskFamily FamilyNamed(string name)
+    {
+        foreach (var family in AvailableFamilies)
+        {
+            if (family.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return family;
+            }
+        }
+
+        return name.Trim().Equals(FileTextFamily.FamilyName, StringComparison.OrdinalIgnoreCase) ? FileText
+            : throw new NotSupportedException($"The task family '{name}' is not registered (the library's: {FileTextFamily.FamilyName}"
+                                              + $"{(AvailableFamilies.Count > 0 ? $"; handed over: {string.Join(", ", AvailableFamilies.Select(f => f.Name))}" : "")}).");
+    }
 
     /// <summary>Where the run shows what it does (the walk, each family's rows and drafts: how far, how fast, time left); null for nowhere.</summary>
     public IProgressReporter? Progress { get; init; }
@@ -172,7 +255,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
     /// Runs the extraction of <paramref name="source"/> into <paramref name="output"/> (created; files of an earlier run there
     /// are replaced as they are written) and writes its manifest.
     /// </summary>
-    /// <exception cref="NotSupportedException">A family or verifier by name (not on the new design yet), or a row format that cannot be written.</exception>
+    /// <exception cref="NotSupportedException">A family or verifier that is not registered, or a row format that cannot be written.</exception>
     public async Task<CodeExtraction> RunAsync(CodeSource source, string output, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -181,17 +264,15 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         output = Path.GetFullPath(output);
         string root = Path.GetFullPath(source.Root);
 
-        // Everything named is checked before any work: the families, the verifier, the formats. Looking up the task
-        // families, the verifiers, the data file formats and the row filters by name is not on the new design yet.
-        var families = (options.Families ?? throw new NotSupportedException("A code extraction over every task family is not on the new design yet, nor a task family by name."))
-            .Distinct(StringComparer.OrdinalIgnoreCase).Select(FamilyNamed).ToList();
-        ITaskVerifier? verifier = options.Verifier is null || options.Verifier.Equals(TaskVerifiers.None, StringComparison.OrdinalIgnoreCase) ? null
-            : throw new NotSupportedException($"The task verifier '{options.Verifier}' by name is not on the new design yet.");
+        // Everything named is checked before any work: the families, the verifier, the formats.
+        var families = FamiliesFor(options.Families);
+        var verifier = VerifierFor(options.Verifier);
         foreach (string format in options.Formats)
         {
-            if (!format.Equals(nameof(DataFormat.JsonLines), StringComparison.OrdinalIgnoreCase))
+            var known = DataFiles.FormatNamed(format);
+            if (!known.Name.Equals(nameof(DataFormat.JsonLines), StringComparison.OrdinalIgnoreCase))
             {
-                throw new NotSupportedException($"Rows are written as {nameof(DataFormat.JsonLines)}; the data format '{format}' by name is not on the new design yet.");
+                throw new NotSupportedException($"Rows are written as {nameof(DataFormat.JsonLines)}; the data format '{known.Name}' is read only in Idrak.Data, so a code extraction cannot write it.");
             }
         }
 
@@ -213,7 +294,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         var files = Walk(source, options.SkippedFolders, options.MaxFileBytes, inside, skippedFiles);
         progress?.Report(files.Count);
 
-        var filters = new List<IRowFilter>();                  // the row filters: none on the new design yet
+        var filters = RowFilters.ToList();
         var state = new RunState(options.MaxTasks);
         var reports = new JsonArray();
         var byLanguages = new Dictionary<string, IReadOnlyList<CodeSourceFile>>(StringComparer.OrdinalIgnoreCase);   // one list per language set

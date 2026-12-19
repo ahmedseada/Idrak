@@ -65,7 +65,7 @@ public sealed record CodeExtractorOptions
     /// <summary>What a split's groups are unless set: "project" (the project a file or task belongs to).</summary>
     public const string DefaultSplitBy = "project";
 
-    /// <summary>The task families to run, by name (picking them by name is not on the new design yet); null (the default): every one.</summary>
+    /// <summary>The task families to run, by name (the extractor's own handed over, then the library's "file-text"); null (the default): every one.</summary>
     public IReadOnlyList<string>? Families { get; init; }
 
     /// <summary>
@@ -108,8 +108,9 @@ public sealed record CodeExtractorOptions
     public int EffectiveConcurrency => Concurrency > 0 ? Concurrency : ComputeResources.MaxCpuThreads;
 
     /// <summary>
-    /// The verifier that proves drafts (<see cref="TaskVerifiers"/>), by name; "none" writes every draft as unproven; null
-    /// (the default): none (picking a verifier by name is not on the new design yet). A draft becomes a task only when proven.
+    /// The verifier that proves drafts, by name among those the extractor is handed (<c>CodeExtractor.AvailableVerifiers</c>);
+    /// "none" writes every draft as unproven; null (the default): the first handed over, none when none is. A draft
+    /// becomes a task only when proven.
     /// </summary>
     public string? Verifier { get; init; }
 

@@ -10,6 +10,47 @@ namespace Idrak.Data.Parquet;
 /// <summary>The built-in decompressors of Parquet pages (Snappy, Gzip, Brotli and LZ4 raw).</summary>
 internal static class Codecs
 {
+    private delegate byte[] Decompressor(ReadOnlySpan<byte> input, int uncompressedSize);
+
+    private static readonly IParquetCodec Uncompressed = new BuiltIn(0, "Uncompressed", (input, _) => input.ToArray());
+    private static readonly IParquetCodec SnappyCodec = new BuiltIn(1, "Snappy", Snappy);
+    private static readonly IParquetCodec GzipCodec = new BuiltIn(2, "Gzip", Gzip);
+    private static readonly IParquetCodec BrotliCodec = new BuiltIn(4, "Brotli", Brotli);
+    private static readonly IParquetCodec Lz4RawCodec = new BuiltIn(7, "Lz4Raw", Lz4Block);
+
+    /// <summary>
+    /// The codec of the Parquet id <paramref name="id"/>: the first of <paramref name="own"/> (a reading's
+    /// <see cref="ReadOptions.ParquetCodecs"/>) with that id, else the library's (0 uncompressed, 1 Snappy, 2 Gzip,
+    /// 4 Brotli, 7 LZ4 raw) by a fixed switch.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Another id: not registered.</exception>
+    public static IParquetCodec Of(int id, IReadOnlyList<IParquetCodec>? own)
+    {
+        if (own is not null)
+        {
+            foreach (var codec in own)
+            {
+                if (codec.Id == id)
+                {
+                    return codec;
+                }
+            }
+        }
+
+        return id switch
+        {
+            0 => Uncompressed,
+            1 => SnappyCodec,
+            2 => GzipCodec,
+            4 => BrotliCodec,
+            7 => Lz4RawCodec,
+            6 => throw new NotSupportedException("This Parquet file is compressed with Zstandard, which is not supported yet; Snappy, Gzip, Brotli and Lz4Raw are "
+                                                 + "(Hugging Face's own Parquet files use Snappy). A codec of one's own goes in ReadOptions.ParquetCodecs."),
+            _ => throw new NotSupportedException($"Parquet compression codec {id} is not registered (the library's: Snappy, Gzip, Brotli, Lz4Raw); "
+                                                 + "a codec of one's own goes in ReadOptions.ParquetCodecs."),
+        };
+    }
+
     public static byte[] Gzip(ReadOnlySpan<byte> input, int uncompressedSize)
     {
         using var gzip = new GZipStream(new MemoryStream(input.ToArray()), CompressionMode.Decompress);
@@ -174,4 +215,12 @@ internal static class Codecs
         return output;
     }
 
+    private sealed class BuiltIn(int id, string name, Decompressor decompress) : IParquetCodec
+    {
+        public int Id => id;
+
+        public string Name => name;
+
+        public byte[] Decompress(ReadOnlySpan<byte> input, int uncompressedSize) => decompress(input, uncompressedSize);
+    }
 }

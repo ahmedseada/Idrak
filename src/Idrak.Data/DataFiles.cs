@@ -38,20 +38,122 @@ public static class DataFiles
     // The folders reading skips (ReadOptions.SkippedFolders), as a set ignoring case.
     private static HashSet<string> Skipped(ReadOptions options) => new(options.SkippedFolders ?? ReadOptions.DefaultSkippedFolders, StringComparer.OrdinalIgnoreCase);
 
+    private static readonly IDataFileFormat JsonLinesFormat = new BuiltIn(nameof(DataFormat.JsonLines), [".jsonl", ".ndjson"], (open, path, _) => JsonLines(open, path));
+    private static readonly IDataFileFormat JsonFormat = new BuiltIn(nameof(DataFormat.Json), [".json"], Json);
+    private static readonly IDataFileFormat CsvFormat = new BuiltIn(nameof(DataFormat.Csv), [".csv"], (open, _, options) => Delimited(open, ',', options));
+    private static readonly IDataFileFormat TsvFormat = new BuiltIn(nameof(DataFormat.Tsv), [".tsv"], (open, _, options) => Delimited(open, '\t', options));
+    private static readonly IDataFileFormat ParquetFormat = new BuiltIn(nameof(DataFormat.Parquet), [".parquet"], (open, _, options) => ParquetRows(open, options)) { Kind = DataFileKind.Binary };
+    private static readonly IDataFileFormat TextFormat = new BuiltIn(nameof(DataFormat.Text), [".txt", ".text", ".md", ".markdown", ".rst"], Text);
+    private static readonly IDataFileFormat CodeFormat = new BuiltIn(nameof(DataFormat.Code), [.. CodeLanguages.Keys], Code) { Kind = DataFileKind.Code };
+
+    /// <summary>The library's data file formats, in the order of <see cref="DataFormat"/>: JsonLines, Json, Csv, Tsv, Parquet, Text, Code.</summary>
+    public static IReadOnlyList<IDataFileFormat> Formats { get; } = Array.AsReadOnly([JsonLinesFormat, JsonFormat, CsvFormat, TsvFormat, ParquetFormat, TextFormat, CodeFormat]);
+
     /// <summary>
-    /// The format of <paramref name="path"/> by its extension (.gz stripped), or null for an unknown one. Looking a
-    /// format up by extension is not on the new design yet.
+    /// The library's format of <paramref name="path"/> by its extension (.gz stripped), or null for an unknown one; source
+    /// code (<see cref="DataFormat.Code"/>) only when <paramref name="includeCode"/>. A format of one's own
+    /// (<see cref="ReadOptions.FileFormats"/>) has no <see cref="DataFormat"/>: see <see cref="FormatFor"/>.
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now.</exception>
     public static DataFormat? FormatOf(string path, bool includeCode = true) =>
-        FormatByExtension(path, includeCode) is { } format && Enum.TryParse<DataFormat>(format.Name, ignoreCase: true, out var builtIn) ? builtIn : null;
+        FormatFor(path, includeCode) is { } format && Enum.TryParse<DataFormat>(format.Name, ignoreCase: true, out var builtIn) ? builtIn : null;
 
-    // Finding the data file formats by extension and by name is not on the new design yet.
-    private static IDataFileFormat? FormatByExtension(string path, bool includeCode = true) =>
-        throw new NotSupportedException($"'{path}': a data file format by its extension{(includeCode ? "" : " (code left out)")} is not on the new design yet (set ReadOptions.FileFormat).");
+    /// <summary>
+    /// The format of <paramref name="path"/> by its extension (.gz stripped): the first of <paramref name="own"/> (a
+    /// reading's <see cref="ReadOptions.FileFormats"/>) whose extensions hold it, else the library's; null for an unknown
+    /// one, or for source code (<see cref="DataFileKind.Code"/>) unless <paramref name="includeCode"/>.
+    /// </summary>
+    public static IDataFileFormat? FormatFor(string path, bool includeCode = true, IReadOnlyList<IDataFileFormat>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        string name = path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? path[..^3] : path;
+        var extension = Path.GetExtension(name.AsSpan());
+        var format = OwnByExtension(extension, own) ?? LibraryByExtension(extension);
+        return format is not null && (includeCode || format.Kind != DataFileKind.Code) ? format : null;
+    }
 
-    private static IDataFileFormat FormatNamed(string name) =>
-        throw new NotSupportedException($"The data file format '{name}' by name is not on the new design yet (set ReadOptions.FileFormat).");
+    /// <summary>
+    /// The format named <paramref name="name"/> (ignoring case): the first of <paramref name="own"/> with that name, else
+    /// the library's (the names of <see cref="DataFormat"/>: JsonLines, Json, Csv, Tsv, Parquet, Text, Code).
+    /// </summary>
+    /// <exception cref="NotSupportedException">Another name: not registered.</exception>
+    public static IDataFileFormat FormatNamed(string name, IReadOnlyList<IDataFileFormat>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        string trimmed = name.Trim();
+        if (own is not null)
+        {
+            foreach (var format in own)
+            {
+                if (format.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return format;
+                }
+            }
+        }
+
+        return trimmed.ToLowerInvariant() switch
+        {
+            "jsonlines" => JsonLinesFormat,
+            "json" => JsonFormat,
+            "csv" => CsvFormat,
+            "tsv" => TsvFormat,
+            "parquet" => ParquetFormat,
+            "text" => TextFormat,
+            "code" => CodeFormat,
+            _ => throw new NotSupportedException($"The data file format '{name}' is not registered (the library's: {string.Join(", ", Formats.Select(f => f.Name))}"
+                                              + $"{(own is { Count: > 0 } ? $"; handed over: {string.Join(", ", own.Select(f => f.Name))}" : "")}); "
+                                              + "a format of one's own goes in ReadOptions.FileFormats."),
+        };
+    }
+
+    // The first of a reading's own formats whose extensions hold `extension`.
+    private static IDataFileFormat? OwnByExtension(ReadOnlySpan<char> extension, IReadOnlyList<IDataFileFormat>? own)
+    {
+        if (own is null || extension.IsEmpty)
+        {
+            return null;
+        }
+
+        foreach (var format in own)
+        {
+            foreach (string taken in format.Extensions)
+            {
+                if (extension.Equals(taken, StringComparison.OrdinalIgnoreCase))
+                {
+                    return format;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // The library's format of an extension, by a fixed switch; source code by the extensions' language table.
+    private static IDataFileFormat? LibraryByExtension(ReadOnlySpan<char> extension)
+    {
+        if (extension.IsEmpty)
+        {
+            return null;
+        }
+
+        Span<char> lower = stackalloc char[Math.Min(extension.Length, 16)];
+        if (extension.Length > lower.Length)
+        {
+            return null;                                              // no extension of the library's is that long
+        }
+
+        extension.ToLowerInvariant(lower);
+        return lower switch
+        {
+            ".jsonl" or ".ndjson" => JsonLinesFormat,
+            ".json" => JsonFormat,
+            ".csv" => CsvFormat,
+            ".tsv" => TsvFormat,
+            ".parquet" => ParquetFormat,
+            ".txt" or ".text" or ".md" or ".markdown" or ".rst" => TextFormat,
+            _ => CodeLanguages.GetAlternateLookup<ReadOnlySpan<char>>().ContainsKey(extension) ? CodeFormat : null,
+        };
+    }
 
     /// <summary>Whether <paramref name="path"/> is an archive whose entries are read (.zip, .tar, .tar.gz, .tgz).</summary>
     public static bool IsArchive(string path) =>
@@ -67,14 +169,14 @@ public static class DataFiles
             return ReadArchive(path, options);
         }
 
-        var format = Chosen(options) ?? DocumentFormat(FormatByExtension(path, includeCode: true), options)
+        var format = Chosen(options) ?? DocumentFormat(FormatFor(path, includeCode: true, options.FileFormats), options)
                      ?? throw new NotSupportedException($"'{path}': unknown data format (set ReadOptions.Format).");
         return ReadStream(() => Open(path), shown, format, options);
     }
 
     /// <summary>The rows of a stream holding a file of <paramref name="format"/> (<paramref name="path"/> is shown in rows and errors).</summary>
     public static IEnumerable<JsonObject> ReadStream(Func<Stream> open, string path, DataFormat format, ReadOptions options) =>
-        ReadStream(open, path, FormatNamed(format.ToString()), options);
+        ReadStream(open, path, FormatNamed(format.ToString(), options.FileFormats), options);
 
     /// <summary>The rows of a stream holding a file of <paramref name="format"/> (<paramref name="path"/> is shown in rows and errors).</summary>
     public static IEnumerable<JsonObject> ReadStream(Func<Stream> open, string path, IDataFileFormat format, ReadOptions options)
@@ -85,11 +187,11 @@ public static class DataFiles
 
     // The format the options set, if any (a format object first, then a built-in by its enum value).
     private static IDataFileFormat? Chosen(ReadOptions options) =>
-        options.FileFormat ?? (options.Format is { } format ? FormatNamed(format.ToString()) : null);
+        options.FileFormat ?? (options.Format is { } format ? FormatNamed(format.ToString(), options.FileFormats) : null);
 
     // Documents: every format but a binary one (Parquet) is read as source code (one row per file).
     private static IDataFileFormat? DocumentFormat(IDataFileFormat? format, ReadOptions options) =>
-        options.Documents && format is not null && format.Kind != DataFileKind.Binary ? FormatNamed(nameof(DataFormat.Code)) : format;
+        options.Documents && format is not null && format.Kind != DataFileKind.Binary ? FormatNamed(nameof(DataFormat.Code), options.FileFormats) : format;
 
     internal static IEnumerable<string> InFolder(string root, string? pattern, ReadOptions options)
     {
@@ -114,7 +216,7 @@ public static class DataFiles
             {
                 string relative = Path.GetRelativePath(root, file).Replace('\\', '/');
                 bool known = options.Format is not null || options.FileFormat is not null || IsArchive(file)
-                             || FormatByExtension(file, options.IncludeCode || options.Documents) is not null;
+                             || FormatFor(file, options.IncludeCode || options.Documents, options.FileFormats) is not null;
                 if (known && (match is null || match.IsMatch(relative) || match.IsMatch(Path.GetFileName(file))))
                 {
                     files.Add(file);
@@ -169,7 +271,7 @@ public static class DataFiles
                 return false;
             }
 
-            var format = DocumentFormat(FormatByExtension(name, options.IncludeCode || options.Documents), options);
+            var format = DocumentFormat(FormatFor(name, options.IncludeCode || options.Documents, options.FileFormats), options);
             return format is not null && !(options.Documents && format.Kind == DataFileKind.Binary);
         }
 
@@ -178,7 +280,7 @@ public static class DataFiles
             using var zip = ZipFile.OpenRead(path);
             foreach (var entry in zip.Entries.Where(e => e.Length > 0 && Wanted(e.FullName)).OrderBy(e => e.FullName, StringComparer.Ordinal))
             {
-                foreach (var row in ReadStream(() => Buffered(entry.Open(), entry.Length, entry.FullName), entry.FullName, DocumentFormat(FormatByExtension(entry.FullName), options)!, options))
+                foreach (var row in ReadStream(() => Buffered(entry.Open(), entry.Length, entry.FullName), entry.FullName, DocumentFormat(FormatFor(entry.FullName, own: options.FileFormats), options)!, options))
                 {
                     yield return row;
                 }
@@ -202,7 +304,7 @@ public static class DataFiles
             var bytes = new MemoryStream();
             entry.DataStream.CopyTo(bytes);
             var data = bytes.ToArray();
-            foreach (var row in ReadStream(() => Decompressed(new MemoryStream(data), name), name, DocumentFormat(FormatByExtension(name), options)!, options))
+            foreach (var row in ReadStream(() => Decompressed(new MemoryStream(data), name), name, DocumentFormat(FormatFor(name, own: options.FileFormats), options)!, options))
             {
                 yield return row;
             }
@@ -814,12 +916,12 @@ public static class DataFiles
         };
     }
 
-    internal static IEnumerable<JsonObject> ParquetRows(Func<Stream> open)
+    internal static IEnumerable<JsonObject> ParquetRows(Func<Stream> open, ReadOptions options)
     {
         using var stream = open();
         if (stream.CanSeek)
         {
-            foreach (var row in ParquetFile.ReadRows(stream))
+            foreach (var row in ParquetFile.ReadRows(stream, codecs: options.ParquetCodecs))
             {
                 yield return row;
             }
@@ -830,9 +932,21 @@ public static class DataFiles
         using var memory = new MemoryStream();
         stream.CopyTo(memory);
         memory.Position = 0;
-        foreach (var row in ParquetFile.ReadRows(memory))
+        foreach (var row in ParquetFile.ReadRows(memory, codecs: options.ParquetCodecs))
         {
             yield return row;
         }
+    }
+
+    // A library format: its name, extensions and reader.
+    private sealed class BuiltIn(string name, string[] extensions, Func<Func<Stream>, string, ReadOptions, IEnumerable<JsonObject>> read) : IDataFileFormat
+    {
+        public string Name => name;
+
+        public IReadOnlyCollection<string> Extensions => extensions;
+
+        public DataFileKind Kind { get; init; } = DataFileKind.Table;
+
+        public IEnumerable<JsonObject> Read(Func<Stream> open, string path, ReadOptions options) => read(open, path, options);
     }
 }
