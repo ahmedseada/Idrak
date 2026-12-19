@@ -5,13 +5,13 @@ using System.Text.Json.Nodes;
 
 namespace Idrak.Vision.Abstractions;
 
-/// <summary>What a detection decoder (and its training head) is made for (<c>IDetectionDecoderKind</c>).</summary>
+/// <summary>What a detection decoder (and its training head) is made for (<see cref="IDetectionDecoderKind"/>).</summary>
 /// <param name="InputHeight">The network's input height in pixels (the boxes' coordinate space), or 0 when it follows each image.</param>
 /// <param name="InputWidth">The network's input width in pixels, or 0 when it follows each image.</param>
 /// <param name="Labels">The class names in output order, or null when unknown.</param>
 /// <param name="Settings">
-/// The decoder's settings (strides, box layout, ...), each a key the kind reads: from
-/// the model family's config, or the app's; empty when none.
+/// The decoder's settings (strides, box layout, ...), each one of the kind's <see cref="IDetectionDecoderKind.Keys"/>:
+/// from the model family's config, or the app's; empty when none.
 /// </param>
 public sealed record DetectionDecoderRequest(int InputHeight, int InputWidth, IReadOnlyList<string>? Labels, JsonObject Settings)
 {
@@ -32,11 +32,40 @@ public sealed record DetectionDecoderRequest(int InputHeight, int InputWidth, IR
 }
 
 /// <summary>
-/// The detection decoders: how a detection network's outputs become boxes (an image model family names its own), and,
-/// for a kind that has one (<c>IDetectionHeadKind</c>), how its detector trains. A decoder is part of a model family (its
-/// anchors or grid, its box encoding, how its scores are stored), so it comes with the plug-in or app that brings the
-/// family; the library has only <see cref="BoxesScores"/>, for networks whose outputs are already boxes and scores.
-/// Picking one by its name is not on the new design yet.
+/// A kind of detection decoder: its name, the settings it reads (<see cref="Keys"/>) and the
+/// <see cref="DetectionDecoder"/> it makes for one detector (its input size, classes and settings). A decoder whose
+/// detector can be trained implements <see cref="IDetectionHeadKind"/> too.
+/// </summary>
+public interface IDetectionDecoderKind
+{
+    /// <summary>Its name, which a caller's list is asked by (the library's <see cref="DetectionDecoders.BoxesScores"/>, or a family's own).</summary>
+    string Name { get; }
+
+    /// <summary>The settings it reads; a request with another is refused before the decoder is made.</summary>
+    IReadOnlyCollection<string> Keys { get; }
+
+    /// <summary>The decoder for one detector.</summary>
+    DetectionDecoder Create(DetectionDecoderRequest request);
+}
+
+/// <summary>
+/// A detection decoder kind with its training side (<see cref="DetectionHead"/>): the network's outputs read as the
+/// candidates its decoder turns into detections, but as tensors that carry gradients. Decoder and head are one kind, so
+/// the two read the outputs the same way.
+/// </summary>
+public interface IDetectionHeadKind : IDetectionDecoderKind
+{
+    /// <summary>The head for one detector (its input size, classes and settings, as its decoder gets them).</summary>
+    DetectionHead CreateHead(DetectionDecoderRequest request);
+}
+
+/// <summary>
+/// The detection decoders by name: how a detection network's outputs become boxes (an image model family names its own),
+/// and, for a kind that has one (<see cref="IDetectionHeadKind"/>), how its detector trains. A decoder is part of a model
+/// family (its anchors or grid, its box encoding, how its scores are stored), so it comes with the plug-in or app that
+/// brings the family, handed over in a list and asked by its <see cref="IDetectionDecoderKind.Name"/> before the
+/// library's; the library has only <see cref="BoxesScores"/>, for networks whose outputs are already boxes and scores.
+/// Another name is not registered. Names compare exactly (a family's decoder is named as its config writes it).
 /// </summary>
 public static class DetectionDecoders
 {
@@ -48,12 +77,79 @@ public static class DetectionDecoders
     /// its best class and that class's score.
     /// </summary>
     public const string BoxesScores = "boxes-scores";
+
+    private static readonly IDetectionDecoderKind Library = new BoxesScoresDecoder();
+
+    /// <summary>The library's decoders' names.</summary>
+    public static IReadOnlyList<string> Names { get; } = [BoxesScores];
+
+    /// <summary>The decoder kind <paramref name="name"/>: the first of <paramref name="own"/> of that name, else the library's.</summary>
+    /// <exception cref="NotSupportedException">Neither has it: the message names both lists.</exception>
+    public static IDetectionDecoderKind Of(string name, IReadOnlyList<IDetectionDecoderKind>? own = null) => Find(name, own)
+        ?? throw new NotSupportedException($"The detection decoder '{name}' is not registered (the library's: {BoxesScores}; handed over: {HandedOver.Names(own, k => k.Name)}).");
+
+    /// <summary>The decoder kind <paramref name="name"/> (see <see cref="Of"/>), or null when neither list has it.</summary>
+    public static IDetectionDecoderKind? Find(string name, IReadOnlyList<IDetectionDecoderKind>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (own is not null)
+        {
+            foreach (var kind in own)
+            {
+                if (string.Equals(kind.Name, name, StringComparison.Ordinal))
+                {
+                    return kind;
+                }
+            }
+        }
+
+        return name == BoxesScores ? Library : null;
+    }
+
+    /// <summary>The decoder <paramref name="name"/> (see <see cref="Of"/>) for one detector, its settings checked against the kind's keys.</summary>
+    /// <exception cref="NotSupportedException">The name is not registered.</exception>
+    /// <exception cref="ArgumentException">A setting the kind does not read.</exception>
+    public static DetectionDecoder Create(string name, DetectionDecoderRequest request, IReadOnlyList<IDetectionDecoderKind>? own = null) =>
+        Checked(name, request, own).Create(request) ?? throw new InvalidOperationException($"The detection decoder '{name}' made no decoder.");
+
+    /// <summary>The training head of the decoder <paramref name="name"/> (see <see cref="Of"/>) for one detector.</summary>
+    /// <exception cref="NotSupportedException">The name is not registered, or its kind has no head (it is not an <see cref="IDetectionHeadKind"/>).</exception>
+    /// <exception cref="ArgumentException">A setting the kind does not read.</exception>
+    public static DetectionHead CreateHead(string name, DetectionDecoderRequest request, IReadOnlyList<IDetectionDecoderKind>? own = null)
+    {
+        var kind = Checked(name, request, own) as IDetectionHeadKind
+            ?? throw new NotSupportedException($"The detection decoder '{name}' has no training head (it is not an IDetectionHeadKind): its detector cannot be trained here; "
+                + "hand over a kind with its head under that name (the plug-in or app that brings the model family).");
+        return kind.CreateHead(request) ?? throw new InvalidOperationException($"The detection decoder '{name}' made no head.");
+    }
+
+    /// <summary>Whether the decoder <paramref name="name"/> (see <see cref="Of"/>) has a training head.</summary>
+    public static bool Trainable(string name, IReadOnlyList<IDetectionDecoderKind>? own = null) => Find(name, own) is IDetectionHeadKind;
+
+    // The kind, with the request's settings checked against its keys.
+    private static IDetectionDecoderKind Checked(string name, DetectionDecoderRequest request, IReadOnlyList<IDetectionDecoderKind>? own)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var kind = Of(name, own);
+        foreach (var (key, _) in request.Settings)
+        {
+            if (!kind.Keys.Contains(key))
+            {
+                throw new ArgumentException($"The detection decoder '{name}' does not take the setting '{key}'; it takes: {(kind.Keys.Count == 0 ? "none" : string.Join(", ", kind.Keys))}.",
+                    nameof(request));
+            }
+        }
+
+        return kind;
+    }
 }
 
 // "boxes-scores": rows of 4 box coordinates and C class scores, read as they are.
-internal sealed class BoxesScoresDecoder
+internal sealed class BoxesScoresDecoder : IDetectionDecoderKind
 {
     public string Name => DetectionDecoders.BoxesScores;
+
+    public IReadOnlyCollection<string> Keys { get; } = ["layout", "box", "normalized", "scores"];
 
     public DetectionDecoder Create(DetectionDecoderRequest context)
     {

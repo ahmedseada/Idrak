@@ -24,13 +24,19 @@ public sealed record DetectorOptions
 
     /// <summary>Class names, to label detections (by class index); null leaves them unlabelled.</summary>
     public IReadOnlyList<string>? Classes { get; init; }
+
+    /// <summary>
+    /// Detection decoders of the caller's own (a model family's, from its plug-in), asked by name before the library's when
+    /// a detector is made with its decoder's name (<see cref="DetectionDecoders.Of"/>); empty unless given.
+    /// </summary>
+    public IReadOnlyList<IDetectionDecoderKind> Decoders { get; init; } = [];
 }
 
 /// <summary>
 /// An <see cref="IObjectDetector"/> over any detection network: each image becomes the network's input (resized to
 /// channels x height x width with values in [0, 1], normalization in the network, see <c>NetworkBuilder.Normalize</c>; or
 /// through an <see cref="ImagePreprocessor"/>, a model family's resize, crop and normalization), the network runs on its
-/// device, the <see cref="DetectionDecoder"/> (given, or and named) reads its
+/// device, the <see cref="DetectionDecoder"/> (given, or named: <see cref="DetectionDecoders.Of"/>) reads its
 /// outputs, and the boxes are mapped back to the image, clipped and filtered by non-maximum suppression.
 /// </summary>
 public sealed class ModelDetector : IObjectDetector
@@ -55,17 +61,16 @@ public sealed class ModelDetector : IObjectDetector
         _device = device ?? model.WeightsDevice ?? Device.Default;
     }
 
-    // Making the detection decoders by name is not on the new design yet.
-    private static DetectionDecoder DecoderNamed(string name, DetectionDecoderRequest request) =>
-        throw new NotSupportedException($"The detection decoder '{name}' by name is not on the new design yet.");
-
     /// <summary>
-    /// A detector whose decoder is the one as <paramref name="decoder"/> in <see cref="DetectionDecoders"/>,
-    /// made for this input size, <paramref name="options"/>' classes and <paramref name="settings"/>.
+    /// A detector whose decoder is <paramref name="decoder"/> (<see cref="DetectionDecoders.Of"/>: one of
+    /// <paramref name="options"/>' <see cref="DetectorOptions.Decoders"/>, else the library's), made for this input size,
+    /// <paramref name="options"/>' classes and <paramref name="settings"/>.
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the decoder by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">The decoder is not registered.</exception>
+    /// <exception cref="ArgumentException">A setting the decoder does not read.</exception>
     public ModelDetector(Module model, int channels, int height, int width, string decoder, JsonObject? settings = null, DetectorOptions? options = null, Device? device = null)
-        : this(model, channels, height, width, DecoderNamed(decoder, new DetectionDecoderRequest(height, width, options?.Classes, settings ?? [])), options, device)
+        : this(model, channels, height, width, DetectionDecoders.Create(decoder, new DetectionDecoderRequest(height, width, options?.Classes, settings ?? []), options?.Decoders),
+            options, device)
     {
     }
 
@@ -83,13 +88,14 @@ public sealed class ModelDetector : IObjectDetector
     }
 
     /// <summary>
-    /// A detector with <paramref name="preprocessor"/> and the decoder named <paramref name="decoder"/> in
-    /// <see cref="DetectionDecoders"/> (its context's input size is the preprocessor's fixed output size, or 0 when that
-    /// follows the image).
+    /// A detector with <paramref name="preprocessor"/> and the decoder named <paramref name="decoder"/>
+    /// (<see cref="DetectionDecoders.Of"/>: one of <paramref name="options"/>' <see cref="DetectorOptions.Decoders"/>, else
+    /// the library's; its context's input size is the preprocessor's fixed output size, or 0 when that follows the image).
     /// </summary>
-    /// <exception cref="NotSupportedException">Picking the decoder by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">The decoder is not registered.</exception>
+    /// <exception cref="ArgumentException">A setting the decoder does not read.</exception>
     public ModelDetector(Module model, ImagePreprocessor preprocessor, string decoder, JsonObject? settings = null, DetectorOptions? options = null, Device? device = null)
-        : this(model, preprocessor, DecoderNamed(decoder, ContextFor(preprocessor, options, settings)), options, device)
+        : this(model, preprocessor, DetectionDecoders.Create(decoder, ContextFor(preprocessor, options, settings), options?.Decoders), options, device)
     {
     }
 

@@ -71,9 +71,8 @@ internal static class ImagePredict
             Directory.CreateDirectory(output);
         }
 
-        ModelDetector? detector = model.Task != ImageTask.Detection ? null
-            : new ModelDetector(model.Network, model.Preprocessor, decoder ?? model.Decoder!, model.DecoderSettings,
-                new DetectorOptions { MinScore = threshold, IouThreshold = iou, MaxDetections = most, Classes = labels }, device);
+        ModelDetector? detector = model.Task != ImageTask.Detection ? null : Detector(context, model, decoder ?? model.Decoder!,
+            new DetectorOptions { MinScore = threshold, IouThreshold = iou, MaxDetections = most, Classes = labels, Decoders = ImageModelFiles.Decoders(context) });
         ModelSegmenter? segmenter = model.Task == ImageTask.Segmentation ? new ModelSegmenter(model.Network, model.Preprocessor, device) : null;
 
         // Each image's network size from its header, then the runs of one size in measured batches.
@@ -170,9 +169,22 @@ internal static class ImagePredict
     /// <summary>The task's name in output: classification, detection, segmentation, features or line-recognition.</summary>
     public static string Task(ImageTask task) => ImageModelPredictors.TaskName(task);
 
-    // A line recognizer: each file one line, read with a CTC decoder (--decoder, the reader's default unless given). The
-    // lines' sizes come from their headers, widest first, so a batch pads little; each batch is decoded and prepared when
-    // it runs.
+    // The detector with the decoder named (a plug-in's, -P, else the library's); an unknown name names the remedy.
+    private static ModelDetector Detector(CommandContext context, ImageModel model, string decoder, DetectorOptions options)
+    {
+        try
+        {
+            return new ModelDetector(model.Network, model.Preprocessor, decoder, model.DecoderSettings, options, context.Device);
+        }
+        catch (NotSupportedException e)
+        {
+            throw ImageModelFiles.WithPluginRemedy(e);
+        }
+    }
+
+    // A line recognizer: each file one line, read with the library's CTC decoder --decoder (greedy unless given), the model's
+    // reading order a plug-in's (-P) or the library's. The lines' sizes come from their headers, widest first, so a batch
+    // pads little; each batch is decoded and prepared when it runs.
     private static int ReadLines(CommandContext context, string modelPath, ImageModel model, IReadOnlyList<string> files, IReadOnlyList<string> inputs)
     {
         string? named = context.Option("--decoder");
@@ -182,8 +194,13 @@ internal static class ImagePredict
             throw new UsageException("--batch needs a positive number.");
         }
 
+        if (named is not null && !CtcDecoders.Names.Contains(named, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new UsageException($"--decoder {named}: a line recognizer reads with a CTC decoder ({string.Join(", ", CtcDecoders.Names)}).");
+        }
+
         var device = context.Device;
-        var reader = named is null ? model.LineReader(device: device) : model.LineReader(named, device: device);
+        var reader = model.LineReader(named ?? CtcDecoders.Greedy, device: device, readingOrders: [.. context.Plugins.OfType<IReadingOrder>()]);
         string decoder = reader.Decoder;
         var lines = reader.Settings;
         var widths = new int[files.Count];

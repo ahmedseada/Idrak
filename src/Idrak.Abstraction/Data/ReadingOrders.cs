@@ -39,7 +39,7 @@ public interface IReadingOrder
 /// <summary>
 /// The names of the library's reading orders (Idrak.Imaging): <see cref="Bidi"/> (the Unicode bidirectional
 /// algorithm, UAX #9: levels resolved for a paragraph of the line's direction, reordered by rules L1 and L2) and <see cref="Runs"/> (in a right-to-left line, each run of digits and left-to-right letters, with the spaces and separators
-/// inside it, reversed; its own inverse). Picking one by its name is not on the new design yet.
+/// inside it, reversed; its own inverse). Idrak.Imaging's <c>LibraryReadingOrders.Of</c> gives one by its name, a caller's own asked first.
 /// </summary>
 public static class ReadingOrders
 {

@@ -262,10 +262,9 @@ internal static class ImageTraining
         IReadOnlyList<IAugmentation> pipeline;
         try
         {
-            pipeline = string.IsNullOrWhiteSpace(options.Augment) || options.Augment.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? []
-                : NotOnTheNewDesign.Yet<IReadOnlyList<IAugmentation>>($"Picking the augmentations '{options.Augment}' by their names");
+            pipeline = LibraryVisionAugmentations.Parse(options.Augment, [.. context.Plugins.OfType<IAugmentationKind>()]);   // a plug-in's (-P) first
         }
-        catch (NotSupportedException e)
+        catch (Exception e) when (e is ArgumentException or NotSupportedException)
         {
             throw new UsageException($"--augment: {e.Message}");
         }
@@ -275,23 +274,45 @@ internal static class ImageTraining
             throw new UsageException($"--augment {combining.Name} combines several images' objects; a classifier keeps one class per image.");
         }
 
-        var lossName = options.Loss;
-        var matcherName = options.Matcher;
+        // The plug-ins' (-P) losses, matchers and metrics, asked by name before the library's.
+        IReadOnlyList<IVisionLoss> ownLosses = [.. context.Plugins.OfType<IVisionLoss>()];
+        IReadOnlyList<IBoxMatcher> ownMatchers = [.. context.Plugins.OfType<IBoxMatcher>()];
+        IReadOnlyList<IVisionMetricKind> ownMetrics = [.. context.Plugins.OfType<IVisionMetricKind>()];
+        string[] lossNames = [.. ownLosses.Select(l => l.Name), .. VisionLosses.Names];
+        var lossName = CheckName(options.Loss, "--loss", task == ImageTask.Detection ? lossNames : [CrossEntropy, .. lossNames]);
+        var matcherName = CheckName(options.Matcher, "--matcher", [.. ownMatchers.Select(m => m.Name), .. BoxMatchers.Names]);
         if (matcherName is not null && task != ImageTask.Detection)
         {
             throw new UsageException("--matcher is for detectors (it assigns candidates to true boxes).");
         }
 
-        string metricName = (task == ImageTask.Classification ? CheckName(options.Metric, "--metric", [Accuracy]) : options.Metric)
+        string metricName = CheckName(options.Metric, "--metric", task == ImageTask.Classification ? [Accuracy] : [.. ownMetrics.Select(m => m.Name), .. VisionMetrics.Names])
                             ?? (task switch { ImageTask.Classification => Accuracy, ImageTask.Segmentation => "miou", _ => "coco" });
         var (scale, shift) = Normalization(family?.Preprocessor, channels);
         string? decoderName = task != ImageTask.Detection ? null
             : options.Decoder ?? family?.Decoder ?? throw new UsageException("Give --decoder NAME: the detector's decoder (with its head).");
         var decoderSettings = family?.DecoderSettings ?? [];
         var decoderContext = new DetectionDecoderRequest(height, width, labels, decoderSettings);
-        DetectionHead? head = decoderName is null ? null : NotOnTheNewDesign.Yet<DetectionHead>($"Picking the head of the detection decoder '{decoderName}' by its name");
-        DetectionDecoder? decoder = decoderName is null ? null : NotOnTheNewDesign.Yet<DetectionDecoder>($"Picking the detection decoder '{decoderName}' by its name");
-        var objective = new DetectionObjectiveOptions { Matcher = matcherName ?? BoxMatchers.Threshold, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width) };
+        DetectionHead? head = null;
+        DetectionDecoder? decoder = null;
+        if (decoderName is not null)
+        {
+            var decoders = ImageModelFiles.Decoders(context);                     // a plug-in's (-P), else the library's
+            try
+            {
+                head = DetectionDecoders.CreateHead(decoderName, decoderContext, decoders);
+                decoder = DetectionDecoders.Create(decoderName, decoderContext, decoders);
+            }
+            catch (NotSupportedException e)
+            {
+                throw ImageModelFiles.WithPluginRemedy(e);
+            }
+        }
+
+        var objective = new DetectionObjectiveOptions
+        {
+            Matcher = matcherName ?? BoxMatchers.Threshold, BoxLoss = lossName ?? "giou", Scale = Math.Max(height, width), OwnMatchers = ownMatchers, OwnLosses = ownLosses,
+        };
 
         Tensor Loss(Tensor x, DetectionBatch batch, int start, int count, int[] classes)
         {
@@ -308,8 +329,7 @@ internal static class ImageTraining
                     }
 
                     var target = Tensor.From(onehot, [count, labels.Count], device);
-                    return lossName is null or CrossEntropy ? Losses.CrossEntropy(logits, target)
-                        : NotOnTheNewDesign.Yet<IVisionLoss>($"Picking the vision loss '{lossName}' by its name").Compute(logits, target, new VisionLossOptions());
+                    return lossName is null or CrossEntropy ? Losses.CrossEntropy(logits, target) : VisionLosses.Compute(lossName, logits, target, own: ownLosses);
                 }
 
                 case ImageTask.Segmentation:
@@ -323,7 +343,7 @@ internal static class ImageTraining
                     }
 
                     var onehot = Tensor.OneHot(target, labels.Count).Permute(0, 3, 1, 2);
-                    var loss = NotOnTheNewDesign.Yet<IVisionLoss>($"Picking the vision loss '{lossName}' by its name");
+                    var loss = VisionLosses.Of(lossName, ownLosses);
                     var predicted = loss.Target == VisionLossTarget.Masks ? logits.Permute(0, 2, 3, 1).Softmax().Permute(0, 3, 1, 2) : logits;
                     return loss.Compute(predicted, onehot, new VisionLossOptions());
                 }
@@ -609,7 +629,7 @@ internal static class ImageTraining
         {
             network.Eval();
             var metricOptions = new VisionMetricOptions { Classes = labels.Count, ClassNames = labels };
-            IVisionMetric? metric = task == ImageTask.Classification ? null : NotOnTheNewDesign.Yet<IVisionMetric>($"Picking the vision metric '{metricName}' by its name");
+            IVisionMetric? metric = task == ImageTask.Classification ? null : VisionMetrics.Create(metricName, metricOptions, ownMetrics);
             int right = 0, count = 0;
             using (Autograd.NoGrad())
             {

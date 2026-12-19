@@ -31,7 +31,7 @@ internal sealed class TrainCommand : Command
           SPEC.json  the network as the builder writes it (NetworkBuilder.ToJson, idrak suggest's network.json):
                      {"format": "idrak-network/1", "input": "Features", "shape": [9], "steps": [...]}
           MODEL      an image model to fine-tune, read through its family (a folder with config.json and safetensors or
-                     an .onnx file; finding its family is not on the new design yet); its weights are written as .ikw
+                     an .onnx file; the family from a plug-in, -P PLUGIN.dll); its weights are written as .ikw
 
         Options:
               --data FILE        a CSV with a header (numbers; a class column may hold names), a folder with a folder of
@@ -53,10 +53,10 @@ internal sealed class TrainCommand : Command
               --matcher NAME     detection: a box matcher (iou-threshold, the default, or hungarian)
               --metric NAME      image models: scored on the evaluation data at the end: accuracy (classification), or a
                                  vision metric (miou for segmentation, coco, voc or voc07 for detection; the defaults)
-              --decoder NAME     detection: the decoder whose head trains the network;
-                                 default the model's
+              --decoder NAME     detection: the decoder whose head trains the network (boxes-scores has none: a
+                                 plug-in's, -P); default the model's
               --direction D      line recognition, a builder network: ltr (default) or rtl (lines flipped first)
-              --reading-order R  line recognition, a builder network: the ReadingOrders name that turns a transcription to
+              --reading-order R  line recognition, a builder network: the reading order that turns a transcription to
                                  its column order (runs, the default for rtl, or bidi); line images train with their
                                  NAME.txt transcriptions beside them, by the CTC loss, scored by cer and wer
               --epochs N         at most N epochs (default 100); --patience N: stop after N epochs without a better
@@ -81,8 +81,8 @@ internal sealed class TrainCommand : Command
 
         Image runs (an image model, --augment, --loss, --metric, --eval, --decoder, annotations or a [classes, h, w]
         output) read and augment samples on worker threads, stretched to the network's input; a fine-tuned family's
-        normalization is applied as its preprocessing gives it. Finding a family, decoder or head by its name is not on
-        the new design yet.
+        normalization is applied as its preprocessing gives it. Losses, matchers, metrics, augmentations, decoders and
+        reading orders are the library's or a plug-in's (-P), asked first; another name is refused naming both.
 
         Examples:
           idrak train network.json --data houses.csv -t price -o houses.ikm
@@ -596,7 +596,7 @@ internal sealed class PredictCommand : Command
         Arguments:
           MODEL   a model package (.ikm) written by idrak train or Predictor.Save; or an image model read through its
                   family: a folder (config.json with safetensors, or one .onnx file), a .safetensors or an .onnx file.
-                  Picking the family and its decoder by their names is not on the new design yet.
+                  The family and its decoder come from a plug-in: -P PLUGIN.dll (the library's decoder: boxes-scores).
           IMAGE   images, folders of images (searched with their subfolders) or patterns such as photos/*.png
 
         Options:
@@ -606,16 +606,17 @@ internal sealed class PredictCommand : Command
                              segmenter a folder of mask PNGs (one per image, its grey level the class), for a backbone a
                              folder of .npy feature files
               --top N        classification: the N most likely classes (default 1 for a package, 5 for an image model)
-              --decoder NAME detection: the decoder (a DetectionDecoders name) instead of the one the model names; a
+              --decoder NAME detection: the decoder (a plug-in's or boxes-scores) instead of the one the model names; a
                              line recognizer: the CTC decoder (greedy, the default, or beam)
               --threshold F  detection: the lowest score kept (default 0.25)
               --iou F        detection: a box overlapping a better one of its class by more is dropped (default 0.5)
               --max N        detection: the most boxes per image (default 100)
+              --weights FILE an image model: weights idrak train wrote (.ikw), read over the checkpoint's
               --batch N      an image model: at most N images at once (default: measured on the device; images whose
                              preprocessing gives the same size run together, as many as fit in half its free memory)
 
-        Image models run their family's preprocessing (resize, crop, normalization) on each image. Finding a family or a
-        decoder by its name is not on the new design yet. Tables follow --format (csv, md); -j gives JSON.
+        Image models run their family's preprocessing (resize, crop, normalization) on each image. A family or a decoder
+        no plug-in hands over is refused naming the remedy (-P). Tables follow --format (csv, md); -j gives JSON.
 
         Examples:
           idrak predict houses.ikm -i new-houses.csv
@@ -627,7 +628,7 @@ internal sealed class PredictCommand : Command
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } =
-        ["--input", "--out", "--top", "--decoder", "--threshold", "--iou", "--max", "--batch"];
+        ["--input", "--out", "--top", "--decoder", "--threshold", "--iou", "--max", "--weights", "--batch"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out" };
 
@@ -643,7 +644,7 @@ internal sealed class PredictCommand : Command
                 throw new UsageException("Give the images to predict: files, folders or patterns after the model (or -i).");
             }
 
-            using var imageModel = ImageModelFiles.Load(context, modelPath);
+            using var imageModel = ImageModelFiles.Load(context, modelPath, context.Option("--weights"));
             return ImagePredict.Run(context, modelPath, imageModel, images);
         }
 
@@ -652,6 +653,11 @@ internal sealed class PredictCommand : Command
         if (!File.Exists(modelPath))
         {
             throw new UsageException($"{modelPath} not found.");
+        }
+
+        if (context.Option("--weights") is not null)
+        {
+            throw new UsageException("--weights is for an image model read through its family; a package holds its weights.");
         }
 
         using var package = ModelPackage.Open(modelPath);

@@ -86,6 +86,12 @@ internal static class LineTraining
             classes = shape[1];
         }
 
+        // The plug-ins' (-P) reading orders, asked by name before the library's.
+        IReadOnlyList<IReadingOrder> orders = [.. context.Plugins.OfType<IReadingOrder>()];
+        if (lines.ReadingOrder is { } order && Idrak.Imaging.Shaping.LibraryReadingOrders.Find(order, orders) is null)
+        {
+            throw new UsageException($"--reading-order {order}: use {string.Join(", ", orders.Select(o => o.Name).Concat(Idrak.Imaging.Shaping.LibraryReadingOrders.Names))}.");
+        }
 
         // ---------------------------------------------------------------- the data
         var watch = Stopwatch.StartNew();
@@ -118,7 +124,7 @@ internal static class LineTraining
             train = shuffled[held..];
         }
 
-        var reader = new ModelLineReader(network, labels, lines, channels, device: device);
+        var reader = new ModelLineReader(network, labels, lines, channels, device: device, readingOrders: orders);
         var unknown = new SortedDictionary<string, int>(StringComparer.Ordinal);
         int[][] Encode(IReadOnlyList<LineSample> samples) => [.. samples.Select(s =>
         {
@@ -146,10 +152,9 @@ internal static class LineTraining
         IReadOnlyList<IAugmentation> pipeline;
         try
         {
-            pipeline = string.IsNullOrWhiteSpace(options.Augment) || options.Augment.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? []
-                : NotOnTheNewDesign.Yet<IReadOnlyList<IAugmentation>>($"Picking the augmentations '{options.Augment}' by their names");
+            pipeline = LibraryVisionAugmentations.Parse(options.Augment, [.. context.Plugins.OfType<IAugmentationKind>()]);   // a plug-in's (-P) first
         }
-        catch (NotSupportedException e)
+        catch (Exception e) when (e is ArgumentException or NotSupportedException)
         {
             throw new UsageException($"--augment: {e.Message}");
         }
@@ -419,10 +424,11 @@ internal static class LineTraining
         }
 
         network.Train();
+        var pairs = texts.Zip(samples.Select(s => s.Text)).ToArray();
         return (sum / Math.Max(1, lines.Length), new Dictionary<string, double>
         {
-            [TuningMetrics.CharacterErrorRate] = NotOnTheNewDesign.Yet<double>($"Picking the metric '{TuningMetrics.CharacterErrorRate}' by its name"),
-            [TuningMetrics.WordErrorRate] = NotOnTheNewDesign.Yet<double>($"Picking the metric '{TuningMetrics.WordErrorRate}' by its name"),
+            [TuningMetrics.CharacterErrorRate] = TuningMetrics.Score(TuningMetrics.Of(TuningMetrics.CharacterErrorRate), pairs).Value,
+            [TuningMetrics.WordErrorRate] = TuningMetrics.Score(TuningMetrics.Of(TuningMetrics.WordErrorRate), pairs).Value,
         });
     }
 

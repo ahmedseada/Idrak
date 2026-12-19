@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Imaging.Shaping;
 using Idrak.Inference;
 using Idrak.Models.Abstractions;
 using Idrak.Vision.Abstractions;
@@ -17,7 +18,7 @@ namespace Idrak.Vision;
 /// <code>
 /// using var model = ImageModels.Load("models/tiny-detector");
 /// var detector = model.Detector(new DetectorOptions { MinScore = 0.4f });
-/// foreach (var d in detector.Detect(ImageCodecs.Decode("street.jpg"))) Console.WriteLine($"{d.Label} {d.Score:P0} at {d.Box}");
+/// foreach (var d in detector.Detect(ImageFileFormats.Decode("street.jpg"))) Console.WriteLine($"{d.Label} {d.Score:P0} at {d.Box}");
 /// </code>
 /// </remarks>
 public static class ImageModelPredictors
@@ -53,12 +54,13 @@ public static class ImageModelPredictors
     }
 
     /// <summary>
-    /// A detector over the model: the family's preprocessing, the decoder it names (by name: not on the new design yet)
-    /// made with its settings, boxes mapped back to each image and filtered by
-    /// <paramref name="options"/> (labelled with the model's labels unless the options give classes).
+    /// A detector over the model: the family's preprocessing, the decoder it names (<see cref="DetectionDecoders.Of"/>: one
+    /// of the options' <see cref="DetectorOptions.Decoders"/>, else the library's) made with its settings, boxes mapped back
+    /// to each image and filtered by <paramref name="options"/> (labelled with the model's labels unless the options give
+    /// classes).
     /// </summary>
     /// <exception cref="InvalidOperationException">The model is not a detector.</exception>
-    /// <exception cref="NotSupportedException">Picking its decoder by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">Its decoder is not registered (neither handed over nor the library's).</exception>
     public static ModelDetector Detector(this ImageModel model, DetectorOptions? options = null, Device? device = null)
     {
         Require(model, ImageTask.Detection);
@@ -77,14 +79,17 @@ public static class ImageModelPredictors
 
     /// <summary>
     /// A line reader over the model (<see cref="ImageTask.LineRecognition"/>): its line settings, labels and channels, the
-    /// CTC decoder <paramref name="decoder"/> with <paramref name="options"/>.
+    /// library's CTC decoder <paramref name="decoder"/> (<see cref="CtcDecoders"/>) with <paramref name="options"/>, the
+    /// model's reading order one of <paramref name="readingOrders"/> or the library's (<see cref="LibraryReadingOrders"/>).
     /// </summary>
     /// <exception cref="InvalidOperationException">The model is not a line recognizer.</exception>
-    /// <exception cref="NotSupportedException">Picking the decoder or the model's reading order by its name is not on the new design yet.</exception>
-    public static ModelLineReader LineReader(this ImageModel model, string decoder = "greedy", CtcDecodeOptions? options = null, Device? device = null)
+    /// <exception cref="ArgumentException">The decoder is not registered.</exception>
+    /// <exception cref="NotSupportedException">The model's reading order is not registered.</exception>
+    public static ModelLineReader LineReader(this ImageModel model, string decoder = CtcDecoders.Greedy, CtcDecodeOptions? options = null, Device? device = null,
+        IReadOnlyList<IReadingOrder>? readingOrders = null)
     {
         Require(model, ImageTask.LineRecognition);
-        return new ModelLineReader(model.Network, model.Labels!, model.Lines!, model.Channels, decoder, options, device);
+        return new ModelLineReader(model.Network, model.Labels!, model.Lines!, model.Channels, decoder, options, device, readingOrders);
     }
 
     private static void Require(ImageModel model, ImageTask task)

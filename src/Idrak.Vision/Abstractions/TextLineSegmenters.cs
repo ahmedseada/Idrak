@@ -64,7 +64,7 @@ public sealed record LineSegmentationOptions
 /// <summary>
 /// Cuts a page image into its text lines: each line's place and pixels, top to bottom, with the page's skew undone. The
 /// library's is "projection" (<see cref="ProjectionLineSegmenter"/>); another (a learned layout model, a column-aware
-/// one) is an app's. Picking one by its name is not on the new design yet.
+/// one) is an app's, handed over in a list and asked by its <see cref="Name"/> (<see cref="TextLineSegmenters.Of"/>).
 /// </summary>
 public interface ITextLineSegmenter
 {
@@ -76,19 +76,46 @@ public interface ITextLineSegmenter
 }
 
 /// <summary>
-/// The text line segmenters. The library's: <see cref="Projection"/> (the page binarized, its skew
+/// The text line segmenters by name, case ignored. The library's: <see cref="Projection"/> (the page binarized, its skew
 /// measured by the sharpest row profile and undone, rows with ink grouped into bands, marks joined to their line, each band
-/// cut out with padding). Picking one by its name is not on the new design yet.
+/// cut out with padding). A segmenter of one's own is handed over in a list, asked by its
+/// <see cref="ITextLineSegmenter.Name"/> before the library's; another name is not registered.
 /// </summary>
 public static class TextLineSegmenters
 {
     /// <summary>"projection": lines by horizontal projection of the binarized, deskewed page.</summary>
     public const string Projection = "projection";
 
-    /// <summary>
-    /// The lines of <paramref name="page"/>, cut by the library's projection segmenter (<see cref="ProjectionLineSegmenter"/>,
-    /// reached directly: picking the segmenters by name is not on the new design yet).
-    /// </summary>
-    public static PageLines Segment(ImageData page, LineSegmentationOptions? options = null) =>
-        new ProjectionLineSegmenter().Find(page, options ?? new LineSegmentationOptions());
+    private static readonly ITextLineSegmenter Library = new ProjectionLineSegmenter();
+
+    /// <summary>The library's segmenters' names.</summary>
+    public static IReadOnlyList<string> Names { get; } = [Projection];
+
+    /// <summary>The segmenter <paramref name="name"/> (case ignored): the first of <paramref name="own"/> of that name, else the library's.</summary>
+    /// <exception cref="NotSupportedException">Neither has it: the message names both lists.</exception>
+    public static ITextLineSegmenter Of(string name, IReadOnlyList<ITextLineSegmenter>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (own is not null)
+        {
+            foreach (var segmenter in own)
+            {
+                if (segmenter.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return segmenter;
+                }
+            }
+        }
+
+        return name.Equals(Projection, StringComparison.OrdinalIgnoreCase) ? Library
+            : throw new NotSupportedException($"The text line segmenter '{name}' is not registered (the library's: {Projection}; handed over: {HandedOver.Names(own, s => s.Name)}).");
+    }
+
+    /// <summary>The lines of <paramref name="page"/>, cut by the segmenter <paramref name="name"/> (see <see cref="Of"/>; the library's projection unless given).</summary>
+    /// <exception cref="NotSupportedException">The name is not registered.</exception>
+    public static PageLines Segment(ImageData page, LineSegmentationOptions? options = null, string name = Projection, IReadOnlyList<ITextLineSegmenter>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        return Of(name, own).Find(page, options ?? new LineSegmentationOptions());
+    }
 }

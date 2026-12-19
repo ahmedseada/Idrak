@@ -10,7 +10,7 @@ namespace Idrak.Abstraction.Data;
 /// <summary>
 /// A random change to a detection or segmentation sample that keeps its labels true: the image changes and the boxes and
 /// masks move with its pixels (a flip, a crop, a rotation), or only the colours change. Deterministic: the same sample
-/// and the same random state give the same result. Create the library's by name with <see cref="Augmentations"/>.
+/// and the same random state give the same result. A pipeline is written as text and read by <see cref="Augmentations.Parse"/>.
 /// </summary>
 public interface IAugmentation
 {
@@ -122,10 +122,13 @@ public sealed class AugmentationOptions
 }
 
 /// <summary>
-/// A kind of augmentation: the augmentation for its options.
+/// A kind of augmentation: its name in a pipeline's text and the augmentation for its options.
 /// </summary>
 public interface IAugmentationKind
 {
+    /// <summary>Its name in a pipeline's text (<c>flip</c>; compared ignoring case), which a caller's list is asked by.</summary>
+    string Name { get; }
+
     /// <summary>The augmentation for <paramref name="options"/>, refusing those it does not take (see <see cref="AugmentationOptions.Allow"/>).</summary>
     IAugmentation Create(AugmentationOptions options);
 }
@@ -136,13 +139,102 @@ public interface IAugmentationKind
 public delegate IAugmentation AugmentationFactory(AugmentationOptions options);
 
 /// <summary>
-/// Runs a pipeline of augmentations of detection and segmentation samples (<see cref="Apply"/>). The library's:
-/// <c>flip</c> and <c>shift</c> (core's <c>RandomFlip</c> and <c>RandomShift</c>), and from Idrak.Vision
-/// <c>resized-crop</c>, <c>rotation</c>, <c>affine</c>, <c>color-jitter</c>, <c>cutout</c>, <c>mosaic</c>, <c>mixup</c>
-/// and <c>resize</c>. Picking them by their names (a pipeline written as text) is not on the new design yet.
+/// Reads a pipeline of augmentations written as text (<see cref="Parse"/>) and runs it on detection and segmentation
+/// samples (<see cref="Apply"/>). The kinds come from the packages that hold them, each asked by name: Idrak.Imaging's
+/// <c>flip</c> and <c>shift</c> (<c>LibraryAugmentations</c>), and Idrak.Vision's <c>resized-crop</c>, <c>rotation</c>,
+/// <c>affine</c>, <c>color-jitter</c>, <c>cutout</c>, <c>mosaic</c>, <c>mixup</c>, <c>noise</c> and <c>resize</c> beside
+/// them (<c>LibraryVisionAugmentations</c>); a caller's own kinds are handed to those packages' parsers.
 /// </summary>
 public static class Augmentations
 {
+    /// <summary>
+    /// The augmentations of <paramref name="text"/>, in order: items NAME or NAME(key=value, ...) separated by commas
+    /// ("flip(vertical=true, p=1), color-jitter(brightness=0.3)"); empty, null or "none" is no augmentation. Each item's
+    /// kind is <paramref name="kindOf"/>'s for its name (null when it has none) and makes the augmentation for its options.
+    /// </summary>
+    /// <param name="text">The pipeline.</param>
+    /// <param name="kindOf">The kind of a name, or null when there is none (a package's own list and the caller's).</param>
+    /// <param name="known">What an unknown name's message lists (the names there are), or null.</param>
+    /// <exception cref="ArgumentException">An item that is not NAME or NAME(key=value, ...), a name no kind has, or options its kind refuses.</exception>
+    public static IReadOnlyList<IAugmentation> Parse(string? text, Func<string, IAugmentationKind?> kindOf, Func<string>? known = null)
+    {
+        ArgumentNullException.ThrowIfNull(kindOf);
+        if (string.IsNullOrWhiteSpace(text) || text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            return [];
+        }
+
+        var result = new List<IAugmentation>();
+        foreach (string item in SplitTop(text))
+        {
+            int open = item.IndexOf('(', StringComparison.Ordinal);
+            string name = (open < 0 ? item : item[..open]).Trim();
+            var options = new List<KeyValuePair<string, string>>();
+            if (open >= 0)
+            {
+                if (!item.EndsWith(')'))
+                {
+                    throw new ArgumentException($"An augmentation is NAME or NAME(key=value, ...), not '{item}'.");
+                }
+
+                foreach (string option in SplitTop(item[(open + 1)..^1]))
+                {
+                    int equals = option.IndexOf('=', StringComparison.Ordinal);
+                    if (equals <= 0)
+                    {
+                        throw new ArgumentException($"The option '{option}' of {name} is not key=value.");
+                    }
+
+                    options.Add(KeyValuePair.Create(option[..equals].Trim(), option[(equals + 1)..].Trim()));
+                }
+            }
+
+            if (name.Length == 0)
+            {
+                throw new ArgumentException($"An augmentation is NAME or NAME(key=value, ...), not '{item}'.");
+            }
+
+            var kind = kindOf(name) ?? throw new ArgumentException($"The augmentation '{name}' is not registered{(known is null ? "" : $" ({known()})")}.");
+            result.Add(kind.Create(new AugmentationOptions(name, options)));
+        }
+
+        return result;
+    }
+
+    // The items of a list separated by commas outside parentheses, trimmed, empty ones left out.
+    private static List<string> SplitTop(string text)
+    {
+        var items = new List<string>();
+        var current = new StringBuilder();
+        int depth = 0;
+        foreach (char ch in text)
+        {
+            depth += ch == '(' ? 1 : ch == ')' ? -1 : 0;
+            if (depth < 0)
+            {
+                throw new ArgumentException($"Unbalanced parentheses in '{text}'.");
+            }
+
+            if (ch == ',' && depth == 0)
+            {
+                items.Add(current.ToString().Trim());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+
+        if (depth != 0)
+        {
+            throw new ArgumentException($"Unbalanced parentheses in '{text}'.");
+        }
+
+        items.Add(current.ToString().Trim());
+        return [.. items.Where(i => i.Length > 0)];
+    }
+
     /// <summary>The sample after every augmentation of <paramref name="pipeline"/>, in order.</summary>
     public static AnnotatedImage Apply(IReadOnlyList<IAugmentation> pipeline, AnnotatedImage sample, AugmentationContext context)
     {

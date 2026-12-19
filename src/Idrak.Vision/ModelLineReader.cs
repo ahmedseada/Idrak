@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text;
+using Idrak.Imaging.Shaping;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
@@ -27,8 +28,8 @@ public sealed record RecognizedLine(string Text, int[] Labels, double LogProbabi
 /// A line recognizer over a network (<see cref="ImageTask.LineRecognition"/>; <c>model.LineReader()</c> for a model loaded
 /// through its family): each line prepared as <see cref="LineRecognitionSettings"/> say (scaled to the height keeping its
 /// aspect, ink high, flipped for right to left), a batch padded with 0 on the right to its widest line, the network's
-/// [N, steps, classes] scores decoded by a CTC decoder, the labels' text turned to logical
-/// order by the model's reading order (<see cref="ReadingOrders"/>). It uses the network without owning it. A line in a
+/// [N, steps, classes] scores decoded by a CTC decoder (<see cref="CtcDecoders"/>), the labels' text turned to logical
+/// order by the model's reading order (<see cref="LibraryReadingOrders"/>, or one handed over). It uses the network without owning it. A line in a
 /// batch is padded to the widest; a network that reads its padding (a recurrent layer running backwards) reads lines of
 /// similar widths best together, so callers batch lines by width.
 /// </summary>
@@ -37,27 +38,21 @@ public sealed class ModelLineReader
     private readonly Module _network;
     private readonly Dictionary<string, int> _index;
     private readonly IReadingOrder? _order;
-
-    // Picking the CTC decoders and the reading orders by name is not on the new design yet.
-    private static object CtcDecoderNamed(string name) => throw new NotSupportedException($"The CTC decoder '{name}' by name is not on the new design yet.");
-
-    private static IReadingOrder OrderNamed(string name) => throw new NotSupportedException($"The reading order '{name}' by name is not on the new design yet.");
-
-    private static IReadOnlyList<CtcHypothesis>[] DecodeNamed(Tensor logProbs, IReadOnlyList<int>? lengths, string name, CtcDecodeOptions options, bool batchFirst) =>
-        throw new NotSupportedException($"The CTC decoder '{name}' by name is not on the new design yet.");
+    private readonly ICtcDecoder _decoder;
 
     /// <summary>A reader over <paramref name="network"/>.</summary>
     /// <param name="network">Images [N, <paramref name="channels"/>, height, width] in, [N, steps, classes] scores out.</param>
     /// <param name="labels">Each class's text, in output order (the blank's empty).</param>
     /// <param name="settings">How lines are prepared and readings turned to text.</param>
     /// <param name="channels">The network's input channels (the grey line repeated to them).</param>
-    /// <param name="decoder">The CTC decoder ("greedy" unless given).</param>
+    /// <param name="decoder">The library's CTC decoder by name (<see cref="CtcDecoders"/>; "greedy" unless given).</param>
     /// <param name="options">The decoder's settings (its blank is the settings').</param>
     /// <param name="device">Where the network runs (its weights' device unless given).</param>
-    /// <exception cref="ArgumentException">The settings do not fit the labels.</exception>
-    /// <exception cref="NotSupportedException">Picking the decoder or the reading order by its name is not on the new design yet.</exception>
-    public ModelLineReader(Module network, IReadOnlyList<string> labels, LineRecognitionSettings settings, int channels = 1, string decoder = "greedy",
-        CtcDecodeOptions? options = null, Device? device = null)
+    /// <param name="readingOrders">Reading orders of the caller's own, asked by the settings' <see cref="LineRecognitionSettings.ReadingOrder"/> before the library's.</param>
+    /// <exception cref="ArgumentException">The settings do not fit the labels, or the decoder is not registered.</exception>
+    /// <exception cref="NotSupportedException">The settings' reading order is not registered.</exception>
+    public ModelLineReader(Module network, IReadOnlyList<string> labels, LineRecognitionSettings settings, int channels = 1, string decoder = CtcDecoders.Greedy,
+        CtcDecodeOptions? options = null, Device? device = null, IReadOnlyList<IReadingOrder>? readingOrders = null)
     {
         ArgumentNullException.ThrowIfNull(network);
         ArgumentNullException.ThrowIfNull(labels);
@@ -68,7 +63,7 @@ public sealed class ModelLineReader
             throw new ArgumentException($"Line recognition settings with {labels.Count} labels: {problem}.", nameof(settings));
         }
 
-        _ = CtcDecoderNamed(decoder);                                              // refused here, not at the first line
+        _decoder = CtcDecoders.Of(decoder);                                         // refused here, not at the first line
         _network = network;
         Labels = labels;
         Settings = settings;
@@ -76,7 +71,7 @@ public sealed class ModelLineReader
         Decoder = decoder;
         Options = (options ?? new CtcDecodeOptions()) with { Blank = settings.Blank };
         Device = device ?? network.WeightsDevice ?? Device.Default;
-        _order = settings.ReadingOrder is { } order ? OrderNamed(order) : null;
+        _order = settings.ReadingOrder is { } order ? LibraryReadingOrders.Of(order, readingOrders) : null;
         _index = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < labels.Count; i++)
         {
@@ -236,11 +231,14 @@ public sealed class ModelLineReader
             steps[n] = Math.Min(steps[n], available);
         }
 
-        var decoded = DecodeNamed(LogProbabilities(scores), steps, Decoder, Options, batchFirst: true);
+        // [N, steps, classes] in memory order: each line's first steps rows are one block, read where they lie.
+        float[] logProbs = LogProbabilities(scores).ToArray();
+        int classes = Labels.Count;
         var result = new RecognizedLine[lines.Count];
         for (int n = 0; n < lines.Count; n++)
         {
-            var best = decoded[n].Count > 0 ? decoded[n][0] : new CtcHypothesis([], 0f);
+            var decoded = _decoder.Decode(logProbs.AsMemory(n * available * classes, steps[n] * classes), steps[n], classes, Options);
+            var best = decoded.Count > 0 ? decoded[0] : new CtcHypothesis([], 0f);
             result[n] = new RecognizedLine(Text(best.Labels), best.Labels, best.LogProbability, PortableMath.Exp(best.LogProbability / Math.Max(1, steps[n])));
         }
 

@@ -73,7 +73,7 @@ internal sealed class TuneTool(ToolConsole console)
                    found; default: the data file's folder; a zip is read in place), --image-transform P (as run's), --vision
                    K=V[,K=V] (the family's options, as run's --vision-option), --grayscale, --train-projector or --parts projector
                    (the projector trains beside the adapters and is saved with them), --feature-cache NAME (the frozen tower's
-                   output kept between steps and epochs; picking the cache by its name is not on the new design yet). The adapter keeps tuning_images.json,
+                   output kept between steps and epochs: memory, the default, or disk). The adapter keeps tuning_images.json,
                    which run, chat and serve apply with --adapter; -v shows the images, blocks, image tokens, cache hits and memory
         Audio:     an audio-language model tunes on conversations with sounds (messages
                    audio parts, ShareGPT <audio> markers with an "audios" list) or speech transcripts ({"audio", "text"} rows,

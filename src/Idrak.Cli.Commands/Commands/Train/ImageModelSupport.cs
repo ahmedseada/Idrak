@@ -32,24 +32,70 @@ internal static class ImageModelFiles
         || File.Exists(path) && (path.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)
                                  || Path.GetFileName(path).Equals("config.json", StringComparison.OrdinalIgnoreCase));
 
-    // The image model families this tool reads checkpoints through: Idrak.Vision.Plugins' line recognizer.
-    private static readonly IImageModelFamily[] ImageFamilies = [new Idrak.Vision.Plugins.Crnn.CrnnFamily()];
+    // The image model family this tool holds: Idrak.Vision.Plugins' line recognizer.
+    private static readonly IImageModelFamily Crnn = new Idrak.Vision.Plugins.Crnn.CrnnFamily();
 
     /// <summary>
-    /// The image model at <paramref name="path"/> on the command's device, through the family its checkpoint names.
+    /// The image model families a command reads checkpoints through: the plug-ins' (<c>-P</c>, in their order), then
+    /// Idrak.Vision.Plugins' line recognizer.
     /// </summary>
-    public static ImageModel Load(CommandContext context, string path)
+    public static IReadOnlyList<IImageModelFamily> Families(CommandContext context) => [.. context.Plugins.OfType<IImageModelFamily>(), Crnn];
+
+    /// <summary>The detection decoders the plug-ins (<c>-P</c>) hand over, asked by name before the library's.</summary>
+    public static IReadOnlyList<IDetectionDecoderKind> Decoders(CommandContext context) => [.. context.Plugins.OfType<IDetectionDecoderKind>()];
+
+    /// <summary>
+    /// <paramref name="e"/>'s message with the remedy for a name no list holds: a plug-in brings its family's parts with
+    /// <c>-P</c>.
+    /// </summary>
+    public static NotSupportedException WithPluginRemedy(NotSupportedException e) => new($"{e.Message} A plug-in's parts are loaded with -P, --plugin.", e);
+
+    /// <summary>
+    /// The image model at <paramref name="path"/> on the command's device, through the family its checkpoint names (one of
+    /// <see cref="Families"/>); with <paramref name="weights"/>, the weights <c>idrak train</c> wrote (.ikw) read over the
+    /// checkpoint's.
+    /// </summary>
+    /// <exception cref="NotSupportedException">No family states the checkpoint's architecture: the message names the remedy (-P).</exception>
+    public static ImageModel Load(CommandContext context, string path, string? weights = null)
     {
         if (!File.Exists(path) && !Directory.Exists(path))
         {
             throw new UsageException($"{path} not found: give a model folder (config.json and safetensors, or an .onnx file), a .safetensors or .onnx file, or a model package (.ikm).");
         }
 
-        return ImageModels.Load(path, new ImageModelOptions
+        if (weights is not null && !File.Exists(weights))
         {
-            Device = context.Device,
-            Families = ImageFamilies,
-        });
+            throw new UsageException($"--weights {weights}: no such file (the .ikw weights idrak train writes).");
+        }
+
+        ImageModel model;
+        try
+        {
+            model = ImageModels.Load(path, new ImageModelOptions
+            {
+                Device = context.Device,
+                Families = Families(context),
+            });
+        }
+        catch (NotSupportedException e) when (e.Message.Contains(" is not registered", StringComparison.Ordinal))
+        {
+            throw WithPluginRemedy(e);
+        }
+
+        if (weights is not null)
+        {
+            try
+            {
+                model.Network.Load(weights);
+            }
+            catch
+            {
+                model.Dispose();
+                throw;
+            }
+        }
+
+        return model;
     }
 
     /// <summary>
