@@ -1138,10 +1138,11 @@ public sealed class PretrainedModel : IDisposable
     public IReadOnlyList<StoredTensor> StoredTensors()
     {
         var tensors = new List<StoredTensor>();
-        void Add(string name, Tensor tensor, float added)
+        // A weight kept as stored ([out, in] as its checkpoint holds it) is written in that layout; a float32 one as the family transposes it.
+        void Add(string name, Tensor tensor, float added, bool asStored)
         {
             string stored = CheckpointName(name);
-            bool transposed = Architecture.Transposed(name) && tensor.Rank == 2;
+            bool transposed = !asStored && Architecture.Transposed(name) && tensor.Rank == 2;
             tensors.Add(new StoredTensor(stored, transposed ? [tensor.Shape[1], tensor.Shape[0]] : [.. tensor.Shape], tensor, transposed, added));
         }
 
@@ -1153,7 +1154,7 @@ public sealed class PretrainedModel : IDisposable
                 float added = module is RMSNorm norm ? norm.Added : 0f;
                 foreach (var (name, tensor) in named.NamedWeights())
                 {
-                    Add($"{path}.{name}", tensor, added);
+                    Add($"{path}.{name}", tensor, added, module is Linear { Stored: { } kept } && ReferenceEquals(kept, tensor));
                 }
             }
         }

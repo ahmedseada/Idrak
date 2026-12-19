@@ -10,7 +10,7 @@ namespace Idrak.Layers;
 /// (exact up to 16,777,216) and must lie in [0, vocabulary). On the CPU an invalid id throws; on CUDA, Vulkan and HIP
 /// it is clamped to the valid range, so validate ids when loading data.
 /// </summary>
-public sealed class Embedding : Module, INamedWeights, IOffloadableLayer, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
+public sealed class Embedding : Module, INamedWeights, IStoredWeights, IOffloadableLayer, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
     /// <inheritdoc />
     System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeEmbedding(this);
@@ -134,6 +134,20 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer, Idrak.
     /// <inheritdoc />
     /// <remarks>"weight", the [vocabulary, dim] table.</remarks>
     IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights() => [("weight", Weight)];
+
+    /// <inheritdoc />
+    bool IStoredWeights.HoldsStored => Stored;
+
+    /// <inheritdoc />
+    /// <remarks>The table's float32 master [vocabulary, dim] from its stored values.</remarks>
+    void IStoredWeights.TrainStored()
+    {
+        if (Stored && _weight is { } table)
+        {
+            _weight = Tensor.Persistent(table.ToArray(), [.. table.Shape], table.Device, requiresGrad: true);
+            table.Dispose();
+        }
+    }
 
     /// <inheritdoc />
     /// <remarks>None: a lookup reads only the rows it needs, which system memory serves without copying the whole table.</remarks>

@@ -33,6 +33,27 @@ public sealed partial class Linear
     /// <summary>The weight as its checkpoint stores it ([out, in] of its type: <see cref="FromStored"/>), or null for a float32 weight [in, out].</summary>
     public Tensor? Stored => _stored;
 
+    /// <inheritdoc />
+    bool IStoredWeights.HoldsStored => _stored is not null || !FloatBias(this);
+
+    /// <inheritdoc />
+    /// <remarks>The weight's float32 master [in, out] from the stored [out, in] values, and a bias kept as stored made float32 too.</remarks>
+    void IStoredWeights.TrainStored()
+    {
+        if (_stored is { } stored)
+        {
+            _weight = Tensor.Persistent(WeightValues(), [InFeatures, OutFeatures], stored.Device, requiresGrad: true);
+            _stored = null;
+            stored.Dispose();
+        }
+
+        if (Bias is { } bias && !FloatBias(this))
+        {
+            Bias = Tensor.Persistent(bias.ToArray(), [OutFeatures], bias.Device, requiresGrad: true);
+            bias.Dispose();
+        }
+    }
+
     /// <summary>A weight kept as stored of its own, no bias, adapter, cap or tie: the layer is x · Wᵀ, which fused operations over stored weights may compute themselves.</summary>
     internal static bool PlainStored(Linear layer) => layer._stored is not null && layer.Bias is null && layer.Adapter is null && layer._softcap is null && layer._tiedTo is null;
 

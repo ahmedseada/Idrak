@@ -10,7 +10,7 @@ namespace Idrak.Layers;
 /// (any leading dimensions, e.g. [batch, time, features] for sequences).
 /// Weights start Xavier/Glorot-uniform and the bias starts at zero.
 /// </summary>
-public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INamedWeights, IOffloadableLayer, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
+public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INamedWeights, IStoredWeights, IOffloadableLayer, Idrak.Onnx.Abstractions.IOnnxExportable, Idrak.Layers.Abstractions.IDescribedLayer
 {
     /// <inheritdoc />
     System.Text.Json.Nodes.JsonObject Idrak.Layers.Abstractions.IDescribedLayer.Describe() => LayerDescriptions.DescribeLinear(this);
@@ -257,7 +257,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
     /// <inheritdoc />
     /// <remarks>"weight" [in, out] and "bias" when the layer has one; nothing for a tied layer (the embedding stores the table).</remarks>
     IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights() =>
-        _tiedTo is not null ? [] : _stored is { } stored ? (Bias is { } b ? [("stored", stored), ("bias", b)] : [("stored", stored)])
+        _tiedTo is not null ? [] : _stored is { } stored ? (Bias is { } b ? [("weight", stored), ("bias", b)] : [("weight", stored)])
         : Bias is { } bias ? [("weight", Weight), ("bias", bias)] : [("weight", Weight)];
 
     /// <inheritdoc />

@@ -20,14 +20,44 @@ public static class ModuleExtensions
     /// <summary>Stops gradients for every parameter of <paramref name="module"/>; returns it for chaining.</summary>
     public static T Freeze<T>(this T module) where T : Module => SetTrainable(module, module.Parameters(), false);
 
-    /// <summary>Re-enables gradients for every parameter of <paramref name="module"/>; returns it for chaining.</summary>
-    public static T Unfreeze<T>(this T module) where T : Module => SetTrainable(module, module.Parameters(), true);
+    /// <summary>
+    /// Re-enables gradients for every parameter of <paramref name="module"/>, a layer's weights kept as stored first made
+    /// float32 masters from their stored values (<see cref="TrainStoredWeights"/>); returns it for chaining.
+    /// </summary>
+    public static T Unfreeze<T>(this T module) where T : Module => SetTrainable(TrainStoredWeights(module), module.Parameters(), true);
+
+    /// <summary>
+    /// Makes the float32 masters of every weight <paramref name="module"/>'s layers keep as stored (<see cref="IStoredWeights"/>:
+    /// a loaded checkpoint's projections, tables and gains in their own type), from the stored values, so they take
+    /// gradients; a trainer that trains the layers calls it first. Returns the module for chaining.
+    /// </summary>
+    public static T TrainStoredWeights<T>(this T module) where T : Module
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        foreach (var layer in module.Descendants().Prepend(module))
+        {
+            if (layer is IStoredWeights { HoldsStored: true } stored)
+            {
+                stored.TrainStored();
+            }
+        }
+
+        return module;
+    }
 
     /// <summary>Freezes the layers of <paramref name="model"/> in <paramref name="layers"/>, e.g. <c>model.Freeze(0..^1)</c> for all but the last.</summary>
     public static Sequential Freeze(this Sequential model, Range layers) => SetTrainable(model, Layers(model, layers).SelectMany(l => l.Parameters()), false);
 
     /// <summary>Unfreezes the layers of <paramref name="model"/> in <paramref name="layers"/>.</summary>
-    public static Sequential Unfreeze(this Sequential model, Range layers) => SetTrainable(model, Layers(model, layers).SelectMany(l => l.Parameters()), true);
+    public static Sequential Unfreeze(this Sequential model, Range layers)
+    {
+        foreach (var layer in Layers(model, layers))
+        {
+            TrainStoredWeights(layer);
+        }
+
+        return SetTrainable(model, Layers(model, layers).SelectMany(l => l.Parameters()), true);
+    }
 
     /// <summary>The parameters that will be trained: those with <see cref="Tensor.RequiresGrad"/> set.</summary>
     public static IEnumerable<Tensor> TrainableParameters(this Module module) => module.Parameters().Where(p => p.RequiresGrad);

@@ -9,7 +9,7 @@ namespace Idrak.Layers;
 /// RMS normalization over the last dimension: x / sqrt(mean(x²) + eps) · (gain + offset). The offset is 0 for most models
 /// (1 for models that store the gain as a difference from 1).
 /// </summary>
-public sealed partial class RMSNorm : Module, INamedWeights, IHandingLayer
+public sealed partial class RMSNorm : Module, INamedWeights, IStoredWeights, IHandingLayer
 {
     /// <summary>Creates the layer with a gain of ones.</summary>
     public RMSNorm(int features, float epsilon = 1e-6f, float offset = 0f, Device? device = null)
@@ -75,6 +75,21 @@ public sealed partial class RMSNorm : Module, INamedWeights, IHandingLayer
 
     /// <inheritdoc />
     public override IEnumerable<Tensor> Parameters() => [Gain];
+
+    /// <inheritdoc />
+    bool IStoredWeights.HoldsStored => Gain.Storage.Typed && Gain.Type.Native != NativeKind.Float32;
+
+    /// <inheritdoc />
+    /// <remarks>The gain's float32 master from its stored values (its converter's offset stays in it, as Added says).</remarks>
+    void IStoredWeights.TrainStored()
+    {
+        if (((IStoredWeights)this).HoldsStored)
+        {
+            var gain = Gain;
+            Gain = Tensor.Persistent(gain.ToArray(), [.. gain.Shape], gain.Device, requiresGrad: true);
+            gain.Dispose();
+        }
+    }
 
     /// <inheritdoc />
     protected override void MoveTo(Device device) => Gain = MoveTensor(Gain, device);

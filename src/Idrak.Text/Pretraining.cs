@@ -886,6 +886,11 @@ public static partial class Pretrainer
             }
 
             string part = parts.PartOf(path);
+            if (Trains(part) && module is IStoredWeights { HoldsStored: true } kept)
+            {
+                kept.TrainStored();                                          // a trained layer's float32 master from its stored values
+            }
+
             var own = module.Parameters().Except(module.Children().SelectMany(c => c.Parameters()), ReferenceEqualityComparer.Instance).Cast<Tensor>();
             foreach (var p in own)
             {

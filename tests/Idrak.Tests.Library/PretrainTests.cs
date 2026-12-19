@@ -3,6 +3,7 @@
 
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Generation;
+using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Text;
@@ -17,6 +18,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] PretrainGroup =
     [
+        ("pretrain: a loaded checkpoint's weights kept as stored (float32 rows on the CPU, float16 on every device) get float32 masters where a stage trains them: every projection's weight changes, the masters are parameters and the checkpoint reloads", PretrainStoredMasters),
         ("pretrain: every Llama-style family writes a spec as config.json and reads the same spec back; a spec a family cannot say, and a family that reads checkpoints only, are refused", PretrainConfigRoundTrip),
     ];
 
@@ -50,6 +52,85 @@ internal abstract partial class Tests
     }
 
     // A safetensors file's tensors: name → (shape, values).
+    // A copy of a safetensors model folder whose matrices are float16 (its vectors float32), written as safetensors lays a file out.
+    internal static string Float16Copy(string folder)
+    {
+        string copy = TempFolder("float16-copy");
+        foreach (string file in Directory.GetFiles(folder).Where(f => !f.EndsWith(".safetensors", StringComparison.Ordinal)))
+        {
+            File.Copy(file, Path.Combine(copy, Path.GetFileName(file)));
+        }
+
+        var tensors = ReadTensors(Path.Combine(folder, "model.safetensors")).OrderBy(t => t.Key, StringComparer.Ordinal).ToList();
+        var header = new JsonObject();
+        var data = new List<byte[]>();
+        long offset = 0;
+        foreach (var (name, (shape, values)) in tensors)
+        {
+            var type = shape.Length == 2 ? Idrak.Abstraction.Types.F16.Type : Idrak.Abstraction.Types.F32.Type;
+            var bytes = new byte[type.ByteCount(values.Length)];
+            type.Write(values, bytes);
+            header[name] = new JsonObject
+            {
+                ["dtype"] = shape.Length == 2 ? "F16" : "F32", ["shape"] = new JsonArray([.. shape.Select(d => (JsonNode)d)]),
+                ["data_offsets"] = new JsonArray(offset, offset + bytes.Length),
+            };
+            data.Add(bytes);
+            offset += bytes.Length;
+        }
+
+        var text = System.Text.Encoding.UTF8.GetBytes(header.ToJsonString());
+        int padded = (text.Length + 7) / 8 * 8;
+        using var stream = File.Create(Path.Combine(copy, "model.safetensors"));
+        stream.Write(BitConverter.GetBytes((ulong)padded));
+        stream.Write(text);
+        stream.Write(Enumerable.Repeat((byte)' ', padded - text.Length).ToArray());
+        foreach (var bytes in data)
+        {
+            stream.Write(bytes);
+        }
+
+        return copy;
+    }
+
+    internal static void PretrainStoredMasters(Device device)
+    {
+        string half = Float16Copy(TinyLlama);
+        string folder = TempFolder("pretrain-stored-masters");
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            foreach (var (name, source) in new[] { ("float32", TinyLlama), ("float16", half) })
+            {
+                var original = ReadTensors(Path.Combine(source, "model.safetensors"));
+                var options = DpPretraining(PretrainData("tokens.bin"), 2, null, null);
+                string run = Path.Combine(folder, name);
+                using (var model = PretrainedModel.Load(source, new PretrainedOptions { Device = device, Families = families }))
+                {
+                    var linears = model.Network.Descendants().OfType<Linear>().Where(l => l.TiedTo is null).ToList();
+                    int keptBefore = linears.Count(l => l.Stored is not null);
+                    bool expected = name == "float16" || device.Backend.StoredFloat32;
+                    Check(expected ? keptBefore == linears.Count : keptBefore == 0, $"{name} on {device}: {keptBefore} of {linears.Count} projections kept as stored before training");
+                    var result = Pretrainer.Train(model, options, run);
+                    Check(linears.All(l => l.Stored is null && l.Weight.RequiresGrad && model.Network.Parameters().Contains(l.Weight)),
+                        $"{name}: every trained projection holds its float32 master, a parameter ({linears.Count(l => l.Stored is not null)} still stored)");
+                    var saved = ReadTensors(Path.Combine(result.LastCheckpoint!, "model.safetensors"));
+                    var projections = original.Keys.Where(k => k.EndsWith("_proj.weight", StringComparison.Ordinal)).ToList();
+                    var unchanged = projections.Where(k => saved[k].Values.AsSpan().SequenceEqual(original[k].Values)).ToList();
+                    Check(projections.Count > 0 && unchanged.Count == 0 && projections.All(k => saved[k].Shape.SequenceEqual(original[k].Shape)),
+                        $"{name}: every projection's weight changed, in the checkpoint's layout ({unchanged.Count} of {projections.Count} unchanged: {string.Join(", ", unchanged.Take(3))})");
+                    using var reloaded = PretrainedModel.Load(result.LastCheckpoint!, new PretrainedOptions { Device = device, Families = families });
+                    Check(reloaded.Network.Descendants().OfType<Linear>().Count() == model.Network.Descendants().OfType<Linear>().Count(), $"{name}: the checkpoint reloads");
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+            Directory.Delete(half, recursive: true);
+        }
+    }
+
     internal static Dictionary<string, (int[] Shape, float[] Values)> ReadTensors(string path)
     {
         using var opened = SafeTensorsReader.Open(path);
