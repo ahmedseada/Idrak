@@ -57,6 +57,9 @@ public static partial class Pretrainer
             cluster = cluster with { PipelineCuts = [.. kept.Skip(1)] };
         }
 
+        // A trained part's layers kept as stored get their float32 masters first, as one process's pretraining gives them,
+        // on every rank alike: each rank then counts the same parameters in the model's order when the pipeline is cut.
+        TrainStoredParts(model, options.Stages);
         using var pipe = PipelineStage.Place(model.Network, collectives, cluster, keepOthers: lead);
         if (pipe.IsLast && pipe.Head is not ILinearLayer)
         {
@@ -268,6 +271,27 @@ public static partial class Pretrainer
         }
 
         return new PretrainingResult(step, losses, evaluations, last, started.Elapsed, settings);
+    }
+
+    // The float32 masters of the weights kept as stored (IStoredWeights) in the parts any pretraining stage trains; a tied
+    // layer's weights are the module's it reads them from.
+    private static void TrainStoredParts(PretrainedModel model, IReadOnlyList<PretrainingStage> stages)
+    {
+        bool all = stages.Any(s => s.Trained.Contains("all", StringComparer.OrdinalIgnoreCase));
+        var parts = model.NetworkParts;
+        foreach (var (path, module) in model.NamedModules())
+        {
+            if (module is ITiedWeights { WeightsOf: not null } || module is not IStoredWeights { HoldsStored: true } kept)
+            {
+                continue;
+            }
+
+            string part = parts.PartOf(path);
+            if (all || stages.Any(s => s.Trained.Contains(part, StringComparer.OrdinalIgnoreCase)))
+            {
+                kept.TrainStored();
+            }
+        }
     }
 
     // The stage's parameters the pretraining stage trains (its parts: embeddings, decoder, head), in the stage's order.
