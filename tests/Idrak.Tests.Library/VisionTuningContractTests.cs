@@ -9,6 +9,7 @@ using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
+using Idrak.Imaging;
 using Idrak.Abstraction.Generation;
 
 // Plan 12, phase 1: the contracts of vision-language fine-tuning (no family in the library): tuning data
@@ -20,6 +21,7 @@ internal abstract partial class Tests
     [
         ("vision tuning contracts: sharegpt reads LlamaFactory's JSON array and JSON Lines, each <image> the next image in place, paths from the data file's folder, an images folder or a zip read in place (images only, nothing unpacked); a marker count that disagrees names the record; the kit's data-format suite passes", ShareGptWithImages),
         ("vision tuning contracts: messages reads chat JSON Lines with image parts (a path, a data URL, base64, bare parts and <image> markers taking the record's images; text-only records as before); formats are detected, an unknown one names the registry; the kit's data-format suite passes", MessagesWithImages),
+        ("vision tuning contracts: TuningImages parses the command line's transforms, options and grayscale, checks options against a family's keys, saves tuning_images.json and reads it back equal; a bad file is refused naming it", TuningImagesRoundTrip),
         ("vision tuning contracts: cer and wer on known strings (English, Arabic with and without its marks, NFC, a character outside the basic plane, case), corpus sums, options checked; the edit distance takes memory of the shorter text only and equals the row-by-row table (random sequences across 64-element blocks and past 512 symbols, edge cases, characters outside the basic plane); the metrics by name (TuningMetrics.Of), an unknown one refused naming the library's", TuningMetricValues),
         ("vision tuning contracts: the memory and disk feature caches pass the kit's suite; the memory budget is measured and the least recently used goes first; disk entries are safetensors files that outlive the cache, a file under another key is a miss; the caches by name (TextFeatureCaches.Create), an unknown one refused naming the library's", FeatureCacheRoundTrips),
     ];
@@ -264,6 +266,54 @@ internal abstract partial class Tests
     }
 
     // ------------------------------------------------------------------------------------------------ preparation
+
+    internal static void TuningImagesRoundTrip(Device device)
+    {
+        _ = device;
+        string folder = TempFolder();
+        try
+        {
+            var images = TuningImages.Parse("max_width=1024,contrast=1.5", ["do_pan_and_scan=true", "pan_and_scan_max_num_crops=3"], grayscale: true);
+            Check(images.Pipeline.ToString() == "grayscale,max_width=1024,contrast=1.5" && images.Transforms.ToString() == "max_width=1024,contrast=1.5",
+                $"grayscale goes first: {images.Pipeline}");
+            Check(TuningImages.Parse("grayscale,contrast=1.5", grayscale: true).Pipeline.ToString() == "grayscale,contrast=1.5", "grayscale is not added twice");
+            images.ThrowIfUnknown("Gemma3ForConditionalGeneration", Gemma3PanAndScan.Keys);
+            var unknown = Failure<ArgumentException>(() => TuningImages.Parse(null, ["crops=4"]).ThrowIfUnknown("Gemma3ForConditionalGeneration", Gemma3PanAndScan.Keys));
+            Check(unknown.Message.Contains("'crops'", StringComparison.Ordinal) && unknown.Message.Contains("do_pan_and_scan", StringComparison.Ordinal), $"an unknown option names the family's keys: {unknown.Message}");
+            Check(Failure<ArgumentException>(() => TuningImages.Parse("emboss=2")).Message.Contains("registered", StringComparison.Ordinal), "an unknown transform names the registered ones");
+
+            Check(TuningImages.Read(folder) is null && !TuningImages.Exists(folder), "no file, no preparation");
+            images.Save(folder);
+            Check(File.Exists(Path.Combine(folder, "tuning_images.json")), "saved as tuning_images.json");
+            var back = TuningImages.Read(folder)!;
+            Check(back.Equals(images) && back.GetHashCode() == images.GetHashCode() && back.VisionOptions.Integer("pan_and_scan_max_num_crops", 0) == 3 && back.Grayscale,
+                $"read back equal: {back}");
+            TuningImages.None.Save(folder);
+            Check(TuningImages.Read(folder)!.IsEmpty && TuningImages.Read(folder)!.Equals(TuningImages.None), "nothing round-trips as nothing");
+            Check(!images.Equals(images with { Grayscale = false }) && !images.Equals(images with { VisionOptions = VisionOptions.Empty }), "equality sees every field");
+
+            var image = new PngCodec().Decode(File.ReadAllBytes(TestData("vlm/image.png")));
+            var applied = images.Apply(image);
+            var piped = images.Pipeline.Apply(image);
+            Check(applied.Channels == piped.Channels && applied.Pixels.AsSpan().SequenceEqual(piped.Pixels), "Apply runs the pipeline, grayscale first");
+
+            File.WriteAllText(Path.Combine(folder, "tuning_images.json"), """{"format": "idrak-tuning-images/9"}""");
+            var bad = Failure<InvalidDataException>(() => TuningImages.Read(folder));
+            Check(bad.Message.Contains("tuning_images.json", StringComparison.Ordinal) && bad.Message.Contains("idrak-tuning-images/1", StringComparison.Ordinal), $"another format is refused: {bad.Message}");
+            File.WriteAllText(Path.Combine(folder, "tuning_images.json"), """{"image_transforms": "emboss=2"}""");
+            Check(Failure<InvalidDataException>(() => TuningImages.Read(folder)).Message.Contains("emboss", StringComparison.Ordinal), "an unknown transform in the file is refused");
+
+            // The feature cache's key follows the preparation.
+            var chat = ChatImage.FromFile(TestData("vlm/image.png"));
+            var key = FeatureCacheKey.For(chat, images, "Gemma3ForConditionalGeneration", "abc");
+            Check(key.Transforms == "grayscale,max_width=1024,contrast=1.5" && key.Image == chat.Hash && key.Stage == "tower", $"key {key}");
+            Check(key.Id != FeatureCacheKey.For(chat, images with { Grayscale = false }, "Gemma3ForConditionalGeneration", "abc").Id, "grayscale changes the key");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     // ------------------------------------------------------------------------------------------------ metrics
 
