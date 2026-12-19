@@ -73,8 +73,18 @@ public sealed record FillInMiddlePrompt(string Text, IReadOnlyList<int> Ids, IRe
 /// </summary>
 public interface IFillInMiddleFormat
 {
+    /// <summary>The format's name ("qwen", "deepseek", …; names ignore case).</summary>
+    string Name { get; }
+
+    /// <summary>One line on how the format lays a prompt out.</summary>
+    string Summary { get; }
+
     /// <summary>Whether <paramref name="tokenizer"/> has the format's special tokens (the model can be prompted this way).</summary>
     bool Detect(IPretrainedTokenizer tokenizer);
+
+    /// <summary>The prompt of <paramref name="request"/>: its text, its ids through the request's tokenizer, its stops.</summary>
+    /// <exception cref="NotSupportedException">The tokenizer lacks a token the format needs (the message names them).</exception>
+    IFillInMiddlePrompt Create(FillInMiddleContext request);
 }
 
 /// <summary>The order a <see cref="FillInMiddleLayout"/> writes the prefix and the suffix in.</summary>
@@ -415,7 +425,7 @@ public static class FillInMiddleFormats
     /// <exception cref="NotSupportedException">None of them has its tokens in the tokenizer (not registered).</exception>
     public static IFillInMiddleFormat For(IPretrainedTokenizer tokenizer, IReadOnlyList<IFillInMiddleFormat> formats) => Detect(tokenizer, formats)
         ?? throw new NotSupportedException($"No fill-in-the-middle format is registered for this tokenizer (handed over: "
-                                           + $"{(formats.Count == 0 ? "none" : string.Join(", ", formats.Select(f => f is FillInMiddleLayout layout ? layout.Name : f.GetType().Name)))}, "
+                                           + $"{(formats.Count == 0 ? "none" : string.Join(", ", formats.Select(f => f.Name)))}, "
                                            + "none of whose tokens it has); hand over the model's family's format (Idrak.Text.Plugins' BuiltInFamilies.All.FillInMiddleFormats).");
 
     /// <summary><paramref name="options"/> with the prompt's stops added to <see cref="GenerationOptions.Stop"/> (each once).</summary>

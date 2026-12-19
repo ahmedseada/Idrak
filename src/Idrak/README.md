@@ -58,8 +58,8 @@ both.
 | Vulkan | SPIR-V kernels generated in C# for NVIDIA, AMD, Intel and phone GPUs; fused decoding, recorded graphs, cooperative matrices | A Vulkan 1.1+ driver |
 | HIP | AMD GPUs; Idrak's own GCN kernels as they land, the rest through host fallbacks | The AMD graphics driver (Windows) or ROCm's runtime (Linux); no SDK |
 
-`Device.Default` is the CPU unless a host sets it; a GPU device is reached by name through the device kinds of
-`Idrak.Gpu` (`BuiltInDevices.All`: cpu, cuda, vulkan, hip), which the tool, the test runner and apps walk, each kind
+`Device.Default` is the CPU unless a host sets it; a CUDA, Vulkan or HIP device is reached by name through the device
+kinds of `Idrak.Gpu` (`BuiltInDevices.All`: cpu, cuda, vulkan, hip), which the tool, the test runner and apps walk, each kind
 comparing its own name. Kernel choices come from what each device reports or from measurements on it,
 stored per device and driver, never from a card's name.
 

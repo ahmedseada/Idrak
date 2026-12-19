@@ -379,7 +379,11 @@ public readonly record struct OutOfMemoryRecovered(string Where, string Policy, 
 /// <param name="Device">The kind of device that failed ("cuda", "vulkan", "hip", …).</param>
 /// <param name="Operation">The operation whose kernel failed (as <c>Operation.Name</c>), or null when not known.</param>
 /// <param name="Message">What failed.</param>
-/// <param name="RetriedOnHost">Whether the operation ran again on the CPU: running a failed operation again is not on the new design yet, so false.</param>
+/// <param name="RetriedOnHost">
+/// True where the failure takes the operation off the device's kernel from then on: a device proof that refused the
+/// operation (its calls take its default path, the host's among them) or the device's reading of a stored type (its
+/// products go through the host). False for a failure that reaches the caller: a failed call is not run again.
+/// </param>
 /// <param name="Hint">A hint for the failure, or null.</param>
 public readonly record struct DeviceFailed(string Device, string? Operation, string Message, bool RetriedOnHost, string? Hint);
 
