@@ -135,11 +135,33 @@ Console.WriteLine(positional[0] switch
 Device.Default = device;
 var cacheFormat = KeyValueFormat.Float32;
 
-// Picking the command sandbox and the learning-rate schedule by their names is not on the new design yet.
-static ICommandSandbox SandboxNamed(string name) => throw new NotSupportedException($"The command sandbox '{name}' by name is not on the new design yet.");
+// The command sandboxes this sample runs commands in, asked in order for the name IDRAK_SANDBOX gives: the library's
+// plain process, then Idrak.Reinforcement.Plugins' container (Docker or Podman).
+static IReadOnlyList<ICommandSandbox> Sandboxes() => [new ProcessCommandSandbox(), new ContainerSandbox()];
 
-static Func<Optimizer, int, ILearningRateScheduler> ScheduleNamed(string name) =>
-    throw new NotSupportedException($"The learning-rate schedule '{name}' by name is not on the new design yet.");
+// The coding languages the tools know (their programs allowed, their folders skipped): Idrak.Text.Plugins' C#,
+// TypeScript, Angular and Python, handed over.
+static IReadOnlyList<ICodingLanguage> Languages() =>
+[
+    Idrak.Text.Plugins.CSharp.CSharpLanguagePlugin.Language, Idrak.Text.Plugins.TypeScript.TypeScriptLanguagePlugin.TypeScript,
+    Idrak.Text.Plugins.TypeScript.TypeScriptLanguagePlugin.Angular, Idrak.Text.Plugins.Python.PythonLanguagePlugin.Language,
+];
+
+// `options` with the languages and the container sandbox handed over (IDRAK_SANDBOX=container among them).
+static CodingToolOptions Handed(CodingToolOptions options) => options with { AvailableLanguages = Languages(), AvailableSandboxes = [new ContainerSandbox()] };
+
+static ICommandSandbox SandboxNamed(string name)
+{
+    foreach (var sandbox in Sandboxes())
+    {
+        if (sandbox.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+        {
+            return sandbox;
+        }
+    }
+
+    throw new ArgumentException($"The command sandbox '{name}' is not registered (here: {string.Join(", ", Sandboxes().Select(s => s.Name))}).");
+}
 
 // A model folder, or a Hugging Face model id (owner/name): found in a cache or downloaded (with progress) on first use.
 static string ResolveModel(string model) =>
@@ -153,7 +175,7 @@ static async Task InstallDependencies(IEnumerable<CodingTask> tasks)
         if (File.Exists(Path.Combine(folder, "package.json")) && !Directory.Exists(Path.Combine(folder, "node_modules")))
         {
             Console.WriteLine($"installing npm packages in {folder} (once)…");
-            var npm = new CodingTools(folder, new CodingToolOptions { CommandTimeout = TimeSpan.FromMinutes(15) });
+            var npm = new CodingTools(folder, Handed(new CodingToolOptions { CommandTimeout = TimeSpan.FromMinutes(15) }));
             string command = File.Exists(Path.Combine(folder, "package-lock.json")) ? "npm ci" : "npm install";
             var result = await npm.ExecuteAsync(command);
             Console.WriteLine(result.Succeeded ? "  done" : $"  {command} failed:\n{result.Output}");
@@ -173,6 +195,7 @@ PretrainedModel Load(string folder, bool mergeAdapter = true)
     var model = PretrainedModel.Load(folder, new PretrainedOptions
     {
         Device = device, MaxPositions = context, MergeAdapter = merge ? adapterFolder : null,
+        Families = Idrak.Text.Plugins.BuiltInFamilies.All, ChatTemplateReader = JinjaChatTemplate.Reader,   // the model families are Idrak.Text.Plugins'
     });
     Console.WriteLine($"Loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}");
     Console.WriteLine($"  {model.Spec.ParameterCount / 1e6:F0}M parameters, {model.Spec.Layers} layers, dim {model.Spec.Dim}, heads {model.Spec.Heads}/{model.Spec.KvHeads}, "
@@ -238,7 +261,7 @@ switch (positional[0])
         {
             Rank = rank ?? defaults.Rank,
             LearningRate = learningRate ?? defaults.LearningRate,
-            Scheduler = ScheduleNamed(options.Schedule),
+            Scheduler = LearningRateSchedules.Factory(options.Schedule, options.ScheduleSettings),
         };
         var session = new FineTuningSession(model, tuning, updates);
         using var policy = new LanguageModelPolicy(session, new LanguageModelPolicyOptions
@@ -255,7 +278,11 @@ switch (positional[0])
 
         Console.WriteLine($"{options.Algorithm} on {positional[2]}: {options.Iterations} iterations of {options.EpisodesPerIteration} episodes, checkpoints in {options.CheckpointFolder}");
         using var progress = ProgressReporters.Start("agent-train", options.Iterations);
-        var trainer = new ReinforcementTrainer<ChatObservation, ChatMessage>(new CodingEnvironmentKind(), policy, options)
+        var kind = new CodingEnvironmentKind
+        {
+            AvailableLanguages = Languages(), Families = Idrak.Text.Plugins.BuiltInFamilies.All, DeviceKinds = Idrak.Gpu.BuiltInDevices.All,
+        };
+        var trainer = new ReinforcementTrainer<ChatObservation, ChatMessage>(kind, policy, options)
         {
             Progress = progress,
             OnIteration = s =>
@@ -277,7 +304,7 @@ switch (positional[0])
     {
         var suite = CodingSuite.Load(positional[1], filter);
         string work = Path.GetFullPath(workRoot ?? Path.Combine(Path.GetTempPath(), "idrak-agent-check", DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)));
-        var checker = new CodingVerifier();
+        var checker = new CodingVerifier(new CodingVerifierOptions { Tools = Handed(new CodingToolOptions()) });
         await InstallDependencies(suite);
         int good = 0;
         foreach (var task in suite)
@@ -304,6 +331,7 @@ switch (positional[0])
         IChatModel chatModel = model.CreateChat(cacheFormat, context);
         var sampling = ChatSampling() with { Temperature = temperature ?? 0.6f };
         var agentOptions = new AgentOptions { Think = noThink ? false : null, Sampling = sampling, MaxRounds = maxRounds };
+        agentOptions = agentOptions with { Tools = Handed(agentOptions.Tools) };
         bool live = positional[0] == "agent";
         bool inThinking = false;
         void Show(ChatDelta delta)

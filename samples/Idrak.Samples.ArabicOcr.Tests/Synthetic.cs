@@ -140,6 +140,6 @@ internal static class Synthetic
         return (Scan(ink, width, height, random), rows);
     }
 
-    /// <summary>Writes <paramref name="image"/> as a PNG (the encoder picked by the extension: not on the new design yet).</summary>
-    public static void Save(string path, ImageData image) => throw new NotSupportedException($"Picking the image encoder of {path} is not on the new design yet.");
+    /// <summary>Writes <paramref name="image"/> as a PNG (the library's encoder of the path's extension, ImageFileFormats.Save).</summary>
+    public static void Save(string path, ImageData image) => Idrak.Imaging.ImageFileFormats.Save(path, image);
 }

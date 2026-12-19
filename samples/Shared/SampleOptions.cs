@@ -54,7 +54,7 @@ internal sealed record SampleOptions
 
     public const string Usage = """
         Options:
-          --device <auto|cpu>              where to run (default: auto = the CPU)
+          --device <auto|cpu|cuda:N|vulkan:N|hip:N>  where to run (default: auto = the library's default device)
           --cpu                            shortcut for --device cpu
           --threads <n>                    CPU threads to use (default: all cores)
           --gpu-memory <MiB>               cap GPU tensor memory (default: unlimited)

@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Idrak.Generation;
+using Idrak.Imaging;
 using Idrak.Models;
 using Idrak.Text;
 using Idrak.Vision;
@@ -188,10 +189,11 @@ internal sealed class VlmReader : IPageReader
         // The adapter's preparation (how its images were tuned), the command line's over it, as idrak run does.
         string? adapter = args.Option("--adapter");
         var tuned = adapter is null ? null : TuningImages.Read(adapter) ?? TuningImages.None;
-        if (args.Options("--image-transform").Any(p => !string.IsNullOrWhiteSpace(p) && !p.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
-            || args.Flag("--grayscale") || tuned?.Grayscale == true)
+        var given = args.Options("--image-transform") is { Count: > 0 } pipelines ? LibraryImageTransforms.Parse(string.Join(",", pipelines)) : null;
+        var transforms = given ?? tuned?.Pipeline ?? ImageTransformPipeline.Empty;
+        if (args.Flag("--grayscale") && !transforms.Contains("grayscale"))
         {
-            ImageTransformsByName();
+            transforms = LibraryImageTransforms.Parse("grayscale").Then(transforms);
         }
 
         var vision = (tuned?.VisionOptions ?? VisionOptions.Empty).With(VisionOptions.Parse(args.Options("--vision-option")));
@@ -200,15 +202,19 @@ internal sealed class VlmReader : IPageReader
             vision = vision.With(VisionOptions.Parse(["do_pan_and_scan=true"]));
         }
 
+        Transforms = transforms;
         VisionOptions = vision;
-        _model = PretrainedModel.Load(folder, new PretrainedOptions { Device = context.Device, MergeAdapter = adapter });
+        _model = PretrainedModel.Load(folder, new PretrainedOptions
+        {
+            Device = context.Device, MergeAdapter = adapter, Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All, ChatTemplateReader = JinjaChatTemplate.Reader,
+        });
         try
         {
             var family = _model.Vision ?? throw new UsageException($"--model {folder} reads text only (no vision encoder): give a vision-language checkpoint.");
             tuned?.ThrowIfOtherFamily(family.Family, $"the adapter {adapter}");
             _reader = new ImageReader(_model, new ImageReaderOptions
             {
-                VisionOptions = vision.Count > 0 ? vision : null, ContextLength = Math.Min(args.Integer("--context", 8192, 256), _model.MaxPositions),
+                Transforms = transforms, VisionOptions = vision.Count > 0 ? vision : null, ContextLength = Math.Min(args.Integer("--context", 8192, 256), _model.MaxPositions),
             });
         }
         catch
@@ -224,9 +230,8 @@ internal sealed class VlmReader : IPageReader
 
     public string Name => Readers.Vlm;
 
-    // The image transforms (--image-transform, --grayscale and an adapter's grayscale) were picked by their names: not on
-    // the new design yet.
-    private static void ImageTransformsByName() => throw new NotSupportedException("The image transforms (--image-transform, --grayscale), picked by their names, are not on the new design yet.");
+    /// <summary>The image transforms every page goes through first (the library's, by name).</summary>
+    public ImageTransformPipeline Transforms { get; }
 
     /// <summary>The family's options for every page.</summary>
     public VisionOptions VisionOptions { get; }
@@ -247,6 +252,7 @@ internal sealed class VlmReader : IPageReader
         {
             ["reader"] = Name,
             ["prompt"] = prompt,
+            ["image_transforms"] = Transforms.ToString(),
             ["vision_options"] = VisionOptions.ToJson(),
             ["prompt_tokens"] = stats?.PromptTokens,
             ["generated_tokens"] = stats?.GeneratedTokens,

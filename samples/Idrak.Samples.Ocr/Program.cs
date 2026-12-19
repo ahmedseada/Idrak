@@ -119,10 +119,10 @@ else
 
 return 0;
 
-// Picking the image's encoder and codec by the file's extension and first bytes is not on the new design yet.
-static void SaveImage(string path, ImageData image) => throw new NotSupportedException($"Picking the image encoder of {path} is not on the new design yet.");
+// The image's encoder by the file's extension and its codec by its first bytes: the library's (Idrak.Imaging's ImageFileFormats).
+static void SaveImage(string path, ImageData image) => Idrak.Imaging.ImageFileFormats.Save(path, image);
 
-static ImageData DecodeImage(string path) => throw new NotSupportedException($"Picking the image codec of {path} is not on the new design yet.");
+static ImageData DecodeImage(string path) => Idrak.Imaging.ImageFileFormats.Decode(path);
 
 // Loads an image (any format the library decodes: PNG, JPEG, BMP, PGM, PPM) as ink intensities in [0, 1] (colour averaged
 // to grey); light backgrounds are inverted, so ink is bright.

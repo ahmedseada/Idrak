@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Diagnostics;
 using Idrak.Diagnostics;
+using Idrak.Imaging;
 using Idrak.Text;
 using Idrak.Vision;
 using Idrak.Abstraction.Generation;
@@ -16,8 +17,9 @@ namespace Idrak.Samples.ArabicOcr;
 /// <summary>
 /// <c>train</c>: the line recognizer from a folder of line images and their transcriptions. The alphabet is the data's
 /// characters (saved with the model). Lines are scaled to one height and keep their width; a batch is padded to its
-/// widest line and each line's steps go to the CTC loss. Augmentations (picked by their names, which is not on the new
-/// design yet) are seeded per line and epoch and run in parallel off the step. A step
+/// widest line and each line's steps go to the CTC loss. Augmentations are the library's, by name
+/// (<see cref="LibraryVisionAugmentations"/>, "noise" among them), seeded per line and epoch and run in parallel off the
+/// step. A step
 /// the device has no room for is split into micro-batches whose gradients add up (halved again as needed), as the library's
 /// image training does. Each epoch reports the loss and, on <c>--eval</c>, CER and WER (<see cref="TuningMetrics"/>);
 /// the best epoch is kept. On the console a live line shows the epoch's progress (steps, loss, lines a second, data and
@@ -36,8 +38,8 @@ internal static class TrainCommand
           --eval DIR           held-out lines: CER and WER every epoch; the best epoch is kept (else the lowest loss)
           -o, --out MODEL      the model folder (default: recognizer): recognizer.ikm + recognizer.json
           --epochs N           (30)        --batch N   lines per step (16)      --lr X   (0.001)      --seed N (1)
-          --schedule NAME      the learning rate over the run's steps: cosine (default), linear, constant, wsd (picking
-                               one by its name is not on the new design yet)    --warmup F  warm-up share of the steps (0.03)
+          --schedule NAME      the learning rate over the run's steps (the library's LearningRateSchedules): cosine
+                               (default), linear, constant, wsd    --warmup F  warm-up share of the steps (0.03)
                                --min-lr X  the rate at the end (0)
           --height N           line height, a multiple of 4 (48)    --channels A,B,C  (32,64,128)
           --hidden N           LSTM size each way (128)              --layers N        (2)
@@ -48,8 +50,7 @@ internal static class TrainCommand
                                cold (new memory blocks, new shapes measured), so a later step shows the warm cost
           --log FILE           every step and epoch as JSON Lines (the library's telemetry: loss, data and step time,
                                epoch summaries with CER, WER, lines a second and device memory)
-          --augment PIPELINE   the augmentations' names ("none" for none; picking them by their names is not on
-                               the new design yet); default:
+          --augment PIPELINE   the library's augmentations by name ("none" for none); default:
                                shift(pixels=2), affine(degrees=1, translate=0.01, scale=0.95:1.05, shear=3),
                                color-jitter(brightness=0.2, contrast=0.3), noise(std=0.03)
         """;
@@ -71,9 +72,10 @@ internal static class TrainCommand
         float learningRate = (float)a.Number("--lr", 0.001, 1e-7);
         string scheduleName = (a.Option("--schedule") ?? "cosine").ToLowerInvariant();
         float warmup = (float)a.Number("--warmup", 0.03, 0), minLearningRate = (float)a.Number("--min-lr", 0, 0);
-        if (warmup >= 1)
+        if (!LearningRateSchedules.Names.Contains(scheduleName, StringComparer.OrdinalIgnoreCase) || warmup >= 1)
         {
-            throw new UsageException($"--warmup {warmup.ToString(CultureInfo.InvariantCulture)}: a warm-up share under 1.");
+            throw new UsageException($"--schedule {scheduleName}, --warmup {warmup.ToString(CultureInfo.InvariantCulture)}: use one of "
+                                     + $"{string.Join(", ", LearningRateSchedules.Names)} and a warm-up share under 1.");
         }
         bool drafts = a.Flag("--include-drafts");
         string direction = a.Option("--direction") ?? "rtl";
@@ -83,7 +85,15 @@ internal static class TrainCommand
         }
 
         string augmentText = a.Option("--augment") ?? DefaultAugment;
-        IReadOnlyList<IAugmentation> augment = ParseAugmentations(augmentText);
+        IReadOnlyList<IAugmentation> augment;
+        try
+        {
+            augment = LibraryVisionAugmentations.Parse(augmentText);
+        }
+        catch (ArgumentException e)
+        {
+            throw new UsageException($"--augment: {e.Message}");
+        }
 
         // Loading shows where it is: reading tens of thousands of transcriptions and decoding as many images takes a while.
         using var live = ProgressReporters.Start("loading", options: new ProgressOptions { Output = error });
@@ -133,7 +143,7 @@ internal static class TrainCommand
         int decoded = 0;
         Parallel.For(0, evalLines.Length, ComputeResources.ParallelOptions, i =>
         {
-            evalLines[i] = Decode(evaluation[i].Image);
+            evalLines[i] = ImageFileFormats.Decode(evaluation[i].Image);
             evalProgress(Interlocked.Increment(ref decoded), evalLines.Length);
         });
         live.Erase();
@@ -180,8 +190,8 @@ internal static class TrainCommand
 
         using var optimizer = new AdamW(recognizer.Network.Parameters(), learningRate, weightDecay: 1e-4f);
         var measured = new MeasuredLineBatches(context.Device);
-        var cer = Metric(TuningMetrics.CharacterErrorRate);
-        var wer = Metric(TuningMetrics.WordErrorRate);
+        var cer = TuningMetrics.Of(TuningMetrics.CharacterErrorRate);
+        var wer = TuningMetrics.Of(TuningMetrics.WordErrorRate);
         int micro = batchSize, bestEpoch = 0;
         double best = double.PositiveInfinity, bestLoss = double.PositiveInfinity, bestCer = double.NaN, bestWer = double.NaN;
         var epochSeconds = new List<double>();
@@ -196,7 +206,7 @@ internal static class TrainCommand
         TimeSpan profileData = default, profileCompute = default;
         // The learning rate follows the schedule over every step of the run (warm-up, then the decay), stepped after each
         // optimizer step.
-        var schedule = Schedule(scheduleName);
+        var schedule = LearningRateSchedules.Factory(scheduleName, new LearningRateScheduleSettings(warmup, minLearningRate))(optimizer, Math.Max(1, epochs * stepsPerEpoch));
         Telemetry.TrainingStarted(new TrainingStarted("ArabicOcr line recognizer", "AdamW", context.Device, epochs, train.Count, evaluation.Count, batchSize,
             stepsPerEpoch, recognizer.Network.ParameterCount, learningRate, Environment.ProcessorCount));
         for (int epoch = 1; epoch <= epochs; epoch++)
@@ -317,8 +327,8 @@ internal static class TrainCommand
                 live.Show();
                 var readings = recognizer.Read(evalLines, "greedy", new CtcDecodeOptions(), measured);
                 var pairs = readings.Zip(evaluation).Select(p => (p.First.Text, p.Second.Text)).ToArray();
-                epochCer = TuningScore.Sum(pairs.Select(p => cer(p.Item1, p.Item2))).Value;
-                epochWer = TuningScore.Sum(pairs.Select(p => wer(p.Item1, p.Item2))).Value;
+                epochCer = TuningScore.Sum(pairs.Select(p => cer.Score(p.Item1, p.Item2))).Value;
+                epochWer = TuningScore.Sum(pairs.Select(p => wer.Score(p.Item1, p.Item2))).Value;
             }
 
             double monitored = epochCer ?? trainLoss;                                     // CER on the held-out lines, ties broken by the loss
@@ -381,22 +391,6 @@ internal static class TrainCommand
 
     private static double Round(double value) => Math.Round(value, 5);
 
-    // The augmentations a pipeline names ("none" for none): picking them by their names is not on the new design yet.
-    private static IReadOnlyList<IAugmentation> ParseAugmentations(string text) =>
-        string.IsNullOrWhiteSpace(text) || text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? []
-            : throw new NotSupportedException($"Picking the augmentations '{text}' by their names is not on the new design yet.");
-
-    // A learning-rate schedule by its name, and a metric by its name: picking either by its name is not on the new design yet.
-    private static ILearningRateScheduler Schedule(string name) =>
-        throw new NotSupportedException($"Picking the learning-rate schedule '{name}' by its name is not on the new design yet.");
-
-    /// <summary>The scorer of the metric <paramref name="name"/>: picking a metric by its name is not on the new design yet.</summary>
-    internal static Func<string, string, TuningScore> Metric(string name) =>
-        (_, _) => throw new NotSupportedException($"Picking the metric '{name}' by its name is not on the new design yet.");
-
-    // An image file's pixels: picking its codec is not on the new design yet.
-    private static ImageData Decode(string path) => throw new NotSupportedException($"Picking the image codec of {path} is not on the new design yet.");
-
     // CTC needs a step per label and one more between two equal labels.
     private static int MinimumSteps(int[] labels)
     {
@@ -428,7 +422,7 @@ internal static class TrainCommand
         int done = 0;
         Parallel.For(0, samples.Count, ComputeResources.ParallelOptions, i =>
         {
-            var prepared = recognizer.Prepare(Decode(samples[i].Image));
+            var prepared = recognizer.Prepare(ImageFileFormats.Decode(samples[i].Image));
             var bytes = new byte[prepared.Pixels.Length];
             for (int k = 0; k < bytes.Length; k++)
             {

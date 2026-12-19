@@ -51,13 +51,9 @@ internal static class OcrText
     /// </summary>
     public static string AnswerText(string answer, string mode) => mode switch
     {
-        "raw" or "values" => AnswerTextNamed(mode).Text(answer),
+        "raw" or "values" => AnswerTexts.Of(mode).Text(answer),
         _ => throw new UsageException($"--truth-text is raw or values, not '{mode}'."),
     };
-
-    // An answer text by its name: picking the answer texts by name is not on the new design yet.
-    private static IAnswerText AnswerTextNamed(string name) =>
-        throw new NotSupportedException($"Picking the answer text '{name}' by its name is not on the new design yet.");
 }
 
 /// <summary>JSON writing options of the app.</summary>

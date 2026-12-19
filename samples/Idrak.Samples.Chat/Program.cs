@@ -98,6 +98,7 @@ PretrainedModel Load(string folder)
     var model = PretrainedModel.Load(folder, new PretrainedOptions
     {
         Device = device, MaxPositions = context, MergeAdapter = merge ? adapterFolder : null,
+        Families = Idrak.Text.Plugins.BuiltInFamilies.All, ChatTemplateReader = JinjaChatTemplate.Reader,   // the model families are Idrak.Text.Plugins'
     });
     Console.WriteLine($"Loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}");
     Console.WriteLine($"  {model.Spec.ParameterCount / 1e6:F0}M parameters, {model.Spec.Layers} layers, dim {model.Spec.Dim}, heads {model.Spec.Heads}/{model.Spec.KvHeads}, "
