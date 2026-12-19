@@ -11,6 +11,7 @@
 //   … -- --bench-hip [launch|copies|fill]                                        time every HIP device (or those IDRAK_DEVICES names): GCN launch cost (code object load cold and warm, tiny and large fill_f32), copies, fill bandwidth; see BenchHip.cs
 //   … -- --bench-text [text] [tokenizers] [trainers]                             time the text paths (default all): text: tokenizer, chat template, parsing, chunking, BM25 on the README; tokenizers: each fixture tokenizer's load, encodes and batches on the fixture corpus (IDRAK_BENCH_TEXT_CHARACTERS, _SECONDS, _LOADS, _WORKERS, _TOKENIZERS, _REFERENCE); trainers: bpe, unigram, wordpiece (IDRAK_BENCH_TEXT_TRAIN_FILES, _TRAIN_MB, _TRAIN_VOCAB, _WORKERS); see BenchText.cs
 //   … -- --bench-fim                                                             time the editor's fill-in-the-middle pattern (a request per pause, each cancelled by the next): cold and warm, the prefill reused, cancel latency, memory over IDRAK_BENCH_FIM_REQUESTS (1000); a tiny random decoder per IDRAK_BENCH_FIM_FORMATS (qwen,mistral) or a real model (IDRAK_BENCH_FIM_MODEL); see FillInMiddleTests.cs
+//   … -- --bench-preference                                                      time preference learning from episodes: pairs a second for each source (group, verdict; cold and warm, bytes a round) and preference rounds on a tiny random decoder or a real model (IDRAK_BENCH_PREFERENCE_MODEL): each round's update and rollout cold and warm, memory after each (IDRAK_BENCH_PREFERENCE_*); see PreferenceTests.cs
 //   … -- --bench-window                                                          time windowed and soft-capped attention, kernels against the composed path (IDRAK_DEVICES, default every CUDA, Vulkan and HIP device)
 //   … -- --bench-spans [spans|composed|fastest] [train]                          time a 4,096-token bidirectional attention pass: tiled, composed, the measured choice (default all); train: forward and backward (IDRAK_DEVICES, default the CPU)
 //   … -- --bench-conv                                                            time convolutions (forward, both gradients) per path: host fallback, composed, implicit tiles, depthwise, the measured choice (IDRAK_DEVICES, default every CUDA, Vulkan and HIP device)
@@ -105,6 +106,11 @@ if (args is ["--bench-text", .. var textSections])
 if (args is ["--bench-fim"])
 {
     return DesktopTests.BenchFillInMiddle();
+}
+
+if (args is ["--bench-preference"])
+{
+    return DesktopTests.BenchPreference();
 }
 
 if (args is ["--bench-window"])
