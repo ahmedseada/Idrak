@@ -22,10 +22,182 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] StoredLayerGroup =
     [
+        ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; a weight of blocks, rows with scales or int8 (q8_0, int8's rows, int8) is refused naming its type; a short LoRA run over a float16 checkpoint lowers the loss", StoredInputGradient),
         ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
         ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit, VITS and OpenVoice through their stored products", StoredModelsSpeak),
         ("stored layers: a decoding step's output projection and a feed-forward block's down projection (q4_k, q8_0; 1 and 3 rows) with their residual addition and the next RMS norm (Linear.StoredAddRmsNorm, FeedForward.DownAddNorm) run as one StoredMatMulAddRmsNorm call where the device offers it (CUDA; Vulkan with its memory model) and give the composition's sum and norm within the products' rounding, the norm that of its own sum; the CPU and a device without the pass leave the composition to the caller", StoredProjectionNorms),
     ];
+
+    internal static void StoredInputGradient(Device device)
+    {
+        const int Rows = 5, In = 40, Hidden = 40, Out = 24, Rank = 4;
+        const float Scale = 0.5f;
+        var random = new Random(23);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
+        static double Worst(float[] got, double[] want)
+        {
+            double top = want.Select(Math.Abs).DefaultIfEmpty(0).Max(), worst = 0;
+            for (int i = 0; i < want.Length; i++)
+            {
+                worst = Math.Max(worst, Math.Abs(got[i] - want[i]) / Math.Max(1e-6, top));
+            }
+
+            return worst;
+        }
+
+        IElementType[] types = [F16.Type, BF16.Type, F8E4M3.Type, F8E5M2.Type, F32.Type];
+        foreach (var type in types)
+        {
+            // W [Out, Hidden] as stored, its values as the type reads them back (the reference's).
+            var bytes = new byte[type.ByteCount(Out * Hidden)];
+            type.Write(Values(Out * Hidden), bytes);
+            var w = new double[Out * Hidden];
+            type.Read(bytes, w);
+            float[] r = Values(Rows * Out);
+            using var frozen = Linear.FromStored(Tensor.Stored(type, bytes, [Out, Hidden], device));
+
+            // dx = dy · W.
+            float[] xv = Values(Rows * Hidden);
+            using (var x = Tensor.From(xv, [Rows, Hidden], device, requiresGrad: true))
+            using (var dy = Tensor.From(r, [Rows, Out], device))
+            {
+                frozen.Forward(x).Backward(dy);
+                var dx = new double[Rows * Hidden];
+                for (int i = 0; i < Rows; i++)
+                {
+                    for (int c = 0; c < Hidden; c++)
+                    {
+                        double sum = 0;
+                        for (int j = 0; j < Out; j++)
+                        {
+                            sum += (double)r[i * Out + j] * w[j * Hidden + c];
+                        }
+
+                        dx[i * Hidden + c] = sum;
+                    }
+                }
+
+                double worst = Worst(x.Grad!.ToArray(), dx);
+                Check(worst < 1e-5, $"{type.Name}: dx against float64's dy · W within 1e-5 ({worst:G3})");
+            }
+
+            // A LoRA adapter on the layer before the frozen one: h = x · W1 + s · (x · A) · B, y = h · Wᵀ.
+            float[] x1 = Values(Rows * In), w1 = Values(In * Hidden), av = Values(In * Rank), bv = Values(Rank * Hidden);
+            using var first = Linear.FromWeights(Tensor.Persistent(w1, [In, Hidden], device, requiresGrad: false));
+            var a = Tensor.Persistent(av, [In, Rank], device, requiresGrad: true);
+            var bb = Tensor.Persistent(bv, [Rank, Hidden], device, requiresGrad: true);
+            first.Adapter = new LoraAdapter(a, bb, Rank, Scale);
+            using (var input = Tensor.From(x1, [Rows, In], device))
+            using (var dy = Tensor.From(r, [Rows, Out], device))
+            {
+                frozen.Forward(first.Forward(input)).Backward(dy);
+                // dh = dy · W; dB = s · (x · A)ᵀ · dh; dA = s · xᵀ · (dh · Bᵀ).
+                var dh = new double[Rows * Hidden];
+                var xa = new double[Rows * Rank];
+                for (int i = 0; i < Rows; i++)
+                {
+                    for (int c = 0; c < Hidden; c++)
+                    {
+                        double sum = 0;
+                        for (int j = 0; j < Out; j++)
+                        {
+                            sum += (double)r[i * Out + j] * w[j * Hidden + c];
+                        }
+
+                        dh[i * Hidden + c] = sum;
+                    }
+
+                    for (int q = 0; q < Rank; q++)
+                    {
+                        double sum = 0;
+                        for (int c = 0; c < In; c++)
+                        {
+                            sum += (double)x1[i * In + c] * av[c * Rank + q];
+                        }
+
+                        xa[i * Rank + q] = sum;
+                    }
+                }
+
+                var dB = new double[Rank * Hidden];
+                var dA = new double[In * Rank];
+                for (int q = 0; q < Rank; q++)
+                {
+                    for (int c = 0; c < Hidden; c++)
+                    {
+                        double sum = 0;
+                        for (int i = 0; i < Rows; i++)
+                        {
+                            sum += xa[i * Rank + q] * dh[i * Hidden + c];
+                        }
+
+                        dB[q * Hidden + c] = Scale * sum;
+                    }
+                }
+
+                for (int c = 0; c < In; c++)
+                {
+                    for (int q = 0; q < Rank; q++)
+                    {
+                        double sum = 0;
+                        for (int i = 0; i < Rows; i++)
+                        {
+                            double back = 0;
+                            for (int h = 0; h < Hidden; h++)
+                            {
+                                back += dh[i * Hidden + h] * bv[q * Hidden + h];
+                            }
+
+                            sum += x1[i * In + c] * back;
+                        }
+
+                        dA[c * Rank + q] = Scale * sum;
+                    }
+                }
+
+                double worstA = Worst(a.Grad!.ToArray(), dA), worstB = Worst(bb.Grad!.ToArray(), dB);
+                Check(worstA < 1e-5 && worstB < 1e-5, $"{type.Name}: the adapter's gradients through the frozen stored layer within 1e-5 of float64's (A {worstA:G3}, B {worstB:G3})");
+            }
+        }
+
+        // A weight of blocks or of rows with their scales: no product of the gradient by them yet, said naming the type.
+        foreach (var blockType in new[] { Idrak.Types.Q8_0.Type, I8.Type.ForRow(64), I8.Type })
+        {
+            var blocks = new byte[blockType.ByteCount(Out * 64)];
+            blockType.Write(Values(Out * 64), blocks);
+            using var blocked = Linear.FromStored(Tensor.Stored(blockType, blocks, [Out, 64], device));
+            using var x = Tensor.From(Values(Rows * 64), [Rows, 64], device, requiresGrad: true);
+            using var dy = Tensor.From(Values(Rows * Out), [Rows, Out], device);
+            var refused = Failure<NotSupportedException>(() => blocked.Forward(x).Backward(dy));
+            Check(refused.Message.Contains(blockType.Name, StringComparison.Ordinal) && refused.Message.Contains("blocks", StringComparison.Ordinal), refused.Message);
+        }
+
+        // A short LoRA run over a float16 checkpoint (every projection kept as stored, frozen): the loss falls.
+        string half = Float16Copy(TinyLlama);
+        try
+        {
+            using var model = PretrainedModel.Load(half, new PretrainedOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+            var tokensRandom = new Random(4);
+            var sequences = Enumerable.Range(0, 4).Select(_ =>
+            {
+                int[] tokens = [.. Enumerable.Range(0, 12).Select(i => (i * 37 + tokensRandom.Next(3)) % 500)];
+                return new Idrak.Text.Abstractions.TrainingSequence(tokens, [.. tokens.Select(_ => true)]);
+            }).ToList();
+            var options = new Idrak.Text.FineTuningOptions
+            {
+                Rank = 4, Alpha = 8, LearningRate = 2e-2f, Epochs = 15, BatchTokens = 256, WarmupFraction = 0f, Seed = 5, Targets = ["q", "k", "v", "o"],
+            };
+            float before = Idrak.Text.FineTuner.Evaluate(model, sequences);
+            Idrak.Text.FineTuner.Train(model, sequences, null, options);
+            float after = Idrak.Text.FineTuner.Evaluate(model, sequences);
+            Check(model.Network.Descendants().OfType<Linear>().Count(l => l.Stored is { } kept && kept.Type.Name == F16.Type.Name) > 0 && after < before * 0.8f,
+                $"a LoRA run over float16 projections kept as stored: loss {before:F3} → {after:F3}");
+        }
+        finally
+        {
+            Directory.Delete(half, recursive: true);
+        }
+    }
 
     // Linear.StoredAddRmsNorm and FeedForward.DownAddNorm (a decoder block's residual and next norm) against the layers then
     // Tensor.AddRmsNormAffine: one device call each where the device offers the pass (its measured lane: the fused pass or

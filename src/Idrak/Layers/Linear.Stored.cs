@@ -73,18 +73,37 @@ public sealed partial class Linear
         input.Backend.StoredMatMul(x.Storage, stored.Storage, y.Storage, m, n, k);
         if (Autograd.IsEnabled && x.RequiresGrad)
         {
-            // The input's gradient through the frozen weight, dx = dy · W (W [n, k] as stored): over float32's own words the
-            // device's product reads them where they are. Another type has no product of the gradient by its words yet,
-            // which is said rather than the gradient dropped.
+            // The input's gradient through the frozen weight, dx = dy · W (W [n, k] as stored), never a widened copy of W:
+            // over float32's own words the device's product reads them where they are; over a type read a value at a time
+            // (float16, bfloat16, the float8s) the device's product of a B kept as stored reads each value through its type
+            // where the term uses it, written beside and added to the gradient. A type of blocks or rows with their scales
+            // (the GGUF types, int8's rows) or another per-value type (int8) has no such product yet, which is said rather
+            // than the gradient dropped.
             y.Record("stored_matmul", g =>
             {
-                if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.NativeFloats(stored.Storage))
+                var backend = input.Backend;
+                if (Idrak.Abstraction.Devices.Cpu.CpuBackend.NativeFloats(stored.Storage))
                 {
-                    throw new NotSupportedException($"The input's gradient through a weight kept as stored {stored.Storage.Type.Name} [{n}, {k}] needs a product of "
-                        + "the gradient by the stored words, which the devices do not have yet; train over a float32 checkpoint.");
+                    backend.BatchedMatMul(g.Storage, stored.Storage, x.GradStorage(), 1, m, k, n, false, false, 1f);
+                    return;
                 }
 
-                input.Backend.BatchedMatMul(g.Storage, stored.Storage, x.GradStorage(), 1, m, k, n, false, false, 1f);
+                if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.ElementReadable(stored.Storage))
+                {
+                    throw new NotSupportedException($"The input's gradient through a weight kept as stored {stored.Storage.Type.Name} [{n}, {k}] needs a product of "
+                        + "the gradient by its blocks, which the devices do not have yet; a type read a value at a time (float16, bfloat16, the float8s) has one.");
+                }
+
+                var part = backend.Allocate(checked(m * k), zeroed: false);
+                try
+                {
+                    backend.BatchedMatMul(g.Storage, stored.Storage, part, 1, m, k, n, false, false, 0f);
+                    backend.Axpy(part, x.GradStorage(), m * k, 1f);
+                }
+                finally
+                {
+                    part.Release();
+                }
             }, x);
         }
 

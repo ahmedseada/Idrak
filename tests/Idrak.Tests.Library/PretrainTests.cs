@@ -18,7 +18,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] PretrainGroup =
     [
-        ("pretrain: a loaded checkpoint's weights kept as stored (float32 rows on the CPU, float16 on every device) get float32 masters where a stage trains them: every projection's weight changes, the masters are parameters and the checkpoint reloads", PretrainStoredMasters),
+        ("pretrain: a loaded checkpoint's weights kept as stored (float32 rows on the CPU, float16 on every device) get float32 masters where a stage trains them: every projection's weight changes, the masters are parameters and the checkpoint reloads; a stage that trains the embeddings alone (the head tied to them) leaves the decoder's layers as stored, written as their checkpoint holds them, the gradient passing through them", PretrainStoredMasters),
         ("pretrain: every Llama-style family writes a spec as config.json and reads the same spec back; a spec a family cannot say, and a family that reads checkpoints only, are refused", PretrainConfigRoundTrip),
     ];
 
@@ -122,6 +122,22 @@ internal abstract partial class Tests
                     using var reloaded = PretrainedModel.Load(result.LastCheckpoint!, new PretrainedOptions { Device = device, Families = families });
                     Check(reloaded.Network.Descendants().OfType<Linear>().Count() == model.Network.Descendants().OfType<Linear>().Count(), $"{name}: the checkpoint reloads");
                 }
+            }
+
+            // A stage that trains the embeddings alone (the head is tied to them): the decoder's projections stay as stored, and are written as their
+            // checkpoint holds them (float16's values, read back exactly).
+            var original16 = ReadTensors(Path.Combine(half, "model.safetensors"));
+            var headOnly = DpPretraining(PretrainData("tokens.bin"), 1, null, null);
+            headOnly = headOnly with { Stages = [headOnly.Stages[0] with { Trained = ["embeddings"] }] };
+            using (var model = PretrainedModel.Load(half, new PretrainedOptions { Device = device, Families = families }))
+            {
+                var result = Pretrainer.Train(model, headOnly, Path.Combine(folder, "embeddings"));
+                var decoder = model.Network.Descendants().OfType<DecoderBlock>().SelectMany(b => b.Descendants().OfType<Linear>()).ToList();
+                Check(decoder.Count > 0 && decoder.All(l => l.Stored is { } kept && kept.Type.Name == Idrak.Abstraction.Types.F16.Type.Name), "the frozen decoder keeps its float16 projections as stored");
+                var saved = ReadTensors(Path.Combine(result.LastCheckpoint!, "model.safetensors"));
+                var differing = original16.Keys.Where(k => k.Contains(".layers.", StringComparison.Ordinal) && k.EndsWith("_proj.weight", StringComparison.Ordinal)
+                    && !saved[k].Values.AsSpan().SequenceEqual(original16[k].Values)).ToList();
+                Check(differing.Count == 0, $"the frozen projections are written as stored ({string.Join(", ", differing.Take(3))} differ)");
             }
         }
         finally
