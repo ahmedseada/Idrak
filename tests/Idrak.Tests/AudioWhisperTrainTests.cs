@@ -15,12 +15,37 @@ internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] AudioWhisperTrainGroup =
     [
+        ("audio whisper train: a bfloat16 copy of tiny-whisper saves every tensor back as bfloat16 with its bytes, loaded kept as stored and loaded for training (its float32 masters rounded back, SavedTypes.AsStored; config.json's dtype bfloat16), and loads back to the same encoder output; AsHeld writes the masters as float32", WhisperSavedTypes),
         ("audio whisper train: the seq2seq loss of a two-utterance batch and every trained parameter's gradient under transformers' names within 1e-4 of transformers' (tiny-whisper; the labels the prompt after <|startoftranscript|> then the text's tokens, as transformers'; the encoder's fixed positions get none, as OpenAI's Whisper keeps them)", WhisperTrainReference),
         ("audio whisper train: Save writes every stored tensor under its name bit for bit (float32), config.json, generation_config.json with the language and task, the tokenizer and preprocessor; the folder loads back with its language and the same encoder output", WhisperTrainSave),
         ("audio whisper train: a short SpeechTrainer run on tone speech lowers the loss, a clip longer than the 30 s segment is left out with a note, the checkpoint loads as Whisper in its language and transcribes", WhisperTrainRun),
         ("audio whisper train: idrak pretrain on a Whisper folder refuses without --language naming it; with --language ar two steps write a checkpoint under transformers' names", WhisperTrainCli),
         ("audio whisper train: a bfloat16 copy of tiny-whisper loads kept as stored (every projection, table, norm and filter in bfloat16, none widened, the missing key bias as zeros), holds less device memory than the same values in float32, and transcribes as they do (encoder output and first-step logits within rounding, the same tokens); read for training (SpeechModelOptions.Trainable) it is float32 masters of the stored values that SpeechTrainer trains, and the kept copy is refused by the trainer naming the option", WhisperKeptAsStored),
     ];
+
+    private static void WhisperSavedTypes(Device device)
+    {
+        foreach (bool trainable in new[] { false, true })
+        {
+            SavedRoundTrip(trainable ? "whisper read for training" : "whisper kept as stored", AudioData("tiny-whisper"), ["model.safetensors"],
+                copy => (WhisperRecognizer)SpeechModels.Load(copy, new SpeechModelOptions { Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech, Device = device, Language = "ar", Trainable = trainable }),
+                (model, folder, types) =>
+                {
+                    model.Save(folder, types);
+                    var config = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "config.json")))!.AsObject();
+                    string expected = types == SavedTypes.AsStored || !trainable ? "bfloat16" : "float32";
+                    Check((string?)config["dtype"] == expected, $"saved {types}: config.json's dtype {config["dtype"]}, {expected} expected");
+                    if (types == SavedTypes.AsStored)
+                    {
+                        using var mel = FixtureMel(device);
+                        using var before = model.Encode(mel);
+                        using var loaded = (WhisperRecognizer)SpeechModels.Load(folder, new SpeechModelOptions { Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech, Device = device, Trainable = trainable });
+                        using var after = loaded.Encode(mel);
+                        AssertClose(before.ToArray(), after.ToArray(), 0f, $"the saved folder's encoder output ({(trainable ? "read for training" : "kept as stored")})");
+                    }
+                });
+        }
+    }
 
     private static WhisperRecognizer TrainableWhisper(Device device, string? language = "ar", string? task = null, string? folder = null)
     {

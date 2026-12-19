@@ -17,10 +17,16 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] AudioSeq2SeqGroup =
     [
+        ("audio seq2seq: an IdrakAudio seq2seq model read from a bfloat16 copy saves every tensor back as bfloat16 with its bytes (its float32 masters rounded back, SavedTypes.AsStored), and as float32 masters of the same values with AsHeld", AudioSeq2SeqSavedTypes),
         ("audio seq2seq: the IdrakAudio plug-in reads seq2seq/model (the head tied to the embedding) and seq2seq/model-untied (its own head, a decoder narrower than the encoder) and gives torch's step-1 loss within 1e-4 and every tensor's gradient within 1e-4 of that tensor's largest (of a thousandth of the largest of any, for the key biases' zero gradients), through Seq2SeqObjective.Loss; each utterance's decoder states in the padded batch equal its states alone within 1e-5; greedy generation from each utterance's memory gives torch's tokens; three SGD steps' losses and the weights after them within 1e-4", AudioSeq2SeqFixture),
         ("audio seq2seq: SpeechModels.Create makes an IdrakAudio seq2seq model from a spec and a trained tokenizer (the start and end token one class past its tokens) into a folder SpeechModels.Load reads back with the same weights, the decoder's settings in config.json; labels and text round trip; a spec whose classes do not fit the tokenizer refused; it transcribes with greedy and beam decoding, chunked and streamed alike, and passes the kit's SpeechRecognizerSuite", AudioSeq2SeqCreate),
         ("audio seq2seq: SpeechTrainer trains an IdrakAudio seq2seq model with the \"seq2seq\" objective: a run stopped after step 2 and resumed from checkpoint-2 gives the whole run's losses and final weights bit for bit, its state naming the objective; an utterance whose text does not fit the decoder's positions is counted and left out; a 200-step CPU run on tone speech halves its loss and its evaluation CER at step 200 is under 0.5 (step time and CER printed)", AudioSeq2SeqTrain),
     ];
+
+    internal static void AudioSeq2SeqSavedTypes(Device device) =>
+        SavedRoundTrip("seq2seq", SeqData("model"), ["model.safetensors"],
+            copy => SpeechModels.Load(copy, new SpeechModelOptions { Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech, Device = device }),
+            (model, folder, types) => ((ITrainableSpeechModel)model).Save(folder, types));
 
     internal static string SeqData(string relative) => AudioData(Path.Combine("seq2seq", relative));
 

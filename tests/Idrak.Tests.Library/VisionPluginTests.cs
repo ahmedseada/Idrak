@@ -20,8 +20,28 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VisionPluginGroup =
     [
+        ("plugins: crnn: a recognizer read from a bfloat16 copy of its weights saves every tensor back as bfloat16 with its bytes (its float32 values rounded back, SavedTypes.AsStored), and as float32 with AsHeld", CrnnSavedTypes),
         ("plugins: crnn: a recognizer saved by CrnnRecognizer loads through ImageModels as CrnnForLineRecognition and reads lines as the recognizer does (texts, labels, scores), passes the image model family suite (a line at a time: its backward LSTM reads a batch's padding); a folder of the earlier package layout loads with the same readings; a missing or misshapen tensor and bad settings are refused naming them", CrnnFamilyRoundTrip),
     ];
+
+    internal static void CrnnSavedTypes(Device device)
+    {
+        string folder = TempFolder("crnn-saved");
+        try
+        {
+            var settings = new CrnnSettings { Alphabet = ["a", "b", "c"], Height = 8, RightToLeft = false, Channels = [4, 4, 4], Hidden = 4, Layers = 1 };
+            using (var made = CrnnRecognizer.Create(settings, device, seed: 5))
+            {
+                made.Save(folder);
+            }
+
+            SavedRoundTrip("crnn", folder, [CrnnRecognizer.WeightsFile], copy => CrnnRecognizer.Load(copy, device), (model, to, types) => model.Save(to, null, types));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     internal static void CrnnFamilyRoundTrip(Device device)
     {

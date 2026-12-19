@@ -18,6 +18,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] AudioTrainGroup =
     [
+        ("audio train: an IdrakAudio ctc model read from a bfloat16 copy saves every tensor back as bfloat16 with its bytes (its float32 masters rounded back, SavedTypes.AsStored), and as float32 masters of the same values with AsHeld", AudioTrainSavedTypes),
         ("audio train: CtcAlignment.Viterbi gives torchaudio's forced_align path of each utterance of ctc/reference/logp-step1.npy exactly, its log-probability within 1e-4, each label's start and length from the path; MinimumSteps counts a step between equal labels; too few steps, a blank label and a label out of range refused", AudioTrainViterbi),
         ("audio train: SpeechSources \"transcripts\" reads the fixture's train.jsonl with its audio folder, rows relative to the file, NeMo's audio_filepath and duration, a zip of the transcripts and clips, and audio in another zip, each utterance's text, seconds (the row's or the header's) and bytes; MinSeconds and MaxSeconds leave rows out with a note; a missing file refused naming the row unless SkipMissing; \"audio-folder\" pairs name.wav with name.txt in a folder and a zip, noting files without text; the JSON round trip; an unregistered kind refused; Order a seeded permutation per pass", AudioTrainSpeechSources),
         ("audio families: the families a caller hands over, walked by name: a model made through IdrakAudio's family (SpeechModels.Create) loads back through the list and transcribes (greedy and beam, the CTC decoders by name); the audio model part over the audio-language families; without the list, or with families none of which states the architecture, it is not registered naming them; Idrak.Audio.Plugins' lists name their families; a voice converter, a synthesis model and an audio part refused alike without families; VITS's phonemizer and romanizer are its own, uroman-arabic covering Arabic", AudioFamiliesHandedOver),
@@ -732,6 +733,11 @@ internal abstract partial class Tests
     }
 
     // A model whose device takes at most `most` utterances at once: more is a ResourceLimitExceededException, as a full device.
+    internal static void AudioTrainSavedTypes(Device device) =>
+        SavedRoundTrip("ctc", CtcData("model"), ["model.safetensors"],
+            copy => SpeechModels.Load(copy, new SpeechModelOptions { Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech, Device = device }),
+            (model, folder, types) => ((ITrainableSpeechModel)model).Save(folder, types));
+
     internal sealed class TightCtcModel(IdrakAudioCtcModel inner, int most) : ICtcSpeechModel
     {
         public int Refused { get; private set; }
@@ -767,7 +773,7 @@ internal abstract partial class Tests
             return inner.Logits(features, frames, options);
         }
 
-        public void Save(string folder) => inner.Save(folder);
+        public void Save(string folder, Idrak.Models.SavedTypes types = Idrak.Models.SavedTypes.AsStored) => inner.Save(folder, types);
 
         public Transcription Transcribe(AudioData audio, TranscriptionOptions? options = null, IProgress<TranscriptionProgress>? progress = null, CancellationToken cancellationToken = default) =>
             inner.Transcribe(audio, options, progress, cancellationToken);

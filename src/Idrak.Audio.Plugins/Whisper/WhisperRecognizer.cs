@@ -738,11 +738,13 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
 
     /// <inheritdoc />
     /// <remarks>
-    /// config.json and generation_config.json (the language and task the labels name), model.safetensors in float32
-    /// under transformers' names, and every other file of the folder it was read from (the tokenizer's, the
-    /// preprocessor's) copied: a folder transformers' <c>from_pretrained</c> and <c>SpeechModels.Load</c> both read.
+    /// config.json (its dtype the type most values are written in) and generation_config.json (the language and task the
+    /// labels name), model.safetensors under transformers' names, each tensor in the type <paramref name="types"/> chooses
+    /// (a bfloat16 checkpoint's kept as stored written as its bytes), and every other file of the folder it was read from
+    /// (the tokenizer's, the preprocessor's) copied: a folder transformers' <c>from_pretrained</c> and
+    /// <c>SpeechModels.Load</c> both read.
     /// </remarks>
-    public void Save(string folder)
+    public void Save(string folder, SavedTypes types = SavedTypes.AsStored)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ThrowIfDisposed();
@@ -761,9 +763,12 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
             }
         }
 
+        // The weights first (the checkpoint read from, the folder's own when saved over it, named the masters' types and closed).
+        var written = SavedTensors.Write(Path.Combine(target, "model.safetensors"), source.Layout.Tensors, () => SavedTensors.OpenSource(source.Folder), types,
+            new Dictionary<string, string> { ["format"] = "pt" });
         var options = new JsonSerializerOptions { WriteIndented = true };
         var config = source.Config.DeepClone().AsObject();
-        config["dtype"] = "float32";                                         // what model.safetensors holds now
+        config["dtype"] = SavedTensors.Dtype(written);                       // what model.safetensors holds now
         config.Remove("torch_dtype");
         File.WriteAllText(Path.Combine(target, "config.json"), config.ToJsonString(options) + "\n");
         var generation = source.Generation?.DeepClone().AsObject() ?? new JsonObject();
@@ -774,7 +779,6 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
 
         generation["task"] = Task;
         File.WriteAllText(Path.Combine(target, "generation_config.json"), generation.ToJsonString(options) + "\n");
-        SafeTensorsWriter.Write(Path.Combine(target, "model.safetensors"), source.Layout.Tensors, new Dictionary<string, string> { ["format"] = "pt" });
     }
 
     // Each stored tensor's gradient under transformers' name and layout (the tests compare them with transformers').

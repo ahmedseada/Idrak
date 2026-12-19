@@ -971,7 +971,7 @@ public static class SpeechTrainer
             }
         }
 
-        public override void Save(string folder) => model.Save(folder);
+        public override void Save(string folder) => model.Save(folder, Idrak.Models.SavedTypes.AsHeld);   // a run's checkpoint: the masters whole
     }
 
     // Utterances to features on worker threads: the file read and hashed, the features from the cache when the utterance's

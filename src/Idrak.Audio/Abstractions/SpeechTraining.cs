@@ -37,10 +37,14 @@ public interface ITrainableSpeechModel : ISpeechRecognizer
     string Text(ReadOnlySpan<int> labels);
 
     /// <summary>
-    /// Writes the model as a folder <c>SpeechModels.Load</c> reads (config.json, the weights as float32 safetensors, the
-    /// tokenizer and the family's other files), the trained weights as they are now.
+    /// Writes the model as a folder <c>SpeechModels.Load</c> reads (config.json, the weights as safetensors, the tokenizer
+    /// and the family's other files), the trained weights as they are now.
+    /// <paramref name="types"/> chooses the weights' types: <see cref="Idrak.Models.SavedTypes.AsStored"/> (the default)
+    /// writes each in the type its checkpoint stores it in (the masters of a bfloat16 checkpoint rounded back to bfloat16),
+    /// <see cref="Idrak.Models.SavedTypes.AsHeld"/> as the model holds it (the masters whole: what a run's checkpoints write,
+    /// so a resumed run continues from the very values), <see cref="Idrak.Models.SavedTypes.Float32"/> every one as float32.
     /// </summary>
-    void Save(string folder);
+    void Save(string folder, Idrak.Models.SavedTypes types = Idrak.Models.SavedTypes.AsStored);
 }
 
 /// <summary>

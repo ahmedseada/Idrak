@@ -125,7 +125,7 @@ public sealed class VitsSynthesizer : IPartFreezingSynthesizer
     public float MelError(AdversarialSynthesisBatch batch, AdversarialSynthesisOptions options) => Training.MelError(batch, options);
 
     /// <inheritdoc />
-    public void Save(string folder) => Training.Save(folder);
+    public void Save(string folder, SavedTypes types = SavedTypes.AsStored) => Training.Save(folder, types);
 
     private static InvalidOperationException NotTrainable() =>
         new("This VITS model was loaded to speak: load it with SpeechSynthesisLoadOptions.Training (idrak voice train does) to train it.");

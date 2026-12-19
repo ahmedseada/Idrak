@@ -230,7 +230,7 @@ public sealed class CrnnRecognizer : IDisposable
             try
             {
                 var config = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, ConfigFile))) as JsonObject ?? throw new InvalidDataException($"{folder}: config.json is not a JSON object.");
-                return new CrnnRecognizer(CrnnSettings.FromJson(config), model.Network, device, textNormalizer);
+                return new CrnnRecognizer(CrnnSettings.FromJson(config), model.Network, device, textNormalizer) { SourceFolder = folder };
             }
             catch
             {
@@ -252,15 +252,20 @@ public sealed class CrnnRecognizer : IDisposable
         return new CrnnRecognizer(settings, network, device, textNormalizer);
     }
 
+    /// <summary>The folder the recognizer was read from (its checkpoint names the types its weights are saved back in), or null for one made new.</summary>
+    internal string? SourceFolder { get; private init; }
+
     /// <summary>
     /// Writes the recognizer to <paramref name="folder"/>: config.json (the architecture name, the settings and
-    /// <paramref name="summary"/>, the training's record, under "training") and the weights.
+    /// <paramref name="summary"/>, the training's record, under "training") and the weights, in the types
+    /// <paramref name="types"/> chooses (the checkpoint it was read from names those a stored type keeps).
     /// </summary>
-    public void Save(string folder, JsonObject? summary = null)
+    public void Save(string folder, JsonObject? summary = null, SavedTypes types = SavedTypes.AsStored)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         Directory.CreateDirectory(folder);
-        SafeTensorsWriter.Write(Path.Combine(folder, WeightsFile), [.. CrnnFamily.Tensors(Network).Select(t => (t.Name, t.Tensor.Shape.ToArray(), t.Tensor.ToArray()))]);
+        SavedTensors.Write(Path.Combine(folder, WeightsFile), [.. CrnnFamily.Tensors(Network).Select(t => SavedTensor.Of(t.Name, [.. t.Tensor.Shape], t.Tensor))],
+            () => SavedTensors.OpenSource(SourceFolder), types);
         var json = new JsonObject { ["architectures"] = new JsonArray(CrnnPlugin.Architecture) };
         foreach (var (key, value) in Settings.ToJson())
         {

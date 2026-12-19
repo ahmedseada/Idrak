@@ -273,11 +273,20 @@ public sealed class HifiGanDiscriminators : IDisposable
         return (scores, maps);
     }
 
-    /// <summary>Writes discriminator.safetensors and discriminator.json into <paramref name="folder"/>.</summary>
-    public void Save(string folder)
+    /// <summary>
+    /// The file the discriminators were read from, opened again for its tensors' types (a save writes the trained ones back
+    /// in them, <see cref="SavedTypes.AsStored"/>); null for discriminators made new.
+    /// </summary>
+    public Func<ITensorStore?>? Source { get; init; }
+
+    /// <summary>
+    /// Writes discriminator.safetensors and discriminator.json into <paramref name="folder"/>, the weights in the types
+    /// <paramref name="types"/> chooses (the file they were read from names those a stored type keeps, <see cref="Source"/>).
+    /// </summary>
+    public void Save(string folder, SavedTypes types = SavedTypes.AsStored)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        SafeTensorsWriter.Write(Path.Combine(folder, WeightsFile), _stored.Trained.Select(p => (p.Name, p.Stored, p.Values())));
+        SavedTensors.Write(Path.Combine(folder, WeightsFile), [.. _stored.Trained.Select(SavedTensor.Of)], Source, types);
         File.WriteAllText(Path.Combine(folder, ConfigFile), Config.ToJson().ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
     }
 

@@ -1530,6 +1530,75 @@ internal abstract partial class Tests
         }
     }
 
+    // A copy of `folder`'s files (not its subfolders) in `target`, its safetensors files `weights` rewritten as bfloat16.
+    internal static string BFloat16Copy(string folder, string target, IReadOnlyList<string> weights)
+    {
+        Directory.CreateDirectory(target);
+        foreach (string file in Directory.GetFiles(folder))
+        {
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: true);
+        }
+
+        foreach (string name in weights)
+        {
+            RewriteSafetensors(Path.Combine(target, name), "BF16", BF16.Type);
+        }
+
+        return target;
+    }
+
+    // Every tensor of the safetensors file `saved` is `checkpoint`'s under its name: of its type with its bytes, or (`exact`
+    // false) with its values, of its type or float32 (masters kept whole).
+    internal static void CheckSaved(string checkpoint, string saved, bool exact, string what)
+    {
+        using var originalFile = SafeTensorsReader.Open(checkpoint);
+        using var writtenFile = SafeTensorsReader.Open(saved);
+        ITensorStore original = originalFile, written = writtenFile;
+        var names = original.Names.Order(StringComparer.Ordinal).ToList();
+        Check(written.Names.Order(StringComparer.Ordinal).SequenceEqual(names),
+            $"{what}: {string.Join(", ", written.Names.Except(names))} written beyond the checkpoint's tensors, {string.Join(", ", names.Except(written.Names))} missing");
+        int kept = 0;
+        foreach (string name in names)
+        {
+            var type = written.TypeOf(name);
+            bool same = type.Name == original.TypeOf(name).Name;
+            Check(same || !exact && type.Name == F32.Type.Name, $"{what}: '{name}' is {type.Name}, the checkpoint's {original.TypeOf(name).Name}");
+            Check(same ? written.ReadStored(name).AsSpan().SequenceEqual(original.ReadStored(name)) : written.Read(name).AsSpan().SequenceEqual(original.Read(name)),
+                $"{what}: '{name}' holds the checkpoint's {(same ? "bytes" : "values")}");
+            kept += same ? 1 : 0;
+        }
+
+        Console.WriteLine($"    {what}: {names.Count} tensors, {kept} in the checkpoint's own type with its bytes, {names.Count - kept} as float32 with its values");
+    }
+
+    // `folder` copied with its safetensors files `weights` as bfloat16, read by `open` and saved by `save` as stored (the
+    // default) and as held: as stored, every tensor written back as the copy's (bfloat16, its bytes); as held, each with
+    // the copy's values, a master as float32.
+    internal static void SavedRoundTrip<T>(string what, string folder, IReadOnlyList<string> weights, Func<string, T> open, Action<T, string, SavedTypes> save)
+        where T : IDisposable
+    {
+        string root = TempFolder("saved-types");
+        try
+        {
+            string copy = BFloat16Copy(folder, Path.Combine(root, "bf16"), weights);
+            using (var model = open(copy))
+            {
+                save(model, Path.Combine(root, "as-stored"), SavedTypes.AsStored);
+                save(model, Path.Combine(root, "held"), SavedTypes.AsHeld);
+            }
+
+            foreach (string file in weights)
+            {
+                CheckSaved(Path.Combine(copy, file), Path.Combine(root, "as-stored", file), exact: true, $"{what} {file} saved as stored");
+                CheckSaved(Path.Combine(copy, file), Path.Combine(root, "held", file), exact: false, $"{what} {file} saved as held");
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     // Every linear layer of a network, depth first.
     private static IEnumerable<Linear> Linears(Module module) =>
         module is Linear linear ? [linear] : module.Children().SelectMany(Linears);

@@ -18,6 +18,7 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] AudioVoiceTrainGroup =
     [
+        ("audio voice train: the tiny VITS model and its discriminators read for training from a bfloat16 copy save every tensor back as bfloat16 with its bytes (the trained masters rounded back, the untouched tensors as the checkpoint stores them, SavedTypes.AsStored), and the masters as float32 with AsHeld", AudioVoiceTrainSavedTypes),
         ("audio voice train: a tiny VITS model loaded for training gives torch's step-1 discriminator loss and generator terms (mel, KL, duration, adversarial, feature matching) within 1e-4, every discriminator and generator gradient (weight-normed and transposed convolutions included) within 1e-4 of its tensor's largest (of a thousandth of the largest of any, for the key biases' zero gradients), the alignment search's durations exactly, and three SGD steps' losses and both models' weights within 1e-4", AudioVoiceTrainFixture),
         ("audio voice train: the training rows of a clip are VITS's spectrogram (within 1e-4 of torch's) and its samples, a frame a hop; the differentiable log-mel of a segment's sound equals the log-mel of its spectrogram rows within 1e-4; the generator's pass without kept graphs gives the kept pass's losses exactly; a speaking-only model, a multi-speaker one and discriminators unlike the folder's refused", AudioVoiceTrainUnits),
         ("audio voice train: AdversarialSynthesisTrainer fine-tunes the tiny VITS model on tone speech: a run stopped after step 2 and resumed from checkpoint-2 gives the whole run's losses, generator and discriminators bit for bit (its state naming the adversarial objective and options); a run that does not keep the generator's pass gives the same losses; the checkpoint speaks as a VITS model; a feature augmentation refused", AudioVoiceTrainResume),
@@ -28,6 +29,16 @@ internal abstract partial class DesktopTests : Tests
         ("audio voice train: DiscriminatorWeights starts a run from a file's discriminators when the base ships none: a checkpoint's discriminator.safetensors (its discriminator.json beside it) read bit for bit, a file under VITS's own weight_g and weight_v names (a release's D_*.pth) the same, a base folder's own discriminators kept whatever it names, a missing file refused naming the option; the run saves them in its state", AudioVoiceTrainDiscriminatorWeights),
         ("audio voice train: a short CPU run of the tiny VITS model on tone speech lowers its mel L1 (the mean of the last 5 steps under 0.8 of the first 5; step time printed)", AudioVoiceTrainSmoke),
     ];
+
+    private static void AudioVoiceTrainSavedTypes(Device device) =>
+        SavedRoundTrip("vits", VitsTrainData("model"), ["model.safetensors", Idrak.Audio.Layers.HifiGanDiscriminators.WeightsFile],
+            copy =>
+            {
+                var synthesizer = (VitsSynthesizer)SpeechSynthesisModels.Load(copy, new SpeechSynthesisLoadOptions { Device = device, Training = true, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis });
+                synthesizer.Discriminators(new AdversarialSynthesisOptions(), 0);   // the folder's own discriminators, saved beside the model
+                return synthesizer;
+            },
+            (model, folder, types) => model.Save(folder, types));
 
     private static string VitsTrainData(string relative) => AudioData(Path.Combine("vits-train", relative));
 

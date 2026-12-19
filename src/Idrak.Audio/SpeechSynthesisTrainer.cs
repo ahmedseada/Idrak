@@ -121,7 +121,7 @@ public static class SpeechSynthesisTrainer
             return [new TuningScore(loss * group.Length, group.Length)];
         }
 
-        public override void Save(string folder) => model.Save(folder);
+        public override void Save(string folder) => model.Save(folder, Idrak.Models.SavedTypes.AsHeld);   // a run's checkpoint: the masters whole
 
         private SpeechAlignment? Aligned(ISpeechReader reader, int utterance, int labels) =>
             alignments(reader[utterance]) is { } found && found.Labels.Length == labels ? found : null;

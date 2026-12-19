@@ -153,7 +153,7 @@ public static class AdversarialSynthesisTrainer
             return [new TuningScore(model.MelError(batch, adversarial) * group.Length, group.Length)];
         }
 
-        public override void Save(string folder) => model.Save(folder);
+        public override void Save(string folder) => model.Save(folder, Idrak.Models.SavedTypes.AsHeld);   // a run's checkpoint: the masters whole
 
         public override Optimizer CreateOptimizer(List<Tensor> parameters, SpeechTrainingOptions run) => Optimizer(parameters, run, adversarial, run.LearningRate);
 

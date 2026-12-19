@@ -282,6 +282,13 @@ public interface IAdversarialSpeechSynthesizer : ISpeechSynthesizer
     /// <summary>The files of a saved folder only training reads (the discriminators), left out when the folder is installed as a voice.</summary>
     IReadOnlyList<string> TrainingFiles { get; }
 
-    /// <summary>Writes the model (and its discriminators, as <see cref="TrainingFiles"/>) as a folder <c>SpeechSynthesisModels.Load</c> reads, the weights as they are now.</summary>
-    void Save(string folder);
+    /// <summary>
+    /// Writes the model (and its discriminators, as <see cref="TrainingFiles"/>) as a folder <c>SpeechSynthesisModels.Load</c>
+    /// reads, the weights as they are now.
+    /// <paramref name="types"/> chooses the weights' types: <see cref="Idrak.Models.SavedTypes.AsStored"/> (the default)
+    /// writes each in the type its checkpoint stores it in (the masters of a bfloat16 checkpoint rounded back to bfloat16),
+    /// <see cref="Idrak.Models.SavedTypes.AsHeld"/> as the model holds it (the masters whole: what a run's checkpoints write,
+    /// so a resumed run continues from the very values), <see cref="Idrak.Models.SavedTypes.Float32"/> every one as float32.
+    /// </summary>
+    void Save(string folder, Idrak.Models.SavedTypes types = Idrak.Models.SavedTypes.AsStored);
 }

@@ -1598,23 +1598,10 @@ public sealed class PretrainedModel : IDisposable
         return written;
     }
 
-    // The type a float32 tensor `name` is written in: the checkpoint's own (`source`) where it stores the tensor in a type
-    // of its own and `types` keeps them, else float32.
-    private static IElementType WrittenType(ITensorStore? source, string name, SavedTypes types)
-    {
-        if (types != SavedTypes.AsStored || source is null || !source.Contains(name))
-        {
-            return F32.Type;
-        }
+    // The type a float32 tensor `name` is written in (SavedTensors.TypeFor), and a type safetensors holds (SavedTensors.Holdable).
+    private static IElementType WrittenType(ITensorStore? source, string name, SavedTypes types) => SavedTensors.TypeFor(source, name, types);
 
-        var type = source.TypeOf(name);
-        return type.Native == NativeKind.Float32 ? F32.Type : Holdable(name, type);
-    }
-
-    // `type` when safetensors holds it; refused otherwise, naming the tensor and the way to write it anyway.
-    private static IElementType Holdable(string name, IElementType type) => SafeTensorsReader.DtypeOf(type) is not null ? type
-        : throw new NotSupportedException($"'{name}' is stored as {type.Name}, which safetensors does not hold (float64, float32, float16, bfloat16, float8, "
-            + "integers and bool), and a stored value is never widened unasked: save with PretrainedSaveOptions.Types = SavedTypes.Float32 to write every weight as float32 values.");
+    private static IElementType Holdable(string name, IElementType type) => SavedTensors.Holdable(name, type);
 
     // The checkpoint the model was read from, opened again for its tensors' types; null where the folder holds none yet (a
     // model being made).

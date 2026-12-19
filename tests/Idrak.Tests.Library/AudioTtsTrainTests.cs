@@ -16,6 +16,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] AudioTtsTrainGroup =
     [
+        ("audio tts train: an IdrakAudio tts model read from a bfloat16 copy saves every tensor back as bfloat16 with its bytes (its float32 masters rounded back, SavedTypes.AsStored), and as float32 masters of the same values with AsHeld", AudioTtsSavedTypes),
         ("audio tts train: the IdrakAudio plug-in reads tts/model through SpeechSynthesisModels.Load (refused naming SpeechSynthesisFamilies.Register without it, and by SpeechModels.Load naming SpeechSynthesisModels) and gives torch's step-1 log-mel within 1e-4, its log durations, its log-mel L1 and log-duration MSE and their sum within 1e-4, and every tensor's gradient within 1e-4 of that tensor's largest (of a thousandth of the largest of any, for the key biases' zero gradients), through DurationSynthesisObjective; each utterance's log-mel and log durations in the padded batch equal its own alone within 1e-5; three SGD steps' losses and the weights after them within 1e-4", AudioTtsTrainFixture),
         ("audio tts train: LengthRegulation repeats each label's row for its frames exactly (zero durations skipped, the padding after a text's frames its first row), refuses a negative duration; Durations rounds exp(x) - offset over the rate (2 halves them), never below 0, one frame when all round to none; SpeechAlignment.FrameDurations sums to the frames, gives each label the steps to the next label's start (the leading ones to the first) scaled to the frames", AudioTtsTrainRegulation),
         ("audio tts train: SpeechSynthesisModels.Create makes an IdrakAudio tts model from a spec and a trained tokenizer into a folder SpeechSynthesisModels.Load reads back with the same weights (the same seed the same weights; classes that are not the tokenizer's, a used folder, a recognizer task refused; SpeechModels.Create refuses the tts task naming SpeechSynthesisModels.Create); it speaks through griffin-lim sound of the regulated length (Stft.SamplesFor of the durations' frames, also for one or two frames) at the features' rate, the same twice, SpeakStream joined equal to Speak with the same split, resampled when asked, a character the tokenizer cannot read left out (or refused when asked); an app's vocoder used; a vocoder of another mel layout, an unregistered vocoder and a voice refused", AudioTtsTrainCreate),
@@ -23,6 +24,11 @@ internal abstract partial class Tests
         ("audio tts train: SpeechSynthesisTrainer trains an IdrakAudio tts model with the \"durations\" objective: a run stopped after step 2 and resumed from checkpoint-2 gives the whole run's losses and final weights bit for bit, its state naming the objective and the alignments file; an utterance without an alignment counted and left out, a run without Durations and a feature augmentation refused", AudioTtsTrainResume),
         ("audio tts train: a 200-step CPU run of a tiny IdrakAudio tts model on tone speech with the tones' durations halves its loss (the mean of the last 10 steps under half of step 1) and its log-mel L1, the trained checkpoint predicts a letter's frames within a third of the truth and speaks finite sound of the regulated length (step time printed)", AudioTtsTrainSmoke),
     ];
+
+    internal static void AudioTtsSavedTypes(Device device) =>
+        SavedRoundTrip("tts", TtsData("model"), ["model.safetensors"],
+            copy => SpeechSynthesisModels.Load(copy, new SpeechSynthesisLoadOptions { Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis, Device = device }),
+            (model, folder, types) => ((ITrainableSpeechSynthesizer)model).Save(folder, types));
 
     internal static string TtsData(string relative) => AudioData(Path.Combine("tts", relative));
 

@@ -143,8 +143,9 @@ internal sealed class VitsTraining : IDisposable
                     + "train them as they are (no AdversarialSynthesisOptions.Discriminator), or from a folder without them.");
             }
 
-            using var reader = SafeTensorsReader.Open(Path.Combine(folder, HifiGanDiscriminators.WeightsFile));
-            _discriminators = new HifiGanDiscriminators(saved, reader, _model.Device);
+            string weights = Path.Combine(folder, HifiGanDiscriminators.WeightsFile);
+            using var reader = SafeTensorsReader.Open(weights);
+            _discriminators = new HifiGanDiscriminators(saved, reader, _model.Device) { Source = () => SafeTensorsReader.Open(weights) };
         }
         else if (options.DiscriminatorWeights is { } file)
         {
@@ -160,7 +161,10 @@ internal sealed class VitsTraining : IDisposable
             using ITensorStore store = PyTorchCheckpointReader.IsCheckpoint(file) ? PyTorchCheckpointReader.Open(file) : SafeTensorsReader.Open(file);
             try
             {
-                _discriminators = new HifiGanDiscriminators(config, store, _model.Device);
+                _discriminators = new HifiGanDiscriminators(config, store, _model.Device)
+                {
+                    Source = () => PyTorchCheckpointReader.IsCheckpoint(file) ? PyTorchCheckpointReader.Open(file) : SafeTensorsReader.Open(file),
+                };
             }
             catch (InvalidDataException e)
             {
@@ -201,10 +205,11 @@ internal sealed class VitsTraining : IDisposable
 
     /// <summary>
     /// Writes the model as the folder it was read from looks: its files (config.json, vocab.json, the tokenizer's) copied,
-    /// model.safetensors with the trained tensors under their stored names and layouts and every other tensor of the
-    /// checkpoint as it was, and the discriminators (when opened) as discriminator.safetensors and discriminator.json.
+    /// model.safetensors with the trained tensors under their stored names and layouts, in the types
+    /// <paramref name="types"/> chooses, and every other tensor of the checkpoint as it was (its bytes as stored), and the
+    /// discriminators (when opened) as discriminator.safetensors and discriminator.json.
     /// </summary>
-    public void Save(string folder)
+    public void Save(string folder, SavedTypes types = SavedTypes.AsStored)
     {
         Directory.CreateDirectory(folder);
         string full = Path.GetFullPath(folder);
@@ -224,22 +229,21 @@ internal sealed class VitsTraining : IDisposable
 
         var trained = Generator.Named;
         var names = new HashSet<string>(trained.Select(p => p.Name), StringComparer.Ordinal);
-        var rows = new List<(string, int[], float[])>(trained.Count);
-        rows.AddRange(trained.Select(p => (p.Name, p.Stored, p.Values())));
+        var rows = new List<SavedTensor>(trained.Count);
+        rows.AddRange(trained.Select(SavedTensor.Of));
         if (_model.Open is { } open)
         {
             using var store = open();
             foreach (string name in store.Names.Where(n => !names.Contains(n)).Order(StringComparer.Ordinal))
             {
-                rows.Add((name, store.ShapeOf(name), store.Read(name)));       // what training does not touch, as the checkpoint stores it
+                rows.Add(SavedTensor.FromCheckpoint(store, name));             // what training does not touch, as the checkpoint stores it
             }
         }
 
-        string target = Path.Combine(folder, "model.safetensors");
-        string staging = target + ".writing";
-        SafeTensorsWriter.Write(staging, rows, new Dictionary<string, string> { ["format"] = "pt" });
-        File.Move(staging, target, overwrite: true);
-        _discriminators?.Save(folder);
+        // The checkpoint read from names the types the trained masters are written back in (opened and closed before writing).
+        SavedTensors.Write(Path.Combine(folder, "model.safetensors"), rows, _model.Open, types,
+            new Dictionary<string, string> { ["format"] = "pt" });
+        _discriminators?.Save(folder, types);
     }
 
     public static IReadOnlyList<string> TrainingFiles { get; } = [HifiGanDiscriminators.WeightsFile, HifiGanDiscriminators.ConfigFile];

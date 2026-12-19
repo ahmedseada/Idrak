@@ -42,9 +42,13 @@ transformers trains `WhisperForConditionalGeneration`:
   training sees what transcription sees. A clip longer than the segment is left out (its sound would be cut, its text
   not), counted in the run's notes.
 - **Checkpointing**: `SpeechForwardOptions.Checkpointing` checkpoints the encoder's layers.
-- **Saving**: `Save` (each checkpoint) writes a folder transformers and `SpeechModels.Load` both read: `config.json`,
-  `generation_config.json` with the language and task, `model.safetensors` in float32 under transformers' names (the
-  packed query, key and value split again, one tensor in memory at a time), and every other file of the source folder.
+- **Saving**: `Save` writes a folder transformers and `SpeechModels.Load` both read: `config.json` (its dtype the type
+  the weights are written in), `generation_config.json` with the language and task, `model.safetensors` under
+  transformers' names (the packed query, key and value split again, one tensor in memory at a time), and every other file
+  of the source folder. The weights' types are `SavedTypes`': as stored by default (a tensor kept as stored written as
+  its bytes, a float32 master in the type the checkpoint read from stores it in: a bfloat16 checkpoint saves as
+  bfloat16), as held (the masters whole as float32: what `SpeechTrainer`'s checkpoints write, so a resumed run continues
+  from the very values) or every one as float32.
 
 ```csharp
 using var model = (WhisperRecognizer)SpeechModels.Load("models/whisper-small",

@@ -165,13 +165,16 @@ public sealed class IdrakAudioSeq2SeqModel : ISequenceSpeechModel
         return BeamSearch.Decode((ids, ctx) => Decoder.ForwardCached(ids, ctx), context, [StartToken], options, null, cancellationToken)[0];
     }
 
+    /// <summary>The folder the model was read from (its checkpoint names the types its weights are saved back in), or null for one made new.</summary>
+    internal string? SourceFolder { get; set; }
+
     /// <inheritdoc />
-    public void Save(string folder)
+    public void Save(string folder, SavedTypes types = SavedTypes.AsStored)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "config.json"), Config.ToJson().ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
-        SafeTensorsWriter.Write(Path.Combine(folder, "model.safetensors"), Export());
+        SavedTensors.Write(Path.Combine(folder, "model.safetensors"), Saved(), () => SavedTensors.OpenSource(SourceFolder), types);
         Tokenizer.Save(Path.Combine(folder, "tokenizer.json"));
     }
 
@@ -193,6 +196,10 @@ public sealed class IdrakAudioSeq2SeqModel : ISequenceSpeechModel
     // The parameters as they are now, under their checkpoint names and layouts.
     internal IEnumerable<(string Name, int[] Shape, float[] Values)> Export() =>
         NamedParameters().Select((p, i) => (p.Name, _layout[i].Stored, IdrakAudioWeights.Stored(p.Parameter, p.Transposed)));
+
+    // The parameters as a save writes them: float32 values (the model trains every one), each read when written.
+    private List<SavedTensor> Saved() =>
+        [.. NamedParameters().Select((p, i) => SavedTensor.Float32(p.Name, _layout[i].Stored, () => IdrakAudioWeights.Stored(p.Parameter, p.Transposed)))];
 
     /// <inheritdoc />
     public Transcription Transcribe(AudioData audio, TranscriptionOptions? options = null, IProgress<TranscriptionProgress>? progress = null, CancellationToken cancellationToken = default) =>

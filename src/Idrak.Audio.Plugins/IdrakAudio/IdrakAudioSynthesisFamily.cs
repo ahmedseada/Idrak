@@ -37,7 +37,7 @@ public sealed class IdrakAudioSynthesisFamily : ICreatableSynthesisFamily
         IdrakAudioTtsModel? model = null;
         try
         {
-            model = new IdrakAudioTtsModel(config, weights, tokenizer, device);
+            model = new IdrakAudioTtsModel(config, weights, tokenizer, device) { SourceFolder = checkpoint.Folder };   // its checkpoint names the types a save writes back
             if (weights.Unread() is { Count: > 0 } unread)
             {
                 throw new InvalidDataException($"The IdrakAudio checkpoint holds tensors its config does not use ({string.Join(", ", unread.Take(5))}"

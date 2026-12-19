@@ -50,7 +50,9 @@ public sealed class IdrakAudioFamily : ICreatableSpeechFamily
         ISpeechRecognizer? model = null;
         try
         {
-            model = config.Sequence ? new IdrakAudioSeq2SeqModel(config, weights, tokenizer, device) : new IdrakAudioCtcModel(config, weights, tokenizer, device);
+            string source = Path.GetDirectoryName(tokenizerFile)!;              // the folder read from: its checkpoint names the types a save writes back
+            model = config.Sequence ? new IdrakAudioSeq2SeqModel(config, weights, tokenizer, device) { SourceFolder = source }
+                : new IdrakAudioCtcModel(config, weights, tokenizer, device) { SourceFolder = source };
             if (weights.Unread() is { Count: > 0 } unread)
             {
                 throw new InvalidDataException($"The IdrakAudio checkpoint holds tensors its config does not use ({string.Join(", ", unread.Take(5))}"
