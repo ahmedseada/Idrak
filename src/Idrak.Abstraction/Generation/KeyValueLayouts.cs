@@ -287,6 +287,22 @@ public static class KeyValueLayouts
     /// </summary>
     public static IReadOnlyList<KeyValueLayout> BuiltIns { get; } = [BuiltIn[0], BuiltIn[1], AutoChoice];
 
+    /// <summary>The built-in layout <paramref name="name"/> names (float32, float16 or auto; case and spaces around ignored).</summary>
+    /// <exception cref="NotSupportedException">No built-in layout has that name: the message names them.</exception>
+    public static KeyValueLayout Of(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        foreach (var layout in BuiltIns)
+        {
+            if (layout.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return layout;
+            }
+        }
+
+        throw new NotSupportedException($"The key/value cache format '{name}' is not registered (the library's: {string.Join(", ", BuiltIns.Select(l => l.Name))}).");
+    }
+
     /// <summary>
     /// The format a generator caches in when it is given none: what the app sets, else <see cref="FormatVariable"/>
     /// (IDRAK_KV_CACHE_TYPE: float16 or float32 forces that format, auto the gate's choice), else <see cref="KeyValueFormat.Auto"/>.

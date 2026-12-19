@@ -232,8 +232,7 @@ internal sealed class TuneTool(ToolConsole console)
                 case "--cpu": device = Device.Cpu; break;
                 case "--kv":
                     string kvName = Next();
-                    kvLayout = kvName.Trim().Equals("float32", StringComparison.OrdinalIgnoreCase) ? KeyValueLayouts.For(KeyValueFormat.Float32)
-                        : throw new ArgumentException($"--kv {kvName}: the key/value cache is float32 only; picking another format by its name is not on the new design yet.");
+                    kvLayout = Named("--kv", kvName, () => KeyValueLayouts.Of(kvName));          // the built-ins, case ignored
                     break;
                 case "--no-think": noThink = true; break;
                 case "--context": context = NextInt(); break;
@@ -333,7 +332,7 @@ internal sealed class TuneTool(ToolConsole console)
             {
                 return choose();
             }
-            catch (ArgumentException e)
+            catch (Exception e) when (e is ArgumentException or NotSupportedException)
             {
                 throw new ArgumentException($"{option} {name}: {e.Message}", e);
             }

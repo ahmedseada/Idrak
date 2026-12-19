@@ -61,8 +61,8 @@ public sealed record LanguageModelPolicyOptions
     public GenerationOptions? Generation { get; init; }
 
     /// <summary>
-    /// The key/value cache format replies are generated with, by name, <see cref="CacheFormatVariable"/> when set (picking
-    /// a layout by its name is not on the new design yet); null: the library's float32 layout
+    /// The key/value cache format replies are generated with, by name (<see cref="KeyValueLayouts.Of"/>: float32, float16,
+    /// auto), <see cref="CacheFormatVariable"/> when set; null: the library's float32 layout
     /// (<see cref="KeyValueLayouts.For"/>). The trained log-probabilities are the training forward's either way
     /// (<see cref="Behavior"/>).
     /// </summary>
@@ -157,11 +157,11 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
     private (string Name, IReadOnlyDictionary<string, string>? Options, IFineTuningLoss Loss)? _preference;
     private bool _disposed;
 
-    // Picking the key/value layout by name, the option's or its variable's, is not on the new design yet; with neither,
+    // The key/value layout the option or its variable names (KeyValueLayouts.Of: float32, float16, auto); with neither,
     // the built-in float32 layout.
     private static IKeyValueLayout CacheLayout(string? name) =>
         (name ?? System.Environment.GetEnvironmentVariable(LanguageModelPolicyOptions.CacheFormatVariable)) is { Length: > 0 } named
-            ? throw new NotSupportedException($"The key/value cache layout '{named}' by name is not on the new design yet.")
+            ? KeyValueLayouts.Of(named)
             : KeyValueLayouts.For(KeyValueFormat.Float32);
 
     /// <summary>A policy over <paramref name="session"/>'s model and adapters.</summary>
