@@ -22,6 +22,7 @@ internal abstract partial class DesktopTests : Tests
         ("onnx import: MLP, CNN, LSTM/GRU, transformer, GPT round-trip into Idrak layers on the device", OnnxImportRoundTrip),
         ("onnx import: an operator the importer has no layer for is refused naming it and how to hand a translator over; handed over (OnnxImport.Load's operators), the chain takes it, its step written as the network's own", OnnxImportOperators),
         ("onnx: weights kept as stored (float16, bfloat16, float64) export as their ONNX types and import kept as stored, never widened: a MatMul's weight and bias, a LayerNorm's gain and shift, a Conv's filters and bias, a Gather's table; the imported model's outputs are the original's bit for bit; float16 given in int32_data reads the same", OnnxStoredTypes),
+        ("onnx: a model's float16 initializers kept as stored for a GRU's and an LSTM's gates (regrouped as stored bytes, the candidate's recurrent bias apart), a group norm's scale and shift: their outputs as the float32 model's of the same values within 1e-5; a BatchNorm's float16 statistics are refused naming the type", OnnxStoredRecurrentAndNorms),
         ("onnx import: PyTorch-style Gemm and erf GELU; .ikm package; unsupported ops are named", OnnxImportForeign),
         ("onnx import: ResNet blocks, concat branches and shape-arithmetic flatten become a GraphModule (weights, gradients, .ikm)", OnnxImportGraph),
         ("onnx graphs: an imported ResNet graph exports again (ONNX Runtime and a second import match), also rebuilt from JSON", OnnxGraphRoundTrip),
@@ -285,6 +286,139 @@ internal abstract partial class DesktopTests : Tests
         var proto = new ProtoWriter().PackedInts(1, [2L, 2L]).Int(2, 10).PackedInts(5, halves.Select(h => (long)h)).String(8, "w");
         var read = OnnxTensor.Read(proto.ToArray());
         Check(read.Type?.Name == f16.Name && read.AsFloats().SequenceEqual([1f, -2f, 0.5f, 0f]), $"float16 in int32_data: {string.Join(", ", read.AsFloats())}");
+    }
+
+    // An ONNX model with its float32 initializers made float16 (raw_data, data type 10), everything else as it was.
+    private static byte[] Float16Initializers(byte[] model)
+    {
+        static void Copy(ref ProtoReader r, ProtoWriter into, int field, int wire)
+        {
+            switch (wire)
+            {
+                case 0: into.Int(field, (long)r.Varint()); break;
+                case 2: into.Bytes(field, r.Bytes()); break;
+                case 5: into.Float(field, r.Fixed32()); break;
+                default: throw new InvalidDataException($"field {field} of wire type {wire}");
+            }
+        }
+
+        static byte[] Graph(ReadOnlySpan<byte> graph)
+        {
+            var into = new ProtoWriter();
+            var r = new ProtoReader(graph);
+            var f16 = Idrak.Abstraction.Types.F16.Type;
+            while (r.Next(out int field, out int wire))
+            {
+                if (field == 5 && wire == 2)
+                {
+                    var bytes = r.Bytes();
+                    var tensor = OnnxTensor.Read(bytes);
+                    if (tensor.Floats is { } floats)
+                    {
+                        var stored = new byte[f16.ByteCount(floats.Length)];
+                        f16.Write(floats, stored);
+                        into.Bytes(5, new ProtoWriter().PackedInts(1, tensor.Dims.Select(d => (long)d)).Int(2, 10).String(8, tensor.Name).Bytes(9, stored).ToArray());
+                    }
+                    else
+                    {
+                        into.Bytes(5, bytes);
+                    }
+
+                    continue;
+                }
+
+                Copy(ref r, into, field, wire);
+            }
+
+            return into.ToArray();
+        }
+
+        var writer = new ProtoWriter();
+        var reader = new ProtoReader(model);
+        while (reader.Next(out int field, out int wire))
+        {
+            if (field == 7 && wire == 2)
+            {
+                writer.Bytes(7, Graph(reader.Bytes()));
+                continue;
+            }
+
+            Copy(ref reader, writer, field, wire);
+        }
+
+        return writer.ToArray();
+    }
+
+    private static void OnnxStoredRecurrentAndNorms(Device device)
+    {
+        var random = new Random(59);
+        var f16 = Idrak.Abstraction.Types.F16.Type;
+        // Every parameter and buffer made float16's values, so the float32 model and the float16 file hold the same ones.
+        void Float16Values(Module model)
+        {
+            foreach (var t in model.Parameters().Concat(model.Buffers()))
+            {
+                var values = t.ToArray();
+                var bytes = new byte[f16.ByteCount(values.Length)];
+                f16.Write(values, bytes);
+                f16.Read(bytes, values);
+                t.Load(values);
+            }
+        }
+
+        void Compare(Module model, Tensor input, string what, Func<Module, bool> kept)
+        {
+            model.Eval();
+            Float16Values(model);
+            var bytes = Float16Initializers(OnnxExport.For(model).Input([.. input.Shape[1..]]).ToBytes());
+            using var imported = OnnxImport.Load(bytes, device);
+            Check(kept(imported.Model), $"{what}: the weights kept as stored float16");
+            using var expected = model.Predict(input);
+            using var got = imported.Model.Predict(input);
+            float[] e = expected.ToArray(), g = got.ToArray();
+            double worst = e.Zip(g, (a, b) => Math.Abs(a - b) / Math.Max(1, Math.Abs(a))).Max();
+            Check(e.Length == g.Length && worst < 1e-5, $"{what}: the float16 model's outputs within 1e-5 of the float32 model's ({worst:G3})");
+        }
+
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
+        using (var gru = new Sequential { new GRU(4, 6, returnSequences: true, device: device, random: random) })
+        using (var input = Tensor.From(Values(2 * 5 * 4), [2, 5, 4], device))
+        {
+            Compare(gru, input, "GRU", m => m.Descendants().OfType<Idrak.Layers.Abstractions.RecurrentModule>().Single().Weights
+                .All(w => w.InputWeight.Type.Name == f16.Name && w.HiddenWeight.Type.Name == f16.Name));
+        }
+
+        using (var lstm = new Sequential { new LSTM(4, 5, returnSequences: true, device: device, random: random) })
+        using (var input = Tensor.From(Values(2 * 5 * 4), [2, 5, 4], device))
+        {
+            Compare(lstm, input, "LSTM", m => m.Descendants().OfType<Idrak.Layers.Abstractions.RecurrentModule>().Single().Weights
+                .All(w => w.InputWeight.Type.Name == f16.Name && w.HiddenWeight.Type.Name == f16.Name));
+        }
+
+        using (var normed = new Sequential { new Conv2d(2, 4, 3, padding: 1, device: device, random: random), new GroupNorm(2, 4, device: device) })
+        using (var input = Tensor.From(Values(1 * 2 * 5 * 5), [1, 2, 5, 5], device))
+        {
+            var norm = (GroupNorm)normed[1];
+            norm.Gamma!.Load(Values(4));
+            norm.Beta!.Load(Values(4));
+            Compare(normed, input, "a group norm", m => m.Descendants().OfType<GroupNorm>().Single() is { Gamma: { } gamma, Beta: { } beta }
+                && gamma.Type.Name == f16.Name && beta.Type.Name == f16.Name);
+        }
+
+        using (var batch = new Sequential { new Conv2d(2, 4, 3, padding: 1, device: device, random: random), new BatchNorm(4, device: device) })
+        {
+            batch.Eval();
+            var bytes = Float16Initializers(OnnxExport.For(batch).Input(2, 5, 5).ToBytes());
+            try
+            {
+                using var refused = OnnxImport.Load(bytes, device);
+                Check(false, "a BatchNorm's float16 statistics must be refused");
+            }
+            catch (NotSupportedException e)
+            {
+                Check(e.Message.Contains("float16", StringComparison.Ordinal) && e.Message.Contains("BatchNormalization", StringComparison.Ordinal), e.Message);
+            }
+        }
     }
 
     private static void OnnxImportOperators(Device device)

@@ -991,8 +991,20 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
                 for (int i = 0; i < all.Count; i++)
                 {
                     var target = module.Weights[i];
-                    target.InputWeight.Load(all[i].InputWeight);
-                    target.HiddenWeight.Load(all[i].HiddenWeight);
+                    if (all[i].Stored is { } stored)
+                    {
+                        // Gates of a type of their own kept as stored ([rows, gates · hidden] regrouped as stored bytes); the
+                        // biases' sum the layer's own float32, the candidate gate's recurrent bias kept apart as stored.
+                        var device = target.InputWeight.Device;
+                        int size = target.InputWeight.Shape[1];
+                        target.Keep(Tensor.Stored(stored.Type, stored.Input, [all[i].Inputs, size], device), Tensor.Stored(stored.Type, stored.Hidden, [h, size], device),
+                            Tensor.Persistent(all[i].Bias, [size], device, requiresGrad: false),
+                            target.HiddenBias is null ? null : stored.Apart is { } apart ? Tensor.Stored(stored.Type, apart, [h], device) : Tensor.Persistent(new float[h], [h], device, requiresGrad: false));
+                        continue;
+                    }
+
+                    target.InputWeight.Load(all[i].InputWeight!);
+                    target.HiddenWeight.Load(all[i].HiddenWeight!);
                     target.Bias.Load(all[i].Bias);
                     target.HiddenBias?.Load(all[i].HiddenBias ?? new float[h]);
                 }
@@ -1000,7 +1012,14 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
     }
 
     // One direction of one layer in Idrak's layout: [inputs, G·H], [H, G·H], [G·H] and a GRU's candidate bias kept apart.
-    private sealed record RecurrentLayerWeights(int Inputs, float[] InputWeight, float[] HiddenWeight, float[] Bias, float[]? HiddenBias);
+    // A layer's and direction's weights in our layout: float32 values, or (Stored) the gates' bytes of a type of their own
+    // regrouped as stored; the biases' sum float32 (the layer's own), the candidate gate's recurrent bias apart.
+    private sealed record RecurrentLayerWeights(int Inputs, float[]? InputWeight, float[]? HiddenWeight, float[] Bias, float[]? HiddenBias)
+    {
+        public StoredGates? Stored { get; init; }
+    }
+
+    private sealed record StoredGates(IElementType Type, byte[] Input, byte[] Hidden, byte[]? Apart);
 
     private RecurrentLayerWeights[] RecurrentWeightsOf(OnnxNode rnn, bool lstm, int h, int directions)
     {
@@ -1010,7 +1029,34 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
         var rw = Const(rnn.Inputs[2]) ?? throw Unsupported(rnn, "computed weights");
         var b = rnn.Inputs.Count > 3 && rnn.Inputs[3].Length > 0 ? Const(rnn.Inputs[3]) ?? throw Unsupported(rnn, "a computed bias") : null;
         int inputs = w.Dims[2];
-        var (wv, rv, bv) = (w.AsFloats(), rw.AsFloats(), b?.AsFloats());
+        bool stored = w.Stored is not null || rw.Stored is not null;
+        if (stored && (w.Type is not { } wt || rw.Type is not { } rt || wt.Name != rt.Name))
+        {
+            throw Unsupported(rnn, $"input and recurrent weights of different types ({w.Type?.Name ?? "float32"} and {rw.Type?.Name ?? "float32"})");
+        }
+
+        // A type of its own: regrouped as its stored bytes (the same permutation of values), never widened.
+        var type = stored ? w.Type! : null;
+        int size = type is null ? 0 : checked((int)type.ByteCount(1));
+        byte[] RegroupStored(byte[] source, int direction, int rows)
+        {
+            var result = new byte[(long)rows * gates * h * size];
+            int offset = direction * gates * h * rows;
+            for (int gate = 0; gate < gates; gate++)
+            {
+                for (int j = 0; j < h; j++)
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        source.AsSpan((offset + (gate * h + j) * rows + r) * size, size).CopyTo(result.AsSpan((r * gates * h + order[gate] * h + j) * size, size));
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        var (wv, rv, bv) = (stored ? null : w.AsFloats(), stored ? null : rw.AsFloats(), b?.AsFloats());
         float[] Regroup(float[] source, int direction, int rows)
         {
             var result = new float[rows * gates * h];                                  // ours: [rows, G·H]
@@ -1058,7 +1104,25 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
                 }
             }
 
-            result[d] = new RecurrentLayerWeights(inputs, Regroup(wv, d, inputs), Regroup(rv, d, h), bias, apart);
+            if (type is not null)
+            {
+                // The candidate gate's recurrent bias kept apart as stored, where the bias is stored in the gates' type.
+                byte[]? apartStored = null;
+                if (apart is not null && b is { Stored: { } bs, Type: { } bt } && bt.Name == type.Name)
+                {
+                    apartStored = new byte[h * size];
+                    int offset = d * 2 * gates * h, gate = Array.IndexOf(order, gates - 1);
+                    bs.AsSpan((offset + (gates + gate) * h) * size, h * size).CopyTo(apartStored);
+                }
+
+                result[d] = new RecurrentLayerWeights(inputs, null, null, bias, apart)
+                {
+                    Stored = new StoredGates(type, RegroupStored(w.Stored!, d, inputs), RegroupStored(rw.Stored!, d, h), apartStored),
+                };
+                continue;
+            }
+
+            result[d] = new RecurrentLayerWeights(inputs, Regroup(wv!, d, inputs), Regroup(rv!, d, h), bias, apart);
         }
 
         return result;
@@ -1164,6 +1228,12 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
         return new([node], node.Outputs[0], b => b.BatchNorm(momentum, epsilon), () => new BatchNorm(gamma.Size, momentum, epsilon, device), m =>
         {
             var bn = (BatchNorm)m;
+            if (new[] { gamma, beta, mean, variance }.FirstOrDefault(t => t.Stored is not null) is { Type: { } kept })
+            {
+                // Its statistics are float32 tensors the layer's kernels read as such: a type of their own is refused, never widened.
+                throw Unsupported(node, $"BatchNormalization's scale, bias or statistics stored as {kept.Name} (the layer holds them as float32; they are never widened)");
+            }
+
             bn.Gamma.Load(gamma.AsFloats());
             bn.Beta.Load(beta.AsFloats());
             bn.RunningMean.Load(mean.AsFloats());
@@ -1387,11 +1457,13 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             }
 
             float[]? gamma = null, beta = null;
+            OnnxTensor? gammaTensor = null, betaTensor = null;
             string output = back.Outputs[0];
-            if (Only(output, "Mul") is { } mul && Other(mul, output) is { } scaleName && Const(scaleName)?.AsFloats() is { } scale
-                && Only(mul.Outputs[0], "Add") is { } add && Other(add, mul.Outputs[0]) is { } shiftName && Const(shiftName)?.AsFloats() is { } shift && shift.Length == scale.Length)
+            if (Only(output, "Mul") is { } mul && Other(mul, output) is { } scaleName && Const(scaleName) is { } scaleConst
+                && Only(mul.Outputs[0], "Add") is { } add && Other(add, mul.Outputs[0]) is { } shiftName && Const(shiftName) is { } shiftConst && shiftConst.Size == scaleConst.Size)
             {
-                (gamma, beta, output) = (scale, shift, add.Outputs[0]);
+                (gamma, beta, output) = (scaleConst.AsFloats(), shiftConst.AsFloats(), add.Outputs[0]);
+                (gammaTensor, betaTensor) = (scaleConst, shiftConst);
                 nodes.AddRange([mul, add]);
             }
 
@@ -1401,7 +1473,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             return new([.. nodes], output, b => b.GroupNorm(groups, epsilon, gamma is not null), () => new GroupNorm(groups, Channels(), epsilon, gamma is not null, device), m =>
             {
                 var layer = (GroupNorm)m;
-                if (gamma is not null)
+                if (gamma is not null && !HoldStoredNorm(layer, gammaTensor!, betaTensor!, gamma.Length))
                 {
                     layer.Gamma!.Load(gamma);
                     layer.Beta!.Load(beta!);
@@ -1416,7 +1488,8 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
     private LayerMatch GroupNormalizationLayer(OnnxNode node, int channels)
     {
         int groups = (int)node.Int("num_groups", 0);
-        float[] scale = Required(node, 1).AsFloats(), bias = Required(node, 2).AsFloats();
+        var (scaleTensor, biasTensor) = (Required(node, 1), Required(node, 2));
+        float[] scale = scaleTensor.AsFloats(), bias = biasTensor.AsFloats();
         if (groups <= 0 || channels % groups != 0 || scale.Length != bias.Length || scale.Length != channels && scale.Length != groups || node.Int("stash_type", 1) != 1)
         {
             throw Unsupported(node, $"group normalization with {groups} groups, {scale.Length} scales and {bias.Length} biases over {channels} channels");
@@ -1427,6 +1500,11 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
         return new([node], node.Outputs[0], b => b.GroupNorm(groups, epsilon), () => new GroupNorm(groups, channels, epsilon, true, device), m =>
         {
             var layer = (GroupNorm)m;
+            if (HoldStoredNorm(layer, scaleTensor, biasTensor, channels))
+            {
+                return;
+            }
+
             layer.Gamma!.Load(PerChannel(scale));
             layer.Beta!.Load(PerChannel(bias));
         });
@@ -1435,15 +1513,57 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
     // InstanceNormalization: group norm with one channel a group.
     private LayerMatch InstanceNormLayer(OnnxNode node)
     {
-        float[] scale = Required(node, 1).AsFloats(), bias = Required(node, 2).AsFloats();
+        var (scaleTensor, biasTensor) = (Required(node, 1), Required(node, 2));
+        float[] scale = scaleTensor.AsFloats(), bias = biasTensor.AsFloats();
         int channels = scale.Length;
         float epsilon = node.Float("epsilon", 1e-5f);
         return new([node], node.Outputs[0], b => b.GroupNorm(channels, epsilon), () => new GroupNorm(channels, channels, epsilon, true, device), m =>
         {
             var layer = (GroupNorm)m;
+            if (HoldStoredNorm(layer, scaleTensor, biasTensor, channels))
+            {
+                return;
+            }
+
             layer.Gamma!.Load(scale);
             layer.Beta!.Load(bias);
         });
+    }
+
+    // A group norm's scale and bias of a type of their own kept as stored, per channel (a value per group repeated over its
+    // channels as stored bytes); false where they are float32.
+    private static bool HoldStoredNorm(GroupNorm layer, OnnxTensor scale, OnnxTensor bias, int channels)
+    {
+        if (scale.Stored is null && bias.Stored is null)
+        {
+            return false;
+        }
+
+        if (scale.Type is not { } type || bias.Type is not { } other || type.Name != other.Name)
+        {
+            throw new NotSupportedException($"A group normalization's scale and bias of different types ({scale.Type?.Name ?? "float32"} and {bias.Type?.Name ?? "float32"}).");
+        }
+
+        int size = checked((int)type.ByteCount(1));
+        byte[] PerChannel(byte[] values, int count)
+        {
+            if (count == channels)
+            {
+                return values;
+            }
+
+            var result = new byte[channels * size];
+            for (int c = 0; c < channels; c++)
+            {
+                values.AsSpan(c / (channels / count) * size, size).CopyTo(result.AsSpan(c * size, size));
+            }
+
+            return result;
+        }
+
+        var device = layer.Gamma!.Device;
+        layer.HoldStored(Tensor.Stored(type, PerChannel(scale.Stored!, scale.Size), [channels], device), Tensor.Stored(type, PerChannel(bias.Stored!, bias.Size), [channels], device));
+        return true;
     }
 
     private LayerMatch? EmbeddingLayer(OnnxNode gather, string ids) =>

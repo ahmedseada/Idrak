@@ -166,6 +166,21 @@ public sealed class GroupNorm : Module, Idrak.Onnx.Abstractions.IOnnxExportable,
     /// <summary>Learned per-channel scale, or null without <see cref="Affine"/>.</summary>
     public Tensor? Gamma { get; private set; }
 
+    // The scale and shift replaced by `gamma` and `beta` ([channels] of their type: kept as stored), the earlier ones
+    // released: a weights file's norm of another type read into the layer (an ONNX initializer).
+    internal void HoldStored(Tensor gamma, Tensor beta)
+    {
+        if (Gamma is null || Beta is null || gamma.Size != Gamma.Size || beta.Size != Beta.Size)
+        {
+            throw new ArgumentException($"{this} takes a scale and shift of {Gamma?.Size ?? 0} values, not {gamma.Size} and {beta.Size}.", nameof(gamma));
+        }
+
+        var (oldGamma, oldBeta) = (Gamma, Beta);
+        (Gamma, Beta) = (gamma, beta);
+        oldGamma.Dispose();
+        oldBeta.Dispose();
+    }
+
     /// <summary>Learned per-channel shift, or null without <see cref="Affine"/>.</summary>
     public Tensor? Beta { get; private set; }
 
