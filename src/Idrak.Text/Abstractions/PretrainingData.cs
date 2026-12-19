@@ -27,6 +27,9 @@ public sealed record PretrainingSource(string Kind, IReadOnlyList<string> Paths)
     /// <summary>Records: the folder or .zip their sounds are in, or null for beside each file.</summary>
     public string? Audios { get; init; }
 
+    /// <summary>Records: the chat part kinds beside the library's they may hold (Idrak.Audio's audio kind), handed over to the reading; not written in the source's JSON.</summary>
+    public IReadOnlyList<IChatPartKind> PartKinds { get; init; } = [];
+
     /// <summary>
     /// Tokens: the integer type ids are stored in in a raw token file (<see cref="TokenFileRecord.IsIdType"/>), or null for
     /// what the file's record says (<see cref="TokenFileRecord"/>; a .npy file says it itself).

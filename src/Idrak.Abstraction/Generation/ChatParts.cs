@@ -250,6 +250,93 @@ public static class ChatParts
     /// <summary>The kinds a text-only model or template takes: "text". The default of <see cref="IChatModel.PartKinds"/>.</summary>
     public static IReadOnlySet<string> TextOnly { get; } = FrozenSet.Create(StringComparer.Ordinal, Text);
 
+    /// <summary>The library's own kinds: text and image. Another (Idrak.Audio's audio) is handed over where parts are read or written.</summary>
+    public static IReadOnlyList<IChatPartKind> Library { get; } = [new TextKind(), new ImageKind()];
+
+    /// <summary>The kind named <paramref name="name"/>: the first of <paramref name="kinds"/> (handed over) with it, else the library's, else null.</summary>
+    public static IChatPartKind? Find(IReadOnlyList<IChatPartKind>? kinds, string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (var kind in kinds ?? [])
+        {
+            if (kind.Name == name)
+            {
+                return kind;
+            }
+        }
+
+        foreach (var kind in Library)
+        {
+            if (kind.Name == name)
+            {
+                return kind;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The binary kinds among <paramref name="kinds"/> (handed over), in their order.</summary>
+    public static IReadOnlyList<IBinaryPartKind> Binary(IReadOnlyList<IChatPartKind>? kinds) => [.. (kinds ?? []).OfType<IBinaryPartKind>()];
+
+    /// <summary>
+    /// <paramref name="part"/> as a content-part object, <c>{"type": kind, …}</c>, written by its kind (<see cref="Find"/>
+    /// over <paramref name="kinds"/>, then the library's).
+    /// </summary>
+    /// <exception cref="NotSupportedException">No kind of that name is handed over or the library's: the message names them.</exception>
+    public static JsonObject ToJson(ChatPart part, IReadOnlyList<IChatPartKind>? kinds = null)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        var json = new JsonObject { ["type"] = part.Kind };
+        Named(kinds, part.Kind).Write(part, json);
+        return json;
+    }
+
+    /// <summary>
+    /// The part a content-part object describes, read by the kind its "type" names (<see cref="Find"/>; a bare string is
+    /// text).
+    /// </summary>
+    /// <exception cref="NotSupportedException">No kind of that name is handed over or the library's: the message names them.</exception>
+    /// <exception cref="FormatException">The object is not a part.</exception>
+    public static ChatPart FromJson(JsonNode? json, IReadOnlyList<IChatPartKind>? kinds = null) => json switch
+    {
+        JsonValue v when v.TryGetValue(out string? text) => new ChatText(text),
+        JsonObject o when (string?)o["type"] is { Length: > 0 } type => Named(kinds, type).Read(o),
+        _ => throw new FormatException($"A content part needs a \"type\": {json?.ToJsonString() ?? "null"}"),
+    };
+
+    /// <summary>
+    /// A message's content as chat JSON (its "content"): a string when it is text alone (one text part; "" for none);
+    /// otherwise an array of part objects (<see cref="ToJson"/>), in order.
+    /// </summary>
+    public static JsonNode ContentToJson(IReadOnlyList<ChatPart> parts, IReadOnlyList<IChatPartKind>? kinds = null)
+    {
+        ArgumentNullException.ThrowIfNull(parts);
+        return parts switch
+        {
+            [] => JsonValue.Create(""),
+            [ChatText only] => JsonValue.Create(only.Text),
+            _ => new JsonArray([.. parts.Select(p => (JsonNode)ToJson(p, kinds))]),
+        };
+    }
+
+    /// <summary>
+    /// A message's parts from its chat JSON "content" (see <see cref="ContentToJson"/>): none for null or "", one text part
+    /// for a string, the parts of an array in order (each read by <see cref="FromJson"/>).
+    /// </summary>
+    public static IReadOnlyList<ChatPart> ContentFromJson(JsonNode? content, IReadOnlyList<IChatPartKind>? kinds = null) => content switch
+    {
+        null => [],
+        JsonValue v when v.TryGetValue(out string? text) => text.Length == 0 ? [] : [new ChatText(text)],
+        JsonArray parts => [.. parts.Select(p => FromJson(p, kinds))],
+        _ => throw new FormatException($"A message's content must be a string or an array of parts: {content.ToJsonString()}"),
+    };
+
+    // The kind named `name`, or the refusal naming the kinds there are.
+    private static IChatPartKind Named(IReadOnlyList<IChatPartKind>? kinds, string name) => Find(kinds, name)
+        ?? throw new NotSupportedException($"The chat part kind '{name}' is not registered (the library's: {Text}, {Image}"
+            + $"{((kinds ?? []).Count > 0 ? $"; handed over: {string.Join(", ", kinds!.Select(k => k.Name))}" : "")}); hand a kind of one's own over where parts are read or written.");
+
     /// <summary>
     /// Throws when <paramref name="request"/> has a part of a kind <paramref name="model"/> does not take
     /// (<see cref="IChatModel.PartKinds"/>): every chat model of the library calls it before it answers, so a text-only

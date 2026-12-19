@@ -1309,8 +1309,8 @@ internal sealed class RecordPretrainingSource : IPretrainingSource
 {
     public string Name => PretrainingSources.Records;
 
-    // Picking the tuning data format by name or by what a file holds is not on the new design yet.
-    private static ITuningDataFormat DataFormatFor(string? name, string file) => throw new NotSupportedException($"The tuning data format of {file} ({name ?? "auto"}) by name or detection is not on the new design yet.");
+    // The format a file is read by: the one named, else the one its first record says (TuningDataFormats.For).
+    private static ITuningDataFormat DataFormatFor(string? name, string file) => TuningDataFormats.For(name, file);
 
     public IPretrainingReader Open(PretrainingSource source, PretrainingContext context)
     {
@@ -1326,7 +1326,7 @@ internal sealed class RecordPretrainingSource : IPretrainingSource
                 }
 
                 var format = DataFormatFor(source.Format, path);
-                files.Add(format.ReadPending(path, new TuningDataOptions { Images = source.Images, Audios = source.Audios }));
+                files.Add(format.ReadPending(path, new TuningDataOptions { Images = source.Images, Audios = source.Audios, PartKinds = source.PartKinds }));
             }
 
             return new Reader(files, encoder, context.MaxLength);

@@ -217,6 +217,9 @@ internal sealed class LoadedChat(PretrainedModel model, ModelChoices.ModelChoice
 /// <summary>Conversations saved and loaded by chat (<c>--history</c>, <c>/save</c>, <c>/load</c>) in the chat JSON layout fine-tuning reads.</summary>
 internal static class ChatHistory
 {
+    /// <summary>The part kinds beside the library's (text, image) the CLI's chat JSON holds: Idrak.Audio's audio.</summary>
+    internal static readonly IReadOnlyList<IChatPartKind> PartKinds = [new Idrak.Audio.Abstractions.AudioPartKind()];
+
     /// <summary>Writes <paramref name="messages"/> to <paramref name="path"/> (<c>{"messages": [...], "tools": [...]}</c>).</summary>
     public static void Save(string path, IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolDefinition>? tools, bool? think)
     {
@@ -225,7 +228,7 @@ internal static class ChatHistory
             Directory.CreateDirectory(folder);
         }
 
-        File.WriteAllText(path, ChatJson.Transcript(messages, tools, think).ToJsonString(CommandContext.JsonOutput) + "\n");
+        File.WriteAllText(path, ChatJson.Transcript(messages, tools, think, PartKinds).ToJsonString(CommandContext.JsonOutput) + "\n");
     }
 
     /// <summary>Reads a conversation saved by <see cref="Save"/> (or any file with a "messages" list in the chat layout).</summary>
@@ -279,7 +282,7 @@ internal static class ChatHistory
                 null => [],
                 JsonValue v when v.TryGetValue(out string? text) => text.Length == 0 ? [] : [new ChatText(text)],
                 JsonValue => [],
-                _ => NotOnTheNewDesign.Yet<IReadOnlyList<ChatPart>>("Reading a message's content parts by their kinds' names"),
+                var parts => ChatParts.ContentFromJson(parts, PartKinds),     // each part by the kind its "type" names
             };
         }
         catch (Exception e) when (e is FormatException or NotSupportedException)

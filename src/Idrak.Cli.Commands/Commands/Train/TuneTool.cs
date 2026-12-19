@@ -207,6 +207,9 @@ internal sealed class TuneTool(ToolConsole console)
     /// <summary>Where the "disk" feature cache keeps image features (null: the library's default folder).</summary>
     public string? FeatureFolder { get; set; }
 
+    /// <summary>The chat part kinds beside the library's the data's records may hold, handed over to the reading: Idrak.Audio's audio kind (for --audio).</summary>
+    public IReadOnlyList<IChatPartKind> PartKinds { get; set; } = [new Idrak.Audio.Abstractions.AudioPartKind()];
+
     /// <summary>Reads the arguments; false when they ask for the help.</summary>
     public bool Parse(IReadOnlyList<string> args)
     {
@@ -323,14 +326,28 @@ internal sealed class TuneTool(ToolConsole console)
             }
         }
 
+        // A choice by name, its refusal naming the option it came from.
+        static T Named<T>(string option, string name, Func<T> choose)
+        {
+            try
+            {
+                return choose();
+            }
+            catch (ArgumentException e)
+            {
+                throw new ArgumentException($"{option} {name}: {e.Message}", e);
+            }
+        }
+
         // The optimizer, schedule and loss: built-in choices by name (the defaults are the library's own: AdamW, cosine,
         // token cross-entropy).
         tuning = tuning with
         {
             WeightDecay = weightDecay,
-            Optimizer = optimizerName == "adamw" ? null : OptimizerKinds.Factory(optimizerName, new OptimizerSettings(tuning.LearningRate, weightDecay, momentum)),
+            Optimizer = optimizerName == "adamw" ? null
+                : Named("--optimizer", optimizerName, () => OptimizerKinds.Factory(optimizerName, new OptimizerSettings(tuning.LearningRate, weightDecay, momentum))),
             Scheduler = scheduleName == "cosine" ? null
-                : LearningRateSchedules.Factory(scheduleName, new LearningRateScheduleSettings(tuning.WarmupFraction, tuning.MinLearningRate)),
+                : Named("--schedule", scheduleName, () => LearningRateSchedules.Factory(scheduleName, new LearningRateScheduleSettings(tuning.WarmupFraction, tuning.MinLearningRate))),
             Loss = lossName switch
             {
                 "sft" => null,
@@ -863,10 +880,10 @@ internal sealed class TuneTool(ToolConsole console)
     {
         var watch = Stopwatch.StartNew();
         var transcripts = new List<ChatTranscript>();
-        var options = new TuningDataOptions { Images = imagesRoot, Audios = audiosRoot, Prompt = audioPrompt };
+        var options = new TuningDataOptions { Images = imagesRoot, Audios = audiosRoot, Prompt = audioPrompt, PartKinds = PartKinds };
         foreach (string file in files)
         {
-            var format = NotOnTheNewDesign.Yet<ITuningDataFormat>(DataFormat is { } name ? $"Picking the data format '{name}' by its name" : $"Picking the data format of {file}");
+            var format = TuningDataFormats.For(DataFormat, file);                       // the one named, else the one its first record says
             using var pending = format.ReadPending(file, options);
             int taking = limit > 0 ? Math.Clamp(limit - transcripts.Count, 0, pending.Count) : pending.Count;
             for (int i = 0; i < taking; i++)
@@ -962,7 +979,7 @@ internal sealed class TuneTool(ToolConsole console)
         {
             Evaluation = evalFile, EvaluationFraction = evalFraction, Seed = seed, DataFormat = DataFormat, Images = imagesRoot, System = systemPrompt,
             Preparation = model.Vision is null ? TuningImages.None : images, VisionParts = VisionPartsGiven, FeatureFolder = FeatureFolder,
-            Audios = audiosRoot, Prompt = audioPrompt, TrainedParts = OtherPartsGiven,
+            Audios = audiosRoot, Prompt = audioPrompt, PartKinds = PartKinds, TrainedParts = OtherPartsGiven,
             Metric = tuningMetric, MetricEvery = metricEvery, MetricSamples = metricSamples, MaxNewTokens = maxNew, Think = noThink ? false : null, Tuning = tuning,
         }, new Reporter<TuningStage>(stage =>
         {

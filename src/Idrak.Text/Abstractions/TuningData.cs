@@ -18,10 +18,16 @@ public sealed record TuningDataOptions
     /// <summary>
     /// Where the data's relative audio paths (an <c>"audios"</c> list, <c>&lt;audio&gt;</c> markers) are looked up: a
     /// folder or a <c>.zip</c> file, as <see cref="Images"/>. Null: where the images are (<see cref="Images"/>, else the
-    /// data file's folder). Audio parts are made by the "audio" kind (Idrak.Audio's);
-    /// a file with audio and no such kind is refused naming it.
+    /// data file's folder). Audio parts are made by the "audio" kind (Idrak.Audio's, handed over in
+    /// <see cref="PartKinds"/>); a file with audio and no such kind is refused naming it.
     /// </summary>
     public string? Audios { get; init; }
+
+    /// <summary>
+    /// The chat part kinds beside the library's (text, image) that records may hold, handed over by the caller (Idrak.Audio's
+    /// audio kind): its binary kinds are read from the records' lists, markers and parts. Empty: the library's alone.
+    /// </summary>
+    public IReadOnlyList<IChatPartKind> PartKinds { get; init; } = [];
 
     /// <summary>
     /// The "transcripts" format: the user's words after each sound (the owner's prompt for an audio-language model: what it
@@ -144,6 +150,57 @@ public sealed class PendingConversations : IDisposable
 /// </summary>
 public static class TuningDataFormats
 {
+    /// <summary>The library's formats, in the order <see cref="Detect"/> asks them: messages, sharegpt, transcripts.</summary>
+    public static IReadOnlyList<ITuningDataFormat> Library { get; } = [new MessagesDataFormat(), new ShareGptDataFormat(), new TranscriptsDataFormat()];
+
+    /// <summary>
+    /// The format named <paramref name="name"/> (case ignored): the first of <paramref name="formats"/> (handed over) with
+    /// it, else the library's.
+    /// </summary>
+    /// <exception cref="NotSupportedException">No format of that name: the message names them.</exception>
+    public static ITuningDataFormat Of(string name, IReadOnlyList<ITuningDataFormat>? formats = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        foreach (var format in (formats ?? []).Concat(Library))
+        {
+            if (format.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return format;
+            }
+        }
+
+        throw new NotSupportedException($"The tuning data format '{name}' is not registered ({Names(formats)}).");
+    }
+
+    /// <summary>
+    /// The format of the data file at <paramref name="path"/>: the first of <paramref name="formats"/> (handed over), then
+    /// of the library's, that recognizes its first record (JSON Lines or a JSON array).
+    /// </summary>
+    /// <exception cref="InvalidDataException">The file has no record, or no format recognizes it (the message names them).</exception>
+    public static ITuningDataFormat Detect(string path, IReadOnlyList<ITuningDataFormat>? formats = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        var (first, where) = TuningRecords.Read(path).Select(r => (r.Record, r.Where)).FirstOrDefault();
+        if (first is null)
+        {
+            throw new InvalidDataException($"{path} holds no record to tell its format from.");
+        }
+
+        return (formats ?? []).Concat(Library).FirstOrDefault(f => f.Recognizes(first))
+            ?? throw new InvalidDataException($"{where}: no tuning data format recognizes the record ({Names(formats)}); name the format, or hand one over.");
+    }
+
+    /// <summary>The format <paramref name="name"/> names, or, for null or "auto", the one <see cref="Detect"/> finds for <paramref name="path"/>.</summary>
+    public static ITuningDataFormat For(string? name, string path, IReadOnlyList<ITuningDataFormat>? formats = null) =>
+        name is null || name.Equals("auto", StringComparison.OrdinalIgnoreCase) ? Detect(path, formats) : Of(name, formats);
+
+    /// <summary>The transcripts of the data file at <paramref name="path"/> read by the format <paramref name="format"/> names, or by the one <see cref="Detect"/> finds when it is null.</summary>
+    public static IEnumerable<ChatTranscript> Read(string path, string? format = null, TuningDataOptions? options = null, IReadOnlyList<ITuningDataFormat>? formats = null) =>
+        For(format, path, formats).Read(path, options);
+
+    private static string Names(IReadOnlyList<ITuningDataFormat>? formats) =>
+        $"the library's: {string.Join(", ", Library.Select(f => f.Name))}{((formats ?? []).Count > 0 ? $"; handed over: {string.Join(", ", formats!.Select(f => f.Name))}" : "")}";
+
     /// <summary>JSON Lines of chat messages (today's fine-tuning data), with image parts.</summary>
     public const string Messages = "messages";
 

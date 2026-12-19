@@ -205,7 +205,7 @@ internal sealed class AgentCommand : Command
             ["generated_tokens"] = answers.Sum(a => a.GeneratedTokens),
             ["nudges"] = answers.Sum(a => a.Nudges),
             ["calls_not_read"] = answers.Count(a => a.CallsNotRead),
-            ["messages"] = ChatJson.Messages(messages),
+            ["messages"] = ChatJson.Messages(messages, ChatHistory.PartKinds),
         });
         return ExitCodes.Ok;
     }

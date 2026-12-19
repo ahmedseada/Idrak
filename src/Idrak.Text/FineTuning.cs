@@ -82,8 +82,8 @@ public sealed record ChatTranscript(IReadOnlyList<ChatMessage> Messages, IReadOn
         return new ChatTranscript(messages, tools, think);
     }
 
-    // A message's content was read through the part kinds (ChatParts): not on the new design yet.
-    private static IReadOnlyList<ChatPart> ContentFromJson(JsonNode? content) => throw new NotSupportedException("A message's content read through the chat part kinds is not on the new design yet.");
+    // A message's content read by the library's part kinds (text, image); a caller with kinds of its own reads by them.
+    private static IReadOnlyList<ChatPart> ContentFromJson(JsonNode? content) => ChatParts.ContentFromJson(content);
 
     private static ChatMessage Message(JsonObject m, Dictionary<string, string> callNames, Func<JsonNode?, IReadOnlyList<ChatPart>>? read)
     {

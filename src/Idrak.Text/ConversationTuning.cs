@@ -24,6 +24,9 @@ public sealed record ConversationTuningOptions
     /// <summary>The data files' format (<see cref="TuningDataFormats"/>); null: told from each file's first record.</summary>
     public string? DataFormat { get; init; }
 
+    /// <summary>The chat part kinds beside the library's the data's records may hold (Idrak.Audio's audio kind), handed over to the reading (<see cref="TuningDataOptions.PartKinds"/>).</summary>
+    public IReadOnlyList<IChatPartKind> PartKinds { get; init; } = [];
+
     /// <summary>Where relative image paths are found (a folder or a zip); null: each data file's folder.</summary>
     public string? Images { get; init; }
 
@@ -448,8 +451,8 @@ public sealed class ConversationTuning : IDisposable
         Tuning = tuning with { Vision = Vision, Answers = Scorer, Parts = Parts };
     }
 
-    // Picking the tuning data format by name or by what a file holds is not on the new design yet.
-    private static ITuningDataFormat DataFormatFor(string? name, string file) => throw new NotSupportedException($"The tuning data format of {file} ({name ?? "auto"}) by name or detection is not on the new design yet.");
+    // The format a file is read by: the one named, else the one its first record says (TuningDataFormats.For).
+    private static ITuningDataFormat DataFormatFor(string? name, string file) => TuningDataFormats.For(name, file);
 
     // Conversations from data files through their format, their images not read yet (ITuningDataFormat.ReadPending);
     // each file's images under `byFile`'s root for it, else `images`.
@@ -463,7 +466,10 @@ public sealed class ConversationTuning : IDisposable
             foreach (string file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var options = new TuningDataOptions { Images = byFile is not null && byFile.TryGetValue(file, out var root) ? root : images, Audios = Options.Audios, Prompt = Options.Prompt };
+                var options = new TuningDataOptions
+                {
+                    Images = byFile is not null && byFile.TryGetValue(file, out var root) ? root : images, Audios = Options.Audios, Prompt = Options.Prompt, PartKinds = Options.PartKinds,
+                };
                 var format = DataFormatFor(Options.DataFormat, file);
                 var pending = format.ReadPending(file, options);
                 read.Add(pending);

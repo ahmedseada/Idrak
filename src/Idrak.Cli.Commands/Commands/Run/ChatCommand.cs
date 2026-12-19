@@ -517,7 +517,7 @@ internal sealed class ChatSession
         ["device"] = _context.Device.ToString(),
         ["context"] = _loaded.Context,
         ["settings"] = new JsonObject(_settings.Describe().Select(d => KeyValuePair.Create(d.Name, (JsonNode?)d.Value))),
-        ["messages"] = ChatJson.Messages(_messages),
+        ["messages"] = ChatJson.Messages(_messages, ChatHistory.PartKinds),
         ["answers"] = new JsonArray([.. _answers.Select(a => (JsonNode)a.Figures())]),
     };
 

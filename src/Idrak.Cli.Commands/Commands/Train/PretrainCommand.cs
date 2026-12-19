@@ -19,6 +19,9 @@ namespace Idrak.Cli.Commands.Train;
 /// </summary>
 internal sealed class PretrainCommand : Command
 {
+    // The part kinds records may hold beside the library's (text, image): Idrak.Audio's audio (--audio).
+    private static readonly IReadOnlyList<IChatPartKind> RecordPartKinds = [new Idrak.Audio.Abstractions.AudioPartKind()];
+
     public const string RunFormat = "idrak-pretrain-run/1";
 
     public override string Name => "pretrain";
@@ -375,7 +378,10 @@ internal sealed class PretrainCommand : Command
 
         if (context.Options("--data") is { Count: > 0 } data)
         {
-            sources.Add(new PretrainingSource(PretrainingSources.Records, data) { Weight = weights.GetValueOrDefault("data", 1), Images = context.Option("--images"), Audios = context.Option("--audio") });
+            sources.Add(new PretrainingSource(PretrainingSources.Records, data)
+            {
+                Weight = weights.GetValueOrDefault("data", 1), Images = context.Option("--images"), Audios = context.Option("--audio"), PartKinds = RecordPartKinds,
+            });
         }
 
         float Real(string option, float otherwise) => context.Option(option) is not { } text ? otherwise
@@ -422,7 +428,7 @@ internal sealed class PretrainCommand : Command
             EvaluateEvery = context.IntOption("--eval-every", options.EvaluateEvery),
             Evaluation = context.Options("--eval") is { Count: > 0 } eval
                 ? [.. eval.Select(e => new PretrainingSource(e.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || e.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                    ? PretrainingSources.Records : PretrainingSources.Tokens, [e]) { Images = context.Option("--images"), Audios = context.Option("--audio"), TokenType = tokenType })]
+                    ? PretrainingSources.Records : PretrainingSources.Tokens, [e]) { Images = context.Option("--images"), Audios = context.Option("--audio"), TokenType = tokenType, PartKinds = RecordPartKinds })]
                 : options.Evaluation,
             Checkpointing = Switch("--checkpointing", "--no-checkpointing") ?? options.Checkpointing,
             RecomputeFeedForward = context.Flag("--recompute") ? true : options.RecomputeFeedForward,

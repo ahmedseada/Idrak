@@ -279,6 +279,9 @@ internal sealed class TuningImageSource : IDisposable
         }
     }
 
+    // The binary kinds its records' parts are made by (the read's, handed over).
+    public IReadOnlyList<IBinaryPartKind> Kinds { get; init; } = [];
+
     public TuningImageSource(string dataPath, string? images, string what = "images")
     {
         CheckRoot(images, what);
@@ -361,10 +364,10 @@ internal sealed class TuningImageSource : IDisposable
     /// <exception cref="InvalidDataException">No binary kind of that name is found, or the reference is empty, remote or not a part of it.</exception>
     public ChatPart LoadPart(string kind, string reference, string where)
     {
-        if (TuningRecordImages.PartKindNamed(kind) is not IBinaryPartKind binary)
+        if (TuningRecordImages.Binary(Kinds, kind) is not { } binary)
         {
-            throw new InvalidDataException($"{where}: the record names a '{kind}' part ({reference}) and no '{kind}' part kind made from bytes is here "
-                + "(ship Idrak.Audio for 'audio').");
+            throw new InvalidDataException($"{where}: the record names a '{kind}' part ({reference}) and no '{kind}' part kind made from bytes is handed over "
+                + "(TuningDataOptions.PartKinds: Idrak.Audio's for 'audio').");
         }
 
         if (string.IsNullOrWhiteSpace(reference))
@@ -665,9 +668,9 @@ internal static class TuningRecordImages
 
         IEnumerable<ChatTranscript> Iterate()
         {
-            IReadOnlyList<IBinaryPartKind> kinds = TuningRecordImages.BinaryKinds();
-            using var source = new TuningImageSource(path, options?.Images);
-            using var audios = AudioSource(path, options, source);
+            IReadOnlyList<IBinaryPartKind> kinds = TuningRecordImages.BinaryKinds(options);
+            using var source = new TuningImageSource(path, options?.Images) { Kinds = kinds };
+            using var audios = AudioSource(path, options, source, kinds);
             foreach (var (record, where) in records)
             {
                 yield return Fill(pending(record, where, kinds), source, audios);
@@ -676,15 +679,15 @@ internal static class TuningRecordImages
     }
 
     // Where binary parts (sounds) come from: their own root when given, else where the images come from.
-    private static TuningImageSource AudioSource(string path, TuningDataOptions? options, TuningImageSource images) =>
-        options?.Audios is { } root ? new TuningImageSource(path, root, "audios") : images;
+    private static TuningImageSource AudioSource(string path, TuningDataOptions? options, TuningImageSource images, IReadOnlyList<IBinaryPartKind> kinds) =>
+        options?.Audios is { } root ? new TuningImageSource(path, root, "audios") { Kinds = kinds } : images;
 
     public static PendingConversations ReadPending(string path, TuningDataOptions? options, Func<JsonObject, string, IReadOnlyList<IBinaryPartKind>, PendingRecord> pending)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         var records = TuningRecords.Read(path);
         TuningImageSource.CheckRoot(options?.Images);
-        IReadOnlyList<IBinaryPartKind> kinds = TuningRecordImages.BinaryKinds();
+        IReadOnlyList<IBinaryPartKind> kinds = TuningRecordImages.BinaryKinds(options);
         var read = new List<PendingRecord>();
         int images = 0;
         foreach (var (record, where) in records)
@@ -694,8 +697,8 @@ internal static class TuningRecordImages
             images += one.Images;
         }
 
-        var source = new TuningImageSource(path, options?.Images);             // opened once every record has read
-        var audios = AudioSource(path, options, source);
+        var source = new TuningImageSource(path, options?.Images) { Kinds = kinds };   // opened once every record has read
+        var audios = AudioSource(path, options, source, kinds);
         return new PendingConversations(read.Count, images, i => Fill(read[i], source, audios), ReferenceEquals(audios, source) ? source : new Both(source, audios));
     }
 
@@ -834,14 +837,13 @@ internal static class TuningRecordImages
         return new PendingRecord(transcript, references, images, where) { PartReferences = lists ?? PendingRecord.NoParts, Parts = parts };
     }
 
-    // Reading a record's parts by their part kinds' names is not on the new design yet.
-    internal static IChatPartKind? PartKindNamed(string name) => throw new NotSupportedException($"The chat part kind '{name}' by name is not on the new design yet.");
+    // The binary kinds a read's records may hold: those the caller hands over (TuningDataOptions.PartKinds).
+    internal static IReadOnlyList<IBinaryPartKind> BinaryKinds(TuningDataOptions? options) => ChatParts.Binary(options?.PartKinds);
 
-    internal static IReadOnlyList<IBinaryPartKind> BinaryKinds() => throw new NotSupportedException("Listing the binary chat part kinds is not on the new design yet.");
+    // A part by the kind its "type" names: the read's binary kinds, then the library's.
+    internal static ChatPart PartFromJson(JsonNode? part, IReadOnlyList<IBinaryPartKind> kinds) => ChatParts.FromJson(part, kinds);
 
-    internal static ChatPart PartFromJson(JsonNode? part) => throw new NotSupportedException("Reading a chat part by its kind is not on the new design yet.");
-
-    internal static IReadOnlyList<ChatPart> ContentFromJson(JsonNode? content) => throw new NotSupportedException("A message's content read through the chat part kinds is not on the new design yet.");
+    internal static IReadOnlyList<ChatPart> ContentFromJson(JsonNode? content, IReadOnlyList<IBinaryPartKind> kinds) => ChatParts.ContentFromJson(content, kinds);
 
     // Whether `kind` is the name of one of the binary kinds.
     public static IBinaryPartKind? Binary(IReadOnlyList<IBinaryPartKind> kinds, string? kind)
@@ -970,14 +972,14 @@ internal sealed class MessagesDataFormat : ITuningDataFormat
                         }
                         else
                         {
-                            parts.Add(TuningRecordImages.PartFromJson(o));
+                            parts.Add(TuningRecordImages.PartFromJson(o, kinds));
                         }
                     }
                     else if (item is JsonObject a && TuningRecordImages.Binary(kinds, (string?)a["type"]) is { } binary)
                     {
                         if (a["data"] is not null)
                         {
-                            parts.Add(TuningRecordImages.PartFromJson(a));                         // the kind reads its bytes
+                            parts.Add(TuningRecordImages.PartFromJson(a, kinds));                  // the kind reads its bytes
                         }
                         else if (Reference(a, "path", binary.Name, "url") is { } reference)
                         {
@@ -994,13 +996,13 @@ internal sealed class MessagesDataFormat : ITuningDataFormat
                     }
                     else
                     {
-                        parts.Add(TuningRecordImages.PartFromJson(item));
+                        parts.Add(TuningRecordImages.PartFromJson(item, kinds));
                     }
                 }
 
                 return parts;
             default:
-                return TuningRecordImages.ContentFromJson(content);
+                return TuningRecordImages.ContentFromJson(content, kinds);
         }
     }
 

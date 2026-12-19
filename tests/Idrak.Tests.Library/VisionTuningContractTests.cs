@@ -18,11 +18,250 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VisionTuningContractGroup =
     [
+        ("vision tuning contracts: sharegpt reads LlamaFactory's JSON array and JSON Lines, each <image> the next image in place, paths from the data file's folder, an images folder or a zip read in place (images only, nothing unpacked); a marker count that disagrees names the record; the kit's data-format suite passes", ShareGptWithImages),
+        ("vision tuning contracts: messages reads chat JSON Lines with image parts (a path, a data URL, base64, bare parts and <image> markers taking the record's images; text-only records as before); formats are detected, an unknown one names the registry; the kit's data-format suite passes", MessagesWithImages),
         ("vision tuning contracts: cer and wer on known strings (English, Arabic with and without its marks, NFC, a character outside the basic plane, case), corpus sums, options checked; the edit distance takes memory of the shorter text only and equals the row-by-row table (random sequences across 64-element blocks and past 512 symbols, edge cases, characters outside the basic plane); the metrics by name (TuningMetrics.Of), an unknown one refused naming the library's", TuningMetricValues),
         ("vision tuning contracts: the memory and disk feature caches pass the kit's suite; the memory budget is measured and the least recently used goes first; disk entries are safetensors files that outlive the cache, a file under another key is a miss; the caches by name (TextFeatureCaches.Create), an unknown one refused naming the library's", FeatureCacheRoundTrips),
     ];
 
     // ------------------------------------------------------------------------------------------------ data formats
+
+    internal static void ShareGptWithImages(Device device)
+    {
+        _ = device;
+        string folder = TempFolder();
+        try
+        {
+            string images = Path.Combine(folder, "images");
+            Directory.CreateDirectory(images);
+            File.Copy(TestData("vlm/image.png"), Path.Combine(images, "a.png"));
+            File.Copy(TestData("vlm/image.jpg"), Path.Combine(images, "b.jpg"));
+            var a = ChatImage.FromFile(Path.Combine(images, "a.png"));
+            var b = ChatImage.FromFile(Path.Combine(images, "b.jpg"));
+
+            JsonObject Record(string first, string answer, string[] paths, string? system = null)
+            {
+                var record = new JsonObject
+                {
+                    ["conversations"] = new JsonArray(new JsonObject { ["from"] = "human", ["value"] = first }, new JsonObject { ["from"] = "gpt", ["value"] = answer }),
+                    ["images"] = new JsonArray([.. paths.Select(p => (JsonNode)p)]),
+                };
+                if (system is not null)
+                {
+                    record["system"] = system;
+                }
+
+                return record;
+            }
+
+            JsonObject[] records =
+            [
+                Record("<image>Extract details to JSON.", "{\"رقم\": 12}", ["images/a.png"]),
+                Record("Compare <image> with <image> please", "ok", ["images/b.jpg", "images/a.png"], system: "Read the scan."),
+                Record("مرحبا", "أهلا", []),
+            ];
+            IReadOnlyList<ChatMessage>[] expected =
+            [
+                [new("user", [a, new ChatText("Extract details to JSON.")]), new("assistant", "{\"رقم\": 12}")],
+                [new("system", "Read the scan."), new("user", [new ChatText("Compare "), b, new ChatText(" with "), a, new ChatText(" please")]), new("assistant", "ok")],
+                [new("user", "مرحبا"), new("assistant", "أهلا")],
+            ];
+            string array = Path.Combine(folder, "train.json"), lines = Path.Combine(folder, "train.jsonl");
+            File.WriteAllText(array, new JsonArray([.. records.Select(r => (JsonNode)r.DeepClone())]).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllLines(lines, records.Select(r => r.ToJsonString()));
+
+            var format = TuningDataFormats.Of(TuningDataFormats.ShareGpt);
+            Check(TuningDataFormats.Detect(array).Name == "sharegpt" && TuningDataFormats.Detect(lines).Name == "sharegpt", "sharegpt detected in both layouts");
+            foreach (string file in new[] { array, lines })
+            {
+                var read = format.Read(file).ToList();
+                Check(Same(expected, read.Select(t => t.Messages).ToList()) is null, $"{Path.GetFileName(file)}: {Same(expected, read.Select(t => t.Messages).ToList())}");
+            }
+
+            // Images under another folder (--images), the data elsewhere.
+            string data = Path.Combine(folder, "data");
+            Directory.CreateDirectory(data);
+            string elsewhere = Path.Combine(data, "train.json");
+            File.WriteAllText(elsewhere, new JsonArray(Record("<image>Read.", "done", ["a.png"])).ToJsonString());
+            var fromFolder = format.Read(elsewhere, new TuningDataOptions { Images = images }).Single();
+            Check(fromFolder.Messages[0].Parts[0] is ChatImage got && got.Equals(a), "an image relative to the images folder");
+            var missing = Failure<FileNotFoundException>(() => format.Read(elsewhere).ToList());
+            Check(missing.Message.Contains("record 1", StringComparison.Ordinal) && missing.Message.Contains("a.png", StringComparison.Ordinal), $"a missing image names the record: {missing.Message}");
+
+            // A zip as the images root: only image entries are read, in place.
+            string zip = Path.Combine(folder, "downloaded_images.zip");
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                archive.CreateEntryFromFile(Path.Combine(images, "a.png"), "downloaded_images/a.png");
+                archive.CreateEntryFromFile(Path.Combine(images, "b.jpg"), "downloaded_images/b.jpg");
+                using var pickle = new StreamWriter(archive.CreateEntry("downloaded_images/model.pkl").Open());
+                pickle.Write("not to be opened");
+            }
+
+            string zipped = Path.Combine(data, "zipped.jsonl");
+            File.WriteAllLines(zipped, [Record("<image> and <image>", "two", ["downloaded_images/a.png", "b.jpg"]).ToJsonString()]);
+            var before = Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories).Order().ToList();
+            var fromZip = format.Read(zipped, new TuningDataOptions { Images = zip }).Single();
+            Check(fromZip.Messages[0].Parts is [ChatImage first, ChatText { Text: " and " }, ChatImage second] && first.Equals(a) && second.Equals(b),
+                $"images from the zip, by full name and under its one top folder: {string.Join(", ", fromZip.Messages[0].Parts)}");
+            Check(Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories).Order().SequenceEqual(before), "nothing unpacked to disk");
+            // Paths from the machine the data was made on: found by their longest trailing part naming one entry or file.
+            string pages = Path.Combine(folder, "pages.zip");
+            using (var archive = ZipFile.Open(pages, ZipArchiveMode.Create))
+            {
+                archive.CreateEntryFromFile(Path.Combine(images, "a.png"), "downloaded_images/pdf_images/0012/page_013.png");
+                archive.CreateEntryFromFile(Path.Combine(images, "b.jpg"), "downloaded_images/pdf_images/0013/page_013.png");
+            }
+
+            string foreign = Path.Combine(data, "foreign.jsonl");
+            File.WriteAllLines(foreign, [Record("<image> <image>", "two", ["/workspace/pdf_images/0012/page_013.png", "C:\\work\\pdf_images\\0013\\page_013.png"]).ToJsonString()]);
+            var fromPages = format.Read(foreign, new TuningDataOptions { Images = pages }).Single();
+            Check(fromPages.Messages[0].Parts is [ChatImage p1, ChatText, ChatImage p2] && p1.Equals(a) && p2.Equals(b), $"other machines' paths in a zip: {string.Join(", ", fromPages.Messages[0].Parts)}");
+            string folderRoot = Path.Combine(folder, "unzipped");
+            Directory.CreateDirectory(Path.Combine(folderRoot, "pdf_images", "0012"));
+            File.Copy(Path.Combine(images, "a.png"), Path.Combine(folderRoot, "pdf_images", "0012", "page_013.png"));
+            string foreignOne = Path.Combine(data, "foreign-one.jsonl");
+            File.WriteAllLines(foreignOne, [Record("<image>", "one", ["/workspace/pdf_images/0012/page_013.png"]).ToJsonString()]);
+            Check(format.Read(foreignOne, new TuningDataOptions { Images = folderRoot }).Single().Messages[0].Parts[0] is ChatImage f1 && f1.Equals(a), "another machine's path under a folder");
+            string vague = Path.Combine(data, "vague.jsonl");
+            File.WriteAllLines(vague, [Record("<image>", "x", ["/elsewhere/page_013.png"]).ToJsonString()]);
+            var several = Failure<FileNotFoundException>(() => format.Read(vague, new TuningDataOptions { Images = pages }).ToList());
+            Check(several.Message.Contains("'/page_013.png' (in several entries)", StringComparison.Ordinal), $"a name several entries end in finds none: {several.Message}");
+
+            string pickled = Path.Combine(data, "pickled.jsonl");
+            File.WriteAllLines(pickled, [Record("<image>", "x", ["downloaded_images/model.pkl"]).ToJsonString()]);
+            var refused = Failure<InvalidDataException>(() => format.Read(pickled, new TuningDataOptions { Images = zip }).ToList());
+            Check(refused.Message.Contains("line 1", StringComparison.Ordinal) && refused.Message.Contains("not an image", StringComparison.Ordinal), $"a non-image entry is refused unread: {refused.Message}");
+
+            // The counts must agree, and the error names the record; reading is lazy (a bad record later does not stop the first).
+            string mismatch = Path.Combine(folder, "mismatch.json");
+            File.WriteAllText(mismatch, new JsonArray(records[0].DeepClone(), Record("<image><image> two pages", "x", ["images/a.png"]), records[2].DeepClone()).ToJsonString());
+            var wrong = Failure<InvalidDataException>(() => format.Read(mismatch).ToList());
+            Check(wrong.Message.Contains("mismatch.json, record 2", StringComparison.Ordinal) && wrong.Message.Contains("2 <image> markers for 1 entry", StringComparison.Ordinal),
+                $"the mismatch names the record: {wrong.Message}");
+            Check(format.Read(mismatch).First().Messages[0].Parts[0] is ChatImage, "the first record reads before the bad one is reached");
+            string extra = Path.Combine(folder, "extra.jsonl");
+            File.WriteAllLines(extra, [new JsonObject { ["id"] = "page-7", ["conversations"] = new JsonArray(new JsonObject { ["from"] = "human", ["value"] = "no marker" }), ["images"] = new JsonArray("images/a.png") }.ToJsonString()]);
+            var unused = Failure<InvalidDataException>(() => format.Read(extra).ToList());
+            Check(unused.Message.Contains("line 1 (id page-7)", StringComparison.Ordinal) && unused.Message.Contains("0 <image> markers for 1 entry", StringComparison.Ordinal), $"an unused image: {unused.Message}");
+            Check(Failure<DirectoryNotFoundException>(() => format.Read(array, new TuningDataOptions { Images = Path.Combine(folder, "nowhere") })).Message.Contains("nowhere", StringComparison.Ordinal),
+                "a missing images root is refused when the reading starts");
+
+            // The testing kit's suite: the expected transcripts, both layouts, and the refused file.
+            var options = new TuningDataOptions();
+            Conformance.CheckTuningDataFormat(path => format.Read(path, options).Select(t => t.Messages),
+            [
+                new TuningDataSample(array, expected),
+                new TuningDataSample(lines, expected),
+                new TuningDataSample(mismatch, Error: "markers"),
+                new TuningDataSample(zipped.Replace("zipped", "pickled", StringComparison.Ordinal), Error: "not found"),
+            ]).ThrowIfFailed();
+
+            // Read pending: every record read and checked, a record's images read only when it is taken; the same
+            // conversations as Read (the kit's suite through it), from a zip too.
+            Conformance.CheckTuningDataFormat(path => Pending(format, path, options),
+            [
+                new TuningDataSample(array, expected),
+                new TuningDataSample(lines, expected),
+                new TuningDataSample(mismatch, Error: "markers"),
+                new TuningDataSample(zipped.Replace("zipped", "pickled", StringComparison.Ordinal), Error: "not found"),
+            ]).ThrowIfFailed();
+            using (var pending = format.ReadPending(zipped, new TuningDataOptions { Images = zip }))
+            {
+                Check(pending.Count == 1 && pending.Images == 2 && pending.Read(0).Messages.SequenceEqual(fromZip.Messages), "pending from the zip: the same images");
+            }
+
+            string halfMissing = Path.Combine(data, "half-missing.jsonl");
+            File.WriteAllLines(halfMissing, [Record("<image>", "x", ["a.png"]).ToJsonString(), Record("<image>", "y", ["nowhere.png"]).ToJsonString()]);
+            using (var pending = format.ReadPending(halfMissing, new TuningDataOptions { Images = images }))
+            {
+                Check(pending.Count == 2 && pending.Images == 2 && pending.Read(0).Messages[0].Parts[0] is ChatImage taken && taken.Equals(a),
+                    "a record left untaken never has its images read: the missing one does not fail the reading");
+                var untaken = Failure<FileNotFoundException>(() => pending.Read(1));
+                Check(untaken.Message.Contains("line 2", StringComparison.Ordinal) && untaken.Message.Contains("nowhere.png", StringComparison.Ordinal),
+                    $"taking it names the record: {untaken.Message}");
+            }
+
+            Check(Failure<InvalidDataException>(() => format.ReadPending(mismatch).Dispose()).Message.Contains("record 2", StringComparison.Ordinal), "a count that disagrees fails the pending read");
+
+            // A stream read straight into the image's own array: the same image as its bytes; a short stream refused.
+            byte[] bytes = a.Data.ToArray();
+            using (var stream = new MemoryStream(bytes))
+            {
+                Check(ChatImage.FromStream(stream, bytes.Length).Equals(a) && ChatImage.FromStream(new MemoryStream(bytes), bytes.Length, "image/png").MediaType == "image/png",
+                    "FromStream: the same image");
+            }
+
+            Failure<EndOfStreamException>(() => ChatImage.FromStream(new MemoryStream(bytes, 0, 10), bytes.Length));
+            Console.WriteLine($"    sharegpt: {records.Length} records as a JSON array and JSON Lines, 2 images from a zip, mismatches named; read pending alike");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    internal static void MessagesWithImages(Device device)
+    {
+        _ = device;
+        string folder = TempFolder();
+        try
+        {
+            File.Copy(TestData("vlm/image.png"), Path.Combine(folder, "a.png"));
+            File.Copy(TestData("vlm/image.jpg"), Path.Combine(folder, "b.jpg"));
+            var a = ChatImage.FromFile(Path.Combine(folder, "a.png"));
+            var b = ChatImage.FromFile(Path.Combine(folder, "b.jpg"));
+            string[] lines =
+            [
+                """{"messages": [{"role": "user", "content": [{"type": "image", "path": "a.png"}, {"type": "text", "text": "Read it."}]}, {"role": "assistant", "content": "done"}]}""",
+                """{"messages": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "and <image>"}]}, {"role": "assistant", "content": "two"}], "images": ["a.png", "b.jpg"]}""",
+                $$$"""{"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "{{{a.ToDataUrl()}}}"}}, {"type": "image", "media_type": "image/jpeg", "data": "{{{Convert.ToBase64String(b.Data.Span)}}}"}]}, {"role": "assistant", "content": "x"}]}""",
+                """{"messages": [{"role": "user", "content": "hi <image> as text"}, {"role": "assistant", "content": "hello"}], "tools": []}""",
+            ];
+            string file = Path.Combine(folder, "train.jsonl");
+            File.WriteAllLines(file, lines);
+            IReadOnlyList<ChatMessage>[] expected =
+            [
+                [new("user", [a, new ChatText("Read it.")]), new("assistant", "done")],
+                [new("user", [a, new ChatText("and "), b]), new("assistant", "two")],
+                [new("user", [a, b]), new("assistant", "x")],
+                [new("user", "hi <image> as text"), new("assistant", "hello")],
+            ];
+            var format = TuningDataFormats.Of("Messages");                     // names ignore case
+            var read = format.Read(file).ToList();
+            Check(Same(expected, read.Select(t => t.Messages).ToList()) is null, $"messages: {Same(expected, read.Select(t => t.Messages).ToList())}");
+            var plain = ChatTranscript.FromJson(JsonNode.Parse(lines[3])!.AsObject());
+            Check(read[3].Messages.SequenceEqual(plain.Messages), "a text-only record reads as ChatTranscript.FromJson reads it");
+            Check(TuningDataFormats.Detect(file).Name == "messages" && TuningDataFormats.Read(file).Count() == 4, "detected and read by the library's formats");
+
+            string bare = Path.Combine(folder, "bare.jsonl");
+            File.WriteAllLines(bare, [lines[0], """{"messages": [{"role": "user", "content": [{"type": "image"}]}]}"""]);
+            var error = Failure<InvalidDataException>(() => format.Read(bare).ToList());
+            Check(error.Message.Contains("bare.jsonl, line 2", StringComparison.Ordinal) && error.Message.Contains("no \"images\" list", StringComparison.Ordinal), $"a bare image part without images: {error.Message}");
+            string counted = Path.Combine(folder, "counted.jsonl");
+            File.WriteAllLines(counted, ["""{"messages": [{"role": "user", "content": "<image><image>"}], "images": ["a.png"]}"""]);
+            Check(Failure<InvalidDataException>(() => format.Read(counted).ToList()).Message.Contains("2 image placeholders", StringComparison.Ordinal), "the count of placeholders is checked");
+            string unknown = Path.Combine(folder, "unknown.jsonl");
+            File.WriteAllLines(unknown, ["""{"prompt": "x", "completion": "y"}"""]);
+            Check(Failure<InvalidDataException>(() => TuningDataFormats.Detect(unknown)).Message.Contains("messages, sharegpt", StringComparison.Ordinal), "an unknown record names the formats");
+            var notRegistered = Failure<NotSupportedException>(() => TuningDataFormats.Of("alpaca"));
+            Check(notRegistered.Message.Contains("'alpaca' is not registered", StringComparison.Ordinal) && notRegistered.Message.Contains("messages, sharegpt, transcripts", StringComparison.Ordinal), notRegistered.Message);
+            Check(TuningDataFormats.Library.Select(f => f.Name).SequenceEqual(["messages", "sharegpt", "transcripts"]), "the library's formats");
+
+            Conformance.CheckTuningDataFormat(path => format.Read(path).Select(t => t.Messages),
+                [new TuningDataSample(file, expected), new TuningDataSample(bare, Error: "\"images\"")]).ThrowIfFailed();
+            Conformance.CheckTuningDataFormat(path => Pending(format, path, null),
+                [new TuningDataSample(file, expected), new TuningDataSample(bare, Error: "\"images\"")]).ThrowIfFailed();
+            using (var pending = format.ReadPending(file))
+            {
+                Check(pending.Count == 4 && pending.Images == 5, $"{pending.Count} conversations, {pending.Images} images pending (paths, bare parts, markers and data counted)");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     // ------------------------------------------------------------------------------------------------ preparation
 

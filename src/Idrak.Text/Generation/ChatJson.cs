@@ -12,10 +12,14 @@ namespace Idrak.Text.Generation;
 /// </summary>
 public static class ChatJson
 {
-    /// <summary>One transcript line: messages, tools and, when set, the reasoning mode ("enable_thinking").</summary>
-    public static JsonObject Transcript(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolDefinition>? tools = null, bool? think = null)
+    /// <summary>
+    /// One transcript line: messages, tools and, when set, the reasoning mode ("enable_thinking"); parts of kinds other than
+    /// the library's (text, image) are written by the kinds handed over in <paramref name="kinds"/> (Idrak.Audio's audio).
+    /// </summary>
+    public static JsonObject Transcript(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolDefinition>? tools = null, bool? think = null,
+        IReadOnlyList<IChatPartKind>? kinds = null)
     {
-        var json = new JsonObject { ["messages"] = Messages(messages) };
+        var json = new JsonObject { ["messages"] = Messages(messages, kinds) };
         if (tools is { Count: > 0 })
         {
             json["tools"] = Tools(tools);
@@ -30,24 +34,24 @@ public static class ChatJson
     }
 
     // A message's content: a string when it is text alone (its text parts joined, as ChatMessage.Content reads them; no
-    // part kind involved); a list of parts of other kinds was written through the part kinds (ChatParts), which is not on
-    // the new design yet.
-    private static JsonNode ContentToJson(ChatMessage message) => message.Parts.All(p => p is ChatText)
+    // part kind involved); else its parts, each written by its kind (ChatParts.ContentToJson over the kinds handed over).
+    private static JsonNode ContentToJson(ChatMessage message, IReadOnlyList<IChatPartKind>? kinds) => message.Parts.All(p => p is ChatText)
         ? JsonValue.Create(message.Content)
-        : throw new NotSupportedException($"A message's content of {string.Join(", ", message.Parts.Where(p => p is not ChatText).Select(p => $"'{p.Kind}'").Distinct())} parts, written through the chat part kinds, is not on the new design yet.");
+        : ChatParts.ContentToJson(message.Parts, kinds);
 
     /// <summary>
     /// The messages; assistant reasoning goes in "reasoning_content", call arguments are JSON objects. Content is a string
-    /// when it is text alone, else a list of parts (<c>ChatParts.ContentToJson</c>: images as base64).
+    /// when it is text alone, else a list of parts (<see cref="ChatParts.ContentToJson"/>: images as base64, the kinds of
+    /// <paramref name="kinds"/> as they write themselves).
     /// </summary>
-    public static JsonArray Messages(IReadOnlyList<ChatMessage> messages)
+    public static JsonArray Messages(IReadOnlyList<ChatMessage> messages, IReadOnlyList<IChatPartKind>? kinds = null)
     {
         var array = new JsonArray();
         var pending = new List<(string Id, string Name)>();
         int calls = 0;
         foreach (var message in messages)
         {
-            var json = new JsonObject { ["role"] = message.Role, ["content"] = ContentToJson(message) };
+            var json = new JsonObject { ["role"] = message.Role, ["content"] = ContentToJson(message, kinds) };
             if (!string.IsNullOrEmpty(message.Thinking))
             {
                 json["reasoning_content"] = message.Thinking;
