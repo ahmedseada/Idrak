@@ -243,12 +243,14 @@ public sealed class TuningVision : IDisposable
 
     /// <summary>
     /// <paramref name="image"/>'s pixels as the encoder reads them: decoded (<see cref="ChatImageDecoder.Decode(ChatImage)"/>,
-    /// EXIF orientation applied), then as <paramref name="preparation"/> asks (<see cref="Images"/> when null: <see cref="TuningImages.Apply"/>).
+    /// EXIF orientation applied), then through <paramref name="preparation"/>'s transforms (<see cref="Images"/>' when null).
     /// </summary>
     public ImageData Read(ChatImage image, TuningImages? preparation = null)
     {
         ArgumentNullException.ThrowIfNull(image);
-        return (preparation ?? Images).Apply(ChatImageDecoder.Decode(image));
+        var pipeline = (preparation ?? Images).Pipeline;
+        var decoded = ChatImageDecoder.Decode(image);
+        return pipeline.IsEmpty ? decoded : pipeline.Apply(decoded);
     }
 
     /// <summary>

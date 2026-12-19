@@ -72,22 +72,31 @@ internal static class ModelChoices
     /// <summary>Help lines for <see cref="ImageTransformOption"/>, aligned as the commands' options are.</summary>
     public const string ImageTransformHelp = """
               --image-transform P image transforms run on every image first, in order, as Pillow does them (P such as
-                                 grayscale,max_width=1024,contrast=1.5); "none" for none: picking them by their names
-                                 is not on the new design yet
+                                 grayscale,max_width=1024,contrast=1.5; also max_height=N, resample=lanczos|bicubic|
+                                 bilinear|box|hamming after a size, brightness=F, sharpness=F, autocontrast[=CUT],
+                                 invert, jpeg=Q; for poor scans scale=F, pad=N, equalize, gamma=G, blur=R,
+                                 unsharp=R, median=N, min_filter=N, max_filter=N, binarize[=T]); "none" for none; an
+                                 alias can keep them ("image_transforms")
         """;
 
     /// <summary>Their short forms.</summary>
     public static readonly IReadOnlyDictionary<string, string> ShortForms = new Dictionary<string, string> { ["-k"] = "--kv" };
 
     /// <summary>What an alias or the options say: the model name and its settings.</summary>
-    public sealed record ModelChoice(string Model, string? Kv, int? Context, string? Adapter, bool Grayscale = false, VisionOptions? VisionOptions = null)
+    public sealed record ModelChoice(string Model, string? Kv, int? Context, string? Adapter, bool Grayscale = false, VisionOptions? VisionOptions = null,
+        ImageTransformPipeline? ImageTransforms = null)
     {
         /// <summary>
         /// The preparation saved with the adapter (<see cref="TuningImages.FileName"/>: how its images were prepared in
-        /// tuning, and for which vision family), or null. Its grayscale and vision options are in this choice unless the
-        /// command line gave its own.
+        /// tuning, and for which vision family), or null. Its transforms, grayscale and vision options are in this choice
+        /// unless the command line gave its own.
         /// </summary>
         public TuningImages? AdapterImages { get; init; }
+
+        /// <summary>The transforms every image goes through: <c>grayscale</c> first when asked (and not already a step), then <see cref="ImageTransforms"/>.</summary>
+        public ImageTransformPipeline Transforms => Grayscale && ImageTransforms?.Contains(Idrak.Abstraction.Data.ImageTransforms.Grayscale) != true
+            ? Idrak.Imaging.LibraryImageTransforms.Parse(Idrak.Abstraction.Data.ImageTransforms.Grayscale).Then(ImageTransforms)
+            : ImageTransforms ?? ImageTransformPipeline.Empty;
 
         /// <summary>The decoder layers kept on the device (<c>--device-layers</c>, or the alias's "device_layers"), or null to size them (auto).</summary>
         public int? DeviceLayers { get; init; }
@@ -106,6 +115,7 @@ internal static class ModelChoices
         string? kv = null, deviceLayers = null, moeExperts = null, weights = null;
         bool grayscale = false;
         var vision = VisionOptions.Empty;
+        ImageTransformPipeline? transforms = null;
         if (context.Config.Object("aliases")?[name] is System.Text.Json.Nodes.JsonObject alias)
         {
             model = (string?)alias["model"] ?? name;
@@ -119,24 +129,27 @@ internal static class ModelChoices
                 vision = Parsed(() => VisionOptions.FromJson(saved), $"the alias {name}'s \"vision_options\"");
             }
 
-            NoImageTransforms(alias["image_transforms"]?.ToString(), $"the alias {name}'s \"image_transforms\"");
+            if (alias["image_transforms"] is { } pipeline)
+            {
+                transforms = Parsed(() => Idrak.Imaging.LibraryImageTransforms.FromJson(pipeline), $"the alias {name}'s \"image_transforms\"");
+            }
         }
 
-        // An adapter tuned on images: its preparation (grayscale, vision options) over the alias's; the command line's
-        // over both (--vision-option its options key by key).
-        NoImageTransforms(context.Options(ImageTransformOption) is { Count: > 0 } given ? string.Join(",", given) : null, ImageTransformOption);
+        // An adapter tuned on images: its preparation (transforms, grayscale, vision options) over the alias's; the command
+        // line's over both (--image-transform replaces its transforms and grayscale, --vision-option its options key by key).
+        var given = ImageTransformsOf(context);
         string? adapter = context.Option("--adapter");
         var tuned = AdapterImages(adapter);
         if (tuned is not null)
         {
             vision = vision.With(tuned.VisionOptions);
-            grayscale = tuned.Grayscale;
+            (transforms, grayscale) = given is null ? (tuned.Transforms, tuned.Grayscale) : (transforms, false);
         }
 
         vision = vision.With(VisionOptionsOf(context));
         return new ModelChoice(model, context.Option("--kv") ?? kv,
             context.Option("--context") is null ? null : context.IntOption("--context", 0), adapter,
-            grayscale || context.Flag("--grayscale"), vision.Count > 0 ? vision : null)
+            grayscale || context.Flag("--grayscale"), vision.Count > 0 ? vision : null, given ?? transforms)
         {
             AdapterImages = tuned,
             DeviceLayers = Parsed(() => Idrak.Models.Abstractions.WeightPlacements.ParseDeviceLayers(context.Option(DeviceLayersOption) ?? deviceLayers, DeviceLayersOption), DeviceLayersOption),
@@ -217,17 +230,12 @@ internal static class ModelChoices
         }
     }
 
-    /// <summary>
-    /// Throws when image transforms are given (<paramref name="text"/>: not empty, "none" or an empty list): picking
-    /// the image transforms by their names is not on the new design yet.
-    /// </summary>
-    /// <exception cref="UsageException">Image transforms are given.</exception>
-    public static void NoImageTransforms(string? text, string where)
+    /// <summary>The command's <c>--image-transform</c> pipeline (several joined in order), or null when not given.</summary>
+    /// <exception cref="UsageException">An unknown transform (not registered) or option, or a bad value.</exception>
+    public static ImageTransformPipeline? ImageTransformsOf(CommandContext context)
     {
-        if (!string.IsNullOrWhiteSpace(text) && text.Trim() is not "[]" && !text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new UsageException($"{where}: picking the image transforms '{text}' by their names is not on the new design yet.");
-        }
+        var given = context.Options(ImageTransformOption);
+        return given.Count == 0 ? null : Parsed(() => Idrak.Imaging.LibraryImageTransforms.Parse(string.Join(",", given)), ImageTransformOption);
     }
 
     /// <summary>The command's <c>--vision-option KEY=VALUE</c> options (empty when none).</summary>

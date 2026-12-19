@@ -12,7 +12,7 @@ namespace Idrak.AspNetCore;
 /// <summary>
 /// An /api/chat request. Unknown fields are ignored; any model name selects the served model. <c>vision_options</c>
 /// holds a vision model's family options for this request's images (<see cref="ChatRequest.VisionOptions"/>);
-/// <c>image_transforms</c> the image transforms run on them first (picking them by their names is not on the new design yet).
+/// <c>image_transforms</c> the image transforms run on them first (<see cref="ChatRequest.ImageTransforms"/>).
 /// </summary>
 public sealed record ChatApiRequest(
     [property: JsonPropertyName("model")] string? Model,

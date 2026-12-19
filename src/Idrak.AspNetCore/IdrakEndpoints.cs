@@ -292,7 +292,7 @@ public static class IdrakEndpointExtensions
                 ?? throw new ArgumentException("empty request body");
             (chat, var keepAlive, bool given) = ChatApiTranslation.Translate(request, engine.Model<IChatModel>(name).RecommendedSampling, settings.Kinds);
             chat = ImageRequests.WithVisionOptions(ImageRequests.Check(chat, settings.ImageSettings, request.Grayscale == true), request.VisionOptions);
-            chat = ImageRequests.WithImageTransforms(chat, request.ImageTransforms);
+            chat = ImageRequests.WithImageTransforms(chat, request.ImageTransforms, settings.ImageSettings.Transforms);
             if (given)
             {
                 engine.KeepAlive(name, keepAlive);

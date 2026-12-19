@@ -135,7 +135,7 @@ public static class CompletionsApiEndpoints
             await ImageRequests.ResolveUrls(body, settings.ImageSettings, token);
             request = CompletionsTranslation.Chat(body, settings.BinaryKinds);
             request = ImageRequests.WithVisionOptions(ImageRequests.Check(request, settings.ImageSettings, (bool?)body["grayscale"] == true), body["vision_options"]);
-            request = ImageRequests.WithImageTransforms(request, body["image_transforms"]);
+            request = ImageRequests.WithImageTransforms(request, body["image_transforms"], settings.ImageSettings.Transforms);
         }
         catch (Exception ex) when (ex is ArgumentException or JsonException or InvalidOperationException or FormatException)
         {
@@ -168,7 +168,8 @@ public static class CompletionsApiEndpoints
             form = await http.Request.ReadFormAsync(token);
             (request, stream, usage) = await CompletionsTranslation.Upload(form, token);
             request = ImageRequests.WithVisionOptions(ImageRequests.Check(request, settings.ImageSettings, Flag(form, "grayscale")), form["vision_options"].FirstOrDefault() is { } visionOptions ? JsonValue.Create(visionOptions) : null);
-            request = ImageRequests.WithImageTransforms(request, form["image_transforms"].FirstOrDefault() is { } transforms ? JsonValue.Create(transforms) : null);
+            request = ImageRequests.WithImageTransforms(request, form["image_transforms"].FirstOrDefault() is { } transforms ? JsonValue.Create(transforms) : null,
+                settings.ImageSettings.Transforms);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
         {

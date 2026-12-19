@@ -29,6 +29,18 @@ namespace Idrak.Abstraction.Data;
 /// </remarks>
 public interface IImageTransform
 {
+    /// <summary>The name a pipeline uses (<c>contrast</c>; names compare ignoring case; no ',' or '=').</summary>
+    string Name { get; }
+
+    /// <summary>One line on what it does and what its value is.</summary>
+    string Summary => "";
+
+    /// <summary>The option keys it takes besides its value (<c>resample</c> for a resize); none unless it says.</summary>
+    IReadOnlyCollection<string> Keys => [];
+
+    /// <summary>A short name for people ("Thicken dark strokes"); <see cref="Name"/> unless the transform gives one.</summary>
+    string Label => Name;
+
     /// <summary>Throws <see cref="ArgumentException"/> when <paramref name="step"/>'s value or options are not ones it takes (checked when a pipeline is parsed).</summary>
     void Check(ImageTransformStep step);
 
@@ -185,10 +197,207 @@ public sealed class ImageTransformStep
 }
 
 /// <summary>
-/// The image transforms. The library's (in core, Pillow's operations byte for byte): <c>grayscale</c>,
-/// <c>max_width</c>, <c>max_height</c>, <c>contrast</c>, <c>brightness</c>, <c>sharpness</c>, <c>autocontrast</c>,
-/// <c>invert</c>, <c>jpeg</c>. Picking one by its name (a pipeline written as text) is not on the new design yet.
+/// Image transforms in the order they run, each step with the transform that runs it. Written as text,
+/// comma-separated: <c>grayscale,max_width=1024,contrast=1.5</c>; an item whose name is an option of the step before it
+/// (<c>max_width=1024,resample=bicubic</c>) belongs to that step. As JSON: that text, or an array whose items are such
+/// texts or objects <c>{"name": "max_width", "value": 1024, "resample": "lanczos"}</c>. The names are resolved by the
+/// caller (Idrak.Imaging's <c>LibraryImageTransforms</c>: the transforms handed over first, then the library's); an
+/// unknown name or option is an <see cref="ArgumentException"/> naming what there is. Immutable; equal when their text is.
+/// </summary>
+public sealed class ImageTransformPipeline : IEquatable<ImageTransformPipeline>
+{
+    private readonly IImageTransform[] _transforms;
+
+    /// <summary>The steps <paramref name="steps"/>, each run by its transform, checked: its options, then its value.</summary>
+    /// <exception cref="ArgumentException">A transform not of its step's name, or one that refuses its step's value or options.</exception>
+    public ImageTransformPipeline(IEnumerable<(ImageTransformStep Step, IImageTransform Transform)> steps)
+    {
+        ArgumentNullException.ThrowIfNull(steps);
+        var pairs = steps.ToArray();
+        Steps = Array.AsReadOnly(pairs.Select(p => p.Step).ToArray());
+        _transforms = pairs.Select(p => p.Transform).ToArray();
+        for (int i = 0; i < pairs.Length; i++)
+        {
+            var (step, transform) = pairs[i];
+            ArgumentNullException.ThrowIfNull(step);
+            ArgumentNullException.ThrowIfNull(transform);
+            if (!step.Name.Equals(transform.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"The step {step.Name} is given the image transform {transform.Name}.", nameof(steps));
+            }
+
+            step.ThrowIfUnknownOptions(transform.Keys);
+            transform.Check(step);
+        }
+    }
+
+    /// <summary>No steps: images as decoded.</summary>
+    public static ImageTransformPipeline Empty { get; } = new([]);
+
+    /// <summary>The steps, in order.</summary>
+    public IReadOnlyList<ImageTransformStep> Steps { get; }
+
+    /// <summary>The transform of each step, in order.</summary>
+    public IReadOnlyList<IImageTransform> Transforms => _transforms;
+
+    /// <summary>Whether there are no steps.</summary>
+    public bool IsEmpty => Steps.Count == 0;
+
+    /// <summary>
+    /// The pipeline written as text (see the class), each name resolved by <paramref name="transformOf"/> (null when
+    /// there is none of that name); null, empty or "none" give <see cref="Empty"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">An unknown transform or option, a bad value, or an item that is not NAME or NAME=VALUE.</exception>
+    public static ImageTransformPipeline Parse(string? text, Func<string, IImageTransform?> transformOf, Func<string>? known = null)
+    {
+        ArgumentNullException.ThrowIfNull(transformOf);
+        if (string.IsNullOrWhiteSpace(text) || text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            return Empty;
+        }
+
+        var steps = new List<(string Name, string? Value, List<KeyValuePair<string, string>> Options, IImageTransform Transform)>();
+        foreach (string raw in text.Split(','))
+        {
+            string item = raw.Trim();
+            if (item.Length == 0)
+            {
+                continue;
+            }
+
+            int at = item.IndexOf('=', StringComparison.Ordinal);
+            string name = (at < 0 ? item : item[..at]).Trim().ToLowerInvariant();
+            string? value = at < 0 ? null : item[(at + 1)..].Trim();
+            if (name.Length == 0)
+            {
+                throw new ArgumentException($"An image transform is NAME or NAME=VALUE (such as contrast=1.5), not '{item}'.");
+            }
+
+            if (transformOf(name) is { } transform)
+            {
+                steps.Add((name, value, [], transform));
+                continue;
+            }
+
+            if (steps.Count > 0 && value is not null && steps[^1].Transform.Keys.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                steps[^1].Options.Add(KeyValuePair.Create(name, value));
+                continue;
+            }
+
+            string after = steps.Count > 0 && steps[^1].Transform.Keys is { Count: > 0 } keys
+                ? $"; after {steps[^1].Name} it can also be one of its options: {string.Join(", ", keys)}" : "";
+            throw new ArgumentException($"Unknown image transform '{name}': not registered{(known is null ? "" : $" ({known()})")}{after}.");
+        }
+
+        return new ImageTransformPipeline(steps.Select(s => (new ImageTransformStep(s.Name, s.Value, s.Options), s.Transform)));
+    }
+
+    /// <summary>
+    /// The pipeline in JSON: null, a string (as <see cref="Parse"/>), or an array of strings and objects
+    /// (<c>{"name", "value", ...options}</c>), each name resolved by <paramref name="transformOf"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">An unknown transform or option, a bad value, or JSON of another shape.</exception>
+    public static ImageTransformPipeline FromJson(JsonNode? json, Func<string, IImageTransform?> transformOf, Func<string>? known = null)
+    {
+        ArgumentNullException.ThrowIfNull(transformOf);
+        switch (json)
+        {
+            case null:
+                return Empty;
+            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+                return Parse(value.GetValue<string>(), transformOf, known);
+            case JsonArray array:
+            {
+                var steps = new List<(ImageTransformStep, IImageTransform)>();
+                foreach (var item in array)
+                {
+                    if (item is JsonValue text && text.GetValueKind() == JsonValueKind.String)
+                    {
+                        var parsed = Parse(text.GetValue<string>(), transformOf, known);
+                        for (int i = 0; i < parsed.Steps.Count; i++)
+                        {
+                            steps.Add((parsed.Steps[i], parsed._transforms[i]));
+                        }
+                    }
+                    else if (item is JsonObject step)
+                    {
+                        string name = step["name"] is JsonValue n && n.GetValueKind() == JsonValueKind.String ? n.GetValue<string>()
+                            : throw new ArgumentException($"An image transform object needs a \"name\": {step.ToJsonString()}.");
+                        var options = step.Where(p => p.Key is not "name" and not "value" && p.Value is not null)
+                            .Select(p => KeyValuePair.Create(p.Key, Text(p.Value!, p.Key))).ToList();
+                        var transform = transformOf(name.Trim().ToLowerInvariant())
+                                        ?? throw new ArgumentException($"Unknown image transform '{name}': not registered{(known is null ? "" : $" ({known()})")}.");
+                        steps.Add((new ImageTransformStep(name, step["value"] is { } v ? Text(v, "value") : null, options), transform));
+                    }
+                    else
+                    {
+                        throw new ArgumentException($"An image transform is a string or an object, not {item?.ToJsonString() ?? "null"}.");
+                    }
+                }
+
+                return new ImageTransformPipeline(steps);
+            }
+
+            default:
+                throw new ArgumentException($"Image transforms are a string or an array, not {json.ToJsonString()}.");
+        }
+
+        static string Text(JsonNode node, string key) => node.GetValueKind() switch
+        {
+            JsonValueKind.String => node.GetValue<string>(),
+            JsonValueKind.Number => node.ToJsonString(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            var kind => throw new ArgumentException($"The image transform's '{key}' is {kind.ToString().ToLowerInvariant()}: give a string, a number or true/false."),
+        };
+    }
+
+    /// <summary>This pipeline's steps, then <paramref name="next"/>'s.</summary>
+    public ImageTransformPipeline Then(ImageTransformPipeline? next) =>
+        next is null || next.IsEmpty ? this : IsEmpty ? next
+            : new ImageTransformPipeline(Steps.Select((s, i) => (s, _transforms[i])).Concat(next.Steps.Select((s, i) => (s, next._transforms[i]))));
+
+    /// <summary>Whether a step is the transform <paramref name="name"/>.</summary>
+    public bool Contains(string name) => Steps.Any(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The image after every step, in order.</summary>
+    public ImageData Apply(ImageData image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        for (int i = 0; i < _transforms.Length; i++)
+        {
+            image = _transforms[i].Apply(image, Steps[i]);
+        }
+
+        return image;
+    }
+
+    /// <summary>The pipeline as JSON text (a string; null when empty).</summary>
+    public JsonNode? ToJson() => IsEmpty ? null : JsonValue.Create(ToString());
+
+    /// <summary>The steps written as text, comma-separated; "" when empty.</summary>
+    public override string ToString() => string.Join(",", Steps);
+
+    /// <inheritdoc />
+    public bool Equals(ImageTransformPipeline? other) => other is not null && other.ToString() == ToString();
+
+    /// <inheritdoc />
+    public override bool Equals(object? obj) => Equals(obj as ImageTransformPipeline);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(ToString());
+}
+
+/// <summary>
+/// The image transforms. The library's (Idrak.Imaging's <c>LibraryImageTransforms</c>, Pillow's operations byte for
+/// byte): <c>grayscale</c>, <c>max_width</c>, <c>max_height</c>, <c>scale</c>, <c>pad</c>, <c>contrast</c>,
+/// <c>brightness</c>, <c>sharpness</c>, <c>autocontrast</c>, <c>equalize</c>, <c>gamma</c>, <c>blur</c>,
+/// <c>unsharp</c>, <c>median</c>, <c>min_filter</c>, <c>max_filter</c>, <c>binarize</c>, <c>invert</c>, <c>jpeg</c>.
+/// A pipeline names them as text (<see cref="ImageTransformPipeline"/>), the caller's own asked before them.
 /// </summary>
 public static class ImageTransforms
 {
+    /// <summary>The transform that turns an image grey: "grayscale".</summary>
+    public const string Grayscale = "grayscale";
 }

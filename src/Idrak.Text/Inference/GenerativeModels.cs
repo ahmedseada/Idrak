@@ -53,16 +53,17 @@ public static class GenerativeModels
 
     /// <summary>
     /// An encoder-decoder (sequence to sequence) model read from <paramref name="folder"/> by the family of its
-    /// architecture (a plug-in's; finding it by that name is not on the new design yet), with the folder's tokenizer: the engine's "seq2seq"
-    /// kind, reached through <see cref="ITextModel"/> (<c>engine.Model&lt;ITextModel&gt;("translator")</c>). Each copy is a
-    /// <see cref="Seq2SeqGenerator"/> on the builder's device; the engine disposes it on unload.
+    /// architecture, among <paramref name="families"/> (a plug-in's: Idrak.Text.Plugins' <c>BuiltInFamilies.All</c>, or a
+    /// package's own), with the folder's tokenizer: the engine's "seq2seq" kind, reached through <see cref="ITextModel"/>
+    /// (<c>engine.Model&lt;ITextModel&gt;("translator")</c>). Each copy is a <see cref="Seq2SeqGenerator"/> on the
+    /// builder's device; the engine disposes it on unload.
     /// </summary>
     public static InferenceEngineBuilder Seq2SeqModel(this InferenceEngineBuilder engine, string name, string folder,
-        Func<GenerativeModelBuilder, GenerativeModelBuilder>? configure = null)
+        Func<GenerativeModelBuilder, GenerativeModelBuilder>? configure = null, Idrak.Models.Abstractions.IFamilyProvider? families = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
-        return AddSeq2Seq(engine, name, configure, device => Idrak.Models.PretrainedSeq2SeqModel.Load(folder, new Idrak.Models.PretrainedEncoderOptions { Device = device }).CreateGenerator(),
-            reloadable: true, owns: true);
+        return AddSeq2Seq(engine, name, configure, device => Idrak.Models.PretrainedSeq2SeqModel.Load(folder,
+            new Idrak.Models.PretrainedEncoderOptions { Device = device, Families = families }).CreateGenerator(), reloadable: true, owns: true);
     }
 
     /// <summary>An encoder-decoder model whose generator is made by <paramref name="load"/> (called once per copy; the engine disposes its model on unload).</summary>

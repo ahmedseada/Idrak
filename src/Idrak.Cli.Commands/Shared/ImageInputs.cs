@@ -45,16 +45,16 @@ internal static class ImageInputs
     /// How a chat generator reads <paramref name="model"/>'s images (<see cref="ChatGenerator.Images"/>), or null with
     /// the reason when it reads none (a text model). Everything comes from the model's vision family: the encoder (built
     /// when the first image is read, disposed with the returned owner; <paramref name="visionOptions"/> are the family's
-    /// own options for every image), the prompt format and the attention rule. <paramref name="grayscale"/> turns every
-    /// decoded image grey first (<see cref="ChatImageDecoder.Grayscale(ImageData)"/>, the library's grayscale transform).
+    /// own options for every image), the prompt format and the attention rule. <paramref name="transforms"/> run on every
+    /// decoded image first, unless a request gives its own (the choice's, <c>grayscale</c> first when asked).
     /// </summary>
-    public static ModelImages? For(PretrainedModel model, bool grayscale, VisionOptions? visionOptions, out string? reason)
+    public static ModelImages? For(PretrainedModel model, ImageTransformPipeline transforms, VisionOptions? visionOptions, out string? reason)
     {
         ArgumentNullException.ThrowIfNull(model);
         reason = null;
         try
         {
-            return ModelImages.For(model, visionOptions, EncoderFactory, grayscale ? ChatImageDecoder.Grayscale : null);
+            return ModelImages.For(model, visionOptions, EncoderFactory, transforms);
         }
         catch (ArgumentException ex)
         {

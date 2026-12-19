@@ -12,6 +12,9 @@ namespace Idrak.Text.Generation;
 /// <summary>How an <see cref="ImageReader"/> reads: the images' preparation and the attention cache.</summary>
 public sealed record ImageReaderOptions
 {
+    /// <summary>The image transforms every page goes through before the family's own processor (a read may give its own).</summary>
+    public ImageTransformPipeline Transforms { get; init; } = ImageTransformPipeline.Empty;
+
     /// <summary>The vision family's options for every image (null: the family's defaults).</summary>
     public VisionOptions? VisionOptions { get; init; }
 
@@ -97,6 +100,9 @@ public sealed record ImageReadRequest(ChatImage Image, string Prompt)
 
     /// <summary>The most tokens the answer may take.</summary>
     public int MaxTokens { get; init; } = 2048;
+
+    /// <summary>This page's image transforms instead of the reader's (<see cref="ImageReaderOptions.Transforms"/>).</summary>
+    public ImageTransformPipeline? Transforms { get; init; }
 
     /// <summary>This page's vision options instead of the reader's.</summary>
     public VisionOptions? VisionOptions { get; init; }
@@ -189,7 +195,7 @@ public sealed class ImageReader : IDisposable
         options ??= new ImageReaderOptions();
         Model = model;
         Options = options;
-        _images = ModelImages.For(model, options.VisionOptions, options.EncoderFactory)
+        _images = ModelImages.For(model, options.VisionOptions, options.EncoderFactory, options.Transforms)
                   ?? throw new InvalidOperationException($"{model.Folder} reads text only (no vision encoder): give a vision-language checkpoint.");
         try
         {
@@ -200,7 +206,7 @@ public sealed class ImageReader : IDisposable
             var images = _images.Images;
             _reading = new ChatImages(images.Encoder, images.Format, images.Attention)
             {
-                Decode = images.Decode, Owner = images.Owner,
+                Decode = images.Decode, Transforms = images.Transforms, Owner = images.Owner,
             };
             _chat = new ChatGenerator(chat.Generator, chat.Template) { Images = _reading };
             Publish();                                                      // what the device alone decides
@@ -272,7 +278,7 @@ public sealed class ImageReader : IDisposable
     public ImageData Prepared(ImageReadRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return _reading.Read(request.Image, new ChatRequest([]));
+        return _reading.Read(request.Image, new ChatRequest([]) { ImageTransforms = request.Transforms ?? Options.Transforms });
     }
 
     /// <summary>
@@ -286,7 +292,7 @@ public sealed class ImageReader : IDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(prepared);
-        _reading.Keep(request.Image, prepared, new ChatRequest([]));
+        _reading.Keep(request.Image, prepared, new ChatRequest([]) { ImageTransforms = request.Transforms ?? Options.Transforms });
     }
 
     /// <summary>The answer to <paramref name="request"/> as it is generated (the last chunk is done, with the figures).</summary>
@@ -406,7 +412,7 @@ public sealed class ImageReader : IDisposable
         };
         return new ChatRequest(messages, Options: options)
         {
-            VisionOptions = request.VisionOptions, AddSpecialTokens = request.AddSpecialTokens,
+            ImageTransforms = request.Transforms, VisionOptions = request.VisionOptions, AddSpecialTokens = request.AddSpecialTokens,
         };
     }
 

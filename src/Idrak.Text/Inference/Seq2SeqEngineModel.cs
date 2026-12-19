@@ -10,7 +10,7 @@ namespace Idrak.Text.Inference;
 /// <summary>
 /// The encoder-decoder kind of the inference engine ("seq2seq"): answers prompts with <see cref="Seq2SeqGenerator"/>
 /// copies, one generation per copy at a time (a copy owns its decoding cache), through <see cref="ITextModel"/>. Added
-/// with <see cref="GenerativeModels.Seq2SeqModel(InferenceEngineBuilder, string, string, Func{GenerativeModelBuilder, GenerativeModelBuilder}?)"/>.
+/// with <see cref="GenerativeModels.Seq2SeqModel(InferenceEngineBuilder, string, string, Func{GenerativeModelBuilder, GenerativeModelBuilder}?, Idrak.Models.Abstractions.IFamilyProvider?)"/>.
 /// </summary>
 internal sealed class Seq2SeqEngineModel(GenerativeModelBuilder settings, Func<Device?, Seq2SeqGenerator> load, bool owns, bool reloadable)
     : EngineModel<Seq2SeqGenerator>(KindName, settings.Hosting(reloadable)), ITextModel

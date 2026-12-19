@@ -22,6 +22,9 @@ public sealed class ImageInputOptions
     /// <summary>The most images one request may hold (8 unless set); more is a 400.</summary>
     public int MaxImages { get; set; } = 8;
 
+    /// <summary>Image transforms of the app's own a request's <c>image_transforms</c> may name, asked before the library's (none unless set).</summary>
+    public IReadOnlyList<IImageTransform> Transforms { get; set; } = [];
+
     /// <summary>Whether <c>image_url</c> parts may give an http or https address the server downloads (false unless set).</summary>
     public bool AllowUrls { get; set; }
 
@@ -499,22 +502,30 @@ internal static class ImageRequests
 
     /// <summary>
     /// The request with the image transforms a client sent (<c>"image_transforms"</c>: a pipeline's text such as
-    /// <c>"grayscale,max_width=1024,contrast=1.5"</c>, or a JSON array of steps; in a form field, either as text): absent,
-    /// null, an empty field, an empty list or <c>"none"</c> give the request as it is. Picking the transforms by their
-    /// names is not on the new design yet.
+    /// <c>"grayscale,max_width=1024,contrast=1.5"</c>, or a JSON array of steps; in a form field, either as text) for this
+    /// request's images (<see cref="ChatRequest.ImageTransforms"/>, run in the order given, replacing the server's own;
+    /// <c>"none"</c>: none). Absent, null or an empty field: the request as it is (the server's transforms). The names are
+    /// <paramref name="own"/>'s first, then the library's (<see cref="LibraryImageTransforms"/>).
     /// </summary>
-    /// <exception cref="NotSupportedException">Image transforms are given.</exception>
-    public static ChatRequest WithImageTransforms(ChatRequest request, JsonNode? transforms)
+    /// <exception cref="ArgumentException">An unknown transform (not registered) or option, or a bad value: the message names the transforms there are (a 400).</exception>
+    public static ChatRequest WithImageTransforms(ChatRequest request, JsonNode? transforms, IReadOnlyList<IImageTransform>? own = null)
     {
         ArgumentNullException.ThrowIfNull(request);
-        bool none = transforms switch
+        try
         {
-            null => true,
-            JsonValue text when text.TryGetValue(out string? s) => string.IsNullOrWhiteSpace(s) || s.Trim().Equals("none", StringComparison.OrdinalIgnoreCase),
-            JsonArray { Count: 0 } => true,
-            _ => false,
-        };
-        return none ? request : throw new NotSupportedException("image_transforms: picking the image transforms by their names is not on the new design yet.");
+            var parsed = transforms switch
+            {
+                null => null,
+                JsonValue text when text.TryGetValue(out string? s) => string.IsNullOrWhiteSpace(s) ? null
+                    : s.TrimStart().StartsWith('[') ? LibraryImageTransforms.FromJson(JsonNode.Parse(s), own) : LibraryImageTransforms.Parse(s, own),
+                _ => LibraryImageTransforms.FromJson(transforms, own),
+            };
+            return parsed is null ? request : request with { ImageTransforms = parsed };
+        }
+        catch (Exception ex) when (ex is ArgumentException or System.Text.Json.JsonException or FormatException)
+        {
+            throw new ArgumentException($"image_transforms: {ex.Message}");
+        }
     }
 
     /// <summary>

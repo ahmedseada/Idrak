@@ -19,14 +19,13 @@ public sealed class ModelImages : IDisposable
     private readonly LazyEncoder _encoder;
 
     private ModelImages(PretrainedModel model, IPretrainedVision vision, VisionEncoderOptions options, Func<PretrainedModel, VisionEncoderOptions, IVisionEncoder>? encoderFactory,
-        Func<ImageData, ImageData>? transform)
+        ImageTransformPipeline? transforms)
     {
         Options = options;
         _encoder = new LazyEncoder(() => (encoderFactory ?? ((m, o) => m.CreateVisionEncoder(o)))(model, options), vision.Width, model.Device);
         Images = new ChatImages(_encoder, vision.PromptFormat, vision.Attention)
         {
-            Decode = transform is null ? ChatImageDecoder.Decode : image => transform(ChatImageDecoder.Decode(image)),
-            Owner = this,                                        // an engine disposes it with the model it serves
+            Decode = ChatImageDecoder.Decode, Transforms = transforms ?? ImageTransformPipeline.Empty, Owner = this,     // an engine disposes it with the model it serves
         };
     }
 
@@ -34,12 +33,12 @@ public sealed class ModelImages : IDisposable
     /// The image reading of <paramref name="model"/>, or null for a text model. <paramref name="visionOptions"/> are the family's options for
     /// every image (their keys checked against the family's). <paramref name="encoderFactory"/> makes the encoder instead
     /// of the model's own (<see cref="PretrainedModel.CreateVisionEncoder"/>: tests feed reference features with it).
-    /// <paramref name="transform"/> runs on every decoded image first (<see cref="ChatImageDecoder.Grayscale(ImageData)"/>
-    /// turns them grey, for example); null for none.
+    /// <paramref name="transforms"/> run on every decoded image first (unless a request gives its own,
+    /// <see cref="ChatRequest.ImageTransforms"/>); null for none.
     /// </summary>
     /// <exception cref="ArgumentException">A vision option the family does not know.</exception>
     public static ModelImages? For(PretrainedModel model, VisionOptions? visionOptions = null,
-        Func<PretrainedModel, VisionEncoderOptions, IVisionEncoder>? encoderFactory = null, Func<ImageData, ImageData>? transform = null)
+        Func<PretrainedModel, VisionEncoderOptions, IVisionEncoder>? encoderFactory = null, ImageTransformPipeline? transforms = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         if (model.Vision is not { } vision)
@@ -47,7 +46,7 @@ public sealed class ModelImages : IDisposable
             return null;
         }
 
-        return new ModelImages(model, vision, new VisionEncoderOptions { Device = model.Device, VisionOptions = visionOptions }, encoderFactory, transform);
+        return new ModelImages(model, vision, new VisionEncoderOptions { Device = model.Device, VisionOptions = visionOptions }, encoderFactory, transforms);
     }
 
     /// <summary>The device and vision options its encoder is built with.</summary>
