@@ -337,8 +337,8 @@ public static partial class Pretrainer
     private static IStopAgreement StopAgreementFor(ICollectives collectives, ClusterOptions? options) =>
         new AllReduceStopAgreement(collectives, options ?? collectives.Context?.Options ?? ClusterOptions.FromEnvironment());
 
-    // Picking the pretraining sources by name is not on the new design yet.
-    private static IPretrainingSource SourceNamed(string name) => throw new NotSupportedException($"The pretraining source '{name}' by name is not on the new design yet.");
+    // The library's pretraining source of a name (PretrainingSources.Of: tokens, records).
+    private static IPretrainingSource SourceNamed(string name) => PretrainingSources.Of(name);
 
     // Picking the gradient syncs and compressions by the cluster options is not on the new design yet: the library's
     // all-reduce with the "none" compression is constructed directly, and options that pick another (sharded, local SGD,
@@ -1243,7 +1243,7 @@ internal sealed class TokenPretrainingSource : IPretrainingSource
                     throw new FileNotFoundException($"{path} not found.", path);
                 }
 
-                files.Add(new TokenFileSource(path, context.MaxLength));
+                files.Add(new TokenFileSource(path, context.MaxLength, type: source.TokenType));
             }
 
             return new Reader(files, context.MaxLength);

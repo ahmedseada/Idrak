@@ -31,6 +31,13 @@ public sealed record TokenFileWriterOptions
 
     /// <summary>Threads that encode documents (0: one per processor).</summary>
     public int Workers { get; init; }
+
+    /// <summary>
+    /// The type ids are stored in: one of <see cref="TokenFileRecord.IdTypes"/>, or null for the smallest unsigned one that
+    /// holds the tokenizer's ids and the separator. The type is recorded beside the file (<see cref="TokenFileRecord"/>),
+    /// where <see cref="TokenFileSource"/> reads it.
+    /// </summary>
+    public IElementType? Type { get; init; }
 }
 
 /// <summary>What <see cref="TokenFileWriter.Write"/> wrote.</summary>
@@ -38,14 +45,16 @@ public sealed record TokenFileWriterOptions
 /// <param name="Documents">Documents encoded.</param>
 /// <param name="Tokens">Ids written (separators included).</param>
 /// <param name="Bytes">The text's bytes read.</param>
+/// <param name="Type">The type the ids are stored in (the one asked, else the smallest that holds them).</param>
 /// <param name="Record">The record written beside the file (<see cref="TokenFileRecord"/>).</param>
-public sealed record TokenFileResult(string Path, long Documents, long Tokens, long Bytes, string Record);
+public sealed record TokenFileResult(string Path, long Documents, long Tokens, long Bytes, IElementType Type, string Record);
 
 /// <summary>
 /// Encodes text files into a token file for pretraining (read back by <see cref="TokenFileSource"/>): each document's
-/// ids, then the separator, as little-endian float32 values (exact up to 16,777,216), in the files' order, and a record
-/// beside the file (<see cref="TokenFileRecord"/>). Documents are encoded on every processor in batches and written in
-/// order.
+/// ids, then the separator, little-endian in the integer type asked or else the smallest unsigned one that holds the
+/// tokenizer's ids, in the files' order, and the type in a record beside the file (<see cref="TokenFileRecord"/>).
+/// Documents are encoded on every processor in batches and written in order; ids that do not fit the type asked are
+/// refused before anything is written.
 /// </summary>
 public static class TokenFileWriter
 {
@@ -53,7 +62,10 @@ public static class TokenFileWriter
 
     /// <summary>Writes the ids of <paramref name="inputs"/>' documents to <paramref name="output"/>.</summary>
     /// <exception cref="FileNotFoundException">An input is missing.</exception>
-    /// <exception cref="ArgumentException">The separator is negative.</exception>
+    /// <exception cref="ArgumentException">
+    /// The separator is negative, <see cref="TokenFileWriterOptions.Type"/> is not an id type, or the tokenizer's ids (or
+    /// the separator) do not fit it.
+    /// </exception>
     public static TokenFileResult Write(string output, IReadOnlyList<string> inputs, ITokenizer tokenizer, TokenFileWriterOptions? options = null,
         IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -74,7 +86,29 @@ public static class TokenFileWriter
             }
         }
 
-        const int width = sizeof(float);
+        long needed = Math.Max(tokenizer.VocabularySize - 1L, options.Separator ?? 0);
+        IElementType type;
+        if (options.Type is { } asked)
+        {
+            if (TokenFileRecord.LargestId(asked) is not { } largest)
+            {
+                throw new ArgumentException($"Token ids are stored in an integer type of whole bytes ({string.Join(", ", TokenFileRecord.IdTypes.Select(t => t.Name))}), not {asked.Name}.", nameof(options));
+            }
+
+            if (largest < needed)
+            {
+                string smallest = Smallest(needed)?.Name ?? "none";
+                throw new ArgumentException($"The tokenizer's ids (up to {needed}) do not fit {asked.Name}; ask {smallest} or no type (the smallest that holds them).", nameof(options));
+            }
+
+            type = asked;
+        }
+        else
+        {
+            type = Smallest(needed) ?? throw new ArgumentException($"No id type holds ids up to {needed}.", nameof(options));
+        }
+
+        int width = checked((int)type.ByteCount(1));
         long documents = 0, tokens = 0, bytes = 0;
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.Workers > 0 ? options.Workers : ComputeResources.MaxCpuThreads, CancellationToken = cancellationToken };
         string? folder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(output));
@@ -95,7 +129,7 @@ public static class TokenFileWriter
                 var ids = encoded[i];
                 int n = ids.Count + (options.Separator is null ? 0 : 1);
                 byte[] buffer = ArrayPool<byte>.Shared.Rent(n * width);
-                float[] values = ArrayPool<float>.Shared.Rent(n);
+                double[] values = ArrayPool<double>.Shared.Rent(n);
                 try
                 {
                     for (int k = 0; k < ids.Count; k++)
@@ -109,13 +143,13 @@ public static class TokenFileWriter
                     }
 
                     var span = buffer.AsSpan(0, n * width);
-                    Store(values.AsSpan(0, n), span);
+                    type.Write(values.AsSpan(0, n), span);                       // exact: whole numbers within the type
                     stream.Write(span);
                 }
                 finally
                 {
                     ArrayPool<byte>.Shared.Return(buffer);
-                    ArrayPool<float>.Shared.Return(values);
+                    ArrayPool<double>.Shared.Return(values);
                 }
 
                 tokens += n;
@@ -188,19 +222,24 @@ public static class TokenFileWriter
         string record = TokenFileRecord.PathOf(System.IO.Path.GetFullPath(output));
         var described = new System.Text.Json.Nodes.JsonObject
         {
-            ["format"] = TokenFileRecord.Format, ["type"] = TokenFileRecord.Float32, ["tokens"] = tokens, ["documents"] = documents, ["separator"] = options.Separator,
+            ["format"] = TokenFileRecord.Format, ["type"] = type.Name, ["tokens"] = tokens, ["documents"] = documents, ["separator"] = options.Separator,
             ["vocabulary"] = tokenizer.VocabularySize,
         };
         File.WriteAllText(record, described.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n");
-        return new TokenFileResult(System.IO.Path.GetFullPath(output), documents, tokens, bytes, record);
+        return new TokenFileResult(System.IO.Path.GetFullPath(output), documents, tokens, bytes, type, record);
     }
 
-    // The ids as little-endian float32 values.
-    private static void Store(ReadOnlySpan<float> ids, Span<byte> destination)
+    // The smallest unsigned id type that holds ids up to `needed`, or null.
+    private static IElementType? Smallest(long needed)
     {
-        for (int i = 0; i < ids.Length; i++)
+        foreach (var type in TokenFileRecord.IdTypes)
         {
-            BinaryPrimitives.WriteSingleLittleEndian(destination[(i * sizeof(float))..], ids[i]);
+            if (type.Native is NativeKind.UInt8 or NativeKind.UInt16 or NativeKind.UInt32 or NativeKind.UInt64 && TokenFileRecord.LargestId(type) >= needed)
+            {
+                return type;
+            }
         }
+
+        return null;
     }
 }

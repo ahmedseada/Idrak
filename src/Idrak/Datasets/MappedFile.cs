@@ -66,6 +66,21 @@ internal sealed unsafe class MappedFile : IDisposable
         }
     }
 
+    /// <summary>
+    /// <paramref name="destination"/>'s values from the bytes at <paramref name="offset"/>, stored as <paramref name="type"/>:
+    /// read through the type where they lie (float32's own words copied).
+    /// </summary>
+    public void Values(long offset, IElementType type, Span<float> destination)
+    {
+        if (type.Native == NativeKind.Float32)
+        {
+            Floats(offset, destination);
+            return;
+        }
+
+        type.Read(Bytes(offset, checked((int)type.ByteCount(destination.Length))), destination);
+    }
+
     public void Dispose()
     {
         if (_pointer != null)
@@ -79,16 +94,16 @@ internal sealed unsafe class MappedFile : IDisposable
     }
 }
 
-/// <summary>A NumPy .npy array file's header of float32 values: shape, and where the data starts.</summary>
-internal sealed record NpyHeader(int[] Shape, long DataOffset)
+/// <summary>A NumPy .npy array file's header: its element type, shape, and where the data starts.</summary>
+internal sealed record NpyHeader(IElementType Type, int[] Shape, long DataOffset)
 {
     /// <summary>Whether the file starts with the .npy magic.</summary>
     public static bool IsNpy(ReadOnlySpan<byte> start) => start.Length >= 6 && start[0] == 0x93 && start[1..6].SequenceEqual("NUMPY"u8);
 
     /// <summary>
     /// Reads the header (format versions 1 to 3): <c>{'descr': '&lt;f4', 'fortran_order': False, 'shape': (60000, 28, 28), }</c>.
-    /// Little-endian float32 values in C order are read; another element type is refused (not on the new design yet), and a
-    /// Fortran-order array is an error.
+    /// Little-endian values in C order are read in the type their descr names (<see cref="TypeOfDescr"/>); a big-endian or
+    /// Fortran-order array is an error, and a descr the table does not hold is refused naming it.
     /// </summary>
     public static NpyHeader Read(MappedFile file)
     {
@@ -110,21 +125,41 @@ internal sealed record NpyHeader(int[] Shape, long DataOffset)
             throw new InvalidDataException($"{file.Path} is in Fortran order; save it in C order (numpy.ascontiguousarray).");
         }
 
-        if (descr is not ("<f4" or "=f4"))
+        if (descr.StartsWith('>'))
         {
-            throw new NotSupportedException($"{file.Path}: element type '{descr}': type not on the new design yet.");
+            throw new InvalidDataException($"{file.Path} is big-endian ('{descr}'); save it little-endian (array.astype(array.dtype.newbyteorder('<'))).");
         }
 
+        var type = TypeOfDescr(descr) ?? throw new NotSupportedException(
+            $"{file.Path}: the element type '{descr}' has no element type here (read: f2, f4, f8, i1, i2, i4, i8, u1, u2, u4, u8, b1, little-endian).");
         int[] dims = [.. shape.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(d => int.Parse(d, CultureInfo.InvariantCulture))];
         long offset = prefix + headerLength;
-        long expected = dims.Aggregate(1L, (a, b) => a * b) * sizeof(float);
+        long expected = type.ByteCount(dims.Aggregate(1L, (a, b) => a * b));
         if (offset + expected > file.Length)
         {
             throw new InvalidDataException($"{file.Path}: the shape ({shape}) needs {expected} bytes of data; the file has {file.Length - offset}.");
         }
 
-        return new NpyHeader(dims, offset);
+        return new NpyHeader(type, dims, offset);
     }
+
+    /// <summary>The element type of a .npy descr (the format's own names, little-endian or native order), or null for another.</summary>
+    public static IElementType? TypeOfDescr(string descr) => descr switch
+    {
+        "<f4" or "=f4" => Idrak.Abstraction.Types.F32.Type,
+        "<f8" or "=f8" => Idrak.Abstraction.Types.F64.Type,
+        "<f2" or "=f2" => Idrak.Abstraction.Types.F16.Type,
+        "|i1" or "<i1" or "=i1" => Idrak.Abstraction.Types.I8.Type,
+        "|u1" or "<u1" or "=u1" => Idrak.Abstraction.Types.U8.Type,
+        "|b1" or "<b1" or "=b1" => Idrak.Abstraction.Types.Bool.Type,
+        "<i2" or "=i2" => Idrak.Abstraction.Types.I16.Type,
+        "<u2" or "=u2" => Idrak.Abstraction.Types.U16.Type,
+        "<i4" or "=i4" => Idrak.Abstraction.Types.I32.Type,
+        "<u4" or "=u4" => Idrak.Abstraction.Types.U32.Type,
+        "<i8" or "=i8" => Idrak.Abstraction.Types.I64.Type,
+        "<u8" or "=u8" => Idrak.Abstraction.Types.U64.Type,
+        _ => null,
+    };
 
     private static string? Field(string header, string name, string value) =>
         Regex.Match(header, $"'{name}'\\s*:\\s*{value}") is { Success: true } m ? m.Groups[1].Value : null;

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using Idrak.Datasets;
 using Idrak.Models;
 
 // Plan 19, phase A4: models made from scratch on the command line (data tokenizer, data tokens, create, pretrain, resume).
@@ -11,7 +12,49 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli pretrain: create makes a model from a spec file (and create init's), pretrain trains it, Ctrl+C-like stops checkpoint, resume finishes, runs show reads the steps, run answers", CliPretrainRun),
         ("cli pretrain vision: create init --vision, create and pretrain an IdrakVision model, resume, run with an image", CliPretrainVision),
+        ("cli pretrain: data tokens writes the reference's token file in the smallest id type that holds the vocabulary (uint16, recorded beside it); --type u8 for 512 ids is refused naming uint16; --type u32 stores 4 bytes an id; an unknown separator is refused", CliPretrainDataTokens),
     ];
+
+    private static void CliPretrainDataTokens(Device device)
+    {
+        if (!FirstRun(nameof(CliPretrainDataTokens)))
+        {
+            return;
+        }
+
+        string folder = TempFolder("cli-pretrain-data");
+        try
+        {
+            string tokenizer = PretrainData("tokenizer/tokenizer.json");
+            string tokens = Path.Combine(folder, "tokens.bin");
+            var encoded = TrainCliJson("data", "tokens", PretrainData("corpus.txt"), "--tokenizer", tokenizer, "-o", tokens);
+            Check(File.ReadAllBytes(tokens).AsSpan().SequenceEqual(File.ReadAllBytes(PretrainData("tokens.bin"))), $"data tokens writes the reference's token file: {encoded}");
+            Check((long)encoded["documents"]! == 96 && File.Exists(tokens + ".json"), "96 documents, and the description beside it");
+            // No --type: the smallest id type that holds the vocabulary of 512 (uint16), recorded beside the file for its readers.
+            var record = JsonNode.Parse(File.ReadAllText(tokens + ".json"))!;
+            Check((string?)encoded["type"] == "uint16" && (string?)record["type"] == "uint16" && (string?)record["format"] == "idrak-tokens/1" && (long)record["tokens"]! == 25422
+                  && record["tokenizer"] is not null, $"auto picks uint16 for 512 ids and records it with the tokenizer: {record}");
+            var (narrow, _, narrowError) = TrainCli("data", "tokens", PretrainData("corpus.txt"), "--tokenizer", tokenizer, "--type", "u8", "-o", Path.Combine(folder, "u8.bin"));
+            Check(narrow == 2 && narrowError.Contains("do not fit uint8", StringComparison.Ordinal) && narrowError.Contains("ask uint16", StringComparison.Ordinal),
+                $"--type u8 for 512 ids is refused naming the smallest that holds them: {narrowError}");
+            string wide = Path.Combine(folder, "u32.bin");
+            TrainCliJson("data", "tokens", PretrainData("corpus.txt"), "--tokenizer", tokenizer, "--type", "u32", "-o", wide);
+            Check(new FileInfo(wide).Length == 25422L * 4 && (string?)JsonNode.Parse(File.ReadAllText(wide + ".json"))!["type"] == "uint32", "--type u32 stores the ids in uint32");
+            using (var narrowRead = new TokenFileSource(tokens, 16))
+            using (var wideRead = new TokenFileSource(wide, 16))
+            {
+                Check(narrowRead.TokenCount == 25422 && wideRead.TokenCount == 25422
+                      && narrowRead.ToDataset().Features.ToArray().AsSpan().SequenceEqual(wideRead.ToDataset().Features.ToArray()), "the uint16 and uint32 files read back the same ids");
+            }
+
+            var (code, _, error) = TrainCli("data", "tokens", PretrainData("corpus.txt"), "--tokenizer", tokenizer, "--separator", "<nope>", "-o", tokens);
+            Check(code == 2 && error.Contains("no token '<nope>'", StringComparison.Ordinal), $"an unknown separator: {error}");
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
 
     private static void CliPretrainVision(Device device)
     {
@@ -76,11 +119,6 @@ internal abstract partial class DesktopTests : Tests
                 "--lr", "3e-3", "--warmup", "0", "--schedule", "constant", "-o", run, "-d", device.ToString(), "--log-every", "1");
             Check((int)first["steps"]! == 2 && File.Exists(Path.Combine(run, "run.json")) && File.Exists(Path.Combine(run, "log.jsonl")), $"{first}");
             Check(first["final_loss"] is not null, $"the first run's losses are finite (training on {device}, {first["settings"]}): {File.ReadAllText(Path.Combine(run, "log.jsonl"))}");
-            // The same steps with the batches' ids in uint16 (--id-dtype; the gather converts them to the type it reads): the
-            // ids pick the same rows, so the losses are the same bit for bit.
-            var narrowIds = TrainCliJson("pretrain", model, "--tokens", PretrainData("tokens.bin"), "--steps", "2", "--max-length", "32", "--batch-tokens", "64",
-                "--lr", "3e-3", "--warmup", "0", "--schedule", "constant", "-o", Path.Combine(folder, "run-uint16"), "-d", device.ToString(), "--log-every", "1", "--id-dtype", "uint16");
-            Check((double?)narrowIds["final_loss"] == (double?)first["final_loss"], $"--id-dtype uint16 trains as the device's own index type: {narrowIds["final_loss"]} vs {first["final_loss"]}");
             var resumed = TrainCliJson("resume", run, "--steps", "2", "-d", device.ToString());
             Check((int)resumed["steps"]! == 4 && ((string)resumed["checkpoint"]!).EndsWith("checkpoint-4", StringComparison.Ordinal), $"resume: {resumed}");
             Check(resumed["final_loss"] is not null, $"the resumed run's losses are finite (training on {device} from the saved moments, {resumed["settings"]}): {File.ReadAllText(Path.Combine(run, "log.jsonl"))}");

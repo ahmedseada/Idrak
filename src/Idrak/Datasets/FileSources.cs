@@ -7,18 +7,20 @@ using System.Text.Json.Nodes;
 namespace Idrak.Datasets;
 
 /// <summary>
-/// The record beside a token file (<c>tokens.bin.json</c>, format <c>idrak-tokens/1</c>) that says how its ids are stored:
-/// <see cref="TokenFileWriter.Write"/> writes it, <see cref="TokenFileSource"/> reads it. Ids are stored as little-endian
-/// float32 values (exact up to 16,777,216); a record naming any other stored type is refused (its type is not on the new
-/// design yet).
+/// How token files store their ids, and the record beside a token file (<c>tokens.bin.json</c>, format
+/// <c>idrak-tokens/1</c>) that says it: <see cref="TokenFileWriter.Write"/> writes it, <see cref="TokenFileSource"/> reads
+/// it, and a file without one is read with the type it is given. Ids are stored in one of the library's integer types of
+/// whole bytes (<see cref="IdTypes"/>: uint8, int8, uint16, int16, uint32, int32, uint64, int64), little-endian; a record
+/// may also say float32, as the token files written with float32 ids say it.
 /// </summary>
 public static class TokenFileRecord
 {
     /// <summary>The record's format name.</summary>
     public const string Format = "idrak-tokens/1";
 
-    // The stored type the record names for float32 ids, the one read and written.
-    internal const string Float32 = "float32";
+    /// <summary>The library's integer types of whole bytes ids are stored in, smallest first.</summary>
+    public static IReadOnlyList<IElementType> IdTypes { get; } =
+        [Idrak.Abstraction.Types.U8.Type, Idrak.Abstraction.Types.I8.Type, Idrak.Abstraction.Types.U16.Type, Idrak.Abstraction.Types.I16.Type, Idrak.Abstraction.Types.U32.Type, Idrak.Abstraction.Types.I32.Type, Idrak.Abstraction.Types.U64.Type, Idrak.Abstraction.Types.I64.Type];
 
     /// <summary>Where the record of <paramref name="tokenFile"/> is: beside it, its name with ".json" added.</summary>
     public static string PathOf(string tokenFile)
@@ -27,17 +29,37 @@ public static class TokenFileRecord
         return tokenFile + ".json";
     }
 
+    /// <summary>Whether token files may store their ids in <paramref name="type"/>: an integer type of whole bytes, one value a unit.</summary>
+    public static bool IsIdType(IElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return LargestId(type) is not null;
+    }
+
+    /// <summary>The largest id <paramref name="type"/> holds, or null where it is not an id type (<see cref="IsIdType"/>).</summary>
+    public static long? LargestId(IElementType type) => type.Native switch
+    {
+        NativeKind.UInt8 => byte.MaxValue,
+        NativeKind.Int8 => sbyte.MaxValue,
+        NativeKind.UInt16 => ushort.MaxValue,
+        NativeKind.Int16 => short.MaxValue,
+        NativeKind.UInt32 => uint.MaxValue,
+        NativeKind.Int32 => int.MaxValue,
+        NativeKind.UInt64 or NativeKind.Int64 => long.MaxValue,
+        _ => null,
+    };
+
     /// <summary>
-    /// Whether the record beside <paramref name="tokenFile"/> says its ids are float32; false when there is no record (no
-    /// file, or a .json of another format).
+    /// The id type the record beside <paramref name="tokenFile"/> says, or null when there is none (no file, or a .json of
+    /// another format): one of <see cref="IdTypes"/>, or float32.
     /// </summary>
-    /// <exception cref="InvalidDataException">The record is not JSON, names no stored type, or names one not on the new design yet.</exception>
-    public static bool ReadType(string tokenFile)
+    /// <exception cref="InvalidDataException">The record is not JSON, or names no type or one ids are not stored in.</exception>
+    public static IElementType? ReadType(string tokenFile)
     {
         string record = PathOf(tokenFile);
         if (!File.Exists(record))
         {
-            return false;
+            return null;
         }
 
         JsonObject? json;
@@ -52,25 +74,68 @@ public static class TokenFileRecord
 
         if (json?["format"] is not JsonValue format || format.GetValueKind() != JsonValueKind.String || format.GetValue<string>() != Format)
         {
-            return false;
+            return null;
         }
 
         if (json["type"] is not JsonValue type || type.GetValueKind() != JsonValueKind.String)
         {
-            throw new InvalidDataException($"{record}: the record names no \"type\".");
+            throw new InvalidDataException($"{record}: the record names no \"type\" (one of {IdTypeNames}).");
         }
 
-        return type.GetValue<string>() == Float32 ? true
-            : throw new InvalidDataException($"{record}: the ids are stored as {type.GetValue<string>()}: type not on the new design yet.");
+        string named = type.GetValue<string>();
+        if (named.Trim().Equals(Idrak.Abstraction.Types.F32.Type.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return Idrak.Abstraction.Types.F32.Type;                                              // float32 ids, as a float32 writer wrote them
+        }
+
+        try
+        {
+            return Parse(named);
+        }
+        catch (ArgumentException e)
+        {
+            throw new InvalidDataException($"{record}: {e.Message}", e);
+        }
     }
+
+    /// <summary>
+    /// The id type <paramref name="text"/> names: one of <see cref="IdTypes"/> by its name, case ignored, or its short name
+    /// (uint16, UInt16, u16; int32, i32), as the settings and the records name them.
+    /// </summary>
+    /// <exception cref="ArgumentException">No id type has that name (the message names those that are).</exception>
+    public static IElementType Parse(string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        var name = text.AsSpan().Trim();
+        string? full = null;
+        if (name.Length > 1 && (name[0] is 'u' or 'U' or 'i' or 'I') && int.TryParse(name[1..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int bits))
+        {
+            full = (name[0] is 'u' or 'U' ? "uint" : "int") + bits.ToString(System.Globalization.CultureInfo.InvariantCulture);   // u16: uint16
+        }
+
+        foreach (var type in IdTypes)
+        {
+            if (name.Equals(type.Name, StringComparison.OrdinalIgnoreCase) || full is not null && full.Equals(type.Name, StringComparison.Ordinal))
+            {
+                return type;
+            }
+        }
+
+        throw new ArgumentException($"Token ids are stored in an integer type of whole bytes ({IdTypeNames}), not '{text}'.", nameof(text));
+    }
+
+    // The id types, smallest first, for messages.
+    private static string IdTypeNames => string.Join(", ", IdTypes.Select(t => t.Name));
 }
 
 /// <summary>
 /// Packed token ids for language-model pretraining, memory-mapped so files larger than memory work, cut into windows of
 /// <see cref="Length"/> tokens: the features are tokens [s, s + length) and the targets the next tokens [s + 1, s + length
-/// + 1), for window starts s = 0, stride, 2 x stride, .... The ids are float32 values (exact up to 16,777,216), as
-/// <see cref="ISampleSource"/> gives samples: a one-dimensional float32 .npy file, or a raw file whose record says so
-/// (<see cref="TokenFileRecord"/>, written beside it by <see cref="TokenFileWriter"/>).
+/// + 1), for window starts s = 0, stride, 2 x stride, .... The file stays mapped as stored; each window's ids are read
+/// through their type as <see cref="ISampleSource"/> gives samples, as floats (exact up to 16,777,216), which a device
+/// reads as int32 index words. A .npy file of one dimension is read with its own element type; a raw file with the type
+/// its record says (<see cref="TokenFileRecord"/>, written beside it by <see cref="TokenFileWriter"/>), else the type it
+/// is given: one of <see cref="TokenFileRecord.IdTypes"/>.
 /// </summary>
 /// <example>
 /// <code>
@@ -81,18 +146,32 @@ public static class TokenFileRecord
 public sealed class TokenFileSource : ISampleSource, IDisposable
 {
     private readonly MappedFile _file;
+    private readonly IElementType _type;
+    private readonly int _size;
     private readonly long _offset;
     private readonly int[] _shape;
 
     /// <summary>Maps <paramref name="path"/>.</summary>
-    /// <param name="path">The token file: float32 ids back to back with their record, or a one-dimensional float32 .npy array.</param>
+    /// <param name="path">The token file: ids back to back, or a one-dimensional .npy array.</param>
     /// <param name="length">Tokens per window (the sequence length).</param>
     /// <param name="stride">Tokens between window starts; defaults to <paramref name="length"/> (windows do not overlap).</param>
+    /// <param name="type">
+    /// The ids' type in a raw file (<see cref="TokenFileRecord.IsIdType"/>): null to read it from the file's record
+    /// (<see cref="TokenFileRecord"/>); given while the record says another, the file is refused naming both. A .npy file
+    /// says its own.
+    /// </param>
+    /// <exception cref="ArgumentException"><paramref name="type"/> is not a type ids are stored in.</exception>
     /// <exception cref="InvalidDataException">
-    /// A raw file with no record, or a file that is not a whole number of ids or shorter than one window.
+    /// A raw file with no record and no <paramref name="type"/>, a record and a <paramref name="type"/> that disagree, or a
+    /// file that is not a whole number of ids or shorter than one window.
     /// </exception>
-    public TokenFileSource(string path, int length, int? stride = null)
+    public TokenFileSource(string path, int length, int? stride = null, IElementType? type = null)
     {
+        if (type is not null && !TokenFileRecord.IsIdType(type))
+        {
+            throw new ArgumentException($"Token ids are stored in an integer type of whole bytes ({string.Join(", ", TokenFileRecord.IdTypes.Select(t => t.Name))}), not {type.Name}.", nameof(type));
+        }
+
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
         Stride = stride ?? length;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Stride, nameof(stride));
@@ -107,24 +186,29 @@ public sealed class TokenFileSource : ISampleSource, IDisposable
                     throw new InvalidDataException($"{path}: token ids need a one-dimensional array, not [{string.Join(", ", header.Shape)}].");
                 }
 
-                (_offset, TokenCount) = (header.DataOffset, header.Shape[0]);
+                (_type, _offset, TokenCount) = (header.Type, header.DataOffset, header.Shape[0]);
             }
             else
             {
-                if (!TokenFileRecord.ReadType(path))
+                var recorded = TokenFileRecord.ReadType(path);
+                if (recorded is not null && type is not null && recorded.Name != type.Name)
                 {
-                    throw new InvalidDataException(
-                        $"{path} has no record of how its ids are stored ({TokenFileRecord.PathOf(path)}, which idrak data tokens and TokenFileWriter write beside it): "
-                        + "its ids are in a type not on the new design yet.");
+                    throw new InvalidDataException($"{path}: its record says its ids are {recorded.Name}, but {type.Name} was given.");
                 }
 
-                if (_file.Length % sizeof(float) != 0)
+                _type = recorded ?? type ?? throw new InvalidDataException(
+                    $"{path} has no record of its id type ({TokenFileRecord.PathOf(path)}, which idrak data tokens and TokenFileWriter write beside it): "
+                    + "give the type (TokenFileSource's type, --token-type, a source's \"token_type\").");
+                long width = _type.ByteCount(1);
+                if (_file.Length % width != 0)
                 {
-                    throw new InvalidDataException($"{path}: {_file.Length} bytes is not a whole number of float32 token ids.");
+                    throw new InvalidDataException($"{path}: {_file.Length} bytes is not a whole number of {_type.Name} token ids.");
                 }
 
-                TokenCount = _file.Length / sizeof(float);
+                TokenCount = _file.Length / width;
             }
+
+            _size = checked((int)_type.ByteCount(1));
 
             if (TokenCount < length + 1)
             {
@@ -168,9 +252,9 @@ public sealed class TokenFileSource : ISampleSource, IDisposable
             throw new ArgumentOutOfRangeException(nameof(index));
         }
 
-        long start = _offset + (long)index * Stride * sizeof(float);
-        _file.Floats(start, features[..Length]);
-        _file.Floats(start + sizeof(float), targets[..Length]);
+        long start = _offset + (long)index * Stride * _size;
+        _file.Values(start, _type, features[..Length]);
+        _file.Values(start + _size, _type, targets[..Length]);
     }
 
     /// <summary>Unmaps the file.</summary>
@@ -181,8 +265,8 @@ public sealed class TokenFileSource : ISampleSource, IDisposable
 /// NumPy .npy arrays as samples, memory-mapped so large arrays are not loaded at once: the first dimension counts the
 /// samples and the rest is each sample's shape (e.g. images [N, 28, 28] give features [28, 28]). The targets come from
 /// a second file with as many samples: its values ([N] gives targets [1]), or one-hot rows when <c>classes</c> is given
-/// and it holds class indices. Little-endian float32 arrays are read; any other element type is refused (not on the
-/// new design yet).
+/// and it holds class indices. Each array stays mapped as stored, in its own element type (<see cref="NpyHeader"/>: the
+/// little-endian floats, integers and bools numpy saves), and each sample's values are read through it.
 /// </summary>
 public sealed class NpySource : ISampleSource, IDisposable
 {
@@ -265,21 +349,21 @@ public sealed class NpySource : ISampleSource, IDisposable
             throw new ArgumentOutOfRangeException(nameof(index));
         }
 
-        _features.Floats(_featureHeader.DataOffset + (long)index * _featureSize * sizeof(float), features[.._featureSize]);
+        _features.Values(_featureHeader.DataOffset + (long)index * _featureSize * _featureHeader.Type.ByteCount(1), _featureHeader.Type, features[.._featureSize]);
         if (_targets is null || _targetHeader is null)
         {
             return;
         }
 
-        long at = _targetHeader.DataOffset + (long)index * _targetSize * sizeof(float);
+        long at = _targetHeader.DataOffset + (long)index * _targetSize * _targetHeader.Type.ByteCount(1);
         if (_classes is not { } classes)
         {
-            _targets.Floats(at, targets[.._targetSize]);
+            _targets.Values(at, _targetHeader.Type, targets[.._targetSize]);
             return;
         }
 
         Span<float> label = stackalloc float[1];
-        _targets.Floats(at, label);
+        _targets.Values(at, _targetHeader.Type, label);
         int c = (int)label[0];
         if (c != label[0] || (uint)c >= (uint)classes)
         {

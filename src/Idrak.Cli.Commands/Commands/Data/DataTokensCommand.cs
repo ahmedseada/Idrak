@@ -35,16 +35,19 @@ internal sealed class DataTokensCommand : Command
               --documents D      blocks (documents between lines of ---, as idrak data text writes, the default), lines
                                  (each line a document) or files (each file a document)
               --separator TOKEN  the token written after every document (</s> when the tokenizer has it; none to write none)
+              --type T           the integer type ids are stored in: auto (the smallest unsigned one that holds the
+                                 tokenizer's ids: uint8 up to 256, uint16 up to 65,536, ...; the default) or one of
+                                 uint8, int8, uint16, int16, uint32, int32, uint64, int64 (u16 for short)
               --workers N        threads encoding documents (one per processor)
           -o, --out FILE         the token file to write
 
         Examples:
           idrak data tokens corpus.txt --tokenizer tokenizer.json -o tokens.bin
-          idrak data tokens books --documents files --tokenizer tokenizer.json -o books.bin
+          idrak data tokens books --documents files --tokenizer tokenizer.json --type u32 -o books.bin
           idrak pretrain model -o run --tokens tokens.bin --steps 2000
         """;
 
-    public override IReadOnlyCollection<string> ValueOptions { get; } = ["--tokenizer", "--documents", "--separator", "--workers", "--out"];
+    public override IReadOnlyCollection<string> ValueOptions { get; } = ["--tokenizer", "--documents", "--separator", "--type", "--workers", "--out"];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
 
@@ -72,7 +75,8 @@ internal sealed class DataTokensCommand : Command
             null => tokenizer.IdOf("</s>"),
             var token => tokenizer.IdOf(token) ?? throw new UsageException($"The tokenizer has no token '{token}'."),
         };
-        var options = new TokenFileWriterOptions { Documents = documents, Separator = separator, Workers = context.IntOption("--workers", 0) };
+        var type = ParseType("--type", context.Option("--type"));
+        var options = new TokenFileWriterOptions { Documents = documents, Separator = separator, Workers = context.IntOption("--workers", 0), Type = type };
         long total = files.Sum(f => new FileInfo(f).Length);
         var watch = Stopwatch.StartNew();
         TokenFileResult result;
@@ -97,12 +101,30 @@ internal sealed class DataTokensCommand : Command
         described["files"] = new JsonArray([.. files.Select(f => (JsonNode)Path.GetFullPath(f))]);
         File.WriteAllText(result.Record, described.ToJsonString(CommandContext.JsonOutput) + "\n");
         context.Write(string.Create(CultureInfo.InvariantCulture,
-            $"{result.Tokens:N0} tokens of {result.Documents:N0} documents ({total / 1048576.0:F1} MB of text) in {watch.Elapsed.TotalSeconds:F1} s, written to {result.Path}"));
+            $"{result.Tokens:N0} tokens of {result.Documents:N0} documents ({total / 1048576.0:F1} MB of text) in {watch.Elapsed.TotalSeconds:F1} s, written to {result.Path} as {result.Type.Name}"));
         context.WriteJson(new JsonObject
         {
             ["path"] = result.Path, ["tokens"] = result.Tokens, ["documents"] = result.Documents, ["bytes"] = result.Bytes,
-            ["separator"] = separator, ["seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 3),
+            ["separator"] = separator, ["type"] = result.Type.Name, ["seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 3),
         });
         return ExitCodes.Ok;
+    }
+
+    /// <summary>A token type option: null (not given) or auto for the file's own choice, else one of the id types (u16 for short).</summary>
+    internal static IElementType? ParseType(string option, string? text)
+    {
+        if (text is null || text.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            return TokenFileRecord.Parse(text);
+        }
+        catch (ArgumentException e)
+        {
+            throw new UsageException($"{option}: {e.Message} Or auto.");
+        }
     }
 }
