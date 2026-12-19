@@ -25,6 +25,24 @@ public sealed record CodingToolOptions
     /// </summary>
     public string Languages { get; init; } = CodingLanguages.DefaultChoice;
 
+    /// <summary>
+    /// The coding languages <see cref="Languages"/> chooses among, in order: the caller's (Idrak.Text.Plugins' own, such
+    /// as its C# language, an app's). None by default: no language, the language-free defaults alone.
+    /// </summary>
+    public IReadOnlyList<ICodingLanguage> AvailableLanguages { get; init; } = [];
+
+    /// <summary>
+    /// The sandboxes <see cref="Sandbox"/> names one of, asked by name before the library's "process" (an app's, such as
+    /// Idrak.Reinforcement.Plugins' container sandbox).
+    /// </summary>
+    public IReadOnlyList<ICommandSandbox> AvailableSandboxes { get; init; } = [];
+
+    /// <summary>
+    /// The write policies <see cref="WritePolicy"/> names one of, asked by name before the library's (an app's
+    /// <see cref="AskingWritePolicy"/>, the CLI's <c>idrak agent</c>'s).
+    /// </summary>
+    public IReadOnlyList<IWritePolicy> AvailableWritePolicies { get; init; } = [];
+
     /// <summary>How many folders below the workspace's top the languages are detected in (0: the top only; 2 by default).</summary>
     public int DetectionDepth { get; init; } = CodingLanguages.DefaultDepth;
 
@@ -159,7 +177,7 @@ public sealed record CodingToolOptions
     /// The <see cref="WritePolicies"/> policy every <c>write_file</c> and <c>edit_file</c> asks before it writes:
     /// <see cref="WritePolicies.Allow"/> (every write inside the workspace happens) unless
     /// <see cref="WritePolicies.EnvironmentVariable"/> (IDRAK_WRITE_POLICY) names another, such as
-    /// <see cref="WritePolicies.Ask"/>, which an app registers (<see cref="AskingWritePolicy"/>; the CLI's <c>idrak agent</c> does).
+    /// <see cref="WritePolicies.Ask"/>, which an app hands over (<see cref="AvailableWritePolicies"/>: an <see cref="AskingWritePolicy"/>; the CLI's <c>idrak agent</c> does).
     /// </summary>
     public string WritePolicy { get; init; } = WritePolicies.DefaultName;
 
@@ -204,27 +222,31 @@ public sealed partial class CodingTools
     private readonly HashSet<string> _ignored;
     private readonly Lazy<string?> _notice;
 
-    // Picking the write policies by name is not on the new design yet.
-    private static IWritePolicy WritePolicyNamed(string name) => throw new NotSupportedException($"The write policy '{name}' by name is not on the new design yet.");
+    private static readonly ICommandSandbox ProcessSandbox = new ProcessCommandSandbox();
 
-    // Picking the coding languages by name or by what the workspace holds is not on the new design yet.
-    private static IReadOnlyList<ICodingLanguage> LanguagesNamed(string? choice) => throw new NotSupportedException($"The coding languages '{choice ?? CodingLanguages.DefaultChoice}' by name are not on the new design yet.");
+    // The sandbox `name`: the first of the options' (the caller's) of that name, else the library's "process".
+    private static ICommandSandbox SandboxNamed(string name, IReadOnlyList<ICommandSandbox> given)
+    {
+        foreach (var sandbox in given)
+        {
+            if (string.Equals(sandbox.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return sandbox;
+            }
+        }
 
-    // The notice named the languages' folders (CodingLanguages): not on the new design yet.
-    private static string? LanguagesNotice(string workspace) => throw new NotSupportedException("The coding languages' notice for a workspace is not on the new design yet.");
-
-    // Picking the command sandboxes by name is not on the new design yet.
-    private static ICommandSandbox SandboxNamed(string name) => throw new NotSupportedException($"The command sandbox '{name}' by name is not on the new design yet.");
+        return string.Equals(name, ProcessSandbox.Name, StringComparison.OrdinalIgnoreCase) ? ProcessSandbox
+            : throw new ArgumentException($"The command sandbox '{name}' is not registered (the library's: {ProcessSandbox.Name}"
+                + (given.Count > 0 ? $"; given: {string.Join(", ", given.Select(s => s.Name))}" : "; 'container' is Idrak.Reinforcement.Plugins', handed over") + ").", nameof(name));
+    }
 
     /// <summary>Tools over <paramref name="workspace"/>.</summary>
     /// <param name="workspace">The folder the tools work in.</param>
     /// <param name="options">What they may do; null for the defaults.</param>
-    /// <param name="sandbox">The sandbox commands run in; null for the one <see cref="CodingToolOptions.Sandbox"/> names (by name: not on the new design yet).</param>
+    /// <param name="sandbox">The sandbox commands run in; null for the one <see cref="CodingToolOptions.Sandbox"/> names (among <see cref="CodingToolOptions.AvailableSandboxes"/>, else the library's).</param>
     /// <exception cref="DirectoryNotFoundException">The workspace does not exist.</exception>
-    /// <exception cref="NotSupportedException">
-    /// Picking the sandbox or the write policy by its name is not on the new design yet, or the sandbox cannot enforce the options' limits (the message
-    /// names one that can).
-    /// </exception>
+    /// <exception cref="ArgumentException">The sandbox, the write policy or a language the options name is not among those handed over or the library's (not registered).</exception>
+    /// <exception cref="NotSupportedException">The sandbox cannot enforce the options' limits (the message names one that can).</exception>
     public CodingTools(string workspace, CodingToolOptions? options = null, ICommandSandbox? sandbox = null)
     {
         _root = Path.GetFullPath(workspace).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -236,8 +258,8 @@ public sealed partial class CodingTools
         int hops = MaxLinks;
         _realRoot = RealPath(_root, ref hops) ?? _root;
         _options = options ?? new CodingToolOptions();
-        WritePolicy = WritePolicyNamed(_options.WritePolicy);
-        Languages = LanguagesNamed(_options.Languages);
+        WritePolicy = WritePolicies.Of(_options.WritePolicy, _options.AvailableWritePolicies);
+        Languages = CodingLanguages.Resolve(_options.Languages, _options.AvailableLanguages, _root, _options.DetectionDepth);
         var languages = Languages;
         Commands = _options.Commands ?? CodingLanguages.Merge([.. languages.Select(l => l.Commands), ["git"]], StringComparer.OrdinalIgnoreCase);
         IgnoredDirectories = _options.IgnoredDirectories ?? CodingLanguages.Merge(
@@ -245,8 +267,9 @@ public sealed partial class CodingTools
              CodingToolOptions.LanguageFreeIgnoredDirectories.Skip(1).ToList()], StringComparer.OrdinalIgnoreCase);
         _ignored = new HashSet<string>(IgnoredDirectories, StringComparer.OrdinalIgnoreCase);
         string choice = string.IsNullOrWhiteSpace(_options.Languages) ? CodingLanguages.DefaultChoice : _options.Languages.Trim();
-        _notice = new Lazy<string?>(() => choice.Equals(CodingLanguages.None, StringComparison.OrdinalIgnoreCase) ? null : LanguagesNotice(_root));
-        Sandbox = sandbox ?? SandboxNamed(_options.Sandbox);
+        _notice = new Lazy<string?>(() => choice.Equals(CodingLanguages.None, StringComparison.OrdinalIgnoreCase) ? null
+            : CodingLanguages.Notice(_root, languages, _options.AvailableLanguages, _options.DetectionDepth));
+        Sandbox = sandbox ?? SandboxNamed(_options.Sandbox, _options.AvailableSandboxes);
         var environment = new Dictionary<string, string>(Quiet, StringComparer.Ordinal);
         foreach (var (name, value) in languages.SelectMany(l => l.Environment).Concat(_options.Environment ?? new Dictionary<string, string>()))
         {

@@ -83,6 +83,29 @@ public static class WritePolicies
     /// <summary>The policy named by <see cref="EnvironmentVariable"/>, or <see cref="Allow"/> when it is not set.</summary>
     public static string DefaultName => System.Environment.GetEnvironmentVariable(EnvironmentVariable) is { } name && name.Trim().Length > 0 ? name.Trim() : Allow;
 
+    private static readonly IWritePolicy AllowPolicy = new AllowWritePolicy();
+
+    /// <summary>
+    /// The policy <paramref name="name"/> (case ignored): the first of <paramref name="given"/> (the caller's, such as an
+    /// app's <see cref="AskingWritePolicy"/>) of that name, else the library's (<see cref="Allow"/>).
+    /// </summary>
+    /// <exception cref="ArgumentException">None is: not registered, the message naming what there is.</exception>
+    public static IWritePolicy Of(string name, IReadOnlyList<IWritePolicy>? given = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (var policy in given ?? [])
+        {
+            if (string.Equals(policy.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return policy;
+            }
+        }
+
+        return string.Equals(name, Allow, StringComparison.OrdinalIgnoreCase) ? AllowPolicy
+            : throw new ArgumentException($"The write policy '{name}' is not registered (the library's: {Allow}"
+                + (given is { Count: > 0 } ? $"; given: {string.Join(", ", given.Select(p => p.Name))}" : $"; '{Ask}' is an app's, an AskingWritePolicy it hands over") + ").", nameof(name));
+    }
+
     // The library's: every write inside the workspace happens (the tools have already refused one outside it).
     internal sealed class AllowWritePolicy : IWritePolicy
     {

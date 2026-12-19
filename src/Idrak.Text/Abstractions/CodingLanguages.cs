@@ -150,6 +150,99 @@ public static class CodingLanguages
     /// <summary>The package that has the library's own languages, as the messages name it.</summary>
     public const string PluginPackage = "Idrak.Text.Plugins";
 
+    /// <summary>
+    /// The languages <paramref name="choice"/> names among <paramref name="available"/> (the caller's: Idrak.Text.Plugins'
+    /// own, an app's), in order: every one (<see cref="All"/>), none (<see cref="None"/>), those that detect
+    /// <paramref name="workspace"/> (<see cref="Detected"/>), or names separated by commas, each the first of that name.
+    /// </summary>
+    /// <exception cref="ArgumentException">A name none of them has (not registered), or <see cref="Detected"/> without a workspace.</exception>
+    public static IReadOnlyList<ICodingLanguage> Resolve(string? choice, IReadOnlyList<ICodingLanguage> available, string? workspace = null, int depth = DefaultDepth)
+    {
+        ArgumentNullException.ThrowIfNull(available);
+        string text = string.IsNullOrWhiteSpace(choice) ? DefaultChoice : choice.Trim();
+        if (text.Equals(All, StringComparison.OrdinalIgnoreCase))
+        {
+            return available;
+        }
+
+        if (text.Equals(None, StringComparison.OrdinalIgnoreCase))
+        {
+            return [];
+        }
+
+        if (text.Equals(Detected, StringComparison.OrdinalIgnoreCase))
+        {
+            return workspace is null ? throw new ArgumentException($"The coding languages '{Detected}' are found in a workspace; none was given.", nameof(workspace))
+                : [.. available.Where(l => l.Detect(workspace, depth))];
+        }
+
+        var languages = new List<ICodingLanguage>();
+        foreach (var name in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var language = available.FirstOrDefault(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException($"The coding language '{name}' is not registered (given: {(available.Count == 0 ? "none" : string.Join(", ", available.Select(l => l.Name)))}; "
+                    + $"{PluginPackage} has the library's own).", nameof(choice));
+            if (!languages.Any(l => ReferenceEquals(l, language)))
+            {
+                languages.Add(language);
+            }
+        }
+
+        return languages;
+    }
+
+    /// <summary>
+    /// A notice for a workspace none of <paramref name="languages"/> detects although it holds source files (named by
+    /// their extension, <c>DataFiles.LanguageOf</c>): the three most frequent, and how to give a language for them; null
+    /// where one detects it or it holds none. The folders <paramref name="available"/>'s languages ignore are skipped.
+    /// </summary>
+    public static string? Notice(string workspace, IReadOnlyList<ICodingLanguage> languages, IReadOnlyList<ICodingLanguage> available, int depth = DefaultDepth)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(languages);
+        ArgumentNullException.ThrowIfNull(available);
+        if (languages.Any(l => l.Detect(workspace, depth)))
+        {
+            return null;
+        }
+
+        // Every source file's language, then counted by sorting (equal names next to each other): no table.
+        var found = new List<string>();
+        var skipped = available.SelectMany(l => l.IgnoredDirectories.Concat(l.LinkedDirectories)).ToList();
+        FindFile(workspace, depth, name =>
+        {
+            if (Idrak.Data.DataFiles.LanguageOf(name) is { } language)
+            {
+                found.Add(language);
+            }
+
+            return false;
+        }, skipped);
+        if (found.Count == 0)
+        {
+            return null;
+        }
+
+        found.Sort(StringComparer.Ordinal);
+        var runs = new List<(string Language, int Count)>();
+        for (int i = 0; i < found.Count;)
+        {
+            int j = i;
+            while (j < found.Count && string.Equals(found[j], found[i], StringComparison.Ordinal))
+            {
+                j++;
+            }
+
+            runs.Add((found[i], j - i));
+            i = j;
+        }
+
+        var top = runs.OrderByDescending(r => r.Count).ThenBy(r => r.Language, StringComparer.Ordinal).Take(3).Select(r => r.Language).ToList();
+        string chosen = languages.Count == 0 ? "no coding language" : $"none of the coding languages {string.Join(", ", languages.Select(l => l.Name))}";
+        return $"Note: {chosen} detects this workspace, whose files are {string.Join(", ", top)}: the agent gets no build or test commands for them. "
+               + $"Give a coding language that provides '{top[0]}' ({PluginPackage} has the library's own), or choose the languages ({EnvironmentVariable}: {All}, {Detected} or names).";
+    }
+
     /// <summary>The choice <see cref="EnvironmentVariable"/> names, or <see cref="All"/> when it is not set.</summary>
     public static string DefaultChoice => System.Environment.GetEnvironmentVariable(EnvironmentVariable) is { } choice && choice.Trim().Length > 0 ? choice.Trim() : All;
 
