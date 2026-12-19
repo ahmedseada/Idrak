@@ -77,8 +77,9 @@ public sealed class KeyValueCache : IDisposable
         }
 
         // A format of stored rows on this device: the keys and values are tensors of that type, [rows, capacity, headDim]
-        // values, which the device's kernels write and read as the type stores them; never written by the fused projection
-        // (it writes float32 words).
+        // values, which the device's kernels write and read as the type stores them; the fused projection writes them where
+        // the device's kernel rounds rows of that type (Backend.NormRopeHeads: typed caches), else the layout's write does.
+        FusedWriteLayout = layout as IFusedWriteLayout;
         if ((layout as IStoredKeyValueLayout)?.StoredRow(headDim, device) is { } row)
         {
             long bytes = (long)rows * capacity * row.ByteCount(headDim);
@@ -92,7 +93,6 @@ public sealed class KeyValueCache : IDisposable
             return;
         }
 
-        FusedWriteLayout = layout as IFusedWriteLayout;
         Keys = Tensor.Empty([rows, capacity, width], device, zeroed: true, track: false);
         Values = Tensor.Empty([rows, capacity, width], device, zeroed: true, track: false);
         if (layout is IScaledLayout)

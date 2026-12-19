@@ -49,6 +49,21 @@ internal sealed partial class VulkanBackend
             stored = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Norms, () => MakeStoredNorms(reader));
         }
 
+        // A cache of stored rows (typed keys and values, rows of cols values): bfloat16 rows or int8 rows
+        // (norm_rope_heads_sb, norm_rope_heads_s8: a workgroup a head, float32 gains), each row rounded once as
+        // KeyValueLayouts.RoundRows rounds it; other types, or gains kept as stored, are the layout's write.
+        VulkanKernels.StoredForm? rowForm = null;
+        if (yk.Typed || yv.Typed)
+        {
+            var read = Cuda.PtxKernels.StoredReadOf(yk.Type.Description);
+            rowForm = VulkanKernels.StoredNormRopeOf(read);
+            if (rowForm is null || stored is not null || position is null || !yk.Typed || !yv.Typed || yv.Type.Description != yk.Type.Description
+                || stride != cols || StoredDim(read, cols) is not null)
+            {
+                return false;
+            }
+        }
+
         int rows1 = batch * steps * heads, rows2 = batch * steps * kvHeads;
         var io = new Operands();
         (io[0], io[1], io[2], io[3], io[4], io[5]) = (q, k, v, gainQ ?? q, gainK ?? q, cos ?? q);
@@ -66,6 +81,12 @@ internal sealed partial class VulkanBackend
         Span<byte> b = stackalloc byte[60];
         var push = new Push(b).I(rows1).I(rows2).I(heads).I(kvHeads).I(steps).I(cols).I(rot).B(interleaved).I(flags).I(capacity).I(stride)
             .F(epsQ).F(offsetQ).F(epsK).F(offsetK).Bytes;
+        if (rowForm is { } form)
+        {
+            DispatchKernel(StoredKernel(form, Width, Limits.SubgroupReductions), RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
+            return true;
+        }
+
         if (halfCache)
         {
             // The float16 cache's pass (norm_rope_heads_h, a workgroup a head): the team lane below writes float32 slots,

@@ -8,8 +8,11 @@ namespace Idrak.Gpu.Cuda;
 // The key/value caches of stored rows (KeyValueLayouts.Stored): rows of int8 codes after their float32 scale, of
 // bfloat16 and of float16 values, told from the row type's description (PtxKernels.StoredReadOf). Each class of head size
 // and way of reading has its module (PtxKernels.SpansStored.cs): the cache's write, rounding each row once as
-// KeyValueLayouts.RoundRows does, and the span kernel every attention over such a cache runs (decoding, a prompt, the
-// composed paths, image spans), which reads the rows as stored and widens each value in a register only.
+// KeyValueLayouts.RoundRows does, and the span kernel every attention over such a cache runs but a decoding step (a
+// prompt, the composed paths, image spans), which reads the rows as stored and widens each value in a register only. A
+// decoding step over bfloat16 or int8 rows runs the decoding lane below (PtxKernels.AttentionStored), and the attention
+// layer's fused heads' pass (norm_rope_heads_f32, CudaBackend.NormRopeHeadsKernel) writes such rows itself with the
+// write's rounding.
 internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
 {
     // A slot per way of reading and class of head size, made up front; each loaded when a head size of it is first used.

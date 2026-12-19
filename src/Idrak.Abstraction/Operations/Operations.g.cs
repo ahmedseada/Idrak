@@ -889,7 +889,9 @@ public static class OperationKernels
     /// attention reads, in one pass (inference): query heads RMS-normalized with gain (when <paramref name="gainQ"/> is
     /// set; keys then with <paramref name="gainK"/>) and rotated as <see cref="Backend.Rope"/> (half 0: no rotation) into
     /// yq [batch, heads, steps, cols]; keys the same and values unchanged into yk and yv [batch, kvHeads, capacity, stride]
-    /// at row position[0] + s (a cache; row s when <paramref name="position"/> is null).
+    /// at row position[0] + s (a cache; row s when <paramref name="position"/> is null). A cache of stored rows (yk and yv
+    /// typed: [batch, kvHeads, capacity] rows of their type of cols values) takes each key and value row rounded once into
+    /// the type as KeyValueLayouts.RoundRows rounds it.
     /// Returns false when the device has no such kernel (callers then run the steps one by one).
     /// </summary>
     public delegate bool NormRopeHeads(Backend backend, Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols, Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions, int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride);
@@ -1848,7 +1850,9 @@ public static partial class Ops
     /// attention reads, in one pass (inference): query heads RMS-normalized with gain (when <c>gainQ</c> is
     /// set; keys then with <c>gainK</c>) and rotated as <see cref="Backend.Rope"/> (half 0: no rotation) into
     /// yq [batch, heads, steps, cols]; keys the same and values unchanged into yk and yv [batch, kvHeads, capacity, stride]
-    /// at row position[0] + s (a cache; row s when <c>position</c> is null).
+    /// at row position[0] + s (a cache; row s when <c>position</c> is null). A cache of stored rows (yk and yv
+    /// typed: [batch, kvHeads, capacity] rows of their type of cols values) takes each key and value row rounded once into
+    /// the type as KeyValueLayouts.RoundRows rounds it.
     /// Returns false when the device has no such kernel (callers then run the steps one by one).
     /// </summary>
     public static readonly Operation<OperationKernels.NormRopeHeads> NormRopeHeads = new("NormRopeHeads", OperationIndex.NormRopeHeads, KernelSource.None);

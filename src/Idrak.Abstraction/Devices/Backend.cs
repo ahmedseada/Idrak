@@ -2104,7 +2104,9 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// attention reads, in one pass (inference): query heads RMS-normalized with gain (when <paramref name="gainQ"/> is
     /// set; keys then with <paramref name="gainK"/>) and rotated as <see cref="Rope"/> (half 0: no rotation) into
     /// yq [batch, heads, steps, cols]; keys the same and values unchanged into yk and yv [batch, kvHeads, capacity, stride]
-    /// at row position[0] + s (a cache; row s when <paramref name="position"/> is null).
+    /// at row position[0] + s (a cache; row s when <paramref name="position"/> is null). A cache of stored rows (yk and yv
+    /// typed: [batch, kvHeads, capacity] rows of their type of cols values) takes each key and value row rounded once into
+    /// the type as KeyValueLayouts.RoundRows rounds it.
     /// Returns false when the device has no such kernel (callers then run the steps one by one).
     /// </summary>
     public virtual bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,

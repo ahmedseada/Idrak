@@ -30,9 +30,14 @@ internal static partial class VulkanKernels
     /// kernel), or both kept as the reader's type of one value a unit, each value read where the norm uses it. With
     /// <paramref name="halfCache"/> (norm_rope_heads_h) its keys and values go into a float16 cache (VulkanKernels.Half.cs):
     /// stride is the cache row's words (cols / 2), each word the row's values 2w and 2w + 1 rounded to float16 by the
-    /// invocation of w.
+    /// invocation of w. With <paramref name="storedRows"/> (norm_rope_heads_sb, norm_rope_heads_s8: VulkanKernels.Stored.cs)
+    /// they go into a cache of stored rows, each row rounded once as KeyValueLayouts.RoundRows rounds it (kv_write_sb's and
+    /// kv_write_s8's rounding): bfloat16 rows of cols / 2 words, each word values 2w and 2w + 1 by the invocation of w; int8
+    /// rows of 1 + cols / 4 words, the row's largest magnitude by the workgroup, its scale (that over 127) by invocation 0,
+    /// each word four codes by the invocation of w.
     /// </summary>
-    internal static SpirvKernel NormRopeHeads(string name, VulkanReader? reader = null, bool halfCache = false)
+    internal static SpirvKernel NormRopeHeads(string name, VulkanReader? reader = null, bool halfCache = false,
+        Cuda.PtxKernels.StoredRead storedRows = Cuda.PtxKernels.StoredRead.None)
     {
         var k = new KernelBuilder(name, Block);
         var (q, key, value) = (k.Buffer("q"), k.Buffer("k"), k.Buffer("v"));
@@ -114,6 +119,42 @@ internal static partial class VulkanKernels
                     {
                         var word = k.PackHalves(row[2 * w], row[2 * w + 1]);
                         k.If(isKey, () => yk[first + w] = word, () => yv[first + w] = word);
+                    });
+                }
+                else if (storedRows == Cuda.PtxKernels.StoredRead.Brain16)
+                {
+                    var words = cols / 2;
+                    var at = slot * words;
+                    k.For(lane, words, Block, w =>
+                    {
+                        var word = BrainBits(k, row[2 * w]) | BrainBits(k, row[2 * w + 1]) << 16;
+                        k.If(isKey, () => yk[at + w] = word, () => yv[at + w] = word);
+                    });
+                }
+                else if (storedRows == Cuda.PtxKernels.StoredRead.Codes8)
+                {
+                    var largest = k.Local(0f);
+                    k.For(lane, cols, Block, j => largest.V = k.Max(largest.V, k.Abs(row[j])));
+                    var top = k.ReduceMax(scratch, largest.V);
+                    var rowScale = DividedExactly(k, top, k.Float(127f));
+                    var zero = top.Eq(k.Float(0f));
+                    var words = cols / 4 + 1;
+                    var at = slot * words;
+                    k.If(lane.Eq(0), () => k.If(isKey, () => yk[at] = rowScale, () => yv[at] = rowScale));
+                    k.For(lane, cols / 4, Block, w =>
+                    {
+                        var packed = k.Local(k.UInt(0));
+                        for (int u = 0; u < 4; u++)
+                        {
+                            var x = row[w * 4 + u];
+                            var magnitude = k.RoundEven(DividedExactly(k, k.Abs(x), rowScale));
+                            var code = k.Min(magnitude, k.Float(127f)).ToInt();
+                            var signed = k.Select(x < 0f, k.Int(0) - code, code);
+                            var kept = k.Select(zero, k.Int(0), signed);
+                            packed.V = packed.V | (kept.AsUInt() & 0xFF) << 8 * u;
+                        }
+
+                        k.If(isKey, () => yk[at + 1 + w] = packed.V, () => yv[at + 1 + w] = packed.V);
                     });
                 }
                 else

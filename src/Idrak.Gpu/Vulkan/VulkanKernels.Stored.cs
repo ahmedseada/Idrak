@@ -8,8 +8,10 @@ namespace Idrak.Gpu.Vulkan;
 // The key/value caches of stored rows (VulkanBackend.Stored.cs, KeyValueLayouts.Stored), read the way the row type's
 // description says (PtxKernels.StoredReadOf): rows of bfloat16 values two a word as the float16 cache's, or rows of
 // 1 + dim / 4 words, the row's float32 scale then its int8 codes four a word. Each way has its write, rounding each row
-// once as KeyValueLayouts.RoundRows does (the same bits as the CPU's and CUDA's), and its span kernel (SpanAttention's
-// stored forms), which every attention over such a cache runs. A kernel is made by its form, an index the code names.
+// once as KeyValueLayouts.RoundRows does (the same bits as the CPU's and CUDA's), the attention layer's fused heads' pass
+// writing its rows with the same rounding (NormRopeHeads' stored forms), its decoding kernel (Attention's stored forms) a
+// decoding step runs, and its span kernel (SpanAttention's stored forms), which every other attention over such a cache
+// runs. A kernel is made by its form, an index the code names.
 internal static partial class VulkanKernels
 {
     /// <summary>The stored caches' kernels, one slot each a backend keeps per width (<see cref="StoredForms"/> of them).</summary>
@@ -32,10 +34,24 @@ internal static partial class VulkanKernels
 
         /// <summary>attention_decode_s8: decoding attention over rows of int8 codes after their scale (its splits merged by attention_combine).</summary>
         CodesDecode,
+
+        /// <summary>norm_rope_heads_sb: the attention layer's heads (norms, rotation, layout) with the keys and values written into rows of bfloat16 values.</summary>
+        BrainNormRope,
+
+        /// <summary>norm_rope_heads_s8: the attention layer's heads with the keys and values written into rows of int8 codes after their scale.</summary>
+        CodesNormRope,
     }
 
     /// <summary>The number of <see cref="StoredForm"/>s.</summary>
-    internal const int StoredForms = 6;
+    internal const int StoredForms = 8;
+
+    /// <summary>The fused heads' form writing rows read as <paramref name="read"/>, or null where no kernel here writes them.</summary>
+    internal static StoredForm? StoredNormRopeOf(PtxKernels.StoredRead read) => read switch
+    {
+        PtxKernels.StoredRead.Brain16 => StoredForm.BrainNormRope,
+        PtxKernels.StoredRead.Codes8 => StoredForm.CodesNormRope,
+        _ => null,
+    };
 
     /// <summary>The decoding form of rows read as <paramref name="read"/>, or null where no kernel here reads them.</summary>
     internal static StoredForm? StoredDecodeOf(PtxKernels.StoredRead read) => read switch
@@ -65,6 +81,8 @@ internal static partial class VulkanKernels
             StoredForm.CodesSpans => static () => SpanAttention("attention_spans_s8", logSumExp: false, half: true, PtxKernels.StoredRead.Codes8),
             StoredForm.BrainDecode => static () => Attention("attention_decode_sb", half: true, form: PtxKernels.StoredRead.Brain16),
             StoredForm.CodesDecode => static () => Attention("attention_decode_s8", half: true, form: PtxKernels.StoredRead.Codes8),
+            StoredForm.BrainNormRope => static () => NormRopeHeads("norm_rope_heads_sb", storedRows: PtxKernels.StoredRead.Brain16),
+            StoredForm.CodesNormRope => static () => NormRopeHeads("norm_rope_heads_s8", storedRows: PtxKernels.StoredRead.Codes8),
             _ => throw new ArgumentOutOfRangeException(nameof(form), form, "A stored cache kernel's form."),
         });
     }

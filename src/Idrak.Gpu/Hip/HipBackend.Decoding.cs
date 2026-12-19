@@ -225,6 +225,11 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     {
         int rot = cos is null ? 0 : half;
         long rows1 = (long)batch * steps * heads, rows2 = (long)batch * steps * kvHeads;
+        if (yk.Typed || yv.Typed)
+        {
+            return false;                           // a cache of stored rows: the layout's write rounds the rows (no GCN kernel writes them)
+        }
+
         if (cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0 || (gainQ is null) != (gainK is null)
             || (cos is null) != (sin is null) || cos is not null && positions is null || rot < 0 || 2L * rot > cols
             || rows1 + 2 * rows2 > int.MaxValue || !ShapeFits(rows1 * cols, rows2 * cols, (long)batch * kvHeads * capacity * stride)

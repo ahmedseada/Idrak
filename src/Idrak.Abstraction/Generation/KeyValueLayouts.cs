@@ -146,7 +146,9 @@ public interface IMergedHeadsLayout : IKeyValueLayout
 
 /// <summary>
 /// A key/value cache format the fused projection kernel (norms, rotary positions, head layout) may write keys and values
-/// straight into. The built-in float32 format is.
+/// straight into. The built-in float32 and float16 formats are, and the stored rows (int8, bfloat16): the kernel rounds
+/// each key and value row once into the row type as <see cref="KeyValueLayouts.RoundRows"/> does, on a device whose kernel
+/// writes that type (elsewhere the layout's own write takes the rows).
 /// </summary>
 public interface IFusedWriteLayout : IKeyValueLayout;
 
@@ -696,9 +698,11 @@ public static class KeyValueLayouts
     // Rows of an element type (its ForRow of the head size: int8's holds its float32 scale), the cache's keys and values
     // tensors of that type: written through the device's write, which rounds each new row once into the type, and attended
     // over by the float32 layout's paths, whose kernels read the typed cache as stored (a row range at a time, each value
-    // widened only where a product takes it). Never the fused projection's writes (float32 words); rows of different
-    // lengths decode in float32 (no IRowStartsLayout).
-    private sealed class StoredLayout(IElementType element) : KeyValueLayout, IStoredKeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IMergedHeadsLayout
+    // widened only where a product takes it). The fused projection writes the rows itself where the device's kernel
+    // rounds them into the type (IFusedWriteLayout, as RoundRows: the same bytes as the write); rows of different lengths
+    // decode in float32 (no IRowStartsLayout).
+    private sealed class StoredLayout(IElementType element) : KeyValueLayout, IStoredKeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IMergedHeadsLayout,
+        IFusedWriteLayout
     {
         public IElementType Element => element;
 

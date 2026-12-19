@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("kv stored: int8 rows (a float32 scale a row), bfloat16 and, without float16 kernels, float16 rows: the write rounds each key and value row once into the type, bit for bit as KeyValueLayouts.RoundRows (an int8 row by its largest magnitude, a per-element type to nearest); decoding, a prompt, a window and a cap, a position bias (the composed path) and image spans read the cache as stored through the layout, against the float64 reference over the cache as stored and within the format's bound over the keys and values as given", KeyValueStoredAttention),
         ("kv stored: the layers attend over a stored cache, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and the composed path, an image block), a position bias", KeyValueStoredLayers),
         ("kv stored: the built-in names (float32, float16, int8, bfloat16, auto) and IDRAK_KV_CACHE_TYPE's default layout; the cache's rounding of a row; a cache's rows are whole words; a device that holds no such cache refuses it when its format is chosen and when a cache is made, naming why", KeyValueStoredNames),
+        ("kv stored: the fused heads' pass (Backend.NormRopeHeads: norms, rotation, the heads' layout) writes the keys and values into a cache of stored rows, each row bit for bit as KeyValueLayouts.RoundRows rounds the same pass's float32 keys and values, its queries the same bits, the slots it does not write left zero; the CPU, CUDA and Vulkan fuse it", KeyValueStoredFused),
     ];
 
     // The small decoder with a head size of 8: an int8 row (its scale and 8 codes) and a bfloat16 row are whole words.
@@ -152,6 +153,114 @@ internal abstract partial class Tests
         }
 
         lines.Add($"{layout.Name} dim {dim}: the write's rows bit for bit");
+    }
+
+    // The fused heads' pass into each stored cache the device holds: 3 steps at slot 4 of 9, four query heads over two
+    // key/value heads, the norms' gains given, the rotation over all but the last 8 values (the pass's rotated pairs and
+    // its rest; interleaved pairs at head size 80). The same pass without a cache gives the float32 keys and values each
+    // cache row must be RoundRows' rounding of, and the queries the fused pass must give bit for bit.
+    internal static void KeyValueStoredFused(Device device)
+    {
+        const int heads = 4, kvHeads = 2, steps = 3, first = 4, capacity = 9;
+        var lines = new List<string>();
+        var random = new Random(31);
+        bool fuses = device.Backend is Idrak.Abstraction.Devices.Cpu.CpuBackend or CudaBackend or Idrak.Gpu.Vulkan.VulkanBackend;
+        int tried = 0;
+        foreach (int dim in new[] { 64, 128, 80 })
+        {
+            int half = dim / 2 - 4, positions = first + steps;
+            bool interleaved = dim == 80;
+            var cos = new float[positions * half];
+            var sin = new float[positions * half];
+            for (int p = 0; p < positions; p++)
+            {
+                for (int i = 0; i < half; i++)
+                {
+                    double angle = p * Math.Pow(10000, -2.0 * i / dim);
+                    (cos[p * half + i], sin[p * half + i]) = ((float)Math.Cos(angle), (float)Math.Sin(angle));
+                }
+            }
+
+            foreach (var (layout, row) in StoredLayouts(device, dim))
+            {
+                tried++;
+                float[] q = Spread(random, steps * heads * dim, 2f), k = Spread(random, steps * kvHeads * dim, 3f), v = Spread(random, steps * kvHeads * dim, 0.5f);
+                using var cache = new KeyValueCache(kvHeads, capacity, dim, device, layout);
+                using var qt = Tensor.From(q, [1, steps, heads * dim], device);
+                using var kt = Tensor.From(k, [1, steps, kvHeads * dim], device);
+                using var vt = Tensor.From(v, [1, steps, kvHeads * dim], device);
+                using var gainQ = Tensor.From(Spread(random, dim, 1f), [dim], device);
+                using var gainK = Tensor.From(Spread(random, dim, 1f), [dim], device);
+                using var cosT = Tensor.From(cos, [positions, half], device);
+                using var sinT = Tensor.From(sin, [positions, half], device);
+                using var steps0 = Tensor.From([first + 0f, first + 1f, first + 2f], [steps], device);
+                using var at = Tensor.From([first + 0f], [1], device);
+                using var yq = Tensor.Empty([1, heads, steps, dim], device);
+                using var eq = Tensor.Empty([1, heads, steps, dim], device);
+                using var ek = Tensor.Empty([1, kvHeads, steps, dim], device);
+                using var ev = Tensor.Empty([1, kvHeads, steps, dim], device);
+                var backend = device.Backend;
+                bool fused = backend.NormRopeHeads(qt.Storage, kt.Storage, vt.Storage, 1, steps, heads, kvHeads, dim, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f,
+                    cosT.Storage, sinT.Storage, steps0.Storage, half, interleaved, yq.Storage, cache.Keys.Storage, cache.Values.Storage, at.Storage, capacity, dim);
+                Check(backend.NormRopeHeads(qt.Storage, kt.Storage, vt.Storage, 1, steps, heads, kvHeads, dim, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f,
+                    cosT.Storage, sinT.Storage, steps0.Storage, half, interleaved, eq.Storage, ek.Storage, ev.Storage, null, steps, dim),
+                    $"{device}: the heads' pass without a cache (head size {dim})");
+                if (!fused)
+                {
+                    Check(!fuses, $"{device} does not fuse the heads' pass into a {layout.Name} cache of head size {dim}");
+                    lines.Add($"{layout.Name} dim {dim}: no fused pass on {device}");
+                    continue;
+                }
+
+                float[] gotQ = yq.ToArray(), wantQ = eq.ToArray();
+                int queries = 0;
+                for (int i = 0; i < gotQ.Length; i++)
+                {
+                    queries += BitConverter.SingleToInt32Bits(gotQ[i]) == BitConverter.SingleToInt32Bits(wantQ[i]) ? 0 : 1;
+                }
+
+                Check(queries == 0, $"a {layout.Name} cache (head size {dim}): {queries} of {gotQ.Length} queries of the fused pass differ from the pass without a cache");
+                int rowBytes = checked((int)row.ByteCount(dim));
+                var expected = new byte[rowBytes];
+                foreach (var (name, tensor, given) in new[] { ("keys", cache.Keys, ek.ToArray()), ("values", cache.Values, ev.ToArray()) })
+                {
+                    var words = new float[tensor.Storage.Length];
+                    tensor.Backend.Download(tensor.Storage, words);
+                    var bytes = MemoryMarshal.AsBytes(words.AsSpan());
+                    int differ = 0;
+                    for (int h = 0; h < kvHeads; h++)
+                    {
+                        for (int slot = 0; slot < capacity; slot++)
+                        {
+                            if (slot >= first && slot < first + steps)
+                            {
+                                KeyValueLayouts.RoundRows(row, given.AsSpan((h * steps + slot - first) * dim, dim), expected);
+                            }
+                            else
+                            {
+                                expected.AsSpan().Clear();
+                            }
+
+                            differ += bytes.Slice((h * capacity + slot) * rowBytes, rowBytes).SequenceEqual(expected) ? 0 : 1;
+                        }
+                    }
+
+                    Check(differ == 0, $"a {layout.Name} cache (head size {dim}{(interleaved ? ", interleaved pairs" : "")}): {differ} of {kvHeads * capacity} {name} rows of the fused pass differ from KeyValueLayouts.RoundRows over the pass's float32 {name}");
+                }
+
+                lines.Add($"{layout.Name} dim {dim}{(interleaved ? " interleaved" : "")}: the fused pass's rows bit for bit");
+            }
+        }
+
+        if (tried == 0)
+        {
+            Skip($"{device} holds no key/value cache of stored rows (its StoredKeyValueRefusal)");
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, lines);
+        }
     }
 
     // Decoding (one step, two query heads a cache row) and a prompt (12 steps) after 288 positions over two cache rows,
@@ -527,8 +636,8 @@ internal abstract partial class Tests
             {
                 Check(ReferenceEquals(KeyValueLayouts.ChosenAt(layout, layers, 64), layout) && KeyValueLayouts.Holds(layout, layers, 64), $"{layout.Name} held on {device}");
                 using var cache = new KeyValueCache(2, 8, StoredSpec.HeadDim, device, layout);
-                Check(cache.Keys.Storage.Type.Description == row.Description && cache.FusedWriteLayout is null && cache.Bytes == 2L * cache.Keys.Storage.Length * 4,
-                    $"{layout.Name}'s cache on {device}: rows of {cache.Keys.Storage.Type.Name}, never the fused write, {cache.Bytes} bytes");
+                Check(cache.Keys.Storage.Type.Description == row.Description && ReferenceEquals(cache.FusedWriteLayout, cache.Layout) && cache.Bytes == 2L * cache.Keys.Storage.Length * 4,
+                    $"{layout.Name}'s cache on {device}: rows of {cache.Keys.Storage.Type.Name}, the fused write's layout {(cache.FusedWriteLayout is null ? "none" : "its own")}, {cache.Bytes} bytes");
             }
         }
     }

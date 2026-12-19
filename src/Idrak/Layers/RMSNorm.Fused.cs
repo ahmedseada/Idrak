@@ -16,7 +16,8 @@ public sealed partial class RMSNorm
     /// RMS-normalized with gain (when the norms are given) and rotated (when the tables are given), queries as
     /// [batch·kvHeads, group·steps, dim] (the heads sharing a key/value head stacked), keys and values as
     /// [batch·kvHeads, steps, dim], or, with a cache, written into it at <paramref name="position"/> (then K and V are
-    /// null). Null when the device has no fused version.
+    /// null): float32 words, a float16 cache's words, or rows of a stored type (each row rounded once into it as
+    /// <c>KeyValueLayouts.RoundRows</c> rounds it). Null when the device has no fused version for the cache.
     /// </summary>
     internal static (Tensor Q, Tensor? K, Tensor? V)? NormRopeHeads(Tensor q, Tensor k, Tensor v, int heads, int kvHeads, int dim,
         Layers.RMSNorm? queryNorm, Layers.RMSNorm? keyNorm, Tensor? cos, Tensor? sin, Tensor positions, bool interleaved,
@@ -59,7 +60,11 @@ public sealed partial class RMSNorm
             yq.Dispose();
             yk?.Dispose();
             yv?.Dispose();
-            return null;
+
+            // A cache of stored rows the device's kernel does not write (its type, or gains kept as stored): the same pass
+            // into float32 keys and values, which the layout's write then rounds into the cache.
+            return cache is { Keys.Storage.Typed: true }
+                ? NormRopeHeads(q, k, v, heads, kvHeads, dim, queryNorm, keyNorm, cos, sin, positions, interleaved, null, null) : null;
         }
 
         Tensor.Traced("norm_rope_heads", yq, start);

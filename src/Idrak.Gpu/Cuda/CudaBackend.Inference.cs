@@ -715,10 +715,29 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
         var stored = storedQ ?? storedK;
 
+        // A cache of stored rows (typed keys and values, rows of cols values): bfloat16 rows (16), or int8 rows of a float32
+        // scale and cols codes (32), each row rounded once as KeyValueLayouts.RoundRows rounds it; other types are the
+        // layout's write.
+        int rowFlag = 0;
+        if (yk.Typed || yv.Typed)
+        {
+            var read = PtxKernels.StoredReadOf(yk.Type.Description);
+            rowFlag = read switch
+            {
+                PtxKernels.StoredRead.Brain16 when cols % 2 == 0 => 16,
+                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 => 32,
+                _ => 0,
+            };
+            if (rowFlag == 0 || position is null || !yk.Typed || !yv.Typed || yv.Type.Description != yk.Type.Description || stride != cols)
+            {
+                return false;
+            }
+        }
+
         int rows1 = batch * steps * heads, rows2 = batch * steps * kvHeads;
         // A cache row of `stride` four-byte elements for `cols` values: two 16-bit floats an element where stride · 2 = cols
-        // (KeyValueFormat.Float16), each key and value rounded once as it is written (8).
-        int flags = (gainQ is not null ? 1 : 0) | (position is not null ? 4 : 0) | (position is not null && stride * 2 == cols ? 8 : 0);
+        // (KeyValueFormat.Float16), each key and value rounded once as it is written (8); or a stored row (rowFlag).
+        int flags = (gainQ is not null ? 1 : 0) | (position is not null ? 4 : 0) | (position is not null && rowFlag == 0 && stride * 2 == cols ? 8 : 0) | rowFlag;
         static ulong Optional(Storage? s) => s is null ? 0UL : P(s);
         ReadOnlySpan<ulong> args = [P(q), Optional(gainQ), P(k), Optional(gainK), P(v), Optional(cos), Optional(sin),
             Optional(positions), Optional(position), P(yq), P(yk), P(yv), U(cols), F(epsQ), F(offsetQ), U(heads), F(epsK), F(offsetK), U(kvHeads),

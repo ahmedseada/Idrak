@@ -435,10 +435,15 @@ internal static partial class PtxKernels
         // rotation); values are copied. Queries go to y [batch, heads, steps, cols]; keys and values to y2 / y3
         // [batch, heads2, cap, stride] at row offset + s, offset = pos[0] when flags & 4 (a cache) else 0.
         // A cache of 16-bit floats (flags & 8: two values a four-byte element, the row `stride` elements) takes each key and
-        // value rounded once to float16 at its place.
+        // value rounded once to float16 at its place. A cache of stored rows (KeyValueLayouts.Stored, stride = cols): rows
+        // of bfloat16 values (flags & 16) take each value rounded once to bfloat16 at its place (kv_write_sb's rounding);
+        // rows of int8 codes after their float32 scale (flags & 32: 4 + cols bytes a row) take the row's values made twice,
+        // first for their largest magnitude (reduced over the row's threads), then each rounded into its code by the row's
+        // scale (kv_write_s8's rounding: KeyValueLayouts.RoundRows' bits), the scale written by thread 0.
         const string Store = """
             add.u32 %r27, %r21, {1};
             @%p16 bra {2}_H;
+            @%cp0 bra {2}_B;
             mul.wide.u32 %rd11, %r27, 4;
             add.u64 %rd11, %rd11, %rd10;
             st.global.f32 [%rd11], {0};
@@ -450,68 +455,47 @@ internal static partial class PtxKernels
             add.u64 %rd11, %rd11, %rd10;
             cvt.rn.f16.f32 %hs, {0};
             st.global.b16 [%rd11], %hs;
+            bra {2}_E;
+            {2}_B:
+            mul.wide.u32 %rd11, %r27, 2;
+            add.u64 %rd11, %rd11, %rd10;
+            mov.b32 %cu0, {0};
+            {3}
+            st.global.u16 [%rd11], %cu1;
             {2}_E:
             """;
+
+        // An int8 row's first making: the value's magnitude into the row's largest (%cf0).
+        const string Largest = """
+            abs.f32 %cf2, {0};
+            max.f32 %cf0, %cf0, %cf2;
+            """;
+
+        // An int8 row's second making: the value's code, the nearest of value / scale (%cf1), a tie to even, within ±127
+        // (a row of zeros, %cp3: 0), after the row's scale at %cd.
+        const string Code = """
+            div.rn.f32 %cf2, {0}, %cf1;
+            cvt.rni.s32.f32 %cu0, %cf2;
+            min.s32 %cu0, %cu0, 127;
+            max.s32 %cu0, %cu0, -127;
+            @%cp3 mov.u32 %cu0, 0;
+            cvt.u64.u32 %rd11, {1};
+            add.u64 %rd11, %rd11, %cd;
+            st.global.u8 [%rd11+4], %cu0;
+            """;
+        string brainRound = BrainRound("%cu0", "%cu1", "%cu2", "%cu3", "%cp2");
         string[] normRopePointers = ["x", "gain", "x2", "gain2", "x3", "cos", "sin", "positions", "pos", "y", "y2", "y3"];
         (string Type, string Name)[] normRopeScalars = [("u32", "cols"), ("f32", "eps"), ("f32", "offset"), ("u32", "heads"), ("f32", "eps2"), ("f32", "offset2"), ("u32", "heads2"),
                 ("u32", "steps"), ("u32", "half"), ("u32", "interleaved"), ("u32", "rows1"), ("u32", "rows2"), ("u32", "flags"), ("u32", "cap"),
                 ("u32", "stride")];
-        string NormRopeBody(string reduce) =>
+        const string NormRopeRegisters = "    .reg .b16 %hs;\n    .reg .f32 %cf<4>;\n    .reg .b32 %cu<4>;\n    .reg .pred %cp<4>;\n    .reg .b64 %cd;";
+
+        // The row's values made (rotated pairs, then the rest), each handed to `store` (its value's register, its column's
+        // register, a label of its own): labels tagged `tag`, so a row may be made more than once.
+        string NormRopeValues(string tag, Func<string, string, string, string> store) =>
             $"""
-                mov.u32 %r20, 0;
-                mov.u64 %rd10, %b_y;
-                mov.u32 %r24, %s_steps;
-                mov.u32 %r25, 0;
-                mov.u32 %r26, %s_cols;
-                setp.ge.u32 %p15, %row, %s_rows1;
-                @%p15 sub.u32 %row, %row, %s_rows1;
-                @%p15 mov.u64 %b_x, %b_x2;
-                @%p15 mov.u64 %b_gain, %b_gain2;
-                @%p15 mov.u32 %s_heads, %s_heads2;
-                @%p15 mov.f32 %s_eps, %s_eps2;
-                @%p15 mov.f32 %s_offset, %s_offset2;
-                @%p15 mov.u32 %r20, 1;
-                @%p15 mov.u64 %rd10, %b_y2;
-                @%p15 mov.u32 %r24, %s_cap;
-                @%p15 mov.u32 %r26, %s_stride;
-                setp.ge.and.u32 %p14, %row, %s_rows2, %p15;
-                @%p14 sub.u32 %row, %row, %s_rows2;
-                @%p14 mov.u64 %b_x, %b_x3;
-                @%p14 mov.u32 %r20, 2;
-                @%p14 mov.u64 %rd10, %b_y3;
-                and.b32 %r16, %s_flags, 4;
-                setp.ne.and.u32 %p13, %r16, 0, %p15;
-                and.b32 %r16, %s_flags, 8;
-                setp.ne.and.u32 %p16, %r16, 0, %p13;
-                @%p13 ld.global.f32 %f14, [%b_pos];
-                @%p13 cvt.rzi.u32.f32 %r25, %f14;
-                and.b32 %r16, %s_flags, 1;
-                setp.ne.u32 %p11, %r16, 0;
-                setp.lt.and.u32 %p11, %r20, 2, %p11;
-                selp.b32 %r23, 0, %s_half, %p14;
-                rem.u32 %r16, %row, %s_heads;
-                div.u32 %r17, %row, %s_heads;
-                rem.u32 %r18, %r17, %s_steps;
-                div.u32 %r17, %r17, %s_steps;
-                mad.lo.u32 %r17, %r17, %s_heads, %r16;
-                mad.lo.u32 %r17, %r17, %r24, %r25;
-                add.u32 %r17, %r17, %r18;
-                mul.lo.u32 %r21, %r17, %r26;
-                """ + rowStart + $"""
-                add.u64 %rd2, %b_x, %rd1;
-                mov.f32 %f1, {One};
-                @!%p11 bra NORM_END;
-                cvt.rn.f32.u32 %f10, %s_cols;
-                mov.f32 %f1, {Zero};
-                """ + "\n" + StridedLoop("RS", "%rd2", "%s_cols", "fma.rn.f32 %f1, %f2, %f2, %f1;") + "\n"
-                + reduce + "\n" + $"""
-                div.rn.f32 %f1, %f1, %f10;
-                add.f32 %f1, %f1, %s_eps;
-                sqrt.rn.f32 %f1, %f1;
-                rcp.rn.f32 %f1, %f1;
-                NORM_END:
                 setp.eq.u32 %p10, %r23, 0;
-                @%p10 bra RP_END;
+                @%p10 bra RP{tag}_END;
                 mul.wide.u32 %rd4, %r18, 4;
                 add.u64 %rd4, %rd4, %b_positions;
                 ld.global.f32 %f4, [%rd4];
@@ -519,9 +503,9 @@ internal static partial class PtxKernels
                 mul.lo.u32 %r8, %r8, %s_half;
                 setp.ne.u32 %p6, %s_interleaved, 0;
                 mov.u32 %r9, %tx;
-                RP:
+                RP{tag}:
                 setp.ge.u32 %p7, %r9, %r23;
-                @%p7 bra RP_END;
+                @%p7 bra RP{tag}_END;
                 shl.b32 %r10, %r9, 1;
                 add.u32 %r11, %r9, %r23;
                 add.u32 %r12, %r10, 1;
@@ -554,15 +538,15 @@ internal static partial class PtxKernels
                 fma.rn.f32 %f11, %f2, %f7, %f9;
                 mul.f32 %f12, %f2, %f8;
                 fma.rn.f32 %f13, %f3, %f7, %f12;
-                """ + "\n" + string.Format(Store, "%f11", "%r13", "SA") + "\n" + string.Format(Store, "%f13", "%r14", "SB") + "\n" + $"""
+                """ + "\n" + store("%f11", "%r13", $"SA{tag}") + "\n" + store("%f13", "%r14", $"SB{tag}") + "\n" + $"""
                 add.u32 %r9, %r9, %nt;
-                bra RP;
-                RP_END:
+                bra RP{tag};
+                RP{tag}_END:
                 shl.b32 %r9, %r23, 1;
                 add.u32 %r9, %r9, %tx;
-                PT:
+                PT{tag}:
                 setp.ge.u32 %p7, %r9, %s_cols;
-                @%p7 bra PT_END;
+                @%p7 bra PT{tag}_END;
                 mul.wide.u32 %rd5, %r9, 4;
                 add.u64 %rd7, %rd5, %rd2;
                 ld.global.f32 %f2, [%rd7];
@@ -571,19 +555,96 @@ internal static partial class PtxKernels
                 @%p11 add.f32 %f5, %f5, %s_offset;
                 mul.f32 %f2, %f2, %f1;
                 mul.f32 %f2, %f2, %f5;
-                """ + "\n" + string.Format(Store, "%f2", "%r9", "SC") + "\n" + """
+                """ + "\n" + store("%f2", "%r9", $"SC{tag}") + "\n" + $"""
                 add.u32 %r9, %r9, %nt;
-                bra PT;
-                PT_END:
+                bra PT{tag};
+                PT{tag}_END:
                 """;
-        Block("norm_rope_heads_f32", normRopePointers, normRopeScalars, NormRopeBody(BlockReduce("RSUM", "%f1", "add", Zero)),
-            registers: "    .reg .b16 %hs;");
+
+        // reduce(label, register, op): the row's threads' reduction of the register (a block a row, or a warp a row).
+        string NormRopeBody(Func<string, string, string, string> reduce) =>
+            $"""
+                mov.u32 %r20, 0;
+                mov.u64 %rd10, %b_y;
+                mov.u32 %r24, %s_steps;
+                mov.u32 %r25, 0;
+                mov.u32 %r26, %s_cols;
+                setp.ge.u32 %p15, %row, %s_rows1;
+                @%p15 sub.u32 %row, %row, %s_rows1;
+                @%p15 mov.u64 %b_x, %b_x2;
+                @%p15 mov.u64 %b_gain, %b_gain2;
+                @%p15 mov.u32 %s_heads, %s_heads2;
+                @%p15 mov.f32 %s_eps, %s_eps2;
+                @%p15 mov.f32 %s_offset, %s_offset2;
+                @%p15 mov.u32 %r20, 1;
+                @%p15 mov.u64 %rd10, %b_y2;
+                @%p15 mov.u32 %r24, %s_cap;
+                @%p15 mov.u32 %r26, %s_stride;
+                setp.ge.and.u32 %p14, %row, %s_rows2, %p15;
+                @%p14 sub.u32 %row, %row, %s_rows2;
+                @%p14 mov.u64 %b_x, %b_x3;
+                @%p14 mov.u32 %r20, 2;
+                @%p14 mov.u64 %rd10, %b_y3;
+                and.b32 %r16, %s_flags, 4;
+                setp.ne.and.u32 %p13, %r16, 0, %p15;
+                and.b32 %r16, %s_flags, 8;
+                setp.ne.and.u32 %p16, %r16, 0, %p13;
+                and.b32 %r16, %s_flags, 16;
+                setp.ne.and.u32 %cp0, %r16, 0, %p13;
+                and.b32 %r16, %s_flags, 32;
+                setp.ne.and.u32 %cp1, %r16, 0, %p13;
+                @%p13 ld.global.f32 %f14, [%b_pos];
+                @%p13 cvt.rzi.u32.f32 %r25, %f14;
+                and.b32 %r16, %s_flags, 1;
+                setp.ne.u32 %p11, %r16, 0;
+                setp.lt.and.u32 %p11, %r20, 2, %p11;
+                selp.b32 %r23, 0, %s_half, %p14;
+                rem.u32 %r16, %row, %s_heads;
+                div.u32 %r17, %row, %s_heads;
+                rem.u32 %r18, %r17, %s_steps;
+                div.u32 %r17, %r17, %s_steps;
+                mad.lo.u32 %r17, %r17, %s_heads, %r16;
+                mad.lo.u32 %r17, %r17, %r24, %r25;
+                add.u32 %r17, %r17, %r18;
+                mul.lo.u32 %r21, %r17, %r26;
+                add.u32 %r16, %s_cols, 4;
+                mul.wide.u32 %cd, %r17, %r16;
+                add.u64 %cd, %cd, %rd10;
+                """ + rowStart + $"""
+                add.u64 %rd2, %b_x, %rd1;
+                mov.f32 %f1, {One};
+                @!%p11 bra NORM_END;
+                cvt.rn.f32.u32 %f10, %s_cols;
+                mov.f32 %f1, {Zero};
+                """ + "\n" + StridedLoop("RS", "%rd2", "%s_cols", "fma.rn.f32 %f1, %f2, %f2, %f1;") + "\n"
+                + reduce("RSUM", "%f1", "add") + "\n" + $"""
+                div.rn.f32 %f1, %f1, %f10;
+                add.f32 %f1, %f1, %s_eps;
+                sqrt.rn.f32 %f1, %f1;
+                rcp.rn.f32 %f1, %f1;
+                NORM_END:
+                @%cp1 bra CODES;
+                """ + "\n" + NormRopeValues("", (value, column, label) => string.Format(CultureInfo.InvariantCulture, Store, value, column, label, brainRound)) + "\n" + $"""
+                bra ROW_END;
+                CODES:
+                mov.f32 %cf0, {Zero};
+                """ + "\n" + NormRopeValues("L", (value, _, _) => string.Format(CultureInfo.InvariantCulture, Largest, value)) + "\n"
+                + reduce("CMAX", "%cf0", "max") + "\n" + """
+                div.rn.f32 %cf1, %cf0, 0f42FE0000;
+                setp.eq.u32 %cp2, %tx, 0;
+                @%cp2 st.global.f32 [%cd], %cf1;
+                setp.eq.f32 %cp3, %cf1, 0f00000000;
+                """ + "\n" + NormRopeValues("C", (value, column, _) => string.Format(CultureInfo.InvariantCulture, Code, value, column)) + "\n" + """
+                ROW_END:
+                """;
+        Block("norm_rope_heads_f32", normRopePointers, normRopeScalars, NormRopeBody((label, reg, op) => BlockReduce(label, reg, op, Zero)),
+            registers: NormRopeRegisters);
 
         // The same a warp a row (norm_rope_heads_warps_f32: the block's warps each its own head, PtxKernels.RowWarps): the
         // instructions of norm_rope_heads_f32 at 32 threads, its sum of squares by the warp's butterflies alone (what the
         // block's reduction gives for one warp, bit for bit), no barrier. A measured choice against the block a row
         // (CudaBackend.NormRopeHeadsKernel): K3 timed a warp a head faster than a block a head in a replayed step.
-        Warps("norm_rope_heads_warps_f32", normRopePointers, normRopeScalars, NormRopeBody(WarpReduce("%f1", "add")), registers: "    .reg .b16 %hs;");
+        Warps("norm_rope_heads_warps_f32", normRopePointers, normRopeScalars, NormRopeBody((_, reg, op) => WarpReduce(reg, op)), registers: NormRopeRegisters);
     }
 
     // act(gate) and act'(gate) into %f5 and %f6 (kind %s_kind: 0 SiLU, 1 GELU tanh, 2 ReLU, 3 tanh) from %f1; the up side's
