@@ -26,7 +26,7 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] ClusterShardingGroup =
     [
         ("cluster: sharded optimizer state equals the unsharded weights after 3 steps: optimizer, gradients and parameters shards bit for bit with naive (3 ranks, Adam, buckets sent during the backward pass), within float rounding with ring and clipping; each rank's optimizer holds its own parameters' moments only", ClusterShardedEqualsUnsharded),
-        ("cluster: a model whose training state is over the cap of one fake GPU trains across four with Shard = parameters, each rank holding its share (InUse per rank against the share, not growing over steps), the weights as the unsharded run's", ClusterShardedOverCap),
+        ("cluster: a model whose training state is over the cap of one carved device trains across four with Shard = parameters, each rank holding its share (InUse per rank against the share, not growing over steps), the weights as the unsharded run's", ClusterShardedOverCap),
         ("cluster: a sharded run resumes at the same world size: the pretrainer's checkpoint holds every rank's share of the optimizer state, and the resumed run's losses and weights are the uninterrupted run's", ClusterShardedResume),
         ("cluster: a late joiner in a sharded run takes its share (the weights and momentum moved from the ranks that held them): the run equals the run without the fault", ClusterShardedLateJoin),
         ("cluster: a bucket finished during the backward pass is staged to the host in the background, waited for by the reducing thread: the gradients bit-identical to the synchronous copy, the training thread not waiting for the copies", ClusterAsyncStaging),
@@ -186,8 +186,8 @@ internal abstract partial class DesktopTests : Tests
         long training = 4 * values * sizeof(float);                          // weights, gradients and Adam's two moments
         long cap = 4L << 20;
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"    {values:N0} values: {values * 4 / 1048576.0:F2} MiB of weights, {training / 1048576.0:F2} MiB of training state with Adam; each fake GPU's cap {cap / 1048576.0:F0} MiB"));
-        Check(training > cap, "the training state is over one fake GPU's cap");
+            $"    {values:N0} values: {values * 4 / 1048576.0:F2} MiB of weights, {training / 1048576.0:F2} MiB of training state with Adam; each carved device's cap {cap / 1048576.0:F0} MiB"));
+        Check(training > cap, "the training state is over one carved device's cap");
 
         (float[] Weights, List<long> InUse, long Peak, long Owned, List<string> Held) Fit(ClusterRank rank, ClusterOptions options, int epochs)
         {
@@ -201,7 +201,7 @@ internal abstract partial class DesktopTests : Tests
             return ([.. model.Parameters().SelectMany(p => p.ToArray())], memory.InUse, rank.Device.Backend.GetMemoryUsage().Peak, owned, memory.Held);
         }
 
-        // One fake GPU alone cannot train it (a hard cap: CPU, Vulkan, HIP; a CUDA carve spills to host memory instead).
+        // One carved device alone cannot train it (a hard cap: CPU, Vulkan, HIP; a CUDA carve spills to host memory instead).
         if (device.Type == DeviceType.Cpu)
         {
             var alone = SimulatedDevices.Carve(device, cap, slot: 63);
@@ -215,10 +215,10 @@ internal abstract partial class DesktopTests : Tests
             catch (Exception e) when (e is ResourceLimitExceededException || e.InnerException is ResourceLimitExceededException)
             {
                 failed = true;
-                Console.WriteLine($"    unsharded on one fake GPU: {e.Message}");
+                Console.WriteLine($"    unsharded on one carved device: {e.Message}");
             }
 
-            Check(failed, "unsharded, the model does not train on one fake GPU of that cap");
+            Check(failed, "unsharded, the model does not train on one carved device of that cap");
         }
 
         var capped = ClusterTopology.Create([new ClusterNodeSpec("box", null, [.. Enumerable.Repeat(new ClusterDeviceSpec(device.ToString(), cap), 4)])], null, null).Resolve(ClusterBuiltInProviders);
@@ -312,7 +312,7 @@ internal abstract partial class DesktopTests : Tests
     }
 
     // Pinned slots as a device has them, here host arrays whose copies complete only after a delay (a device's copy queued
-    // behind its work), so the background path runs without a GPU.
+    // behind its work), so the background path runs on a machine with only the CPU.
     private sealed class SlowStaging(int slots, int floats, TimeSpan delay) : ISlotStaging
     {
         private readonly float[][] _slots = [.. Enumerable.Range(0, slots).Select(_ => new float[floats])];

@@ -378,7 +378,7 @@ internal abstract partial class DesktopTests : Tests
             return;
         }
 
-        // The CPU and one device of every other kind listed here (only the CPU on a machine without a GPU: two CPU ranks).
+        // The CPU and one device of every other kind listed here (on a machine with only the CPU: two CPU ranks).
         var devices = new List<string> { "cpu" };
         devices.AddRange(Idrak.Gpu.BuiltInDevices.All.Kinds.SelectMany(k => k.Devices).Where(d => d.Found.Listed).Where(d => d.Type != DeviceType.Cpu).GroupBy(d => d.Kind).Select(g => g.First().ToString()));
         if (devices.Count == 1)

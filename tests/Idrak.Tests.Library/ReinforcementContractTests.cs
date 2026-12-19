@@ -4,25 +4,162 @@
 using System.Globalization;
 using Idrak.Abstraction.Reinforcement;
 using Idrak.Abstraction.Testing;
+using Idrak.Reinforcement;
+using Idrak.Text.Reinforcement;
 
 // Plan 27, phase R1: the reinforcement contracts (Idrak.Abstraction.Reinforcement): spaces, trajectories and rollout
-// batches; and the packages' references.
+// batches; the four registries (environment kinds, rewards, advantage estimators, policy losses) with their "not
+// registered" messages, origins and, for the guarded three, the slot policies; and the contract suites of
+// Idrak.Abstraction.Testing, each passed by a small fake written here (not shipped) and failed by a fake broken on purpose.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] ReinforcementContractGroup =
     [
         ("reinforcement contracts: spaces hold what they say, action records, trajectories and inputs check their lengths, and a rollout batch lays episodes out in number order in pooled arrays it returns on Dispose", ReinforcementDataTypes),
-        ("reinforcement contracts: Idrak.Reinforcement references Idrak alone (not Idrak.Text); Idrak.Reinforcement.Plugins is a package on Idrak.Reinforcement, Idrak.Text and Idrak.Text.Plugins", ReinforcementPackages),
+        ("reinforcement contracts: the environment suite passes a seeded corridor (reset and step rules, replays, cancellation) and fails one whose draws are shared, so its replay differs", ReinforcementEnvironmentSuite),
+        ("reinforcement contracts: the reward suite passes a reward scoring each answer alone and fails one scoring an answer against its batch", ReinforcementRewardSuite),
+        ("reinforcement contracts: the advantage-estimator suite passes discounted returns with and without a baseline (bit for bit, from several threads, against a reference) and fails a noisy estimator", ReinforcementEstimatorSuite),
+        ("reinforcement contracts: the policy-loss suite passes a clipped-ratio loss (one finite element, its gradient against central differences past the clip's kinks) and fails one whose gradient does not reach the log-probabilities", ReinforcementLossSuite),
+        ("reinforcement contracts: hand-over: every not-registered message names what was handed over or the library's own names and how an app's is handed over; an app's kind and reward found by name ignoring case, the reward's term options passed as they are", ReinforcementRegistries),
+        ("reinforcement contracts: Idrak.Reinforcement references Idrak alone (not Idrak.Text); Idrak.Reinforcement.Plugins is a plug-in package on Idrak.Reinforcement, Idrak.Text and Idrak.Text.Plugins", ReinforcementPackages),
     ];
+
+    internal const string CorridorName = "reinforcement-test-corridor";
+
+    // The broken corridor's slips: one source shared by every environment, so an episode's draws depend on what ran before.
+    internal static readonly Random SharedSlips = new(1);
+
+    // A corridor of `length` cells walked left (0) or right (1) from a cell drawn from the episode's seed; a step slips the
+    // other way one time in ten (drawn from the episode's seed too, or from SharedSlips for the broken kind). The episode
+    // terminates at the right end (reward 1) or is truncated after `limit` steps; every other step costs 0.01.
+    internal sealed class CorridorKind(string name = CorridorName, bool sharedSlips = false) : IEnvironmentKind
+    {
+        public string Name => name;
+
+        public string Summary => "a corridor walked to its right end (the reinforcement contract tests)";
+
+        public IReadOnlyList<string> Keys { get; } = ["length", "limit"];
+
+        public Type ObservationType => typeof(float[]);
+
+        public Type ActionType => typeof(int);
+
+        public IEnvironment Create(EnvironmentRequest request)
+        {
+            var options = request.Options;
+            int length = 6, limit = 12;
+            foreach (var (key, value) in options ?? new Dictionary<string, string>())
+            {
+                switch (key)
+                {
+                    case "length": length = int.Parse(value, CultureInfo.InvariantCulture); break;
+                    case "limit": limit = int.Parse(value, CultureInfo.InvariantCulture); break;
+                    default: throw new ArgumentException($"The environment kind {Name} does not take the option '{key}'; it takes: {string.Join(", ", Keys)}.");
+                }
+            }
+
+            return new Corridor(length, limit, sharedSlips);
+        }
+    }
+
+    internal sealed class Corridor(int length, int limit, bool sharedSlips) : IEnvironment<float[], int>
+    {
+        private Random? _random;
+        private int _position, _steps;
+        private bool _running;
+
+        public Space ObservationSpace { get; } = Space.Box([1], 0f, 1f);
+
+        public Space ActionSpace { get; } = Space.Discrete(2);
+
+        public float[] Reset(int seed)
+        {
+            _random = new Random(seed);
+            _position = _random.Next(length - 1);
+            _steps = 0;
+            _running = true;
+            return [_position / (float)(length - 1)];
+        }
+
+        public ValueTask<EnvironmentStep<float[]>> StepAsync(int action, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_running)
+            {
+                throw new InvalidOperationException("No episode is under way: reset the corridor first.");
+            }
+
+            if (!ActionSpace.Contains(action))
+            {
+                throw new ArgumentException($"{action} is not in {ActionSpace}.", nameof(action));
+            }
+
+            bool slip;
+            var random = sharedSlips ? SharedSlips : _random!;
+            lock (random)
+            {
+                slip = random.NextDouble() < 0.1;
+            }
+
+            _position = Math.Clamp(_position + ((action == 1) != slip ? 1 : -1), 0, length - 1);
+            _steps++;
+            bool terminated = _position == length - 1, truncated = !terminated && _steps >= limit;
+            _running = !(terminated || truncated);
+            var info = new EpisodeInfo().Set(new EpisodeInfoKey<int>("position"), _position);
+            return ValueTask.FromResult(new EnvironmentStep<float[]>([_position / (float)(length - 1)], terminated ? 1f : -0.01f, terminated, truncated, info));
+        }
+
+        public void Dispose() => _running = false;
+    }
+
+    // 1 for the reference answer, else 0, less 0.1 a character past the budget; the broken one subtracts its batch's mean.
+    internal sealed class BudgetReward(string name = "reinforcement-test-budget", bool batchRelative = false, float bonus = 0f, bool broken = false, IReadOnlyDictionary<string, string>? given = null) : IRewardFunction
+    {
+        public string Name => name;
+
+        public string Summary => "the reference answer within a length budget (the reinforcement contract tests)";
+
+        public IReadOnlyList<string> Keys { get; } = ["budget"];
+
+        public ValueTask<float[]> ScoreAsync(IReadOnlyList<RewardInput> inputs, IReadOnlyDictionary<string, string>? options = null, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (broken)
+            {
+                throw new InvalidOperationException("the app's reward broke");
+            }
+
+            int budget = 10;
+            foreach (var (key, value) in options ?? given ?? new Dictionary<string, string>())
+            {
+                budget = key == "budget" ? int.Parse(value, CultureInfo.InvariantCulture)
+                    : throw new ArgumentException($"The reward {Name} does not take the option '{key}'; it takes: {string.Join(", ", Keys)}.");
+            }
+
+            float[] scores = [.. inputs.Select(i => (i.Answer == i.Reference ? 1f : 0f) - 0.1f * Math.Max(0, i.Answer.Length - budget) + bonus)];
+            if (batchRelative && scores.Length > 0)
+            {
+                float mean = scores.Average();
+                for (int i = 0; i < scores.Length; i++)
+                {
+                    scores[i] -= mean;
+                }
+            }
+
+            return ValueTask.FromResult(scores);
+        }
+    }
 
     // Discounted returns per episode (bootstrapped from a truncated episode's final value), the advantage the return less
     // the value estimate when there is one; the noisy one adds a draw of its own, the broken one throws.
-    internal sealed class ReturnsEstimator(string name = "reinforcement-test-returns", bool usesValues = false, bool noisy = false, bool broken = false, float shift = 0f)
+    internal sealed class ReturnsEstimator(string name = "reinforcement-test-returns", bool usesValues = false, bool noisy = false, bool broken = false, float shift = 0f, IReadOnlyDictionary<string, string>? given = null)
         : IAdvantageEstimator
     {
         public string Name => name;
 
         public string Summary => "discounted returns, less a baseline when values are given (the reinforcement contract tests)";
+
+        public IReadOnlyList<string> Keys { get; } = ["gamma"];
 
         public bool UsesValues => usesValues;
 
@@ -44,10 +181,10 @@ internal abstract partial class Tests
             }
 
             float gamma = 1f;
-            foreach (var (key, value) in options ?? new Dictionary<string, string>())
+            foreach (var (key, value) in options ?? given ?? new Dictionary<string, string>())
             {
                 gamma = key == "gamma" ? float.Parse(value, CultureInfo.InvariantCulture)
-                    : throw new ArgumentException($"The estimator {Name} does not take the option '{key}'; it takes: gamma.");
+                    : throw new ArgumentException($"The estimator {Name} does not take the option '{key}'; it takes: {string.Join(", ", Keys)}.");
             }
 
             int end = 0;
@@ -63,6 +200,55 @@ internal abstract partial class Tests
                     advantages[t] = g - (input.HasValues ? input.Values[t] : 0f) + shift + (noisy ? Random.Shared.NextSingle() * 1e-3f : 0f);
                 }
             }
+        }
+    }
+
+    // PPO's clipped ratio (min of ratio·A and clip(ratio)·A), a k3 KL to the reference and a squared value error, averaged
+    // over the step's units; the detached one cuts the gradient, the broken one throws.
+    internal sealed class ClippedLoss(string name = "reinforcement-test-clipped", bool detached = false, bool broken = false, float shift = 0f, IReadOnlyDictionary<string, string>? given = null) : IPolicyLoss
+    {
+        public string Name => name;
+
+        public string Summary => "a clipped ratio with a KL penalty (the reinforcement contract tests)";
+
+        public IReadOnlyList<string> Keys { get; } = ["clip", "kl"];
+
+        public Tensor Loss(PolicyLossInput input, IReadOnlyDictionary<string, string>? options = null)
+        {
+            if (broken)
+            {
+                throw new InvalidOperationException("the app's loss broke");
+            }
+
+            float clip = 0.2f, kl = 0.05f;
+            foreach (var (key, value) in options ?? given ?? new Dictionary<string, string>())
+            {
+                switch (key)
+                {
+                    case "clip": clip = float.Parse(value, CultureInfo.InvariantCulture); break;
+                    case "kl": kl = float.Parse(value, CultureInfo.InvariantCulture); break;
+                    default: throw new ArgumentException($"The policy loss {Name} does not take the option '{key}'; it takes: {string.Join(", ", Keys)}.");
+                }
+            }
+
+            var logp = detached ? input.LogProbabilities.Detach() : input.LogProbabilities;
+            var ratio = (logp - input.BehaviorLogProbabilities).Exp();
+            var a = ratio * input.Advantages;
+            var b = ratio.Clamp(1f - clip, 1f + clip) * input.Advantages;
+            var objective = (a + b - (a - b).Abs()) * 0.5f;                            // min(a, b)
+            var loss = -objective.Sum() / input.StepUnits;
+            if (input.ReferenceLogProbabilities is { } reference)
+            {
+                var d = reference - logp;
+                loss = loss + (d.Exp() - d - 1f).Sum() * (kl / input.StepUnits);
+            }
+
+            if (input.Values is { } values)
+            {
+                loss = loss + (values - input.Returns!).Square().Sum() * (0.5f / input.StepUnits);
+            }
+
+            return shift == 0f ? loss : loss + shift;
         }
     }
 
@@ -145,6 +331,126 @@ internal abstract partial class Tests
         }
     }
 
+    internal static void ReinforcementEnvironmentSuite(Device device)
+    {
+        _ = device;
+        var report = Conformance.CheckEnvironmentKind<float[], int>(new CorridorKind(), (random, _) => random.Next(2));
+        report.ThrowIfFailed();
+        foreach (string check in new[] { "a step before the first reset is refused", "a finished episode must be reset: stepping it again is refused",
+                     "the same environment reset with the same seed replays the episode", "a new environment of the kind replays the episode from its seed",
+                     "environments run at once give the steps of one alone", "a cancelled step throws OperationCanceledException", "an option it does not take is refused, naming it",
+                     "observations are in the observation space" })
+        {
+            Check(report.Entries.Any(e => e.Name == check && e.Status == CheckStatus.Passed), $"{check}:\n{report}");
+        }
+
+        Conformance.CheckEnvironmentKind<float[], int>(new CorridorKind(), (random, _) => random.Next(2), new Dictionary<string, string> { ["length"] = "3", ["limit"] = "4" })
+            .ThrowIfFailed();
+        var shared = Conformance.CheckEnvironmentKind<float[], int>(new CorridorKind("reinforcement-test-shared", sharedSlips: true), (random, _) => random.Next(2));
+        Check(!shared.Passed && shared.Failures.Any(f => f.Check == "the same environment reset with the same seed replays the episode"), $"shared draws fail the replay:\n{shared}");
+        var wrongTypes = Conformance.CheckEnvironmentKind<float[], float>(new CorridorKind(), (random, _) => 0f, options: new ContractCheckOptions { RandomCases = 0 });
+        Check(wrongTypes.Failures.Any(f => f.Check == "the observation and action types asked for") && wrongTypes.Failures.Any(f => f.Check == "creates an environment of the types asked for"),
+            $"the wrong action type is reported:\n{wrongTypes}");
+    }
+
+    internal static readonly RewardInput[] RewardSamples =
+    [
+        new("2 + 2?", "4", "4"),
+        new("The capital of France?", "Paris, which is the capital", "Paris"),
+        new("Say nothing.", "", null),
+        new("Fix the test.", "done", "done", new EpisodeInfo().Set(new EpisodeInfoKey<string>("tests"), "3/3")),
+    ];
+
+    internal static void ReinforcementRewardSuite(Device device)
+    {
+        _ = device;
+        var report = Conformance.CheckRewardFunction(new BudgetReward(), RewardSamples);
+        report.ThrowIfFailed();
+        foreach (string check in new[] { "a batch scores what its inputs score one by one", "the same scores from two calls at once", "an option by key is refused, naming it",
+                     "a cancelled call throws OperationCanceledException", "no score for no input" })
+        {
+            Check(report.Entries.Any(e => e.Name == check && e.Status == CheckStatus.Passed), $"{check}:\n{report}");
+        }
+
+        Conformance.CheckRewardFunction(new BudgetReward(given: new Dictionary<string, string> { ["budget"] = "3" }), RewardSamples,
+            reference: new BudgetReward("another", given: new Dictionary<string, string> { ["budget"] = "3" })).ThrowIfFailed();
+        var relative = Conformance.CheckRewardFunction(new BudgetReward("reinforcement-test-relative", batchRelative: true), RewardSamples);
+        Check(!relative.Passed && relative.Failures.Any(f => f.Check == "a batch scores what its inputs score one by one"), $"a batch-relative reward fails:\n{relative}");
+        var differs = Conformance.CheckRewardFunction(new BudgetReward(), RewardSamples, reference: new BudgetReward(bonus: 0.5f));
+        Check(differs.Failures.Any(f => f.Check == "agrees with the reference"), $"a reward that differs from its reference fails:\n{differs}");
+    }
+
+    internal static void ReinforcementEstimatorSuite(Device device)
+    {
+        _ = device;
+        var report = Conformance.CheckAdvantageEstimator(new ReturnsEstimator());
+        report.ThrowIfFailed();
+        foreach (string check in new[] { "every step gets a finite advantage and return", "the same input gives the same output, bit for bit", "the same output from several threads at once",
+                     "outputs of the wrong length are refused", "an option by key is refused, naming it" })
+        {
+            Check(report.Entries.Any(e => e.Name == check && e.Status == CheckStatus.Passed), $"{check}:\n{report}");
+        }
+
+        var baseline = Conformance.CheckAdvantageEstimator(new ReturnsEstimator("reinforcement-test-baseline", usesValues: true, given: new Dictionary<string, string> { ["gamma"] = "0.9" }),
+            reference: new ReturnsEstimator("another", usesValues: true, given: new Dictionary<string, string> { ["gamma"] = "0.9" }));
+        baseline.ThrowIfFailed();
+        Check(baseline.Entries.Any(e => e.Name == "an input without values is refused (the estimator uses them)" && e.Status == CheckStatus.Passed)
+              && baseline.Entries.Any(e => e.Name == "agrees with the reference" && e.Status == CheckStatus.Passed), $"with values and a reference:\n{baseline}");
+        var noisy = Conformance.CheckAdvantageEstimator(new ReturnsEstimator("reinforcement-test-noisy", noisy: true));
+        Check(!noisy.Passed && noisy.Failures.Any(f => f.Check == "the same input gives the same output, bit for bit"), $"a noisy estimator fails:\n{noisy}");
+    }
+
+    internal static void ReinforcementLossSuite(Device device)
+    {
+        _ = device;
+        var report = Conformance.CheckPolicyLoss(new ClippedLoss(), reference: new ClippedLoss("another"));
+        report.ThrowIfFailed();
+        foreach (string check in new[] { "a one-element loss", "the same loss every time", "the gradient reaches the log-probabilities",
+                     "the gradient agrees with central differences where the loss is smooth", "an option by key is refused, naming it", "agrees with the reference" })
+        {
+            Check(report.Entries.Any(e => e.Name == check && e.Status == CheckStatus.Passed), $"{check}:\n{report}");
+        }
+
+        Conformance.CheckPolicyLoss(new ClippedLoss(given: new Dictionary<string, string> { ["clip"] = "0.1", ["kl"] = "0.5" }), needsReference: true, needsValues: true).ThrowIfFailed();
+        var detached = Conformance.CheckPolicyLoss(new ClippedLoss("reinforcement-test-detached", detached: true));
+        Check(!detached.Passed && detached.Failures.Any(f => f.Check == "the gradient reaches the log-probabilities"), $"a loss cut from the log-probabilities fails:\n{detached}");
+        var differs = Conformance.CheckPolicyLoss(new ClippedLoss(), reference: new ClippedLoss(shift: 0.5f));
+        Check(differs.Failures.Any(f => f.Check == "agrees with the reference"), $"a loss that differs from its reference fails:\n{differs}");
+    }
+
+    internal static void ReinforcementRegistries(Device device)
+    {
+        _ = device;
+        const string None = "ReinforcementTestNobody";
+
+        // Every "not registered" names what was handed over (or the library's own names) and how an app's own is handed over.
+        ThrowsNaming<NotSupportedException>(() => ReinforcementTrainer.Kind(None, TestKinds), "an unknown environment kind", $"'{None}' is not registered", "prompts", "cartpole");
+        ThrowsNaming<NotSupportedException>(() => TextRewards.ScoreAsync(None, RewardSamples).AsTask().GetAwaiter().GetResult(), "an unknown reward",
+            $"'{None}' is not registered", "handed over: none", "regex", "exact");
+        ThrowsNaming<NotSupportedException>(() => ReinforcementChoices.Estimator(None, new ReinforcementOptions()), "an unknown estimator", $"'{None}' is not registered", "gae",
+            "ReinforcementTrainer.Estimator");
+        ThrowsNaming<NotSupportedException>(() => ReinforcementChoices.PolicyLoss(new ReinforcementOptions { Algorithm = None }), "an unknown loss", $"'{None}' is not registered", "grpo",
+            "ReinforcementTrainer.Loss");
+
+        // An app's environment kind: handed over, found by its name ignoring case, named in a miss.
+        var corridor = new CorridorKind();
+        IReadOnlyList<IEnvironmentKind> kinds = [corridor];
+        Check(ReferenceEquals(ReinforcementTrainer.Kind(CorridorName.ToUpperInvariant(), kinds), corridor), "an app's kind is found by its name, ignoring case");
+        ThrowsNaming<NotSupportedException>(() => ReinforcementTrainer.Kind(None, kinds), "the message lists the kinds handed over", CorridorName);
+        using (var environment = (IEnvironment<float[], int>)ReinforcementTrainer.Kind(CorridorName, kinds).Create(new EnvironmentRequest(Seed: 3)))
+        {
+            Check(environment.ActionSpace.Equals(Space.Discrete(2)) && environment.Reset(1).Length == 1, "a typed environment of the kind handed over");
+        }
+
+        // An app's reward, estimator and loss: handed over as themselves, used before the library's of the same name.
+        var reward = new BudgetReward();
+        float[] scored = TextRewards.ScoreAsync(reward.Name.ToUpperInvariant(), RewardSamples, rewards: [reward]).AsTask().GetAwaiter().GetResult();
+        Check(scored.SequenceEqual(reward.ScoreAsync(RewardSamples).AsTask().GetAwaiter().GetResult()), "a reward handed over is found by its name before the library's");
+        var budget3 = TextRewards.ScoreAsync(reward.Name, RewardSamples, new Dictionary<string, string> { [$"{reward.Name}.budget"] = "3" }, [reward]).AsTask().GetAwaiter().GetResult();
+        Check(budget3.SequenceEqual(new BudgetReward(given: new Dictionary<string, string> { ["budget"] = "3" }).ScoreAsync(RewardSamples).AsTask().GetAwaiter().GetResult()),
+            "its term's options reach it as they are");
+    }
+
     internal static void ReinforcementPackages(Device device)
     {
         _ = device;
@@ -155,5 +461,7 @@ internal abstract partial class Tests
         string plugins = File.ReadAllText(Path.Combine(root, "src", "Idrak.Reinforcement.Plugins", "Idrak.Reinforcement.Plugins.csproj"));
         var pluginReferences = System.Text.RegularExpressions.Regex.Matches(plugins, "<ProjectReference Include=\"([^\"]+)\"").Select(m => Path.GetFileNameWithoutExtension(m.Groups[1].Value.Replace('\\', '/'))).ToList();
         Check(pluginReferences.Order(StringComparer.Ordinal).SequenceEqual(["Idrak.Reinforcement", "Idrak.Text", "Idrak.Text.Plugins"]), $"Idrak.Reinforcement.Plugins references {string.Join(", ", pluginReferences)}");
+        Check(Idrak.Reinforcement.Plugins.Classic.ClassicControlPlugin.Kinds.Count == 4 && typeof(Idrak.Reinforcement.Plugins.Coding.CodingEnvironmentKind).Assembly.GetName().Name == "Idrak.Reinforcement.Plugins",
+            "the plug-in package holds the classic kinds (R6) and the coding kind (R4) with its C# variant (R4b), each handed over by its caller");
     }
 }

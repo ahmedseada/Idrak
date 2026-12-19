@@ -607,12 +607,12 @@ internal abstract partial class DesktopTests : Tests
                     $"{device}: refused peers fall back through host memory, said once for the pair: {string.Join("; ", fallbacks)}");
             }
 
-            // Two physical GPUs of one kind, where this machine has them: the peer path or its fallback, as the driver says.
+            // Two physical CUDA or Vulkan devices of one kind, where this machine has them: the peer path or its fallback, as the driver says.
             var gpus = Idrak.Gpu.BuiltInDevices.All.Kinds.SelectMany(k => k.Devices).Where(d => d.Found.Listed).Where(d => d.Type == device.Type && d.Type != DeviceType.Cpu).ToList();
             if (gpus.Count < 2)
             {
                 Console.WriteLine(device.Type == DeviceType.Cpu
-                    ? "    skipped: copies between two physical GPUs (a GPU run of this test checks them where a machine has two)"
+                    ? "    skipped: copies between two physical CUDA or Vulkan devices (a CUDA or Vulkan run of this test checks them where a machine has two)"
                     : $"    skipped: copies between two physical {device.Type} devices (this machine lists {gpus.Count})");
             }
             else

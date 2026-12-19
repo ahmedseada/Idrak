@@ -396,7 +396,7 @@ internal abstract partial class DesktopTests : Tests
     }
 
     private static readonly MachineFacts ClusterFacts = new("desk", "192.168.1.10", "eth0", 1e9,
-        [new MachineDevice("cpu", DeviceType.Cpu, 32L << 30, "CPU"), new MachineDevice("cuda:0", DeviceType.Cuda, 16L << 30, "a GPU")]);
+        [new MachineDevice("cpu", DeviceType.Cpu, 32L << 30, "CPU"), new MachineDevice("cuda:0", DeviceType.Cuda, 16L << 30, "a CUDA device")]);
 
     private static void ClusterBuilder(Device device)
     {
@@ -422,7 +422,7 @@ internal abstract partial class DesktopTests : Tests
         Check(byKey["node.1.name"].Default == "desk" && byKey["node.1.address"].Default == "192.168.1.10:29500" && byKey["node.1.devices"].Default == "cuda:0"
               && byKey["node.1.device.1.memory"].Default == "8GB" && byKey["node.2.device.1.memory"].Default == "16GB" && byKey["inter-node"].Default == "ethernet-1g"
               && byKey["inter-node"].Suggestion!.Contains("eth0"),
-            "the defaults come from the facts: the host name, its address, the GPU, its memory split between the ranks on it, the adapter's speed");
+            "the defaults come from the facts: the host name, its address, the CUDA device, its memory split between the ranks on it, the adapter's speed");
         Check(!byKey.ContainsKey("intra-node"), "no intra-node question when no node has different devices");
         var topology = builder.Build();
         Check(topology.WorldSize == 4 && topology.Coordinator == "192.168.1.10:29500" && topology.Nodes[2].Devices[0].MemoryBytes == 6L << 30, "the topology the answers describe");
@@ -437,7 +437,7 @@ internal abstract partial class DesktopTests : Tests
         ThrowsNaming<ArgumentException>(() => _ = new TopologyBuilder(ClusterFacts, new Dictionary<string, string> { ["gpus"] = "1" }), "an unknown key", "gpus");
 
         // Ranks on one card share its memory whichever backend each names (vulkan:0 beside cuda:0); a bare number is refused.
-        var twins = ClusterFacts with { Devices = [.. ClusterFacts.Devices, new MachineDevice("vulkan:0", DeviceType.Vulkan, 16L << 30, "a GPU (the card cuda:0 drives)", "cuda:0")] };
+        var twins = ClusterFacts with { Devices = [.. ClusterFacts.Devices, new MachineDevice("vulkan:0", DeviceType.Vulkan, 16L << 30, "a Vulkan device (the card cuda:0 drives)", "cuda:0")] };
         var shared = new TopologyBuilder(twins, new Dictionary<string, string> { ["nodes"] = "1", ["node.1.devices"] = "cuda:0,cuda:0,vulkan:0" });
         while (shared.Next is { } q && !q.Key.EndsWith(".memory", StringComparison.Ordinal))
         {
