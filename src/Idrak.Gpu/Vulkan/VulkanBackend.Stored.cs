@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Numerics;
+using Idrak.Gpu.Cuda;
+
+namespace Idrak.Gpu.Vulkan;
+
+// The key/value caches of stored rows (KeyValueLayouts.Stored) on Vulkan: rows of bfloat16 values and rows of int8 codes
+// after their float32 scale, told from the row type's description (PtxKernels.StoredReadOf; float16 rows are the float16
+// cache's own kernels'). Each way has its write, rounding each row once as KeyValueLayouts.RoundRows does, and its span
+// kernel (VulkanKernels.Stored.cs), which every attention over such a cache runs, reading the rows as stored.
+internal sealed partial class VulkanBackend : IStoredKeyValueBackend
+{
+    // The stored caches' kernels: a slot per form, width class and reductions (subgroups or not), built on first use.
+    private readonly VulkanKernel?[] _storedKernels = new VulkanKernel?[VulkanKernels.StoredForms * WidthClasses * 2];
+    private readonly Lock _storedLock = new();
+
+    // Why a cache tensor of `bytes` bytes of rows of `row` would not be held here: rows no kernel here reads, a head size
+    // they do not take, kernels off, a kernel binding more storages than the device gives a stage, or a tensor larger than
+    // one storage the kernels bind (they have no windowed form; the host's would read the cache through its type).
+    string? IStoredKeyValueBackend.WhyNoStoredKeyValues(IElementType row, int dim, long bytes)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var read = PtxKernels.StoredReadOf(row.Description);
+        if (VulkanKernels.StoredFormsOf(read) is not var (write, spans))
+        {
+            return $"{Name}'s kernels read cache rows of bfloat16 values and of int8 codes after their float32 scale (float16 rows are the float16 cache's own), not {row.Name}";
+        }
+
+        if (KernelsOff)
+        {
+            return $"{Name}'s kernels are off (IDRAK_VULKAN_KERNELS=0)";
+        }
+
+        if (StoredDim(read, dim) is { } refusal)
+        {
+            return $"{Name} holds caches of {row.Name} of head sizes {refusal}, not {dim}";
+        }
+
+        foreach (var form in new[] { write, spans })
+        {
+            if (StoredKernel(form, Width, Limits.SubgroupReductions).Bindings > _physical.Properties.MaxPerStageDescriptorStorageBuffers)
+            {
+                return $"{Name} binds fewer storages a stage than its cache kernels of {row.Name} take";
+            }
+        }
+
+        return bytes > 4L * int.MaxValue || BlockBytes((int)((bytes + 3) / 4)) > MaxStorageBytes
+            ? $"its {bytes:N0} bytes a layer's keys exceed the {MaxStorageBytes:N0} bytes a storage {Name} binds" : null;
+    }
+
+    void IStoredKeyValueBackend.KeyValueWriteStored(IElementType row, Storage keys, Storage values, Storage cacheKeys, Storage cacheValues, Storage position,
+        int heads, int steps, int capacity, int dim)
+    {
+        var (read, write, _) = StoredFits(row, dim, keys, values, cacheKeys, cacheValues, position);
+        if (heads <= 0 || steps <= 0)
+        {
+            return;
+        }
+
+        Span<byte> b = stackalloc byte[16];
+        if (read == PtxKernels.StoredRead.Codes8)
+        {
+            // A workgroup a row: the keys' rows, then the values'.
+            DispatchKernel(StoredKernel(write, Width, Limits.SubgroupReductions), RowGroups(2L * heads * steps), 1, 1, [keys, values, cacheKeys, cacheValues, position],
+                new Push(b).I(heads).I(steps).I(capacity).I(dim).Bytes);
+            return;
+        }
+
+        long n = 2L * heads * steps * (dim / 2);                              // the keys' words, then the values'
+        DispatchKernel(StoredKernel(write, Width, Limits.SubgroupReductions), GridGroups(n), 1, 1, [keys, values, cacheKeys, cacheValues, position],
+            new Push(b).I(heads).I(steps).I(capacity).I(dim / 2).Bytes);
+    }
+
+    void IStoredKeyValueBackend.AttentionSpansStored(IElementType row, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position,
+        Storage? bias, Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
+        AttentionVariant variant)
+    {
+        var (_, _, spans) = StoredFits(row, dim, q, keys, values, y);
+        if ((starts is null) != (ends is null) || starts is null && position is null || kvHeads <= 0 || heads % kvHeads != 0)
+        {
+            throw new ArgumentException($"Attention over a cache of {row.Name} takes either both tables of ranges or the position, and query heads in whole groups of the cache's rows.");
+        }
+
+        ReadOnlySpan<Storage?> optional = [starts, ends, position, bias];
+        foreach (var s in optional)
+        {
+            if (s is not null)
+            {
+                StoredFits(row, dim, s);
+            }
+        }
+
+        if (heads <= 0 || rows <= 0)
+        {
+            return;
+        }
+
+        // Absent operands are bound to q (not read): flags bit 0 the tables, bit 1 the bias (as the float16 span kernel's).
+        int flags = (starts is null ? 0 : 1) | (bias is null ? 0 : 2);
+        Span<Storage> storages = [q, keys, values, starts ?? q, ends ?? q, position ?? q, bias ?? q, y];
+        Span<byte> b = stackalloc byte[52];
+        var push = new Push(b).I(heads).I(rows).I(capacity).I(dim).I(heads / kvHeads).I(Math.Max(1, headsPerTable)).F(scale).F(variant.Softcap).I(flags)
+            .I(Math.Max(1, steps)).I(variant.Window).I(Math.Max(1, biasRows)).I(biasColumns).Bytes;
+        int rowsPerBlock = VulkanKernels.TiledAttentionRows(Width);
+        long blocks = (long)heads * ((rows + rowsPerBlock - 1) / rowsPerBlock);
+        DispatchKernel(StoredKernel(spans, Width, Limits.SubgroupReductions), RowGroups(blocks), 1, 1, storages, push);
+    }
+
+    // The head sizes the kernels of `read` take, or null where they take `dim`: even (bfloat16, two values a word) or a
+    // multiple of 4 (int8 codes, four a word), up to the attention kernels' largest.
+    private static string? StoredDim(PtxKernels.StoredRead read, int dim) =>
+        read == PtxKernels.StoredRead.Codes8
+            ? dim > 0 && dim % 4 == 0 && dim <= VulkanKernels.AttentionMaxDim ? null : $"a multiple of 4 up to {VulkanKernels.AttentionMaxDim}"
+            : dim > 0 && dim % 2 == 0 && dim <= VulkanKernels.AttentionMaxDim ? null : $"even up to {VulkanKernels.AttentionMaxDim}";
+
+    // A stored cache's operation runs on the device only: rows its kernels read, the head size held and every storage in
+    // one binding, else it is refused naming the reason (no host path holds such a cache here).
+    private (PtxKernels.StoredRead Read, VulkanKernels.StoredForm Write, VulkanKernels.StoredForm Spans) StoredFits(IElementType row, int dim,
+        params ReadOnlySpan<Storage> storages)
+    {
+        var read = PtxKernels.StoredReadOf(row.Description);
+        if (VulkanKernels.StoredFormsOf(read) is not var (write, spans) || StoredDim(read, dim) is not null)
+        {
+            throw new NotSupportedException($"A key/value cache of {row.Name} of head size {dim} has no kernels on {Name}.");
+        }
+
+        if (!Fit(storages))
+        {
+            throw new NotSupportedException(KernelsOff
+                ? $"A key/value cache of {row.Name} needs {Name}'s kernels, which IDRAK_VULKAN_KERNELS=0 turned off."
+                : $"A key/value cache of {row.Name}'s storage is larger than {Name} binds ({MaxStorageBytes:N0} bytes); cache float32 there (IDRAK_KV_CACHE_TYPE=float32).");
+        }
+
+        return (read, write, spans);
+    }
+
+    // The stored cache's kernel of `form` at `width`, its reductions in subgroups where the device has them and `subgroups`
+    // asks: built into its slot the first time.
+    private VulkanKernel StoredKernel(VulkanKernels.StoredForm form, int width, bool subgroups)
+    {
+        bool sub = subgroups && Limits.SubgroupReductions;
+        int slot = ((int)form * WidthClasses + BitOperations.Log2((uint)width) - BitOperations.Log2(VulkanKernels.MinWidth)) * 2 + (sub ? 1 : 0);
+        if (Volatile.Read(ref _storedKernels[slot]) is { } built)
+        {
+            return built;
+        }
+
+        lock (_storedLock)
+        {
+            if (_storedKernels[slot] is not { } kept)
+            {
+                kept = new VulkanKernel(VulkanKernels.Stored(form, width, sub ? Math.Min(width, Limits.Butterfly) : 0));
+                Volatile.Write(ref _storedKernels[slot], kept);
+            }
+
+            return kept;
+        }
+    }
+}

@@ -62,8 +62,14 @@ internal static partial class VulkanKernels
     // from position[0]: row i's last slot min(position + i % steps, keyRows - 1), its first that one's window back (0: from
     // slot 0). With flags bit 1, bias[((h · rows + i) mod biasRows) · biasColumns + slot] is added to the soft-capped
     // scaled score of each slot the row sees (slots past biasColumns: none).
-    private static SpirvKernel SpanAttention(string name, bool logSumExp, bool half = false)
+    //
+    // With `form` (half only): the cache's rows of another stored type (VulkanKernels.Stored.cs): Brain16, bfloat16 values
+    // two a word as the float16 cache's, each widened as bfloat16's (its bits a float32's high half); Codes8, rows of
+    // 1 + dim / 4 words, the row's float32 scale then its int8 codes four a word, staged as stored, each code widened in a
+    // register, a key's score its scale times the dot of its codes, a value's weight times its scale.
+    private static SpirvKernel SpanAttention(string name, bool logSumExp, bool half = false, Idrak.Gpu.Cuda.PtxKernels.StoredRead form = Idrak.Gpu.Cuda.PtxKernels.StoredRead.Half16)
     {
+        bool codes = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Codes8, brain = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Brain16;
         int width = Block, rows = TiledAttentionRows(width), tile = TiledAttentionPositions(width);
         const int Depth = TiledAttentionDepth, Stride = Depth + 1, Words = Depth / 2, WordStride = Words + 1;
         int outputs = AttentionMaxDim / tile, perStage = Depth / tile, stages = AttentionMaxDim / Depth;
@@ -111,7 +117,7 @@ internal static partial class VulkanKernels
         var queries = k.Shared("queries", rows * Stride);
         var staged = half ? null : k.Shared("staged", tile * Stride);
         var stagedWords = half ? k.SharedWords("stagedWords", tile * WordStride) : null;
-        var words = half ? dim / 2 : dim;                                    // a cached row's words
+        var words = !half ? dim : codes ? dim / 4 + 1 : dim / 2;            // a cached row's words (int8 rows: the scale's, then the codes')
         var scores = k.Shared("scores", width);
         var maxes = k.Shared("max", rows);
         var alphas = k.Shared("alpha", rows);
@@ -193,7 +199,12 @@ internal static partial class VulkanKernels
                             k.If(d0 + e < dim, () => value.V = q[(queryBase + k.Min(r0 + qr, rowCount - 1)) * dim + d0 + e]);
                             queries[qr * Stride + e] = value.V;
                         });
-                        if (half)
+                        if (codes)
+                        {
+                            StageWords(k, tid, width, stagedWords!, tile, WordStride, (kc, e) => (c0 + kc < end) & (d0 + 4 * e < dim),
+                                (kc, e) => keys.UInt((first + c0 + kc) * words + 1 + d0 / 4 + e), Depth / 4);
+                        }
+                        else if (half)
                         {
                             StageWords(k, tid, width, stagedWords!, tile, WordStride, (kc, e) => (c0 + kc < end) & (d0 + 2 * e < dim),
                                 (kc, e) => keys.UInt((first + c0 + kc) * words + d0 / 2 + e));
@@ -210,7 +221,9 @@ internal static partial class VulkanKernels
                         }
 
                         k.Barrier();
-                        var sum = half ? HalfDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V) : score.V;
+                        var sum = codes ? CodesDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V)
+                            : brain ? BrainDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V)
+                            : half ? HalfDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V) : score.V;
                         for (int e = 0; e < (half ? 0 : Depth); e++)
                         {
                             sum = k.Fma(queries[r * Stride + e], staged![c * Stride + e], sum);
@@ -219,6 +232,14 @@ internal static partial class VulkanKernels
                         score.V = sum;
                         k.Barrier();                                              // the stage is read before the next is written
                     });
+
+                    if (codes)
+                    {
+                        // The key's scale, applied once to the dot of its codes.
+                        var keyScale = k.Local(0f);
+                        k.If(c0 + c < end, () => keyScale.V = keys.UInt((first + c0 + c) * words).AsFloat());
+                        score.V = score.V * keyScale.V;
+                    }
 
                     var seen = (c0 + c < hi) & (c0 + c >= lo) & member;
                     var scaled = Capped(k, score.V * scale, softcap);
@@ -280,7 +301,12 @@ internal static partial class VulkanKernels
                         int stage = s;
                         k.If(k.Int(stage * Depth) < dim, () =>
                         {
-                            if (half)
+                            if (codes)
+                            {
+                                StageWords(k, tid, width, stagedWords!, tile, Depth / 4, (vc, e) => (vc < positions) & (stage * Depth + 4 * e < dim),
+                                    (vc, e) => values.UInt((first + c0 + vc) * words + 1 + stage * (Depth / 4) + e), Depth / 4);
+                            }
+                            else if (half)
                             {
                                 StageWords(k, tid, width, stagedWords!, tile, Words, (vc, e) => (vc < positions) & (stage * Depth + 2 * e < dim),
                                     (vc, e) => values.UInt((first + c0 + vc) * words + stage * Words + e));
@@ -305,10 +331,14 @@ internal static partial class VulkanKernels
 
                             k.For(k.Int(0), positions, 1, vc =>
                             {
-                                var p = scores[r * tile + vc];
+                                // An int8 row's weight times its scale (the codes widened as they are added).
+                                var p = codes ? scores[r * tile + vc] * values.UInt((first + c0 + vc) * words).AsFloat() : scores[r * tile + vc];
                                 for (int i = 0; i < perStage; i++)
                                 {
-                                    var v = half ? k.HalfOf(stagedWords![vc * Words + c.ShiftRight(k.Int(1)) + i * (tile / 2)], c & 1)
+                                    var v = codes ? k.BitFieldSExtract(stagedWords![vc * (Depth / 4) + c.ShiftRight(k.Int(2)) + i * (tile / 4)].AsInt(),
+                                            (c & 3).ShiftLeft(k.Int(3)), k.Int(8)).ToFloat()
+                                        : brain ? BrainOf(k, stagedWords![vc * Words + c.ShiftRight(k.Int(1)) + i * (tile / 2)], c & 1)
+                                        : half ? k.HalfOf(stagedWords![vc * Words + c.ShiftRight(k.Int(1)) + i * (tile / 2)], c & 1)
                                         : staged![vc * Depth + c + i * tile];
                                     sums[i].V = k.Fma(p, v, sums[i].V);
                                 }

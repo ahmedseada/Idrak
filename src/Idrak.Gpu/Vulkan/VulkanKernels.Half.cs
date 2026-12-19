@@ -85,12 +85,11 @@ internal static partial class VulkanKernels
     // words into `staged` (row j from word j · stride), word e of row j from load(j, e) where inside(j, e), else 0 (past
     // the cache's rows or the head), the workgroup's invocations taking the words in turn.
     private static void StageWords(KernelBuilder k, Val tid, int width, SharedWords staged, int rows, int stride, Func<Val, Val, Val> inside,
-        Func<Val, Val, Val> load)
+        Func<Val, Val, Val> load, int perRow = TiledAttentionDepth / 2)
     {
-        const int PerRow = TiledAttentionDepth / 2;
-        k.For(tid, k.Int(rows * PerRow), width, i =>
+        k.For(tid, k.Int(rows * perRow), width, i =>
         {
-            var (j, e) = (i / PerRow, i % PerRow);
+            var (j, e) = (i / perRow, i % perRow);
             var word = k.Local(k.UInt(0));
             k.If(inside(j, e), () => word.V = load(j, e));
             staged[j * stride + e] = word.V;

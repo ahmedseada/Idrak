@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak.Gpu.Cuda;
+
+namespace Idrak.Gpu.Vulkan;
+
+// The key/value caches of stored rows (VulkanBackend.Stored.cs, KeyValueLayouts.Stored), read the way the row type's
+// description says (PtxKernels.StoredReadOf): rows of bfloat16 values two a word as the float16 cache's, or rows of
+// 1 + dim / 4 words, the row's float32 scale then its int8 codes four a word. Each way has its write, rounding each row
+// once as KeyValueLayouts.RoundRows does (the same bits as the CPU's and CUDA's), and its span kernel (SpanAttention's
+// stored forms), which every attention over such a cache runs. A kernel is made by its form, an index the code names.
+internal static partial class VulkanKernels
+{
+    /// <summary>The stored caches' kernels, one slot each a backend keeps per width (<see cref="StoredForms"/> of them).</summary>
+    internal enum StoredForm
+    {
+        /// <summary>kv_write_sb: keys and values rounded into rows of bfloat16 values.</summary>
+        BrainWrite,
+
+        /// <summary>attention_spans_sb: every attention over rows of bfloat16 values.</summary>
+        BrainSpans,
+
+        /// <summary>kv_write_s8: keys and values rounded into rows of int8 codes after their scale.</summary>
+        CodesWrite,
+
+        /// <summary>attention_spans_s8: every attention over rows of int8 codes after their scale.</summary>
+        CodesSpans,
+    }
+
+    /// <summary>The number of <see cref="StoredForm"/>s.</summary>
+    internal const int StoredForms = 4;
+
+    /// <summary>The write and span forms of rows read as <paramref name="read"/>, or null where no kernel here reads them.</summary>
+    internal static (StoredForm Write, StoredForm Spans)? StoredFormsOf(PtxKernels.StoredRead read) => read switch
+    {
+        PtxKernels.StoredRead.Brain16 => (StoredForm.BrainWrite, StoredForm.BrainSpans),
+        PtxKernels.StoredRead.Codes8 => (StoredForm.CodesWrite, StoredForm.CodesSpans),
+        _ => null,
+    };
+
+    /// <summary>The stored cache's kernel of <paramref name="form"/> for workgroups of <paramref name="width"/>, as <see cref="Half"/> builds its own.</summary>
+    public static SpirvKernel Stored(StoredForm form, int width, int butterfly = 0)
+    {
+        CheckWidth(width, butterfly);
+        return Building(width, butterfly, form switch
+        {
+            StoredForm.BrainWrite => BrainWrite,
+            StoredForm.BrainSpans => static () => SpanAttention("attention_spans_sb", logSumExp: false, half: true, PtxKernels.StoredRead.Brain16),
+            StoredForm.CodesWrite => CodesWrite,
+            StoredForm.CodesSpans => static () => SpanAttention("attention_spans_s8", logSumExp: false, half: true, PtxKernels.StoredRead.Codes8),
+            _ => throw new ArgumentOutOfRangeException(nameof(form), form, "A stored cache kernel's form."),
+        });
+    }
+
+    // cacheKeys[h, position[0] + t, w] = keys[h, t, 2w] and keys[h, t, 2w + 1] rounded to bfloat16 into one word, and the
+    // values alike: one invocation a word, the keys' words then the values' (n = heads · steps · words each); slots past
+    // the capacity are not written.
+    private static SpirvKernel BrainWrite()
+    {
+        var k = new KernelBuilder("kv_write_sb", Block);
+        var (keys, values, cacheKeys, cacheValues, position) = (k.Buffer("keys"), k.Buffer("values"), k.Buffer("cacheKeys"), k.Buffer("cacheValues"),
+            k.Buffer("position"));
+        var (heads, steps, capacity, words) = (k.PushInt("heads"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("words"));
+        var start = position[k.Int(0)].ToInt();
+        var perHead = steps * words;
+        var n = heads * perHead;
+        Grid(k, 2 * n, i =>
+        {
+            var value = i >= n;
+            var j = k.Select(value, i - n, i);
+            var (h, t, w) = (j / perHead, j % perHead / words, j % words);
+            var slot = start + t;
+            k.If(slot < capacity, () =>
+            {
+                var at = (h * capacity + slot) * words + w;
+                k.If(value, () => cacheValues[at] = BrainBits(k, values[2 * j]) | BrainBits(k, values[2 * j + 1]) << 16,
+                    () => cacheKeys[at] = BrainBits(k, keys[2 * j]) | BrainBits(k, keys[2 * j + 1]) << 16);
+            });
+        });
+        return k.Build();
+    }
+
+    // A float32 rounded to bfloat16's bits (the low half; the high half zero): to nearest, a tie to the even code, an
+    // infinity kept, a NaN bfloat16's quiet NaN of its sign, as the type's own writer (and CUDA's kv_write_sb) rounds.
+    private static Val BrainBits(KernelBuilder k, Val x)
+    {
+        var bits = x.AsUInt();
+        var nan = (bits & 0x7FFFFFFF) > k.UInt(0x7F800000);
+        var rounded = (bits + (k.UInt(0x7FFF) + (bits >> 16 & 1))) >> 16;
+        var quiet = bits >> 16 & 0x8000 | 0x7FC0;
+        return k.Select(nan, quiet, rounded);
+    }
+
+    // A word's bfloat16 value of half `parity` (0 the low half) as a float32: its bits the high half.
+    private static Val BrainOf(KernelBuilder k, Val word, Val parity) => word.AsUInt().ShiftRight(parity.ShiftLeft(k.Int(4))).ShiftLeft(k.Int(16)).AsFloat();
+
+    // sum + Σ_e query[queryAt + e] · key_e over a stage of TiledAttentionDepth dimensions, the key's bfloat16 values from
+    // the staged words from wordAt (two a word, widened in registers), each term a fused multiply-add in dimension order.
+    private static Val BrainDot(KernelBuilder k, SharedArray query, Val queryAt, SharedWords staged, Val wordAt, Val sum)
+    {
+        for (int e = 0; e < TiledAttentionDepth / 2; e++)
+        {
+            var word = staged[wordAt + e].AsUInt();
+            sum = k.Fma(query[queryAt + 2 * e], (word << 16).AsFloat(), sum);
+            sum = k.Fma(query[queryAt + (2 * e + 1)], (word >> 16 << 16).AsFloat(), sum);
+        }
+
+        return sum;
+    }
+
+    // sum + Σ_e query[queryAt + e] · code_e over a stage of TiledAttentionDepth dimensions, the key's int8 codes from the
+    // staged words from wordAt (four a word, the lowest byte the first, each sign-extended in a register).
+    private static Val CodesDot(KernelBuilder k, SharedArray query, Val queryAt, SharedWords staged, Val wordAt, Val sum)
+    {
+        for (int e = 0; e < TiledAttentionDepth / 4; e++)
+        {
+            var word = staged[wordAt + e].AsInt();
+            for (int b = 0; b < 4; b++)
+            {
+                sum = k.Fma(query[queryAt + (4 * e + b)], k.BitFieldSExtract(word, 8 * b, 8).ToFloat(), sum);
+            }
+        }
+
+        return sum;
+    }
+
+    // Keys and values [heads, steps, dim] rounded into caches of rows of 1 + dim / 4 words at slots position[0] + s
+    // (slots past the capacity are not written): a workgroup a row, the keys' rows then the values' (rows = 2 · heads ·
+    // steps), as KeyValueLayouts.RoundRows rounds it: the row's largest magnitude by the workgroup, its scale that over 127,
+    // each code the nearest of value / scale, a tie to even, within ±127 (a row of zeros: scale and codes 0). The divisions
+    // are correctly rounded (DividedExactly), as the host's: the same bits on every device.
+    private static SpirvKernel CodesWrite()
+    {
+        var k = new KernelBuilder("kv_write_s8", Block);
+        var (keys, values, cacheKeys, cacheValues, position) = (k.Buffer("keys"), k.Buffer("values"), k.Buffer("cacheKeys"), k.Buffer("cacheValues"),
+            k.Buffer("position"));
+        var (heads, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
+        var scratch = k.Shared("scratch", Block);
+        var lane = k.LocalX;
+        var start = position[k.Int(0)].ToInt();
+        var n = heads * steps;
+        var words = dim / 4 + 1;
+        EachRow(k, 2 * n, row =>
+        {
+            var value = row >= n;
+            var j = k.Select(value, row - n, row);
+            var (h, t) = (j / steps, j % steps);
+            var slot = start + t;
+            var largest = k.Local(0f);
+            k.For(lane, dim, Block, e =>
+            {
+                var x = k.Local(ScalarKind.Float);
+                k.If(value, () => x.V = values[j * dim + e], () => x.V = keys[j * dim + e]);
+                largest.V = k.Max(largest.V, k.Abs(x.V));
+            });
+            var top = k.ReduceMax(scratch, largest.V);                       // its barriers keep the row's reads apart
+            var scale = DividedExactly(k, top, k.Float(127f));
+            var zero = top.Eq(k.Float(0f));
+            k.If(slot < capacity, () =>
+            {
+                var at = (h * capacity + slot) * words;
+                k.If(lane.Eq(0), () => k.If(value, () => cacheValues[at] = scale, () => cacheKeys[at] = scale));
+                k.For(lane, dim / 4, Block, w =>
+                {
+                    var packed = k.Local(k.UInt(0));
+                    for (int b = 0; b < 4; b++)
+                    {
+                        var x = k.Local(ScalarKind.Float);
+                        var e = w * 4 + b;
+                        k.If(value, () => x.V = values[j * dim + e], () => x.V = keys[j * dim + e]);
+                        var magnitude = k.RoundEven(DividedExactly(k, k.Abs(x.V), scale));
+                        var code = k.Min(magnitude, k.Float(127f)).ToInt();
+                        var signed = k.Select(x.V < 0f, k.Int(0) - code, code);
+                        var stored = k.Select(zero, k.Int(0), signed);
+                        packed.V = packed.V | (stored.AsUInt() & 0xFF) << 8 * b;
+                    }
+
+                    k.If(value, () => cacheValues[at + 1 + w] = packed.V, () => cacheKeys[at + 1 + w] = packed.V);
+                });
+            });
+            k.Barrier();                                                      // the scratch read before the next row writes it
+        });
+        return k.Build();
+    }
+
+    // a / b correctly rounded (to nearest, a tie to the even mantissa) for a ≥ 0 and b > 0, both normal and the quotient
+    // normal, by integer long division of the mantissas (25 quotient bits and the remainder): the bits IEEE division
+    // gives, which the device's own division (2.5 ulp on Vulkan) does not promise. 0 for a = 0; past the normal range the
+    // device's division (such values never reach a key/value cache's scale).
+    private static Val DividedExactly(KernelBuilder k, Val a, Val b)
+    {
+        var (ua, ub) = (a.AsUInt(), b.AsUInt());
+        var (ea, eb) = ((ua >> 23 & 0xFF).AsInt(), (ub >> 23 & 0xFF).AsInt());
+        var ma = k.Local(ua & 0x7FFFFF | 0x800000);
+        var mb = ub & 0x7FFFFF | 0x800000;
+        var exponent = k.Local(ea - eb + 127);
+        k.If(ma.V < mb, () =>
+        {
+            ma.V = ma.V << 1;
+            exponent.V = exponent.V - 1;
+        });
+
+        // The quotient of ma / mb in [1, 2) to 25 bits: 24 of the mantissa, one guard; the remainder's sign the sticky bit.
+        var quotient = k.Local(k.UInt(0));
+        var remainder = k.Local(ma.V);
+        for (int i = 0; i < 25; i++)
+        {
+            var bit = remainder.V >= mb;
+            quotient.V = quotient.V << 1 | k.Select(bit, k.UInt(1), k.UInt(0));
+            remainder.V = (remainder.V - k.Select(bit, mb, k.UInt(0))) << 1;
+        }
+
+        var mantissa = k.Local(quotient.V >> 1);
+        var up = (quotient.V & 1).Ne(k.UInt(0)) & (remainder.V.Ne(k.UInt(0)) | (mantissa.V & 1).Ne(k.UInt(0)));
+        k.If(up, () => mantissa.V = mantissa.V + 1);
+        k.If(mantissa.V.Eq(k.UInt(0x1000000)), () =>
+        {
+            mantissa.V = mantissa.V >> 1;
+            exponent.V = exponent.V + 1;
+        });
+
+        var exact = (exponent.V.AsUInt() << 23 | mantissa.V & 0x7FFFFF).AsFloat();
+        var normal = (ea > 0) & (eb > 0) & (ea < 255) & (eb < 255) & (exponent.V > 0) & (exponent.V < 255);
+        return k.Select(a.Eq(k.Float(0f)), k.Float(0f), k.Select(normal, exact, a / b));
+    }
+}
