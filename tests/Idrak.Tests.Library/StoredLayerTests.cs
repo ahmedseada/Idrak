@@ -22,7 +22,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] StoredLayerGroup =
     [
-        ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows, and through the device's gradient product every GGUF block type, int8's rows and int8) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; short LoRA runs over a float16 checkpoint and over q8_0 and q4_0 projections lower the loss", StoredInputGradient),
+        ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows, and through the device's gradient product every GGUF block type, int8's rows and int8; on a GPU q4_0, q8_0, q4_k and q6_k on its own kernel) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; short LoRA runs over a float16 checkpoint and over q8_0 and q4_0 projections lower the loss", StoredInputGradient),
         ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
         ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit, VITS and OpenVoice through their stored products", StoredModelsSpeak),
         ("stored layers: a decoding step's output projection and a feed-forward block's down projection (q4_k, q8_0; 1 and 3 rows) with their residual addition and the next RMS norm (Linear.StoredAddRmsNorm, FeedForward.DownAddNorm) run as one StoredMatMulAddRmsNorm call where the device offers it (CUDA; Vulkan with its memory model) and give the composition's sum and norm within the products' rounding, the norm that of its own sum; the CPU and a device without the pass leave the composition to the caller", StoredProjectionNorms),
@@ -47,16 +47,19 @@ internal abstract partial class Tests
 
         // The types read a value at a time (the device's product of a B kept as stored) on rows of 40 values; every GGUF block
         // type, int8's rows and int8 (the device's gradient product) on rows of whole units: 64 values, 256 for the 256-value
-        // blocks.
-        (IElementType Type, int Hidden)[] types =
+        // blocks. Every one on the CPU; on a GPU the types read a value at a time and the four GGUF types its own gradient
+        // kernel is checked on (the others share its generator, their reading proven by the stored products' tests, and the
+        // CPU run covers the operation over every type).
+        (IElementType Type, int Hidden, bool Gpu)[] types =
         [
-            (F16.Type, 40), (BF16.Type, 40), (F8E4M3.Type, 40), (F8E5M2.Type, 40), (F32.Type, 40),
-            (Idrak.Types.Q4_0.Type, 64), (Idrak.Types.Q4_1.Type, 64), (Idrak.Types.Q5_0.Type, 64), (Idrak.Types.Q5_1.Type, 64), (Idrak.Types.Q8_0.Type, 64),
-            (Idrak.Types.IQ4_NL.Type, 64), (Idrak.Types.MXFP4.Type, 64), (Idrak.Types.Q2_K.Type, 256), (Idrak.Types.Q3_K.Type, 256), (Idrak.Types.Q4_K.Type, 256),
-            (Idrak.Types.Q5_K.Type, 256), (Idrak.Types.Q6_K.Type, 256), (Idrak.Types.IQ4_XS.Type, 256), (Idrak.Types.IQ3_S.Type, 256), (Idrak.Types.IQ2_XXS.Type, 256),
-            (Idrak.Types.TQ2_0.Type, 256), (I8.Type.ForRow(64), 64), (I8.Type, 40),
+            (F16.Type, 40, true), (BF16.Type, 40, true), (F8E4M3.Type, 40, true), (F8E5M2.Type, 40, true), (F32.Type, 40, true),
+            (Idrak.Types.Q4_0.Type, 64, true), (Idrak.Types.Q4_1.Type, 64, false), (Idrak.Types.Q5_0.Type, 64, false), (Idrak.Types.Q5_1.Type, 64, false),
+            (Idrak.Types.Q8_0.Type, 64, true), (Idrak.Types.IQ4_NL.Type, 64, false), (Idrak.Types.MXFP4.Type, 64, false), (Idrak.Types.Q2_K.Type, 256, false),
+            (Idrak.Types.Q3_K.Type, 256, false), (Idrak.Types.Q4_K.Type, 256, true), (Idrak.Types.Q5_K.Type, 256, false), (Idrak.Types.Q6_K.Type, 256, true),
+            (Idrak.Types.IQ4_XS.Type, 256, false), (Idrak.Types.IQ3_S.Type, 256, false), (Idrak.Types.IQ2_XXS.Type, 256, false), (Idrak.Types.TQ2_0.Type, 256, false),
+            (I8.Type.ForRow(64), 64, false), (I8.Type, 40, false),
         ];
-        foreach (var (type, hidden) in types)
+        foreach (var (type, hidden, _) in types.Where(t => t.Gpu || device.Type == DeviceType.Cpu))
         {
             // W [Out, hidden] as stored, its values as the type reads them back (the reference's).
             var bytes = new byte[type.ByteCount(Out * hidden)];
