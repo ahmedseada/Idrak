@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("backward accumulates and ZeroGrad resets", Accumulation),
         ("optimizers minimise a quadratic", Optimizers),
         ("save and load round-trip", SaveLoad),
+        ("module files: old .ikw files load (int8 layers with a scale an output, 4-bit layers with a scale per 32 inputs and a partial last group, bfloat16 layers and tables, float16 values) into stored types holding the old decode's values bit for bit, a forward pass as float64's; IKW6 keeps each tensor in its own type (float16, int8 rows, bfloat16, float32) through a save and load", ModuleFilesOldAndTyped),
         ("tensor scope releases intermediates", Scope),
         ("gradient: abs", d => GradCheck(d, [3, 5], x => x.Abs().Mean(), avoidZero: true)),
         ("gradient: dropout (fixed mask)", d => GradCheck(d, [4, 8], x => x.Dropout(0.3f, 1234).Tanh().Sum())),
@@ -443,6 +444,247 @@ internal abstract partial class Tests
         finally
         {
             File.Delete(path);
+        }
+    }
+
+    // A weights file as Idrak once wrote it: the magic, the packed layers' lists, then each tensor's shape, old format byte
+    // and bytes.
+    private static byte[] OldWeightsFile(uint magic, int[][] lists, IEnumerable<(int[] Shape, byte Format, byte[] Bytes)> tensors)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(magic);
+        foreach (var list in lists)
+        {
+            writer.Write(list.Length);
+            foreach (int index in list)
+            {
+                writer.Write(index);
+            }
+        }
+
+        var all = tensors.ToList();
+        writer.Write(all.Count);
+        foreach (var (shape, format, bytes) in all)
+        {
+            writer.Write(shape.Length);
+            foreach (int d in shape)
+            {
+                writer.Write(d);
+            }
+
+            if (magic != 0x3257_4B49)
+            {
+                writer.Write(format);
+            }
+
+            writer.Write(bytes);
+        }
+
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    internal static void ModuleFilesOldAndTyped(Device device)
+    {
+        string folder = TempFolder("module-files");
+        try
+        {
+            var random = new Random(31);
+            float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
+            static byte[] Bytes(ReadOnlySpan<float> values) => System.Runtime.InteropServices.MemoryMarshal.AsBytes(values).ToArray();
+            static bool Same(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
+
+            // A forward pass against float64's x · W + b, W [k, n] given by w(kk, j) (the old decode's float32 values).
+            void Forward(Linear layer, Func<int, int, float> w, float[] bias, string what)
+            {
+                int k = layer.InFeatures, n = layer.OutFeatures, rows = 3;
+                float[] x = Values(rows * k);
+                float[] y;
+                using (Autograd.NoGrad())
+                using (var input = Tensor.From(x, [rows, k], device))
+                {
+                    y = layer.Forward(input).ToArray();
+                }
+
+                double worst = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    for (int j = 0; j < n; j++)
+                    {
+                        double sum = bias[j];
+                        for (int kk = 0; kk < k; kk++)
+                        {
+                            sum += (double)x[r * k + kk] * w(kk, j);
+                        }
+
+                        worst = Math.Max(worst, Math.Abs(y[r * n + j] - sum) / Math.Max(1, Math.Abs(sum)));
+                    }
+                }
+
+                Check(worst < 1e-5, $"{what}: a forward pass within 1e-5 of float64's ({worst:G3})");
+            }
+
+            // An int8 layer (IKW3): W [k, n] as signed bytes, each input's row padded to 4, a scale for each output.
+            {
+                const int k = 8, n = 6, stride = (n + 3) / 4 * 4;
+                var codes = new sbyte[k * stride];
+                for (int kk = 0; kk < k; kk++)
+                {
+                    for (int j = 0; j < n; j++)
+                    {
+                        codes[kk * stride + j] = (sbyte)random.Next(-127, 128);
+                    }
+                }
+
+                float[] scales = [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 0.05f + 0.01f)], bias = Values(n);
+                float Old(int kk, int j) => codes[kk * stride + j] * scales[j];
+                string path = Path.Combine(folder, "int8.ikw");
+                File.WriteAllBytes(path, OldWeightsFile(0x3357_4B49, [[0]], [([n], 0, Bytes(bias)), ([k * stride / 4], 0, [.. codes.Select(c => (byte)c)]), ([n], 0, Bytes(scales))]));
+                using var model = new Sequential { new Linear(k, n, device: device) };
+                model.Load(path);
+                var linear = (Linear)model[0];
+                float[] kept = linear.Stored!.ToArray();
+                bool exact = Enumerable.Range(0, n).All(j => Enumerable.Range(0, k).All(kk => Same(kept[j * k + kk], Old(kk, j))));
+                Check(linear.Stored.Type.Name == Idrak.Abstraction.Types.I8.Type.ForRow(k).Name && exact && linear.Bias!.ToArray().SequenceEqual(bias),
+                    $"int8: {linear.Stored.Type.Name}, the old decode's values bit for bit: {exact}");
+                Forward(linear, Old, bias, "int8");
+            }
+
+            // A 4-bit layer (IKW5): signed nibbles, eight outputs a word, each input's row ⌈n / 8⌉ words; a scale for each 32
+            // inputs of an output (40 inputs: a partial last group, so a scale for each 8 here, each old one repeated).
+            {
+                const int k = 40, n = 10, perRow = (n + 7) / 8, groups = (k + 31) / 32;
+                var words = new uint[k * perRow];
+                var nibbles = new int[k, n];
+                for (int kk = 0; kk < k; kk++)
+                {
+                    for (int j = 0; j < n; j++)
+                    {
+                        nibbles[kk, j] = random.Next(-8, 8);
+                        words[kk * perRow + (j >> 3)] |= (uint)(nibbles[kk, j] & 0xF) << (4 * (j & 7));
+                    }
+                }
+
+                float[] scales = [.. Enumerable.Range(0, groups * perRow * 8).Select(_ => random.NextSingle() * 0.2f + 0.05f)], bias = Values(n);
+                float Old(int kk, int j) => nibbles[kk, j] * scales[kk / 32 * perRow * 8 + j];
+                string path = Path.Combine(folder, "int4.ikw");
+                File.WriteAllBytes(path, OldWeightsFile(0x3557_4B49, [[], [], [0], []],
+                    [([n], 0, Bytes(bias)), ([k * perRow], 0, [.. words.SelectMany(BitConverter.GetBytes)]), ([scales.Length], 0, Bytes(scales))]));
+                using var model = new Sequential { new Linear(k, n, device: device) };
+                model.Load(path);
+                var linear = (Linear)model[0];
+                float[] kept = linear.Stored!.ToArray();
+                bool exact = Enumerable.Range(0, n).All(j => Enumerable.Range(0, k).All(kk => Same(kept[j * k + kk], Old(kk, j))));
+                Check(linear.Stored.Type.Name == Idrak.Abstraction.Types.GroupScale.Of(Idrak.Abstraction.Types.I4.Type, k, 8).Name && exact,
+                    $"int4: {linear.Stored.Type.Name}, the old decode's values bit for bit: {exact}");
+                Forward(linear, Old, bias, "int4");
+            }
+
+            // A bfloat16 layer (IKW4): W [k, n] as bfloat16 bits, each input's row padded to an even count.
+            {
+                const int k = 6, n = 5, stride = (n + 1) / 2 * 2;
+                var halves = new ushort[k * stride];
+                for (int i = 0; i < halves.Length; i++)
+                {
+                    halves[i] = (ushort)(BitConverter.SingleToInt32Bits(random.NextSingle() * 2 - 1) >> 16);
+                }
+
+                float[] bias = Values(n);
+                float Old(int kk, int j) => BitConverter.Int32BitsToSingle(halves[kk * stride + j] << 16);
+                string path = Path.Combine(folder, "bf16.ikw");
+                File.WriteAllBytes(path, OldWeightsFile(0x3457_4B49, [[], [0]], [([n], 0, Bytes(bias)), ([k * stride / 2], 0, [.. halves.SelectMany(BitConverter.GetBytes)])]));
+                using var model = new Sequential { new Linear(k, n, device: device) };
+                model.Load(path);
+                var linear = (Linear)model[0];
+                float[] kept = linear.Stored!.ToArray();
+                bool exact = Enumerable.Range(0, n).All(j => Enumerable.Range(0, k).All(kk => Same(kept[j * k + kk], Old(kk, j))));
+                Check(linear.Stored.Type.Name == Idrak.Abstraction.Types.BF16.Type.Name && exact, $"bfloat16: {linear.Stored.Type.Name}, the old values bit for bit: {exact}");
+                Forward(linear, Old, bias, "bfloat16");
+            }
+
+            // A bfloat16 table (IKW5): its rows as bfloat16 bits, each padded to an even count; lookups give them.
+            {
+                const int vocabulary = 7, dim = 5, stride = (dim + 1) / 2 * 2;
+                var halves = new ushort[vocabulary * stride];
+                for (int i = 0; i < halves.Length; i++)
+                {
+                    halves[i] = (ushort)(BitConverter.SingleToInt32Bits(random.NextSingle() * 2 - 1) >> 16);
+                }
+
+                string path = Path.Combine(folder, "table.ikw");
+                File.WriteAllBytes(path, OldWeightsFile(0x3557_4B49, [[], [], [], [0]], [([vocabulary * stride / 2], 0, [.. halves.SelectMany(BitConverter.GetBytes)])]));
+                using var model = new Sequential { new Embedding(vocabulary, dim, device) };
+                model.Load(path);
+                var table = (Embedding)model[0];
+                float[] looked;
+                using (Autograd.NoGrad())
+                using (var ids = Tensor.From([3f, 0f, 6f], [1, 3], device))
+                {
+                    looked = table.Forward(ids).ToArray();
+                }
+
+                int[] picked = [3, 0, 6];
+                bool exact = Enumerable.Range(0, 3).All(i => Enumerable.Range(0, dim).All(c => Same(looked[i * dim + c], BitConverter.Int32BitsToSingle(halves[picked[i] * stride + c] << 16))));
+                Check(table.Weight.Type.Name == Idrak.Abstraction.Types.BF16.Type.Name && exact, $"a bfloat16 table: {table.Weight.Type.Name}, its lookups the old rows bit for bit: {exact}");
+            }
+
+            // Float16 values of a float32 layer (IKW3, the old format byte 1): read as float16.
+            {
+                const int k = 4, n = 3;
+                float[] weight = Values(k * n), bias = Values(n);
+                var f16 = Idrak.Abstraction.Types.F16.Type;
+                byte[] Half(float[] v)
+                {
+                    var bytes = new byte[f16.ByteCount(v.Length)];
+                    f16.Write(v, bytes);
+                    return bytes;
+                }
+
+                var w16 = new float[weight.Length];
+                f16.Read(Half(weight), w16);
+                string path = Path.Combine(folder, "float16.ikw");
+                File.WriteAllBytes(path, OldWeightsFile(0x3357_4B49, [[]], [([k, n], 1, Half(weight)), ([n], 1, Half(bias))]));
+                using var model = new Sequential { new Linear(k, n, device: device) };
+                model.Load(path);
+                Check(((Linear)model[0]).Weight.ToArray().SequenceEqual(w16), "float16 values of an old file, read as float16");
+            }
+
+            // IKW6: each tensor in its own type, through a save and a load into a module made alike.
+            {
+                const int k = 64, n = 8, vocabulary = 9;
+                Sequential Made(Func<int, float[]> values)
+                {
+                    Tensor Typed(Idrak.Abstraction.IElementType type, int[] shape)
+                    {
+                        float[] v = values(shape[0] * shape[1]);
+                        var bytes = new byte[type.ByteCount(v.Length)];
+                        type.Write(v, bytes);
+                        return Tensor.Stored(type, bytes, shape, device);
+                    }
+
+                    return new Sequential
+                    {
+                        Embedding.FromWeights(Typed(Idrak.Abstraction.Types.BF16.Type, [vocabulary, k])),
+                        Linear.FromStored(Typed(Idrak.Abstraction.Types.F16.Type, [n, k])),
+                        Linear.FromStored(Typed(Idrak.Abstraction.Types.I8.Type.ForRow(n), [k, n])),
+                        new Linear(k, n, device: device),
+                    };
+                }
+
+                using var saved = Made(Values);
+                using var loaded = Made(count => new float[count]);
+                string path = Path.Combine(folder, "typed.ikw");
+                saved.Save(path);
+                loaded.Load(path);
+                var pairs = saved.Parameters().Concat(saved.Buffers()).Zip(loaded.Parameters().Concat(loaded.Buffers())).ToList();
+                Check(pairs.Count == 5 && pairs.All(p => p.First.Type.Name == p.Second.Type.Name && p.First.ToBytes().AsSpan().SequenceEqual(p.Second.ToBytes())),
+                    $"IKW6: every tensor in its own type, its bytes as saved ({string.Join(", ", pairs.Select(p => p.First.Type.Name))})");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
         }
     }
 

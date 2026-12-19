@@ -135,6 +135,20 @@ public sealed class Embedding : Module, INamedWeights, IStoredWeights, IOffloada
     /// <remarks>"weight", the [vocabulary, dim] table.</remarks>
     IEnumerable<(string Name, Tensor Tensor)> INamedWeights.NamedWeights() => [("weight", Weight)];
 
+    // The table replaced by `table` ([vocabulary, dim] of its type), the earlier one released: a weights file's table of
+    // another type read into the layer (ModuleFiles).
+    internal void HoldStored(Tensor table)
+    {
+        if (table.Rank != 2 || table.Shape[0] != Vocabulary || table.Shape[1] != Dim)
+        {
+            throw new ArgumentException($"A table of {this} is [{Vocabulary}, {Dim}], not {Tensor.FormatShape(table.Shape)}.", nameof(table));
+        }
+
+        var old = _weight;
+        _weight = table;
+        old?.Dispose();
+    }
+
     /// <inheritdoc />
     bool IStoredWeights.HoldsStored => Stored;
 

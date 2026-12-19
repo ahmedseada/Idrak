@@ -33,6 +33,21 @@ public sealed partial class Linear
     /// <summary>The weight as its checkpoint stores it ([out, in] of its type: <see cref="FromStored"/>), or null for a float32 weight [in, out].</summary>
     public Tensor? Stored => _stored;
 
+    // The layer's weight replaced by `stored` ([out, in] of its type), its float weight or earlier stored one released: a
+    // weights file's layer of another type read into the layer (ModuleFiles).
+    internal void HoldStored(Tensor stored)
+    {
+        if (stored.Rank != 2 || stored.Shape[0] != OutFeatures || stored.Shape[1] != InFeatures)
+        {
+            throw new ArgumentException($"A stored weight of {this} is [{OutFeatures}, {InFeatures}], not {Tensor.FormatShape(stored.Shape)}.", nameof(stored));
+        }
+
+        var (weight, kept) = (_weight, _stored);
+        (_weight, _stored) = (null, stored);
+        weight?.Dispose();
+        kept?.Dispose();
+    }
+
     /// <inheritdoc />
     bool IStoredWeights.HoldsStored => _stored is not null || !FloatBias(this);
 

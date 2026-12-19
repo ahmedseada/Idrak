@@ -277,6 +277,51 @@ public sealed partial class Tensor
     }
 
     /// <summary>
+    /// Replaces the tensor's values with <paramref name="stored"/>, its own type's bytes for every value (as
+    /// <see cref="ToBytes"/> gives them), written where its storage holds them: a weights file's tensor read back as stored.
+    /// </summary>
+    /// <exception cref="ArgumentException">The bytes are fewer than the tensor's values take.</exception>
+    internal void LoadStored(ReadOnlySpan<byte> stored)
+    {
+        ThrowIfDisposed();
+        long bytes = Type.ByteCount(Size);
+        if (stored.Length < bytes)
+        {
+            throw new ArgumentException($"{Size} values of {Type.Name} take {bytes} bytes; {stored.Length} are given.", nameof(stored));
+        }
+
+        var pieces = StoredRows.Of(Type, _shape);
+        var rows = new CopiedRows(stored, pieces.RowBytes);
+        if (_storage is IHostStorage host)
+        {
+            FillStored(host.HostMemory, pieces, ref rows);
+            return;
+        }
+
+        float[] words = ArrayPool<float>.Shared.Rent(Math.Max(1, _storage.Length));
+        try
+        {
+            FillStored(words.AsSpan(0, _storage.Length), pieces, ref rows);
+            Backend.Upload(words.AsSpan(0, _storage.Length), _storage);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(words);
+        }
+
+        static void FillStored(Span<float> words, StoredRows pieces, scoped ref CopiedRows rows)
+        {
+            for (int first = 0; first < pieces.Rows; first += pieces.Step)
+            {
+                int count = Math.Min(pieces.Step, pieces.Rows - first);
+                var (at, length) = pieces.Bytes(first, count);
+                var into = MemoryMarshal.AsBytes(words.Slice((int)(at / sizeof(float)), (int)((length + sizeof(float) - 1) / sizeof(float))));
+                rows.Write(first, count, into[..(int)length]);
+            }
+        }
+    }
+
+    /// <summary>
     /// The tensor's values as its type stores them (<see cref="IElementType.ByteCount"/> bytes for its values), in one array:
     /// a tensor whose bytes pass what one array holds is read a piece at a time (<see cref="ReadStoredRows"/>).
     /// </summary>
