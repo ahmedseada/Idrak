@@ -22,7 +22,8 @@ internal abstract partial class Tests
     ];
 
     // Backend's public virtual members that are not operations: memory, copies, the questions a caller asks before
-    // choosing a path (plan 9: Backend keeps these) and the marks of a prompt's pass a tuner times (PassBegins, PassEnds).
+    // choosing a path (plan 9: Backend keeps these), the marks of a prompt's pass a tuner times (PassBegins, PassEnds) and
+    // the measured choices a cluster's ranks share (ExportChoices, ImportChoices, FollowChoices, LeaveChoices).
     // Graph capture, profiling, FP8, peer copies and the memory report are capability interfaces (plan 33), not virtual
     // members.
     internal static readonly string[] DevicePlumbing =
@@ -30,7 +31,7 @@ internal abstract partial class Tests
         "CreateHostStaging", "PrefersComposedAttention", "Copy", "Copy2D",
         "ResetPeakMemoryUsage", "LiveStorages", "UploadRange", "Dispose", "StoredMatMulManyAvailable", "StoredEpilogueFused", "MergesAttention", "Reads", "RefuseType", "ReadRate",
         "StoredProductWays", "StoredProductWay", "StoredProductRounding", "XRoundingWriters", "XRoundingWriter", "StoredXLayout",
-        "PassBegins", "PassEnds", "StoredKeyValueRefusal",
+        "PassBegins", "PassEnds", "StoredKeyValueRefusal", "ExportChoices", "ImportChoices", "FollowChoices", "LeaveChoices",
     ];
 
     internal static void OperationsMatchBackend(Device device)

@@ -92,8 +92,10 @@ internal abstract partial class Tests
 
         Check(differ.Count == 0 && own.Count == own.Count(op => own.Contains(op)) && own.Contains(Ops.Softmax) && own.Contains(Ops.LstmCell),
             $"the CPU's own kernels: {string.Join(", ", differ)}");
-        Check(ReferenceEquals(cpu.OwnKernels, own) && ReferenceEquals(CpuBackend.CreateSeparate(new SeparateBackendOptions("separate", null)).OwnKernels, own),
-            "built once per device type");
+        // Built once per backend (nothing is kept by type: d56b87ba), the same for another backend of the type.
+        using var separate = CpuBackend.CreateSeparate(new SeparateBackendOptions("separate", null));
+        Check(ReferenceEquals(cpu.OwnKernels, own) && ReferenceEquals(separate.OwnKernels, separate.OwnKernels) && separate.OwnKernels.SetEquals(own),
+            "built once per backend, another backend of the type owning the same operations");
     }
 
     // A capability's member named as one of Backend's: where a backend leaves the member out (or the interface's default

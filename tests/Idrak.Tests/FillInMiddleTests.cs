@@ -195,7 +195,11 @@ internal abstract partial class DesktopTests : Tests
             $"a request cancelled before its prompt's pass keeps the cache ({result.PassCancelKeptCache} of {result.CancelledBeforePass})");
         Check(result.AsyncStopsHeld, "StreamAsync's reader stopping leaves the generator holding its cache, its producer finished");
         Check(result.DeviceGrowth <= 64 * 1024, $"device memory in use does not grow from request 10 to {result.Requests}: {result.DeviceGrowth:N0} bytes");
-        Check(result.ManagedGrowth <= 2 * 1024 * 1024, $"the managed heap does not grow from request 10 to {result.Requests}: {result.ManagedGrowth:N0} bytes");
+        // On the CPU the device's memory (in use and its pool's cached blocks) lives on the managed heap: it is the device's,
+        // checked above as CUDA's and Vulkan's is, and the pool's cache grows with the sizes it is asked for up to what is in
+        // use (CpuBackend.Allocate), so a run that keeps more in use (the suite's earlier tests) lets it cache more.
+        Check(result.ManagedGrowth - result.HeapDeviceGrowth <= 2 * 1024 * 1024,
+            $"the managed heap does not grow from request 10 to {result.Requests}: {result.ManagedGrowth - result.HeapDeviceGrowth:N0} bytes besides the device's own ({result.HeapDeviceGrowth:N0} bytes in use and cached on the CPU)");
     }
 
     // A tiny random-weight Qwen3-like decoder over the tokenizer's vocabulary (q/k norms, grouped keys, RoPE).
@@ -232,11 +236,17 @@ internal abstract partial class DesktopTests : Tests
         public int CancelledAtChunk, MaxTokensAfterCancel, TokensAfterCancel, CancelledBeforePass, PassCancelKeptCache, Completed, Trims;
         public readonly List<double> CrossThreadCancelMs = [];
         public bool AsyncStopsHeld;
-        public long DeviceAt10, DeviceAtEnd, DevicePeak, ManagedAt10, ManagedAtEnd;
+        public long DeviceAt10, DeviceAtEnd, DevicePeak, ManagedAt10, ManagedAtEnd, CachedAt10, CachedAtEnd;
+
+        // Whether the device's memory is managed arrays (the CPU's), counted in the managed heap's growth.
+        public bool HeapDevice;
 
         public long DeviceGrowth => DeviceAtEnd - DeviceAt10;
 
         public long ManagedGrowth => ManagedAtEnd - ManagedAt10;
+
+        // The growth of the device's own memory (in use and cached) where it lives on the managed heap; 0 elsewhere.
+        public long HeapDeviceGrowth => HeapDevice ? DeviceAtEnd + CachedAtEnd - DeviceAt10 - CachedAt10 : 0;
 
         private static double Median(List<double> values) => values.Count == 0 ? 0 : values.Order().ElementAt(values.Count / 2);
 
@@ -251,7 +261,7 @@ internal abstract partial class DesktopTests : Tests
                   reuse (prefix grown): prompt {(GrowthPrompt.Count == 0 ? 0 : GrowthPrompt.Average()):F1} tokens, read from the kept cache {(GrowthCached.Count == 0 ? 0 : GrowthCached.Average()):F1}, processed {(GrowthProcessed.Count == 0 ? 0 : GrowthProcessed.Average()):F1} ({(GrowthPrompt.Count == 0 ? 0 : 100.0 * GrowthCached.Sum() / Math.Max(1, GrowthPrompt.Sum())):F1}% reused) over {GrowthPrompt.Count} requests
                   cancel at a chunk: {TokensAfterCancel} tokens sampled after {CancelledAtChunk} cancels (at most {MaxTokensAfterCancel}); from another thread: median {Median(CrossThreadCancelMs):F2} ms, worst {(CrossThreadCancelMs.Count == 0 ? 0 : CrossThreadCancelMs.Max()):F2} ms to the stream's end ({(tokenMs > 0 ? Median(CrossThreadCancelMs) / tokenMs : 0):F2} tokens' time)
                   cancelled before the pass: {PassCancelKeptCache} of {CancelledBeforePass} kept the cache; StreamAsync stopped with the cache held: {AsyncStopsHeld}
-                  memory: device in use {DeviceAt10:N0} B at request 10, {DeviceAtEnd:N0} B at {Requests} ({DeviceGrowth:+#,0;-#,0;0} B), peak {DevicePeak:N0} B; managed {ManagedAt10:N0} B, {ManagedAtEnd:N0} B ({ManagedGrowth:+#,0;-#,0;0} B)
+                  memory: device in use {DeviceAt10:N0} B at request 10, {DeviceAtEnd:N0} B at {Requests} ({DeviceGrowth:+#,0;-#,0;0} B), peak {DevicePeak:N0} B, cached {CachedAt10:N0} B, {CachedAtEnd:N0} B; managed {ManagedAt10:N0} B, {ManagedAtEnd:N0} B ({ManagedGrowth:+#,0;-#,0;0} B{(HeapDevice ? $", {ManagedGrowth - HeapDeviceGrowth:+#,0;-#,0;0} B besides the device's own" : "")})
                 """);
         }
     }
@@ -282,7 +292,7 @@ internal abstract partial class DesktopTests : Tests
     internal static FillInMiddleBenchResult FillInMiddleBench(Sequential model, IPretrainedTokenizer tokenizer, IFillInMiddleFormat format, Device device,
         FillInMiddleBenchOptions settings)
     {
-        var result = new FillInMiddleBenchResult { Requests = settings.Requests, Format = format.Name };
+        var result = new FillInMiddleBenchResult { Requests = settings.Requests, Format = format.Name, HeapDevice = device.Backend is CpuBackend };
         var random = new Random(settings.Seed);
         var generator = new TextGenerator(model, tokenizer, settings.Context);
         var options = new GenerationOptions { Seed = settings.Seed, NumPredict = settings.Predict, ChunkSize = 1, NumCtx = settings.Context, Temperature = 0.7f, TopK = 20 };
@@ -429,7 +439,7 @@ internal abstract partial class DesktopTests : Tests
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 GC.Collect();
-                result.DeviceAt10 = device.Backend.GetMemoryUsage().InUse;
+                (result.DeviceAt10, result.CachedAt10) = (device.Backend.GetMemoryUsage().InUse, device.Backend.GetMemoryUsage().Cached);
                 result.ManagedAt10 = GC.GetTotalMemory(forceFullCollection: true);
                 device.Backend.ResetPeakMemoryUsage();
             }
@@ -438,7 +448,7 @@ internal abstract partial class DesktopTests : Tests
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
-        result.DeviceAtEnd = device.Backend.GetMemoryUsage().InUse;
+        (result.DeviceAtEnd, result.CachedAtEnd) = (device.Backend.GetMemoryUsage().InUse, device.Backend.GetMemoryUsage().Cached);
         result.DevicePeak = device.Backend.GetMemoryUsage().Peak;
         result.ManagedAtEnd = GC.GetTotalMemory(forceFullCollection: true);
 
