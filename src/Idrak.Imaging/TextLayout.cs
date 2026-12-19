@@ -437,13 +437,12 @@ public static class TextLayout
 /// <summary>Draws laid-out text as ink coverage (0 none, 1 full) with an outline rasterizer.</summary>
 public static class TextRenderer
 {
-    // Picking the rasterizers by name is not on the new design yet. The default, "coverage", is reached directly;
-    // another name stops.
+    // The library's outline rasterizer, by a fixed switch over its own names: "coverage" (case ignored); another is not registered.
     private static readonly CoverageRasterizer Coverage = new();
 
     private static IOutlineRasterizer RasterizerNamed(string name) =>
-        name.Equals(OutlineRasterizers.Coverage, StringComparison.OrdinalIgnoreCase) ? Coverage
-        : throw new NotSupportedException($"The outline rasterizer '{name}' by name is not on the new design yet.");
+        name.Trim().Equals(OutlineRasterizers.Coverage, StringComparison.OrdinalIgnoreCase) ? Coverage
+        : throw new NotSupportedException($"The outline rasterizer '{name}' is not registered (Idrak.Imaging's: {OutlineRasterizers.Coverage}).");
 
     /// <summary>
     /// Adds the glyphs of <paramref name="block"/>, its top-left corner at (<paramref name="x"/>, <paramref name="y"/>), to

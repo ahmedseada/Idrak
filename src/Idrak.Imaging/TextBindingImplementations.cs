@@ -18,7 +18,7 @@ public sealed class SequenceBinding : ITextBinding
     private static readonly string Own = string.Join(", ", Keys);
 
     /// <summary>Its keys, the page's options it reads (<see cref="PageOptions.Only"/> takes them out of a page's), as the default binding is read.</summary>
-    public static readonly IReadOnlySet<string> OwnKeys = new HashSet<string>(Keys, StringComparer.OrdinalIgnoreCase);
+    public static IReadOnlyList<string> OwnKeys { get; } = Array.AsReadOnly(Keys);
 
     /// <summary>"sequence".</summary>
     public string Name => TextBindings.Sequence;

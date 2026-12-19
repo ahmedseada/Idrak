@@ -39,7 +39,12 @@ internal sealed class NonePose : IGlyphPose
 /// </summary>
 internal sealed class DriftPose : IGlyphPose
 {
-    private static readonly string Own = string.Join(", ", "pose-slant", "pose-size", "pose-baseline", "pose-rotate", "pose-pressure");
+    private static readonly string[] Keys = ["pose-slant", "pose-size", "pose-baseline", "pose-rotate", "pose-pressure"];
+
+    /// <summary>Its own keys of a page's options (the painter hands it only these: <see cref="PageOptions.Only"/>).</summary>
+    public static IReadOnlyList<string> OwnKeys { get; } = Array.AsReadOnly(Keys);
+
+    private static readonly string Own = string.Join(", ", Keys);
 
     private static readonly Settings Defaults = new(PageOptions.None, (-0.05f, 0.05f), (0f, 0.04f), (0f, 0.04f), (0f, 1.2f), (0f, 0.2f));
 
@@ -188,22 +193,32 @@ public sealed class GlyphPainter
 
     /// <summary>The pose a page's options choose (<c>pose</c>, "none" by default) with its own keys, read once.</summary>
     /// <exception cref="ArgumentException">A bad pose setting.</exception>
-    /// <exception cref="NotSupportedException">A pose other than "none": picking a pose by its name, read with its own keys
-    /// of the options, is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A pose that is not registered (the library's: none, drift).</exception>
     public static GlyphPainter Read(IReadOnlyDictionary<string, string> options, int seed)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var pose = PoseNamed(options.TryGetValue("pose", out var name) && name.Length > 0 ? name : GlyphPoses.None);
-        return new GlyphPainter(pose, GlyphPoses.None, pose.Read(PageOptions.None), seed);   // "none" takes no keys
+        string named = options.TryGetValue("pose", out var name) && name.Length > 0 ? name.Trim().ToLowerInvariant() : GlyphPoses.None;
+        var pose = PoseNamed(named);
+        var own = pose is DriftPose ? PageOptions.Only(options, DriftPose.OwnKeys) : PageOptions.None;   // "none" takes no keys
+        return new GlyphPainter(pose, named, pose.Read(own), seed);
     }
 
-    // The default pose, "none" (every glyph as set), reached directly; another by name stops.
+    /// <summary>The library's poses' own keys of a page's options: the "drift" pose's (<c>pose-slant</c>, <c>pose-size</c>, <c>pose-baseline</c>, <c>pose-rotate</c>, <c>pose-pressure</c>); "none" takes none.</summary>
+    public static IReadOnlyList<string> PoseKeys => DriftPose.OwnKeys;
+
+    // The library's poses: "none" (every glyph as set) and "drift" (a hand's writing).
     private static readonly NonePose None = new();
 
-    /// <summary>The pose <paramref name="name"/> names: the default, "none", reached directly.</summary>
-    /// <exception cref="NotSupportedException">Another name: a pose by name is not on the new design yet.</exception>
-    public static IGlyphPose PoseNamed(string name) =>
-        name.Equals(GlyphPoses.None, StringComparison.OrdinalIgnoreCase) ? None : throw new NotSupportedException($"The glyph pose '{name}' by name is not on the new design yet.");
+    private static readonly DriftPose Drift = new();
+
+    /// <summary>The pose <paramref name="name"/> names, by a fixed switch over the library's own, case ignored: "none" and "drift".</summary>
+    /// <exception cref="NotSupportedException">Another name: not registered.</exception>
+    public static IGlyphPose PoseNamed(string name) => name.Trim().ToLowerInvariant() switch
+    {
+        GlyphPoses.None => None,
+        "drift" => Drift,
+        _ => throw new NotSupportedException($"The glyph pose '{name}' is not registered (Idrak.Imaging's: {GlyphPoses.None}, drift)."),
+    };
 
     /// <summary>The most a posed glyph's ink moves, in pixels, for text of <paramref name="size"/> whose outlines reach <paramref name="reach"/> pixels from their origins (0 for none).</summary>
     public float Reach(float size, float reach) => IsIdentity ? 0 : Bounds.Reach(size, reach);

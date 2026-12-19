@@ -106,6 +106,9 @@ internal sealed class LineShape : IShape
 {
     public string Name => "line";
 
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["from", "to", "length", "angle"];
+
     public string Summary => "a straight line: from=X:Y to=X:Y (shares of its box, X from the start side; 0:0.5 to 1:0.5), or from, length (a share of the box's width) and angle (degrees from the reading direction, up positive)";
 
     public void Check(ShapeStep step)
@@ -148,6 +151,9 @@ internal sealed class PolylineShape : IShape
 {
     public string Name => "polyline";
 
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["points"];
+
     public string Summary => "an open line through points=X:Y:X:Y:... (shares of its box, X from the start side; at least two)";
 
     public void Check(ShapeStep step)
@@ -172,8 +178,13 @@ internal sealed class PolylineShape : IShape
 /// <summary>"polygon": a regular polygon of N sides in its box (one region inside), or a closed line through points.</summary>
 internal sealed class PolygonShape : IShape
 {
-    // The value ("") is drawn whole by a profile: a count of sides.
     public string Name => "polygon";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["points", "pad"];
+
+    // The keys a profile's range is drawn whole for (a count of sides; "" the value).
+    public IReadOnlyCollection<string> WholeKeys { get; } = [""];
 
     public string Summary => "a closed polygon: regular with N sides (polygon=N; 6) in its box, a region inside it, or through points=X:Y:X:Y:... (shares, X from the start side); pad (text sizes; 0.15)";
 
@@ -225,6 +236,9 @@ internal sealed class BoxShape : IShape
     private static readonly string[] SideNames = ["top", "end", "bottom", "start"];
 
     public string Name => "box";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["radius", "sides", "pad"];
 
     public string Summary => "a rectangle around its box, a region inside: radius (rounded corners, a share of the smaller side; 0), sides=top:end:bottom:start (the sides drawn; all), pad (text sizes; 0.15)";
 
@@ -350,10 +364,15 @@ internal sealed class BoxShape : IShape
 /// </summary>
 internal sealed class GridShape : IShape
 {
-    // The value ("": rows and columns) and the heavy lines' columns are drawn whole by a profile.
     private static readonly string[] SideNames = ["top", "end", "bottom", "start"];
 
     public string Name => "grid";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["widths", "heights", "row-height", "heavy-every", "heavy-from", "heavy-width", "border", "inner", "pad"];
+
+    // The keys a profile's range is drawn whole for (the rows and columns, "" its value, and the heavy lines' columns).
+    public IReadOnlyCollection<string> WholeKeys { get; } = ["", "heavy-every", "heavy-from"];
 
     public string Summary => "a grid, grid=ROWSxCOLS (auto: a row a text line, a column a unit of its longest line; auto x auto), each line drawn once across it, a region a cell: "
         + "widths and heights (relative, columns in reading order), row-height (text line heights; 1.3..2), heavy-every, heavy-from and heavy-width (heavier lines after column "
@@ -553,6 +572,9 @@ internal sealed class CircleShape : IShape
 {
     public string Name => "circle";
 
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["radius", "pad"];
+
     public string Summary => "a ring in the middle of its box, a region inside: radius (a share of half the smaller side; 1), pad (text sizes; 0.15)";
 
     public void Check(ShapeStep step)
@@ -579,6 +601,9 @@ internal sealed class CircleShape : IShape
 internal sealed class EllipseShape : IShape
 {
     public string Name => "ellipse";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["radii", "pad"];
 
     public string Summary => "an ellipse in its box, a region inside: radii=RX:RY (shares of half the width and half the height; 1:1), pad (text sizes; 0.15)";
 
@@ -607,6 +632,9 @@ internal sealed class ArcShape : IShape
 {
     public string Name => "arc";
 
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["radii", "start", "end"];
+
     public string Summary => "part of an ellipse in its box: start and end (degrees from the reading direction, up positive; 0 and 180), radii=RX:RY (shares of half the width and height; 1:1)";
 
     public void Check(ShapeStep step)
@@ -633,6 +661,9 @@ internal sealed class ArcShape : IShape
 internal sealed class ArrowShape : IShape
 {
     public string Name => "arrow";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["from", "to", "head", "head-style"];
 
     public string Summary => "a line with a head at its end: from=X:Y to=X:Y (shares of its box, X from the start side; 0:0.5 to 1:0.5), head (its length in stroke widths; 8), head-style (open, closed, filled)";
 
@@ -685,6 +716,9 @@ internal sealed class FillShape : IShape
 {
     public string Name => "fill";
 
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = [];
+
     public string Summary => "a solid tint over its box (tone: how dark, a share of the ink; 0.12)";
 
     public void Check(ShapeStep step) => ShapeGeometry.NoValue(step);
@@ -698,6 +732,9 @@ internal sealed class FillShape : IShape
 internal sealed class HatchShape : IShape
 {
     public string Name => "hatch";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["spacing", "angle"];
 
     public string Summary => "parallel lines across its box: spacing (stroke widths between them; 6), angle (degrees from the reading direction, up positive; 45)";
 
@@ -741,6 +778,9 @@ internal sealed class HatchShape : IShape
 internal sealed class TextShape : IShape
 {
     public string Name => "text";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["pad"];
 
     public string Summary => "paragraphs of the page's text in its box, no line drawn: one region of wrapped paragraphs (pad: text sizes; 0)";
 

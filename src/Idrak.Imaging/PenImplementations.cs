@@ -394,7 +394,7 @@ public sealed class BallpointPen : IPen
     private static readonly string Own = string.Join(", ", Keys);
 
     /// <summary>Its keys, the page's options it reads (<see cref="PageOptions.Only"/> takes them out of a page's), as a letter's default signature pen is read.</summary>
-    public static readonly IReadOnlySet<string> OwnKeys = new HashSet<string>(Keys, StringComparer.OrdinalIgnoreCase);
+    public static IReadOnlyList<string> OwnKeys { get; } = Array.AsReadOnly(Keys);
 
     private static readonly Settings Defaults = new(PageOptions.None, (0.15f, 0.5f), (0.03f, 0.1f), (0.1f, 0.3f), (0f, 1.5f), (0f, 1f));
 

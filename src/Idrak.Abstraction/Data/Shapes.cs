@@ -14,18 +14,33 @@ namespace Idrak.Abstraction.Data;
 /// areas, and the regions it makes for text.
 /// </summary>
 /// <remarks>
-/// Its <c>Name</c> is what a pipeline uses (<c>grid</c>; names compare ignoring case), its <c>Summary</c> one line on what it draws and what its value is, and its <c>Keys</c>
-/// the option keys it takes besides the ones every shape takes (<c>CommonKeys</c>). The same step and
-/// context give the same plan.
+/// Its <see cref="Name"/> is what a pipeline uses (<c>grid</c>; names compare ignoring case), its <see cref="Keys"/> the
+/// option keys it takes besides the ones every shape takes (<see cref="Shapes.CommonKeys"/>), and its
+/// <see cref="WholeKeys"/> the ones a profile's range is drawn whole for. The same step and context give the same plan.
 /// </remarks>
 public interface IShape
 {
+    /// <summary>The shape's name, as a pipeline or a profile names it (<c>grid</c>; names compare ignoring case).</summary>
+    string Name { get; }
+
+    /// <summary>
+    /// The option keys it takes besides the ones every shape takes (<see cref="Shapes.CommonKeys"/>): an option of
+    /// another key is refused naming them, when a pipeline or a profile is parsed. Null (the default): any option, the
+    /// shape's own <see cref="Check"/> refusing a bad value.
+    /// </summary>
+    IReadOnlyCollection<string>? Keys => null;
+
+    /// <summary>
+    /// The keys ("" for the value) whose ranges a shape profile draws as whole numbers (a count of sides or points); the
+    /// others are drawn with fractions. None by default.
+    /// </summary>
+    IReadOnlyCollection<string> WholeKeys => [];
+
     /// <summary>Throws <see cref="ArgumentException"/> when <paramref name="step"/>'s value or own options are not ones it takes (checked when a pipeline is parsed).</summary>
     void Check(ShapeStep step);
 
     /// <summary>What to draw for <paramref name="step"/> in <paramref name="context"/>'s box (already placed by the step's <c>at</c>, <c>size</c> and <c>margin</c>).</summary>
     ShapePlan Plan(ShapeStep step, ShapeContext context);
-
 }
 
 /// <summary>
@@ -564,7 +579,7 @@ public sealed class ShapeStep : IEquatable<ShapeStep>
         var text => PageOptions.Number(What("valign") + " (center, top, bottom or a share from 0 to 1)", text, 0, 1),
     };
 
-    /// <summary>Reads every common option (<c>CommonKeys</c>), throwing on a bad one, and that the
+    /// <summary>Reads every common option (<see cref="Shapes.CommonKeys"/>), throwing on a bad one, and that the
     /// shape's box stays inside the box it is placed in.</summary>
     /// <exception cref="ArgumentException">A bad common option.</exception>
     public void CheckCommon()
@@ -587,6 +602,27 @@ public sealed class ShapeStep : IEquatable<ShapeStep>
         _ = Lines();
         _ = HoldsParagraphs();
         _ = Vertical();
+    }
+
+    /// <summary>
+    /// Throws unless every option is one the shape takes: one of <paramref name="keys"/> or a common one
+    /// (<see cref="Shapes.CommonKeys"/>), naming them; null keys take any option.
+    /// </summary>
+    /// <exception cref="ArgumentException">An option it does not take.</exception>
+    public void ThrowIfUnknownOptions(IReadOnlyCollection<string>? keys)
+    {
+        if (keys is null)
+        {
+            return;
+        }
+
+        foreach (string key in _options.Keys)
+        {
+            if (!keys.Contains(key, StringComparer.OrdinalIgnoreCase) && !Shapes.IsCommon(key))
+            {
+                throw new ArgumentException($"The shape {Name} does not take '{key}'; it takes: {(keys.Count == 0 ? "" : string.Join(", ", keys) + ", and ")}every shape's {string.Join(", ", Shapes.CommonKeys)}.");
+            }
+        }
     }
 
     /// <summary>As a pipeline writes it: <c>name</c>, <c>name=value</c>, then <c>,key=value</c> per option.</summary>
@@ -630,9 +666,222 @@ public sealed class ShapeStep : IEquatable<ShapeStep>
 /// (center|top|bottom|a share: where wrapped paragraphs sit down their region). Built in also: <c>text</c> (no lines
 /// drawn, one region of wrapped paragraphs), and the emblems', stamps' and signatures' pieces: <c>ring-text</c> (a text
 /// round a ring), <c>lettering</c> (a line of text across its box), <c>star</c>, <c>shield</c> and <c>scribble</c> (a
-/// hand's signature-like scribble, never text). Picking one by its name (a pipeline written as text) is not on the new
-/// design yet.
+/// hand's signature-like scribble, never text). A pipeline or a profile written as text names its shapes through a lookup
+/// the caller gives (Idrak.Imaging's <c>LibraryShapes</c>: the shapes handed over first, then the library's).
 /// </summary>
 public static class Shapes
 {
+    /// <summary>The options every shape takes besides its own: at, size, in, margin, width, dash, tone, flow, gap, height, lines, holds, valign.</summary>
+    public static IReadOnlyList<string> CommonKeys { get; } = Array.AsReadOnly(["at", "size", "in", "margin", "width", "dash", "tone", "flow", "gap", "height", "lines", "holds", "valign"]);
+
+    /// <summary>Whether <paramref name="key"/> is one of <see cref="CommonKeys"/> (case ignored).</summary>
+    public static bool IsCommon(string key)
+    {
+        foreach (string common in CommonKeys)
+        {
+            if (common.Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="shape"/> takes the option <paramref name="key"/>: one of its keys (any, when it declares none) or a common one.</summary>
+    public static bool Takes(IShape shape, string key)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        return shape.Keys is not { } keys || keys.Contains(key, StringComparer.OrdinalIgnoreCase) || IsCommon(key);
+    }
+
+    /// <summary>Checks <paramref name="step"/> as <paramref name="shape"/> takes it: its options known, the common ones good, its value and own options as the shape checks them.</summary>
+    /// <exception cref="ArgumentException">A shape not of the step's name, an option it does not take, or a bad value.</exception>
+    public static void Check(IShape shape, ShapeStep step)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        ArgumentNullException.ThrowIfNull(step);
+        if (!step.Name.Equals(shape.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"The step {step.Name} is given the shape {shape.Name}.", nameof(step));
+        }
+
+        step.ThrowIfUnknownOptions(shape.Keys);
+        step.CheckCommon();
+        shape.Check(step);
+    }
+}
+
+/// <summary>
+/// Shapes in the order they are drawn, each step with the shape that plans it. Written as text, comma-separated:
+/// <c>box,grid=3x4,in=last,widths=1:2:1:1</c>; an item whose name is an option of the step before it (its own or a
+/// common one, <see cref="Shapes.CommonKeys"/>) belongs to that step. As JSON: that text, or an array whose items are such
+/// texts or objects <c>{"name": "grid", "value": "3x4", "widths": "1:2:1:1"}</c>. The names are resolved by the caller
+/// (Idrak.Imaging's <c>LibraryShapes</c>: the shapes handed over first, then the library's); an unknown name or option
+/// is an <see cref="ArgumentException"/> naming what there is. Immutable; equal when their text is.
+/// </summary>
+public sealed class ShapePipeline : IEquatable<ShapePipeline>
+{
+    private readonly IShape[] _shapes;
+
+    /// <summary>The steps <paramref name="steps"/>, each planned by its shape, checked (<see cref="Shapes.Check"/>).</summary>
+    /// <exception cref="ArgumentException">A shape not of its step's name, or one that refuses its step's value or options.</exception>
+    public ShapePipeline(IEnumerable<(ShapeStep Step, IShape Shape)> steps)
+    {
+        ArgumentNullException.ThrowIfNull(steps);
+        var pairs = steps.ToArray();
+        Steps = Array.AsReadOnly(pairs.Select(p => p.Step).ToArray());
+        _shapes = [.. pairs.Select(p => p.Shape)];
+        foreach (var (step, shape) in pairs)
+        {
+            Shapes.Check(shape, step);
+        }
+    }
+
+    /// <summary>No steps: nothing drawn.</summary>
+    public static ShapePipeline Empty { get; } = new([]);
+
+    /// <summary>The steps, in order.</summary>
+    public IReadOnlyList<ShapeStep> Steps { get; }
+
+    /// <summary>The shape of each step, in order.</summary>
+    public IReadOnlyList<IShape> StepShapes => _shapes;
+
+    /// <summary>Whether there are no steps.</summary>
+    public bool IsEmpty => Steps.Count == 0;
+
+    /// <summary>
+    /// The pipeline written as text (see the class), each name resolved by <paramref name="shapeOf"/> (null when there is
+    /// none of that name; <paramref name="known"/> names the ones there are, for the message); null, empty or "none" give
+    /// <see cref="Empty"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">An unknown shape or option, a bad value, or an item that is not NAME or NAME=VALUE.</exception>
+    public static ShapePipeline Parse(string? text, Func<string, IShape?> shapeOf, Func<string>? known = null)
+    {
+        ArgumentNullException.ThrowIfNull(shapeOf);
+        if (string.IsNullOrWhiteSpace(text) || text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            return Empty;
+        }
+
+        var steps = new List<(string Name, string? Value, List<KeyValuePair<string, string>> Options, IShape Shape)>();
+        foreach (string raw in text.Split(','))
+        {
+            string item = raw.Trim();
+            if (item.Length == 0)
+            {
+                continue;
+            }
+
+            int at = item.IndexOf('=', StringComparison.Ordinal);
+            string name = (at < 0 ? item : item[..at]).Trim().ToLowerInvariant();
+            string? value = at < 0 ? null : item[(at + 1)..].Trim();
+            if (name.Length == 0)
+            {
+                throw new ArgumentException($"A shape is NAME or NAME=VALUE (such as grid=3x4), not '{item}'.");
+            }
+
+            if (shapeOf(name) is { } shape)
+            {
+                steps.Add((name, value, [], shape));
+                continue;
+            }
+
+            if (steps.Count > 0 && value is not null && Shapes.Takes(steps[^1].Shape, name))
+            {
+                steps[^1].Options.Add(KeyValuePair.Create(name, value));
+                continue;
+            }
+
+            throw Unknown(name, steps.Count > 0 ? steps[^1].Shape : null, known);
+        }
+
+        return new ShapePipeline(steps.Select(s => (new ShapeStep(s.Name, s.Value, s.Options), s.Shape)));
+    }
+
+    /// <summary>
+    /// The pipeline in JSON: null, a string (as <see cref="Parse"/>), or an array of strings and objects
+    /// (<c>{"name", "value", ...options}</c>), each name resolved by <paramref name="shapeOf"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">An unknown shape or option, a bad value, or JSON of another shape.</exception>
+    public static ShapePipeline FromJson(JsonNode? json, Func<string, IShape?> shapeOf, Func<string>? known = null)
+    {
+        ArgumentNullException.ThrowIfNull(shapeOf);
+        switch (json)
+        {
+            case null:
+                return Empty;
+            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+                return Parse(value.GetValue<string>(), shapeOf, known);
+            case JsonArray array:
+            {
+                var steps = new List<(ShapeStep, IShape)>();
+                foreach (var item in array)
+                {
+                    if (item is JsonValue text && text.GetValueKind() == JsonValueKind.String)
+                    {
+                        var parsed = Parse(text.GetValue<string>(), shapeOf, known);
+                        for (int i = 0; i < parsed.Steps.Count; i++)
+                        {
+                            steps.Add((parsed.Steps[i], parsed._shapes[i]));
+                        }
+                    }
+                    else if (item is JsonObject step)
+                    {
+                        string name = step["name"] is JsonValue n && n.GetValueKind() == JsonValueKind.String ? n.GetValue<string>()
+                            : throw new ArgumentException($"A shape object needs a \"name\": {step.ToJsonString()}.");
+                        var shape = shapeOf(name.Trim().ToLowerInvariant()) ?? throw Unknown(name, null, known);
+                        var options = step.Where(p => p.Key is not "name" and not "value" && p.Value is not null)
+                            .Select(p => KeyValuePair.Create(p.Key, Text(p.Value!, p.Key))).ToList();
+                        steps.Add((new ShapeStep(name, step["value"] is { } v ? Text(v, "value") : null, options), shape));
+                    }
+                    else
+                    {
+                        throw new ArgumentException($"A shape is a string or an object, not {item?.ToJsonString() ?? "null"}.");
+                    }
+                }
+
+                return new ShapePipeline(steps);
+            }
+
+            default:
+                throw new ArgumentException($"Shapes are a string or an array, not {json.ToJsonString()}.");
+        }
+
+        static string Text(JsonNode node, string key) => node.GetValueKind() switch
+        {
+            JsonValueKind.String => node.GetValue<string>(),
+            JsonValueKind.Number => node.ToJsonString(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            var kind => throw new ArgumentException($"The shape's '{key}' is {kind.ToString().ToLowerInvariant()}: give a string, a number or true/false."),
+        };
+    }
+
+    /// <summary>This pipeline's steps, then <paramref name="next"/>'s.</summary>
+    public ShapePipeline Then(ShapePipeline? next) =>
+        next is null || next.IsEmpty ? this : IsEmpty ? next : new ShapePipeline(Steps.Zip(_shapes).Concat(next.Steps.Zip(next._shapes)));
+
+    /// <summary>The pipeline as JSON text (a string; null when empty).</summary>
+    public JsonNode? ToJson() => IsEmpty ? null : JsonValue.Create(ToString());
+
+    /// <summary>The steps written as text, comma-separated; "" when empty.</summary>
+    public override string ToString() => string.Join(",", Steps);
+
+    /// <inheritdoc />
+    public bool Equals(ShapePipeline? other) => other is not null && other.ToString() == ToString();
+
+    /// <inheritdoc />
+    public override bool Equals(object? obj) => Equals(obj as ShapePipeline);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(ToString());
+
+    // An unknown name: not registered, the names there are, and after a step the options it could have been.
+    internal static ArgumentException Unknown(string name, IShape? after, Func<string>? known)
+    {
+        string also = after is null ? "" : after.Keys is { } keys
+            ? $"; after {after.Name} it can also be one of its options: {(keys.Count > 0 ? string.Join(", ", keys) + ", " : "")}{string.Join(", ", Shapes.CommonKeys)}" : "";
+        return new ArgumentException($"Unknown shape '{name}': not registered{(known is null ? "" : $" ({known()})")}{also}.");
+    }
 }

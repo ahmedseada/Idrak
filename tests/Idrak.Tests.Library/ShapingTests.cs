@@ -12,14 +12,20 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] ShapingGroup =
     [
+        ("shaping: every fixed string (Arabic joining, lam-alef, diacritics and shadda, tatweel, mirrored brackets, Persian with ZWNJ, Arabic digits, Hebrew points, Latin kerning, Greek, Cyrillic, a font without GSUB) gives HarfBuzz's glyphs, clusters, advances and offsets", ShapingMatchesHarfBuzz),
         ("shaping: real Arabic fonts with large layout tables (Amiri, Cairo and Reem Kufi, variable ones included) give HarfBuzz's glyphs, clusters, advances and offsets on 100 lines with and without harakat: marks on ligature components and on the first glyph of a multiple substitution, marks in their letter's cluster, substitution features' GPOS lookups", d => ShapingAgainst("arabic/shaping.json", TextClusters.Graphemes, new ArabicShaper())),
         ("shaping: the bidirectional algorithm gives python-bidi's visual order for mixed paragraphs (Arabic with Latin, European and Arabic digits, separators, brackets, a URL, Hebrew, trailing spaces, RLM), each direction given and found", BidiMatchesReference),
         ("shaping: a paragraph is cut into runs of one script and one direction, spaces and punctuation taking their neighbours' script", ItemizerRuns),
+        ("shaping: the shapers by script: arabic for the joining scripts, general for the others and for scripts with none of their own", ShapingByScript),
         ("shaping: an alternate substitution (GSUB type 3) takes the alternate the feature's value names, as HarfBuzz does: salt and salt=1 the first, salt=2 the second, salt=3 the third, past the last none, salt=0 off, without the feature none; a bad value is refused naming it", ShapingAlternates),
     ];
 
-    // Every reference of the file (tools/fonts) shaped by `shaper` as HarfBuzz shapes it.
-    internal static void ShapingAgainst(string referenceFile, TextClusters clusters, ITextShaper shaper)
+    // Every reference of the file (tools/fonts), made at HarfBuzz's character level, shaped by the library's shaper of its script.
+    internal static void ShapingMatchesHarfBuzz(Device device) => ShapingAgainst("shaping.json", TextClusters.Characters, null);
+
+    // Every reference of the file (tools/fonts) shaped by `shaper` (null: the library's of the reference's script,
+    // TextLayout.Shaper) as HarfBuzz shapes it.
+    internal static void ShapingAgainst(string referenceFile, TextClusters clusters, ITextShaper? shaper)
     {
         var references = JsonNode.Parse(File.ReadAllText(FontData(referenceFile)))!.AsArray();
         var faces = new Dictionary<string, IFontFace>();
@@ -34,7 +40,7 @@ internal abstract partial class Tests
 
             var features = reference["features"] is JsonArray f ? f.Select(x => (string)x!).ToArray() : null;
             var run = new TextRun(0, text.Length, (string)reference["script"]!, (string)reference["direction"]! == "rtl", (string?)reference["language"]) { Clusters = clusters };
-            var shaped = shaper.Shape(face, text, run, features);
+            var shaped = (shaper ?? TextLayout.Shaper(run.Script)).Shape(face, text, run, features);
             var expected = reference["glyphs"]!.AsArray().Select(g => new ShapedGlyph((int)g![0]!, (int)g[1]!, (int)g[2]!, (int)g[3]!, (int)g[4]!, (int)g[5]!)).ToArray();
             string Show(IEnumerable<ShapedGlyph> list) => string.Join(" ", list.Select(g => $"{g.Glyph}@{g.Cluster}+{g.XAdvance}({g.XOffset},{g.YOffset})"));
             Check(shaped.SequenceEqual(expected), $"{text} ({run.Script}, {(run.RightToLeft ? "rtl" : "ltr")}, {file}):\n      ours      {Show(shaped)}\n      HarfBuzz  {Show(expected)}");
@@ -71,6 +77,15 @@ internal abstract partial class Tests
         Check(rtl && shown.SequenceEqual(["المادة |Arab|rtl", "12|Arab|ltr", " من |Arab|rtl", "Code (2026)|Latn|ltr", " نظام|Arab|rtl"]),
             $"runs: {string.Join(" / ", shown)}");
         Check(runs.Sum(r => r.Run.Length) == text.Length && runs.All(r => r.Run.Language == "ar"), "the runs cover the text, with its language");
+    }
+
+    internal static void ShapingByScript(Device device)
+    {
+        _ = device;
+        Check(TextLayout.Shaper("Arab").Name == "arabic" && TextLayout.Shaper("syrc").Name == "arabic" && TextLayout.Shaper("Nkoo").Name == "arabic",
+            "the joining scripts are shaped by arabic");
+        Check(TextLayout.Shaper("Latn").Name == "general" && TextLayout.Shaper("Hebr").Name == "general" && TextLayout.Shaper("Xyzw").Name == "general",
+            "other scripts, and scripts with no shaper of their own, by general");
     }
 
     internal static void ShapingAlternates(Device device)

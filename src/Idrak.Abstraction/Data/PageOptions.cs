@@ -36,17 +36,21 @@ public static class PageOptions
         return pairs;
     }
 
-    /// <summary>The entries of <paramref name="options"/> whose key is one of <paramref name="keys"/> (keys ignore case).</summary>
-    public static IReadOnlyDictionary<string, string> Only(IReadOnlyDictionary<string, string> options, IReadOnlySet<string> keys)
+    /// <summary>The entries of <paramref name="options"/> whose key is one of <paramref name="keys"/> (walked in order, case ignored).</summary>
+    public static IReadOnlyDictionary<string, string> Only(IReadOnlyDictionary<string, string> options, IReadOnlyList<string> keys)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(keys);
         Dictionary<string, string>? own = null;
         foreach (var (key, value) in options)
         {
-            if (keys.Contains(key) || keys.Contains(key.ToLowerInvariant()))
+            for (int i = 0; i < keys.Count; i++)
             {
-                (own ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase))[key] = value;
+                if (keys[i].Equals(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    (own ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase))[key] = value;
+                    break;
+                }
             }
         }
 

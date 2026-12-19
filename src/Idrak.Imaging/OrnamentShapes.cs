@@ -6,8 +6,8 @@ using System.Collections.Frozen;
 namespace Idrak.Imaging;
 
 /// <summary>
-/// The letter's ornaments as shape profiles: the emblems, the stamps and the signature the library registers
-/// (<c>ShapeProfiles</c>), and the lists a letter draws one of by default (its <c>emblem-shapes</c>,
+/// The letter's ornaments as shape profiles: the emblems, the stamps and the signature of the library's profiles
+/// (<see cref="LibraryShapes"/>), and the lists a letter draws one of by default (its <c>emblem-shapes</c>,
 /// <c>stamp-shapes</c> and <c>signature-shapes</c> options). Every design is generic: rings, a seal, a star, a shield, a
 /// monogram, boxes; their texts are the page's own name line or the generic office words below.
 /// </summary>
@@ -25,8 +25,9 @@ internal static class Ornaments
     // Generic office stamp words in two directions: a stamp says one its page's fonts draw, in the page's direction.
     private const string StampWords = "words=RECEIVED:APPROVED:COPY:DRAFT:ORIGINAL:CHECKED:FILED:PAID:VERIFIED:URGENT:وارد:صادر:نسخة:معتمد:مسودة:أصل:عاجل:مدفوع";
 
-    // Each drawn in a square box (an emblem's or a stamp's); the stroke a share of its size.
-    private static readonly (string Name, string Text, string Summary)[] Profiles =
+    // Each drawn in a square box (an emblem's or a stamp's); the stroke a share of its size: the library's profiles
+    // (LibraryShapes) after its generic page looks.
+    internal static readonly (string Name, string Text, string Summary)[] Profiles =
     [
         ("emblem-rings", "circle,width=1.6,circle,margin=0.15", "an emblem: a ring with an inner ring"),
         ("emblem-seal", "circle,width=1.5,ring-text,radius=0.94,font-size=0.17,circle,margin=0.2,width=0.8,lettering,initials=on,margin=0.3,font-size=0.7",
@@ -71,6 +72,9 @@ internal sealed class RingTextShape : IShape
 {
     public string Name => "ring-text";
 
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["radius", "font-size", "side", "span", "words", "initials"];
+
     public string Summary => "a text round a ring in the middle of its box, its ink inside the ring's edge: radius (the edge, a share of half the smaller side; 1), font-size (a share of "
         + "the radius; 0.16), side (top or bottom; top: the glyphs' tops outward, bottom: toward the middle), span (the most degrees it takes; 150), words (A:B:..., one drawn; "
         + "none: the page's own text), initials (on: the first letters of the text's first three words)";
@@ -112,6 +116,9 @@ internal sealed class LetteringShape : IShape
 {
     public string Name => "lettering";
 
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["font-size", "words", "initials"];
+
     public string Summary => "a line of text upright across the middle of its box, smaller when it is longer than the box is wide: font-size (a share of the box's height; 0.5), "
         + "words (A:B:..., one drawn; none: the page's own text), initials (on: the first letters of the text's first three words)";
 
@@ -140,8 +147,13 @@ internal sealed class LetteringShape : IShape
 /// <summary>"star": a star of N points in its box, one region inside.</summary>
 internal sealed class StarShape : IShape
 {
-    // The value ("") is drawn whole by a profile: a count of points.
     public string Name => "star";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["inner", "pad"];
+
+    // The keys a profile's range is drawn whole for (a count of points; "" the value).
+    public IReadOnlyCollection<string> WholeKeys { get; } = [""];
 
     public string Summary => "a star of N points in its box (star=N; 5), its first point at the top, a region inside: inner (its inner corners, a share of the outer; 0.45), pad (text sizes; 0.15)";
 
@@ -178,6 +190,9 @@ internal sealed class StarShape : IShape
 internal sealed class ShieldShape : IShape
 {
     public string Name => "shield";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["shoulder", "pad"];
 
     public string Summary => "a shield in its box: a flat top, straight sides down to the shoulder, then curving to a point at the bottom's middle, a region above the shoulder: "
         + "shoulder (a share of the height; 0.5), pad (text sizes; 0.15)";
@@ -236,11 +251,16 @@ internal sealed class ShieldShape : IShape
 /// </summary>
 internal sealed class ScribbleShape : IShape
 {
-    // The letters are drawn whole by a profile.
     // Points a letter's loop is drawn with.
     private const int StepsPerLetter = 40;
 
     public string Name => "scribble";
+
+    // Its own options, besides every shape's (Shapes.CommonKeys).
+    public IReadOnlyCollection<string>? Keys { get; } = ["letters", "slant", "flourish"];
+
+    // The keys a profile's range is drawn whole for (a count of letters; "" the value).
+    public IReadOnlyCollection<string> WholeKeys { get; } = ["letters"];
 
     public string Summary => "a hand's signature-like scribble filling its box, never text: letters (how many letter-like loops; 4 to 9 from the seed), slant (degrees, forward "
         + "positive; 5 to 25 from the seed), flourish (none, under: a stroke back under it, loop: a last wide loop, any: one of them from the seed; any)";

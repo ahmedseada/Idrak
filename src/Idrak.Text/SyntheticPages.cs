@@ -149,7 +149,14 @@ public sealed record SyntheticPageParts
         {
             foreach (var (name, _) in PagePartTemplate.Slots(line, where))
             {
-                _ = SyntheticPages.FillerNamed(name);
+                try
+                {
+                    _ = SyntheticPages.FillerNamed(name);
+                }
+                catch (NotSupportedException e)
+                {
+                    throw new InvalidDataException($"{where}: in \"{line}\": {e.Message}", e);
+                }
             }
         }
 
@@ -432,13 +439,21 @@ public static class SyntheticPages
 
     private static readonly PlainLayout Plain = new();
 
-    internal static IPageLayout LayoutNamed(string name) =>
-        name.Equals(Letter.Name, StringComparison.OrdinalIgnoreCase) ? Letter
-        : name.Equals(Plain.Name, StringComparison.OrdinalIgnoreCase) ? Plain
-        : throw new NotSupportedException($"The page layout '{name}' is not registered (the library's: {Letter.Name}, {Plain.Name}).");
+    private static readonly ShapesLayout ShapesPages = new();
 
-    internal static bool ShapeProfilesNamed(string text) =>
-        text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? true : throw new NotSupportedException($"The shape profiles '{text}' by name are not on the new design yet.");
+    internal static IPageLayout LayoutNamed(string name) =>
+        name.Trim().Equals(Letter.Name, StringComparison.OrdinalIgnoreCase) ? Letter
+        : name.Trim().Equals(Plain.Name, StringComparison.OrdinalIgnoreCase) ? Plain
+        : name.Trim().Equals(ShapesPages.Name, StringComparison.OrdinalIgnoreCase) ? ShapesPages
+        : throw new NotSupportedException($"The page layout '{name}' is not registered (the library's: {Letter.Name}, {Plain.Name}, {ShapesPages.Name}).");
+
+    // A shape profile a page may be drawn with, as the shapes layout reads it: the library's by name, or written as text
+    // (LibraryShapes.Profile).
+    internal static bool ShapeProfilesNamed(string text)
+    {
+        _ = LibraryShapes.Profile(text);
+        return true;
+    }
 
     internal static IImageEncoder EncoderNamed(string name) => ImageFileFormats.EncoderNamed(name);   // the library's: png, jpeg, netpbm
 
@@ -542,13 +557,12 @@ public static class SyntheticPages
     private static readonly string[] ProfileListKeys = ["emblem-shapes", "stamp-shapes", "signature-shapes"];
 
     /// <summary>
-    /// The keys of the default pens, text binding and glyph pose, which <see cref="Style"/> also reads, each once: the
-    /// "sequence" binding's (<see cref="SequenceBinding.OwnKeys"/>) and the "ballpoint" pen's, a letter's signature pen
-    /// (<see cref="BallpointPen.OwnKeys"/>); the "ideal" pen and the "none" pose take none. (Another kind's keys, picked by
-    /// its name, are not on the new design yet.)
+    /// The own keys of the library's pens, text binding and glyph poses, which <see cref="Style"/> also reads, each once:
+    /// the "sequence" binding's (<see cref="SequenceBinding.OwnKeys"/>), the "ballpoint" pen's (<see cref="BallpointPen.OwnKeys"/>)
+    /// and the "drift" pose's (<see cref="GlyphPainter.PoseKeys"/>); the "ideal" pen and the "none" pose take none.
     /// </summary>
     public static IReadOnlyList<string> KindStyleKeys() =>
-        [.. SequenceBinding.OwnKeys.Concat(BallpointPen.OwnKeys).Distinct(StringComparer.OrdinalIgnoreCase)];
+        [.. SequenceBinding.OwnKeys.Concat(BallpointPen.OwnKeys).Concat(GlyphPainter.PoseKeys).Distinct(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>
     /// <paramref name="style"/> with the settings of <paramref name="settings"/> over it, written
@@ -637,6 +651,20 @@ public static class SyntheticPages
         return options is null ? style : style with { Options = options };
     }
 
+    // A setting that names one of the library's kinds, resolved as the layouts resolve it: a name that is not registered,
+    // or a bad one, refused as a bad setting naming it and what there is.
+    private static void Named(string what, Func<object> resolve, string how = "names")
+    {
+        try
+        {
+            _ = resolve();
+        }
+        catch (Exception e) when (e is NotSupportedException or ArgumentException)
+        {
+            throw new ArgumentException($"{what} {how}: {e.Message}", e);
+        }
+    }
+
     // Whether a default pen or text binding takes the key.
     private static bool IsKindKey(string key) => KindStyleKeys().Contains(key, StringComparer.OrdinalIgnoreCase);
 
@@ -646,11 +674,11 @@ public static class SyntheticPages
         string what = $"Page setting {key}";
         switch (key)
         {
-            case "pen":
-                _ = PenNamed(value);
+            case "pen" or "emblem-pen" or "stamp-pen" or "signature-pen":
+                Named(what, () => PenNamed(value));
                 return;
             case "bind":
-                _ = BindingNamed(value);
+                Named(what, () => BindingNamed(value));
                 return;
             case "blue-pen":
                 _ = PageOptions.Chance(what, value);
@@ -668,10 +696,10 @@ public static class SyntheticPages
                 _ = PageOptions.Choice(what, value, "none", "blank");
                 return;
             case "pose":
-                _ = PoseNamed(value);
+                Named(what, () => PoseNamed(value));
                 return;
-            case "emblem-shapes" or "stamp-shapes" or "signature-shapes" or "emblem-pen" or "stamp-pen" or "signature-pen":
-                _ = LetterOrnaments.Read(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [key] = value });   // as the letter reads it
+            case "emblem-shapes" or "stamp-shapes" or "signature-shapes":
+                Named(what, () => LibraryShapes.Choices(value), "names shape profiles between '|'");   // as the letter reads it
                 return;
             case "stamp-turn":
                 _ = PageOptions.Range(what, value, -180, 180);
@@ -684,18 +712,22 @@ public static class SyntheticPages
                 return;
         }
 
-        // A default kind's own key, its value checked by the kind that takes it, as the layouts read it: the "sequence"
-        // binding's (ShapesLayout), the "ballpoint" signature pen's (LetterOrnaments). Another kind's keys are not on the
-        // new design yet.
+        // A library kind's own key, its value checked by the kind that takes it, as the layouts read it: the "sequence"
+        // binding's (ShapesLayout), the "ballpoint" signature pen's (LetterOrnaments), the "drift" pose's (GlyphPainter).
         var one = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [key] = value };
-        if (SequenceBinding.OwnKeys.Contains(key))
+        if (SequenceBinding.OwnKeys.Contains(key, StringComparer.OrdinalIgnoreCase))
         {
             _ = ShapesLayout.BindingFor(one, TextBindings.Sequence);
         }
 
-        if (BallpointPen.OwnKeys.Contains(key))
+        if (BallpointPen.OwnKeys.Contains(key, StringComparer.OrdinalIgnoreCase))
         {
             _ = LetterOrnaments.Read(one);
+        }
+
+        if (GlyphPainter.PoseKeys.Contains(key, StringComparer.OrdinalIgnoreCase))
+        {
+            _ = GlyphPainter.PoseNamed("drift").Read(one);
         }
     }
 
@@ -711,12 +743,11 @@ public static class SyntheticPages
             }
         }
 
-        // The pen, letter pens, binding and pose, each reading its own keys, as the layouts read them: their defaults
-        // reached directly, another by name not on the new design yet.
+        // The pen, letter pens and profiles, binding and pose, each reading its own keys, as the layouts read them.
         _ = ShapesLayout.PenFor(options, options.TryGetValue("pen", out var penName) ? penName : Pens.Ideal);
         _ = LetterOrnaments.Read(options);
         _ = ShapesLayout.BindingFor(options, options.TryGetValue("bind", out var bindName) ? bindName : TextBindings.Sequence);
-        _ = PoseNamed(options.TryGetValue("pose", out var poseName) ? poseName : GlyphPoses.None);
+        _ = GlyphPainter.Read(options, 0);
     }
 
     // The habits a page setting names: none, a rules file, or a set shipped as data by its name.

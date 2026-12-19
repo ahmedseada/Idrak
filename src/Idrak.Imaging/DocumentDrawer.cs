@@ -207,18 +207,24 @@ internal sealed class DrawContext(DocumentDrawOptions options)
 
     public DocumentDrawOptions Options { get; } = options;
 
-    // Picking the rasterizers and pens by name is not on the new design yet. The defaults, the "coverage" rasterizer and
-    // the "ideal" pen, are reached directly; another name stops.
+    // The library's rasterizer and pens, by fixed switches over their own names (case ignored): the "coverage" rasterizer;
+    // the "ideal" and "ballpoint" pens (with their default settings: PenSettings). Another name is not registered.
     private static readonly CoverageRasterizer Coverage = new();
 
     private static readonly IdealPen Ideal = new();
 
-    private static IOutlineRasterizer RasterizerNamed(string name) =>
-        name.Equals(OutlineRasterizers.Coverage, StringComparison.OrdinalIgnoreCase) ? Coverage
-        : throw new NotSupportedException($"The outline rasterizer '{name}' by name is not on the new design yet.");
+    private static readonly BallpointPen Ballpoint = new();
 
-    private static IPen PenNamed(string name) =>
-        name.Equals(Pens.Ideal, StringComparison.OrdinalIgnoreCase) ? Ideal : throw new NotSupportedException($"The pen '{name}' by name is not on the new design yet.");
+    private static IOutlineRasterizer RasterizerNamed(string name) =>
+        name.Trim().Equals(OutlineRasterizers.Coverage, StringComparison.OrdinalIgnoreCase) ? Coverage
+        : throw new NotSupportedException($"The outline rasterizer '{name}' is not registered (Idrak.Imaging's: {OutlineRasterizers.Coverage}).");
+
+    private static IPen PenNamed(string name) => name.Trim().ToLowerInvariant() switch
+    {
+        Pens.Ideal => Ideal,
+        "ballpoint" => Ballpoint,
+        _ => throw new NotSupportedException($"The pen '{name}' is not registered (Idrak.Imaging's: {Pens.Ideal}, ballpoint)."),
+    };
 
     public IOutlineRasterizer Rasterizer { get; } = RasterizerNamed(options.Rasterizer);
 

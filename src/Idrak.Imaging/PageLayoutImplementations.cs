@@ -290,7 +290,7 @@ internal static class PageDrawing
 /// lines, the end side's number, date and attachments), a rule, an optional centred title, the subject line, the body
 /// (justified or at its start), a signature block at the end side with a pen-drawn signature over its name (blue ink or
 /// black), an optional stamp over it, and a footer under a rule. Every size, margin and spacing is drawn from the
-/// style's ranges. The emblem, the stamp and the signature are shape profiles (<c>ShapeProfiles</c>: one of the
+/// style's ranges. The emblem, the stamp and the signature are shape profiles (<see cref="LibraryShapes"/>: one of the
 /// page's <c>emblem-shapes</c>, <c>stamp-shapes</c> and <c>signature-shapes</c> options, the library's by default)
 /// drawn through the shape pipeline by a pen (<c>emblem-pen</c>, <c>stamp-pen</c>, <c>signature-pen</c>); their texts
 /// (the page's first header line, a stamp's generic word) are ornament, not the page's text. Their choices come from
@@ -450,7 +450,7 @@ public sealed class LetterLayout : IPageLayout
                 X = cx - emblemRadius, Y = cy - emblemRadius, Width = 2 * emblemRadius, Height = 2 * emblemRadius, RightToLeft = rtl,
                 TextSize = header.Size, LineHeight = header.Size * 1.2f, StrokeWidth = Math.Max(1f, emblemRadius * 0.05f),
             };
-            var (drawn, _) = ShapesLayout.Plan(Sample(profile, Mix(e, 2)), box, Mix(e, 3));
+            var (drawn, _) = ShapesLayout.Plan(profile.Sample(Mix(e, 2)).Steps, box, Mix(e, 3));
             var lettering = new ShapeLettering(Lettering(header.Size), name, rtl);
             record?.Shapes(drawn, box.StrokeWidth, lettering, blue: false);
             var ink = ShapeDrawing.Draw(canvas, canvas.Ink, drawn, ornaments.EmblemPen, ornaments.EmblemPenSettings, Mix(e, 4), box.StrokeWidth, null, lettering);
@@ -473,7 +473,7 @@ public sealed class LetterLayout : IPageLayout
             {
                 X = signedX, Y = signatureTop, Width = signedWidth, Height = signedHeight, RightToLeft = rtl, TextSize = bodySize, LineHeight = bodySize * 1.2f, StrokeWidth = signedStroke,
             };
-            var (drawn, _) = ShapesLayout.Plan(Sample(profile, Mix(signing, 2)), box, Mix(signing, 3), Scribble);
+            var (drawn, _) = ShapesLayout.Plan(profile.Sample(Mix(signing, 2)).Steps, box, Mix(signing, 3));
             var lettering = new ShapeLettering(Lettering(bodySize), name, rtl);
             record?.Shapes(drawn, signedStroke, lettering, blueSignature);
             var ink = ShapeDrawing.Draw(canvas, blueSignature ? canvas.Blue : canvas.Ink, drawn, ornaments.SignaturePen, ornaments.SignaturePenSettings, Mix(signing, 4), signedStroke,
@@ -498,7 +498,7 @@ public sealed class LetterLayout : IPageLayout
                 X = cx - stampRadius, Y = cy - stampRadius, Width = 2 * stampRadius, Height = 2 * stampRadius, RightToLeft = rtl, TextSize = bodySize, LineHeight = bodySize * 1.2f,
                 StrokeWidth = stroke,
             };
-            var (drawn, _) = ShapesLayout.Plan(Sample(profile, Mix(st, 2)), box, Mix(st, 3));
+            var (drawn, _) = ShapesLayout.Plan(profile.Sample(Mix(st, 2)).Steps, box, Mix(st, 3));
 
             // Drawn turned in a canvas of its own (its square turned, its widest stroke and the pen's reach inside it), then
             // laid on the page with a stamp's uneven ink.
@@ -539,18 +539,7 @@ public sealed class LetterLayout : IPageLayout
     }
 
     // A profile's name in a description ("written" for one written as text).
-    private static string Named(string profile) => profile == "custom" ? "written" : profile;
-
-    // A shape profile's steps for a seed: sampling the profiles by name is not on the new design yet. The default signature,
-    // "scribble" (one step, drawn with the scribble shape: Scribble), is reached directly; any other profile (every emblem and
-    // stamp: no one of them is the default) stops.
-    private static readonly IReadOnlyList<ShapeStep> ScribbleSteps = [new ShapeStep(Ornaments.Signature)];
-
-    private static readonly ScribbleShape Scribble = new();
-
-    private static IReadOnlyList<ShapeStep> Sample(string profile, int seed) =>
-        profile.Equals(Ornaments.Signature, StringComparison.OrdinalIgnoreCase) ? ScribbleSteps
-        : throw new NotSupportedException($"The shape profile '{profile}' by name is not on the new design yet.");
+    private static string Named(IShapeProfile profile) => profile.Name == "custom" ? "written" : profile.Name;
 
     private static float Between(Random random, (float Min, float Max) range) => range.Min + (float)random.NextDouble() * (range.Max - range.Min);
 
@@ -574,13 +563,13 @@ public sealed class LetterLayout : IPageLayout
 public sealed class LetterOrnaments
 {
     /// <summary>The emblems' shape profiles (<c>emblem-shapes</c>), one drawn per page.</summary>
-    public required IReadOnlyList<string> Emblems { get; init; }
+    public required IReadOnlyList<IShapeProfile> Emblems { get; init; }
 
     /// <summary>The stamps' shape profiles (<c>stamp-shapes</c>), one drawn per page.</summary>
-    public required IReadOnlyList<string> Stamps { get; init; }
+    public required IReadOnlyList<IShapeProfile> Stamps { get; init; }
 
     /// <summary>The signatures' shape profiles (<c>signature-shapes</c>), one drawn per page.</summary>
-    public required IReadOnlyList<string> Signatures { get; init; }
+    public required IReadOnlyList<IShapeProfile> Signatures { get; init; }
 
     /// <summary>The emblem's pen (<c>emblem-pen</c>).</summary>
     public required IPen EmblemPen { get; init; }
@@ -618,23 +607,13 @@ public sealed class LetterOrnaments
     // The signature's default pen, the ballpoint, reached directly with its own keys of the page's options.
     private static readonly BallpointPen Ballpoint = new();
 
-    // The shape profiles between '|' (a name given twice is drawn twice as often). Checking each by its name is not on
-    // the new design yet: a profile is looked up when the letter draws it
-    // (LetterLayout's Sample: the default signature reached directly, any other stopping there).
-    private static IReadOnlyList<string> Choices(string list)
-    {
-        var items = list.Split('|', StringSplitOptions.TrimEntries);
-        if (items.Any(i => i.Length == 0))
-        {
-            throw new ArgumentException($"Shape profiles are names between '|', none empty, not '{list}'.", nameof(list));
-        }
-
-        return items;
-    }
+    // The shape profiles between '|' (a name given twice is drawn twice as often): the library's by name, or written as
+    // text (LibraryShapes.Choices), resolved when the options are read.
+    private static IReadOnlyList<IShapeProfile> Choices(string list) => LibraryShapes.Choices(list);
 
     /// <summary>The settings <paramref name="options"/> give, the defaults for those not given.</summary>
     /// <exception cref="ArgumentException">A bad value; the message names the setting.</exception>
-    /// <exception cref="NotSupportedException">A pen other than the defaults (ideal; the signature's ballpoint): a pen by name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A pen or a shape profile that is not registered (the library's pens: ideal, ballpoint; its profiles: LibraryShapes).</exception>
     public static LetterOrnaments Read(IReadOnlyDictionary<string, string> options)
     {
         string? Given(string key) => options.TryGetValue(key, out var value) && value.Length > 0 ? value : null;

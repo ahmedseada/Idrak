@@ -222,48 +222,49 @@ public sealed class ShapesLayout : IPageLayout
 
     private static string? Option(IReadOnlyDictionary<string, string> options, string key) => options.TryGetValue(key, out var value) && value.Length > 0 ? value : null;
 
-    // Picking the shape profiles, pens, text bindings and shapes by name, each read with its own keys of the page's
-    // options, is not on the new design yet. The layout's defaults
-    // are reached directly: the profile "grid" (grid=auto x auto, a grid fitted to the text) and its shape, the "ideal"
-    // pen and the "sequence" binding (with its own keys of the page's options). Any other name, or a profile written as
-    // text, stops.
-    private const string GridProfile = "grid";
+    // The shape profile the page's "shapes" option names or writes (the library's, LibraryShapes; "grid" by default),
+    // sampled for the page's seed: its name ("custom" for one written as text) and its steps.
+    private static (string Name, IReadOnlyList<ShapeStep> Steps) ProfileSteps(string nameOrText, int seed)
+    {
+        var profile = LibraryShapes.Profile(nameOrText);
+        return (profile.Name, profile.Sample(seed).Steps);
+    }
 
-    private static readonly IReadOnlyList<ShapeStep> GridSteps = [new ShapeStep(GridProfile, "auto x auto")];
-
-    private static readonly GridShape Grid = new();
-
+    // The library's pens and text bindings, each read with its own keys of the page's options.
     private static readonly IdealPen Ideal = new();
+
+    private static readonly BallpointPen Ballpoint = new();
 
     private static readonly SequenceBinding Sequence = new();
 
-    private static (string Name, IReadOnlyList<ShapeStep> Steps) ProfileSteps(string nameOrText, int seed) =>
-        nameOrText.Trim().Equals(GridProfile, StringComparison.OrdinalIgnoreCase) ? (GridProfile, GridSteps)
-        : throw new NotSupportedException($"The shape profile '{nameOrText}' by name or text is not on the new design yet.");
-
-    /// <summary>The pen <paramref name="name"/> names with its own keys of <paramref name="options"/>: the default, "ideal" (it takes none), reached directly.</summary>
-    /// <exception cref="NotSupportedException">Another name: a pen by name is not on the new design yet.</exception>
-    public static (IPen Pen, PenSettings Settings) PenFor(IReadOnlyDictionary<string, string> options, string name) =>
-        name.Equals(Pens.Ideal, StringComparison.OrdinalIgnoreCase) ? (Ideal, Ideal.Read(PageOptions.None))
-        : throw new NotSupportedException($"The pen '{name}' by name is not on the new design yet.");
-
-    /// <summary>The text binding <paramref name="name"/> names with its own keys of <paramref name="options"/>: the default, "sequence", reached directly.</summary>
+    /// <summary>
+    /// The pen <paramref name="name"/> names with its own keys of <paramref name="options"/>, by a fixed switch over the
+    /// library's, case ignored: "ideal" (it takes none) and "ballpoint" (<see cref="BallpointPen.OwnKeys"/>).
+    /// </summary>
     /// <exception cref="ArgumentException">A bad value of one of its keys.</exception>
-    /// <exception cref="NotSupportedException">Another name: a text binding by name is not on the new design yet.</exception>
-    public static (ITextBinding Binding, TextBindingSettings Settings) BindingFor(IReadOnlyDictionary<string, string> options, string name) =>
-        name.Equals(TextBindings.Sequence, StringComparison.OrdinalIgnoreCase) ? (Sequence, Sequence.Read(PageOptions.Only(options, SequenceBinding.OwnKeys)))
-        : throw new NotSupportedException($"The text binding '{name}' by name is not on the new design yet.");
+    /// <exception cref="NotSupportedException">Another name: not registered.</exception>
+    public static (IPen Pen, PenSettings Settings) PenFor(IReadOnlyDictionary<string, string> options, string name) =>
+        name.Trim().ToLowerInvariant() switch
+        {
+            Pens.Ideal => (Ideal, Ideal.Read(PageOptions.None)),
+            "ballpoint" => (Ballpoint, Ballpoint.Read(PageOptions.Only(options, BallpointPen.OwnKeys))),
+            _ => throw new NotSupportedException($"The pen '{name}' is not registered (Idrak.Imaging's: {Pens.Ideal}, ballpoint)."),
+        };
 
-    // A step's shape: the default profile's, "grid", reached directly; another by name stops.
-    internal static IShape ShapeNamed(string name) =>
-        name.Equals(GridProfile, StringComparison.OrdinalIgnoreCase) ? Grid : throw new NotSupportedException($"The shape '{name}' by name is not on the new design yet.");
+    /// <summary>The text binding <paramref name="name"/> names with its own keys of <paramref name="options"/>: the library's, "sequence" (case ignored).</summary>
+    /// <exception cref="ArgumentException">A bad value of one of its keys.</exception>
+    /// <exception cref="NotSupportedException">Another name: not registered.</exception>
+    public static (ITextBinding Binding, TextBindingSettings Settings) BindingFor(IReadOnlyDictionary<string, string> options, string name) =>
+        name.Trim().Equals(TextBindings.Sequence, StringComparison.OrdinalIgnoreCase) ? (Sequence, Sequence.Read(PageOptions.Only(options, SequenceBinding.OwnKeys)))
+        : throw new NotSupportedException($"The text binding '{name}' is not registered (Idrak.Imaging's: {TextBindings.Sequence}).");
+
+    // A step's shape: the library's of its name (LibraryShapes).
+    internal static IShape ShapeNamed(string name) => LibraryShapes.Get(name);
 
     // Every step's plan in order: in the page, or once inside each region the step before ended with (in=last); a step
-    // whose plans make regions there takes those regions' place, one that makes none leaves them. `drawnBy`, when given,
-    // is the shape every step is drawn with (a default profile's one shape, which its caller reaches directly); otherwise
-    // each step's shape is the one its name names.
-    internal static (List<(ShapeStep Step, ShapePlan Plan)> Drawn, List<ShapeRegion> Regions) Plan(IReadOnlyList<ShapeStep> steps, ShapeContext area, int shapeSeed,
-        IShape? drawnBy = null)
+    // whose plans make regions there takes those regions' place, one that makes none leaves them. Each step's shape is the
+    // library's of its name.
+    internal static (List<(ShapeStep Step, ShapePlan Plan)> Drawn, List<ShapeRegion> Regions) Plan(IReadOnlyList<ShapeStep> steps, ShapeContext area, int shapeSeed)
     {
         var drawn = new List<(ShapeStep, ShapePlan)>();
         var regions = new List<ShapeRegion?>();
@@ -272,7 +273,7 @@ public sealed class ShapesLayout : IPageLayout
         for (int s = 0; s < steps.Count; s++)
         {
             var step = steps[s];
-            var shape = drawnBy ?? ShapeNamed(step.Name);
+            var shape = ShapeNamed(step.Name);
             var next = new List<int>();
             if (step.InLast())
             {
