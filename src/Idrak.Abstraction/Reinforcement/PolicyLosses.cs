@@ -138,6 +138,9 @@ public sealed class PolicyLossInput
 /// </summary>
 public interface IPolicyLoss
 {
+    /// <summary>The loss's name ("grpo"), as messages and a run's log name it.</summary>
+    string Name { get; }
+
     /// <summary>The mini-batch's loss, one element, finite; its gradient flows to <see cref="PolicyLossInput.LogProbabilities"/>.</summary>
     /// <param name="input">The log-probabilities, advantages and the rest, for the mini-batch.</param>
     /// <param name="options">The loss's options by key (<c>Keys</c>), values as text; null for

@@ -111,6 +111,9 @@ public readonly ref struct AdvantageInput
 /// </summary>
 public interface IAdvantageEstimator
 {
+    /// <summary>The estimator's name ("gae"), as messages and a run's log name it.</summary>
+    string Name { get; }
+
     /// <summary>Whether it needs value estimates (a critic): an input without them is then refused.</summary>
     bool UsesValues { get; }
 

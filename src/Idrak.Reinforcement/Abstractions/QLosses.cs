@@ -98,6 +98,9 @@ public sealed class QLossInput
 /// </summary>
 public interface IQLoss
 {
+    /// <summary>The loss's name ("dqn"), as messages and a run's log name it.</summary>
+    string Name { get; }
+
     /// <summary>The mini-batch's loss, one element, finite; its gradient flows to <see cref="QLossInput.Values"/>.</summary>
     /// <param name="input">The online values, the targets' parts.</param>
     /// <param name="options">The loss's options by key, values as text; null for its defaults.</param>

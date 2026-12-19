@@ -19,6 +19,12 @@ public sealed record RewardInput(string Prompt, string Answer, string? Reference
 public interface IRewardFunction
 {
     /// <summary>
+    /// The reward's name, as a reward expression's term names it ("tests-passed"): a reward handed over to a scorer is found
+    /// by it (case ignored) before the library's own names.
+    /// </summary>
+    string Name { get; }
+
+    /// <summary>
     /// The score of each of <paramref name="inputs"/>, in order, finite (higher is better). Completes synchronously
     /// when
     /// nothing is waited for (a metric); awaits when something is (a judge model): await the result once.

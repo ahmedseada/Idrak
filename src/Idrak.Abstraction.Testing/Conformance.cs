@@ -326,4 +326,95 @@ public static class Conformance
         return Check(topology, new TopologySuite(), options ?? new ContractCheckOptions { RandomCases = 2 });
     }
 
+    /// <summary>
+    /// Checks a reward function on answers of its own (<see cref="RewardFunctionSuite"/>): a finite score per input, a
+    /// batch scoring what its inputs score one by one, the same scores again and from two calls at once, an option by key
+    /// refused and a cancelled call, and, given a <paramref name="reference"/> (the caller's: a reward it trusts), the same
+    /// scores. Eight random cases unless <paramref name="options"/> says otherwise.
+    /// </summary>
+    /// <param name="reward">The reward function, made with its options.</param>
+    /// <param name="samples">The answers it is checked on.</param>
+    /// <param name="reference">The reward to agree with, or null.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckRewardFunction(IRewardFunction reward, IReadOnlyList<RewardInput> samples, IRewardFunction? reference = null,
+        ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(reward);
+        return Check(reward, new RewardFunctionSuite(samples, reference), options ?? new ContractCheckOptions { RandomCases = 8 });
+    }
+
+    /// <summary>
+    /// Checks an advantage estimator (<see cref="AdvantageEstimatorSuite"/>) on batches of episodes in groups, with and
+    /// without values and truncated episodes: every step written and finite, the same output bit for bit again and from
+    /// several threads (a fixed summation order), wrong lengths and an option by key refused, and, given a
+    /// <paramref name="reference"/> (the caller's), the same advantages and returns.
+    /// </summary>
+    /// <param name="estimator">The estimator, made with its options.</param>
+    /// <param name="reference">The estimator to agree with, or null.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckAdvantageEstimator(IAdvantageEstimator estimator, IAdvantageEstimator? reference = null, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(estimator);
+        return Check(estimator, new AdvantageEstimatorSuite(reference), options);
+    }
+
+    /// <summary>
+    /// Checks a preference-pair source (<see cref="PreferencePairSourceSuite"/>) on drawn episodes in groups, some with a
+    /// verdict and a kept text: every choice names an episode and a step there are and two answers that differ, a group
+    /// source stays in its group, the choices are added after what the list held, the same choices again and from several
+    /// threads, and, given a <paramref name="reference"/> (the caller's), the same choices.
+    /// </summary>
+    /// <param name="source">The source, made with its options.</param>
+    /// <param name="reference">The source to agree with, or null.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckPreferencePairSource(IPreferencePairSource source, IPreferencePairSource? reference = null, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return Check(source, new PreferencePairSourceSuite(reference), options);
+    }
+
+    /// <summary>
+    /// Checks a policy loss (<see cref="PolicyLossSuite"/>) on drawn mini-batches, on- and off-policy, with and without a
+    /// reference and a value head: a finite one-element loss, the same every time, a gradient that reaches the
+    /// log-probabilities and agrees with central differences where the loss is smooth, an option by key refused, and, given
+    /// a <paramref name="reference"/> (the caller's), the same loss. Eight random cases unless <paramref name="options"/>
+    /// says otherwise.
+    /// </summary>
+    /// <param name="loss">The loss, made with its options.</param>
+    /// <param name="reference">The loss to agree with, or null.</param>
+    /// <param name="needsReference">Every case gives reference log-probabilities (a loss with a KL penalty).</param>
+    /// <param name="needsValues">Every case gives a value head's predictions and targets (a loss with a value term).</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckPolicyLoss(IPolicyLoss loss, IPolicyLoss? reference = null, bool needsReference = false, bool needsValues = false,
+        ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(loss);
+        return Check(loss, new PolicyLossSuite(reference) { NeedsReference = needsReference, NeedsValues = needsValues },
+            options ?? new ContractCheckOptions { RandomCases = 8 });
+    }
+
+    /// <summary>
+    /// Checks an environment kind and the environments it creates (<see cref="EnvironmentSuite{TObservation, TAction}"/>)
+    /// on episodes played with actions from <paramref name="act"/>: the kind's types, an option it does not take refused,
+    /// the reset and step rules (no step before a reset or after an episode ended), observations in their space and finite
+    /// rewards, a seeded replay giving the same steps (the environment reset again, a new one, two at once), and
+    /// cancellation. Four random cases unless <paramref name="options"/> says otherwise.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// Conformance.CheckEnvironmentKind&lt;float[], int&gt;(ClassicControlPlugin.CartPoleKind, (random, _) =&gt; random.Next(2)).ThrowIfFailed();
+    /// </code>
+    /// </example>
+    /// <param name="kind">The kind.</param>
+    /// <param name="act">An action for an observation, drawn from the random source given.</param>
+    /// <param name="kindOptions">The kind's options by key for every environment created; null for its defaults.</param>
+    /// <param name="maxSteps">The steps an episode may take before the suite stops it.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckEnvironmentKind<TObservation, TAction>(IEnvironmentKind kind, Func<Random, TObservation, TAction> act,
+        IReadOnlyDictionary<string, string>? kindOptions = null, int maxSteps = 64, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSteps);
+        return Check(kind, new EnvironmentSuite<TObservation, TAction>(act, kindOptions) { MaxSteps = maxSteps }, options ?? new ContractCheckOptions { RandomCases = 4 });
+    }
 }

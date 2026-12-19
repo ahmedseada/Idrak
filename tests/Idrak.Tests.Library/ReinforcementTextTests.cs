@@ -83,6 +83,8 @@ internal abstract partial class Tests
     // call, and whether any call had the reference's log-probabilities. It reads the reference when the library's does.
     internal sealed class RecordingLoss(IPolicyLoss inner) : IPolicyLoss
     {
+        public string Name => "recording " + inner.Name;
+
         public float? FirstGap { get; private set; }
 
         public bool SawReference { get; private set; }
@@ -100,6 +102,8 @@ internal abstract partial class Tests
     // A loss that does not say whether it reads the reference: it is given it (IPolicyLoss.NeedsReference's default).
     internal sealed class SilentLoss : IPolicyLoss
     {
+        public string Name => "silent";
+
         public Tensor Loss(PolicyLossInput input, IReadOnlyDictionary<string, string>? options = null) => input.LogProbabilities.Sum();
     }
 

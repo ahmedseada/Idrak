@@ -87,6 +87,9 @@ public static class PreferenceInfoKeys
 /// </summary>
 public interface IPreferencePairSource
 {
+    /// <summary>The source's name ("group"), as messages and a run's log name it.</summary>
+    string Name { get; }
+
     /// <summary>Whether its pairs come from groups of episodes that played the same situation (a trainer then plays groups of more than one).</summary>
     bool NeedsGroups { get; }
 
