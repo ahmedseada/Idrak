@@ -319,6 +319,21 @@ public sealed class LayerNorm : Module, INamedWeights, Idrak.Onnx.Abstractions.I
     /// <summary>Learned per-feature shift.</summary>
     public Tensor Beta { get; private set; }
 
+    // The gain and shift replaced by `gamma` and `beta` ([features] of their type: kept as stored), the earlier ones
+    // released: a weights file's norm of another type read into the layer (an ONNX initializer).
+    internal void HoldStored(Tensor gamma, Tensor beta)
+    {
+        if (gamma.Size != Features || beta.Size != Features)
+        {
+            throw new ArgumentException($"The gain and shift of {this} are [{Features}], not {Tensor.FormatShape(gamma.Shape)} and {Tensor.FormatShape(beta.Shape)}.", nameof(gamma));
+        }
+
+        var (oldGamma, oldBeta) = (Gamma, Beta);
+        (Gamma, Beta) = (gamma, beta);
+        oldGamma.Dispose();
+        oldBeta.Dispose();
+    }
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
     {

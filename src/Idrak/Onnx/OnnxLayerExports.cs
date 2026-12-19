@@ -49,7 +49,8 @@ internal static class OnnxLayerExports
 
     // The table's rows at the ids (cast to int64, as ONNX's Gather takes them).
     public static OnnxValue Embedding(OnnxGraph g, Embedding e, OnnxValue x, IReadOnlyList<int> shape) => g.Node("Gather",
-        [g.Constant("embedding", e.WeightValues(), e.Vocabulary, e.Dim), g.Node("Cast", [x], null, OnnxAttribute.Of("to", 7L))], shape, OnnxAttribute.Of("axis", 0L));
+        [PerValue(e.Weight) ? g.Constant("embedding", e.Weight.Type, e.Weight.ToBytes(), e.Vocabulary, e.Dim) : g.Constant("embedding", e.WeightValues(), e.Vocabulary, e.Dim),
+            g.Node("Cast", [x], null, OnnxAttribute.Of("to", 7L))], shape, OnnxAttribute.Of("axis", 0L));
 
     // The sine/cosine table for the sequence length, added.
     public static OnnxValue PositionalEncoding(OnnxGraph g, PositionalEncoding pe, OnnxValue x, IReadOnlyList<int> shape) =>
@@ -72,10 +73,46 @@ internal static class OnnxLayerExports
 
     // ------------------------------------------------------------------ several nodes
 
-    private static OnnxValue Weights(OnnxGraph g, string hint, Tensor tensor) => g.Constant(hint, tensor.ToArray(), tensor.Shape.ToArray());
+    // A layer's tensor as a constant: one kept as stored in a type read a value at a time as that type (the graph writes it
+    // so where its format has the type), float32's own as its values.
+    private static OnnxValue Weights(OnnxGraph g, string hint, Tensor tensor) => PerValue(tensor)
+        ? g.Constant(hint, tensor.Type, tensor.ToBytes(), tensor.Shape.ToArray())
+        : g.Constant(hint, tensor.ToArray(), tensor.Shape.ToArray());
+
+    // A convolution's filters with ONNX's dimensions (their values in the same order): kept as stored in their own type, or float32.
+    private static OnnxValue Filters(OnnxGraph g, string hint, Tensor weight, params int[] dims) => PerValue(weight)
+        ? g.Constant(hint, weight.Type, weight.ToBytes(), dims)
+        : g.Constant(hint, weight.ToArray(), dims);
+
+    // Whether a tensor is kept as stored in a type of one value a block other than float32's own (float16, bfloat16, ...).
+    private static bool PerValue(Tensor tensor) =>
+        tensor.Storage.Typed && tensor.Type.Native != NativeKind.Float32 && tensor.Type.Description is { Values: 1, Scales: null or [] };
+
+    // [rows, columns] of `size`-byte values, transposed to [columns, rows].
+    internal static byte[] TransposeStored(ReadOnlySpan<byte> stored, int rows, int columns, int size)
+    {
+        var result = new byte[(long)rows * columns * size];
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < columns; c++)
+            {
+                stored.Slice((r * columns + c) * size, size).CopyTo(result.AsSpan((c * rows + r) * size, size));
+            }
+        }
+
+        return result;
+    }
 
     public static OnnxValue Linear(OnnxGraph g, Layers.Linear linear, OnnxValue x, IReadOnlyList<int>? shape)
     {
+        if (linear.Adapter is null && linear.TiedTo is null && linear.Stored is { } stored && PerValue(stored))
+        {
+            // A weight kept as stored in its own type: [out, in] as stored, written [in, out] for MatMul, its bytes as they are.
+            var typed = TransposeStored(stored.ToBytes(), linear.OutFeatures, linear.InFeatures, checked((int)stored.Type.ByteCount(1)));
+            var storedProduct = g.Node("MatMul", [x, g.Constant("weight", stored.Type, typed, linear.InFeatures, linear.OutFeatures)]);
+            return linear.Bias is null ? storedProduct with { Shape = shape } : g.Node("Add", [storedProduct, Weights(g, "bias", linear.Bias)], shape);
+        }
+
         var weight = linear.WeightValues();
         if (linear.Adapter is { } a)
         {
@@ -297,7 +334,7 @@ internal static class OnnxLayerExports
             attributes.Add(OnnxAttribute.Of("group", (long)conv.Groups));
         }
 
-        return g.Node("Conv", [x, g.Constant("conv_w", conv.Weight.ToArray(), conv.OutChannels, conv.InChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth),
+        return g.Node("Conv", [x, Filters(g, "conv_w", conv.Weight, conv.OutChannels, conv.InChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth),
             conv.Bias is null ? null : Weights(g, "conv_b", conv.Bias)], shape, [.. attributes]);
     }
 
@@ -329,7 +366,7 @@ internal static class OnnxLayerExports
             attributes.Add(OnnxAttribute.Of("group", (long)conv.Groups));
         }
 
-        return g.Node("ConvTranspose", [x, g.Constant("convt_w", conv.Weight.ToArray(), conv.InChannels, conv.OutChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth),
+        return g.Node("ConvTranspose", [x, Filters(g, "convt_w", conv.Weight, conv.InChannels, conv.OutChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth),
             conv.Bias is null ? null : Weights(g, "convt_b", conv.Bias)], shape, [.. attributes]);
     }
 

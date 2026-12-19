@@ -62,6 +62,25 @@ public abstract class OnnxGraph
     /// <summary>An int64 constant (shapes, axes, indices) with the given dimensions (an empty <paramref name="dims"/> for a scalar).</summary>
     public abstract OnnxValue Constant(string hint, ReadOnlySpan<long> values, params int[] dims);
 
+    /// <summary>
+    /// A constant of a type of its own (a weight kept as stored): its <paramref name="stored"/> bytes as
+    /// <paramref name="type"/> stores them, written as that type where the graph's format has it (ONNX: float16,
+    /// bfloat16, float64), else its values read through the type as float32 (the default here).
+    /// </summary>
+    public virtual OnnxValue Constant(string hint, IElementType type, ReadOnlySpan<byte> stored, params int[] dims)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        long count = 1;
+        foreach (int d in dims)
+        {
+            count *= d;
+        }
+
+        var values = new float[count];
+        type.Read(stored, values);
+        return Constant(hint, values, dims);
+    }
+
     /// <summary>Adds a node with <paramref name="outputs"/> outputs (for example LSTM's Y and Y_h) and returns them.</summary>
     public abstract IReadOnlyList<OnnxValue> Nodes(string op, IReadOnlyList<OnnxValue?> inputs, int outputs, params OnnxAttribute[] attributes);
 

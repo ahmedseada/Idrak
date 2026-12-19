@@ -104,6 +104,22 @@ internal ref struct ProtoReader(ReadOnlySpan<byte> data)
         }
     }
 
+    // A repeated double field, packed (wire type 2) or not (wire type 1).
+    public void Doubles(int wireType, List<double> into)
+    {
+        if (wireType == 1)
+        {
+            into.Add(Fixed64());
+            return;
+        }
+
+        var packed = Bytes();
+        for (int i = 0; i + 8 <= packed.Length; i += 8)
+        {
+            into.Add(BinaryPrimitives.ReadDoubleLittleEndian(packed.Slice(i, 8)));
+        }
+    }
+
     // A repeated float field, packed (wire type 2) or not (wire type 5).
     public void Floats(int wireType, List<float> into)
     {
@@ -130,7 +146,11 @@ internal ref struct ProtoReader(ReadOnlySpan<byte> data)
     }
 }
 
-/// <summary>A constant tensor of an ONNX file (an initializer or a Constant node), as floats or integers.</summary>
+/// <summary>
+/// A constant tensor of an ONNX file (an initializer or a Constant node): float32 values, integers, or the bytes of a
+/// float type of its own (float16, bfloat16, float64) as the file stores them, with that type (<see cref="Stored"/>,
+/// <see cref="Type"/>), which a layer keeps as its weight and other uses read through the type.
+/// </summary>
 internal sealed class OnnxTensor
 {
     public string Name { get; init; } = "";
@@ -141,11 +161,25 @@ internal sealed class OnnxTensor
 
     public long[]? Longs { get; init; }
 
+    /// <summary>The values as stored, little-endian, in <see cref="Type"/>; null where <see cref="Floats"/> or <see cref="Longs"/> hold them.</summary>
+    public byte[]? Stored { get; init; }
+
+    /// <summary>The stored values' type (float16, bfloat16, float64), or null.</summary>
+    public IElementType? Type { get; init; }
+
     public int Size => Dims.Aggregate(1, (a, b) => a * b);
 
-    public float[] AsFloats() => Floats ?? Longs!.Select(v => (float)v).ToArray();
+    public float[] AsFloats() => Floats ?? (Stored is { } stored ? Through(stored) : Longs!.Select(v => (float)v).ToArray());
 
-    public long[] AsLongs() => Longs ?? Floats!.Select(v => (long)v).ToArray();
+    public long[] AsLongs() => Longs ?? (Floats ?? AsFloats()).Select(v => (long)v).ToArray();
+
+    // The stored values read through their type, as float32 (a use that is not a layer's weight: a constant, a shape).
+    private float[] Through(byte[] stored)
+    {
+        var values = new float[Size];
+        Type!.Read(stored, values);
+        return values;
+    }
 
     public static OnnxTensor Read(ReadOnlySpan<byte> data)
     {
@@ -153,6 +187,7 @@ internal sealed class OnnxTensor
         var dims = new List<long>();
         var floats = new List<float>();
         var longs = new List<long>();
+        var doubles = new List<double>();
         int type = 0;
         string name = "";
         ReadOnlySpan<byte> raw = default;
@@ -167,6 +202,7 @@ internal sealed class OnnxTensor
                 case 5 or 7: r.Ints(wire, longs); break;                  // int32_data / int64_data
                 case 8: name = r.String(); break;
                 case 9: raw = r.Bytes(); hasRaw = true; break;                 // read in place: no copy of the weights
+                case 10: r.Doubles(wire, doubles); break;                     // double_data
                 case 14:
                     if (r.Varint() == 1)
                     {
@@ -185,9 +221,52 @@ internal sealed class OnnxTensor
             1 => new OnnxTensor { Name = name, Dims = shape, Floats = !hasRaw ? [.. floats] : Copy(raw, count, b => BinaryPrimitives.ReadSingleLittleEndian(b)) },
             7 => new OnnxTensor { Name = name, Dims = shape, Longs = !hasRaw ? [.. longs] : Copy(raw, count, b => BinaryPrimitives.ReadInt64LittleEndian(b)) },
             6 or 5 or 3 or 2 or 4 or 12 or 13 => new OnnxTensor { Name = name, Dims = shape, Longs = !hasRaw ? [.. longs] : DecodeInt(raw, type, count) },
-            10 or 11 or 16 => throw new NotSupportedException($"Tensor '{name}' has ONNX data type {type}: type not on the new design yet."),
+            10 or 16 => new OnnxTensor
+            {
+                Name = name, Dims = shape, Type = type == 10 ? Idrak.Abstraction.Types.F16.Type : Idrak.Abstraction.Types.BF16.Type,
+                Stored = hasRaw ? raw[..(2 * count)].ToArray() : Halves(longs, count),   // int32_data: each value's 16 bits
+            },
+            11 => new OnnxTensor
+            {
+                Name = name, Dims = shape, Type = Idrak.Abstraction.Types.F64.Type,
+                Stored = hasRaw ? raw[..(8 * count)].ToArray() : Doubles(doubles, count),
+            },
             _ => throw new NotSupportedException($"Tensor '{name}' has ONNX data type {type}, which the importer does not read."),
         };
+    }
+
+    // float64 values given in double_data, as stored (little-endian).
+    private static byte[] Doubles(List<double> values, int count)
+    {
+        if (values.Count < count)
+        {
+            throw new InvalidDataException($"A float64 tensor of {count} values holds {values.Count}.");
+        }
+
+        var bytes = new byte[8 * count];
+        for (int i = 0; i < count; i++)
+        {
+            BinaryPrimitives.WriteDoubleLittleEndian(bytes.AsSpan(8 * i), values[i]);
+        }
+
+        return bytes;
+    }
+
+    // float16 or bfloat16 values given in int32_data (each value's 16 bits in the low bits of its number), as stored.
+    private static byte[] Halves(List<long> values, int count)
+    {
+        if (values.Count < count)
+        {
+            throw new InvalidDataException($"A 16-bit float tensor of {count} values holds {values.Count}.");
+        }
+
+        var bytes = new byte[2 * count];
+        for (int i = 0; i < count; i++)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2 * i), (ushort)values[i]);
+        }
+
+        return bytes;
     }
 
     private delegate T Reader<T>(ReadOnlySpan<byte> bytes);

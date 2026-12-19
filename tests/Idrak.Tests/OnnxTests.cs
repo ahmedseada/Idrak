@@ -21,6 +21,7 @@ internal abstract partial class DesktopTests : Tests
         ("onnx: LoRA merged on export, custom lambda translator, metadata, names, errors, predictor", OnnxExtras),
         ("onnx import: MLP, CNN, LSTM/GRU, transformer, GPT round-trip into Idrak layers on the device", OnnxImportRoundTrip),
         ("onnx import: an operator the importer has no layer for is refused naming it and how to hand a translator over; handed over (OnnxImport.Load's operators), the chain takes it, its step written as the network's own", OnnxImportOperators),
+        ("onnx: weights kept as stored (float16, bfloat16, float64) export as their ONNX types and import kept as stored, never widened: a MatMul's weight and bias, a LayerNorm's gain and shift, a Conv's filters and bias, a Gather's table; the imported model's outputs are the original's bit for bit; float16 given in int32_data reads the same", OnnxStoredTypes),
         ("onnx import: PyTorch-style Gemm and erf GELU; .ikm package; unsupported ops are named", OnnxImportForeign),
         ("onnx import: ResNet blocks, concat branches and shape-arithmetic flatten become a GraphModule (weights, gradients, .ikm)", OnnxImportGraph),
         ("onnx graphs: an imported ResNet graph exports again (ONNX Runtime and a second import match), also rebuilt from JSON", OnnxGraphRoundTrip),
@@ -208,6 +209,82 @@ internal abstract partial class DesktopTests : Tests
     private sealed class SoftplusLike : Module
     {
         protected override Tensor ForwardCore(Tensor input) => input.Relu();
+    }
+
+    private static void OnnxStoredTypes(Device device)
+    {
+        var random = new Random(53);
+        Tensor Typed(Idrak.Abstraction.IElementType type, params int[] shape)
+        {
+            int count = shape.Aggregate(1, (a, c) => a * c);
+            var values = Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1).ToArray();
+            var bytes = new byte[type.ByteCount(count)];
+            type.Write(values, bytes);
+            return Tensor.Stored(type, bytes, shape, device);
+        }
+
+        var f16 = Idrak.Abstraction.Types.F16.Type;
+        var bf16 = Idrak.Abstraction.Types.BF16.Type;
+        var f64 = Idrak.Abstraction.Types.F64.Type;
+
+        // A dense model: projections of float16, bfloat16 and float64 (a float16 bias), a bfloat16 norm between them.
+        using (var dense = new Sequential
+        {
+            Linear.FromStored(Typed(f16, 8, 6), Typed(f16, 8)), new ReLU(), LayerNorm.FromWeights(Typed(bf16, 8), Typed(bf16, 8), 1e-5f),
+            Linear.FromStored(Typed(bf16, 5, 8)), new ReLU(), Linear.FromStored(Typed(f64, 3, 5)),
+        })
+        {
+            dense.Eval();
+            var bytes = OnnxExport.For(dense).Input(6).ToBytes();
+            using var imported = OnnxImport.Load(bytes, device);
+            var linears = imported.Model.Descendants().OfType<Linear>().ToList();
+            var norm = imported.Model.Descendants().OfType<LayerNorm>().Single();
+            string[] types = [.. linears.Select(l => l.Stored?.Type.Name ?? "float32")];
+            Check(types.SequenceEqual([f16.Name, bf16.Name, f64.Name]) && linears[0].Bias!.Type.Name == f16.Name
+                  && norm.Gamma.Type.Name == bf16.Name && norm.Beta.Type.Name == bf16.Name,
+                $"the dense model's weights kept as stored: [{string.Join(", ", types)}], bias {linears[0].Bias!.Type.Name}, norm {norm.Gamma.Type.Name}");
+            var original = dense.Descendants().OfType<Linear>().ToList();
+            Check(original.Zip(linears).All(p => p.First.Stored!.ToBytes().AsSpan().SequenceEqual(p.Second.Stored!.ToBytes())), "every projection's bytes as stored");
+            using var input = Tensor.From([.. Enumerable.Range(0, 12).Select(_ => random.NextSingle() * 2 - 1)], [2, 6], device);
+            using var expected = dense.Predict(input);
+            using var got = imported.Model.Predict(input);
+            Check(got.ToArray().SequenceEqual(expected.ToArray()), "the imported dense model's outputs are the original's bit for bit");
+        }
+
+        // A convolution of float16 filters and bias.
+        using (var conv = new Sequential { new Conv2d(2, 3, 3, padding: 1, device: device) })
+        {
+            var layer = (Conv2d)conv[0];
+            layer.HoldStored(Typed(f16, [.. layer.Weight.Shape]), Typed(f16, layer.Bias!.Size));
+            conv.Eval();
+            var bytes = OnnxExport.For(conv).Input(2, 5, 5).ToBytes();
+            using var imported = OnnxImport.Load(bytes, device);
+            var got = imported.Model.Descendants().OfType<Conv2d>().Single();
+            Check(got.Weight.Type.Name == f16.Name && got.Bias!.Type.Name == f16.Name && got.Weight.ToBytes().AsSpan().SequenceEqual(layer.Weight.ToBytes()),
+                $"the convolution's filters and bias kept as stored: {got.Weight.Type.Name}, {got.Bias!.Type.Name}");
+            using var input = Tensor.From([.. Enumerable.Range(0, 50).Select(_ => random.NextSingle())], [1, 2, 5, 5], device);
+            using var expected = conv.Predict(input);
+            using var output = imported.Model.Predict(input);
+            Check(output.ToArray().SequenceEqual(expected.ToArray()), "the imported convolution's outputs are the original's bit for bit");
+        }
+
+        // A table of bfloat16 rows (Gather).
+        using (var table = new Sequential { Embedding.FromWeights(Typed(bf16, 11, 4)) })
+        {
+            var bytes = OnnxExport.For(table).Input(3).ToBytes();
+            using var imported = OnnxImport.Load(bytes, device);
+            var got = imported.Model.Descendants().OfType<Embedding>().Single();
+            using var ids = Tensor.From([4f, 0f, 10f], [1, 3], device);
+            using var expected = table.Predict(ids);
+            using var output = imported.Model.Predict(ids);
+            Check(got.Weight.Type.Name == bf16.Name && output.ToArray().SequenceEqual(expected.ToArray()), $"the table kept as stored ({got.Weight.Type.Name}), its lookups the original's");
+        }
+
+        // float16 given in int32_data (each value's 16 bits in the low bits of an int32), as some exporters write it.
+        var halves = new ushort[] { 0x3C00, 0xC000, 0x3800, 0x0000 };                 // 1, -2, 0.5, 0
+        var proto = new ProtoWriter().PackedInts(1, [2L, 2L]).Int(2, 10).PackedInts(5, halves.Select(h => (long)h)).String(8, "w");
+        var read = OnnxTensor.Read(proto.ToArray());
+        Check(read.Type?.Name == f16.Name && read.AsFloats().SequenceEqual([1f, -2f, 0.5f, 0f]), $"float16 in int32_data: {string.Join(", ", read.AsFloats())}");
     }
 
     private static void OnnxImportOperators(Device device)

@@ -41,6 +41,41 @@ internal sealed class OnnxGraphWriter(OnnxExporter exporter) : OnnxGraph
         return new OnnxValue(name, dims);
     }
 
+    // A weight kept as stored in a type ONNX has (float16 10, bfloat16 16, float64 11: the format's own ids, by the type's
+    // native kind) is written as that type, its bytes as they are; another type's values as float32.
+    public override OnnxValue Constant(string hint, IElementType type, ReadOnlySpan<byte> stored, params int[] dims)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        int? onnx = type.Description.Values == 1 ? type.Native switch
+        {
+            NativeKind.Float16 => 10,
+            NativeKind.BFloat16 => 16,
+            NativeKind.Float64 => 11,
+            NativeKind.Float32 => 1,
+            _ => null,
+        } : null;
+        if (onnx is not { } id)
+        {
+            return base.Constant(hint, type, stored, dims);
+        }
+
+        long count = 1;
+        foreach (int d in dims)
+        {
+            count *= d;
+        }
+
+        long bytes = type.ByteCount(count);
+        if (stored.Length < bytes)
+        {
+            throw new ArgumentException($"{count} values of {type.Name} take {bytes} bytes; {stored.Length} are given.", nameof(stored));
+        }
+
+        string name = Unique(hint);
+        _initializers.Add(new ProtoWriter().PackedInts(1, dims.Select(d => (long)d)).Int(2, id).String(8, name).Bytes(9, stored[..(int)bytes]));
+        return new OnnxValue(name, dims);
+    }
+
     public override OnnxValue Constant(string hint, ReadOnlySpan<long> values, params int[] dims)
     {
         CheckSize(values.Length, dims);

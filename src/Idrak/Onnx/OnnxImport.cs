@@ -547,6 +547,10 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             {
                 _graphConstants.Add((input, Tensor.Persistent(floats, constant.Dims, device, requiresGrad: false)));
             }
+            else if (constant is { Stored: { } stored, Type: { } type })
+            {
+                _graphConstants.Add((input, Tensor.Stored(type, stored, constant.Dims, device)));   // a type of its own, as stored
+            }
             else
             {
                 _graphIntegers.Add((input, constant.Longs!, constant.Dims));
@@ -620,7 +624,9 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
 
     // ------------------------------------------------------------------ Linear: MatMul (+ Add) or Gemm
 
-    private sealed record LinearMatch(OnnxNode[] Nodes, float[] Weight, float[]? Bias, int In, int Out, string Output);
+    // The weight's initializer (W [in, out] for MatMul, or [out, in] where Gemm transposes it) and the bias's, read by
+    // LoadLinear: a type of its own kept as stored, float32 as values.
+    private sealed record LinearMatch(OnnxNode[] Nodes, OnnxTensor W, bool OutIn, OnnxTensor? Bias, int In, int Out, string Output);
 
     private LinearMatch? ParseLinear(string x)
     {
@@ -631,10 +637,10 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
                 var (inF, outF) = (w.Dims[0], w.Dims[1]);
                 if (Users(node.Outputs[0]) is [{ Op: "Add" } add] && Other(add, node.Outputs[0]) is { } b && Const(b) is { } bias && bias.Size == outF)
                 {
-                    return new([node, add], w.AsFloats(), bias.AsFloats(), inF, outF, add.Outputs[0]);
+                    return new([node, add], w, false, bias, inF, outF, add.Outputs[0]);
                 }
 
-                return new([node], w.AsFloats(), null, inF, outF, node.Outputs[0]);
+                return new([node], w, false, null, inF, outF, node.Outputs[0]);
             }
 
             if (node.Op == "Gemm" && node.Inputs[0] == x && Const(node.Inputs[1]) is { Dims.Length: 2 } g
@@ -642,15 +648,13 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             {
                 bool transposed = node.Int("transB", 0) == 1;
                 var (inF, outF) = transposed ? (g.Dims[1], g.Dims[0]) : (g.Dims[0], g.Dims[1]);
-                var values = g.AsFloats();
-                var weight = transposed ? Transpose(values, outF, inF) : values;
                 var bias = node.Inputs.Count > 2 ? Const(node.Inputs[2]) : null;
                 if (bias is not null && bias.Size != outF)
                 {
                     continue;
                 }
 
-                return new([node], weight, bias?.AsFloats(), inF, outF, node.Outputs[0]);
+                return new([node], g, transposed, bias, inF, outF, node.Outputs[0]);
             }
         }
 
@@ -682,12 +686,28 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
         return result;
     }
 
+    // The layer's weight and bias from their initializers: a type of its own (float16, bfloat16, float64) kept as stored,
+    // [out, in] (MatMul's [in, out] bytes transposed), never widened; float32 as values [in, out].
     private static void LoadLinear(Linear linear, LinearMatch match)
     {
-        linear.Weight.Load(match.Weight);
-        if (match.Bias is { } bias)
+        if (match.W is { Stored: { } stored, Type: { } type })
         {
-            linear.Bias!.Load(bias);
+            var outIn = match.OutIn ? stored : OnnxLayerExports.TransposeStored(stored, match.In, match.Out, checked((int)type.ByteCount(1)));
+            linear.HoldStored(Tensor.Stored(type, outIn, [match.Out, match.In], linear.Device));
+        }
+        else
+        {
+            var values = match.W.AsFloats();
+            linear.Weight.Load(match.OutIn ? Transpose(values, match.Out, match.In) : values);
+        }
+
+        if (match.Bias is { Stored: { } bias, Type: { } biasType })
+        {
+            linear.HoldStoredBias(Tensor.Stored(biasType, bias, [match.Out], linear.Device));
+        }
+        else if (match.Bias is { } values)
+        {
+            linear.Bias!.Load(values.AsFloats());
         }
     }
 
@@ -843,10 +863,28 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             });
     }
 
+    // The gain and shift: kept as stored where the gain is a type of its own (the shift then too, or zeros of it).
     private void LoadNorm(LayerNorm norm, OnnxNode node)
     {
-        norm.Gamma.Load(Const(node.Inputs[1])!.AsFloats());
-        norm.Beta.Load(node.Inputs.Count > 2 && Const(node.Inputs[2]) is { } beta ? beta.AsFloats() : new float[norm.Features]);
+        var gamma = Const(node.Inputs[1])!;
+        var beta = node.Inputs.Count > 2 ? Const(node.Inputs[2]) : null;
+        if (gamma is { Stored: { } stored, Type: { } type })
+        {
+            var shift = beta is { Stored: { } b, Type: { } bt } && bt.Name == type.Name ? b : Encoded(type, beta?.AsFloats() ?? new float[norm.Features]);
+            norm.HoldStored(Tensor.Stored(type, stored, [norm.Features], norm.Gamma.Device), Tensor.Stored(type, shift, [norm.Features], norm.Gamma.Device));
+            return;
+        }
+
+        norm.Gamma.Load(gamma.AsFloats());
+        norm.Beta.Load(beta is not null ? beta.AsFloats() : new float[norm.Features]);
+    }
+
+    // Values written as `type` stores them (a shift of zeros beside a gain of that type).
+    private static byte[] Encoded(IElementType type, float[] values)
+    {
+        var bytes = new byte[type.ByteCount(values.Length)];
+        type.Write(values, bytes);
+        return bytes;
     }
 
     // ------------------------------------------------------------------ recurrent layers
@@ -1164,6 +1202,19 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             () => new Conv2d(inC, outputs, w.Kernel, w.Stride, w.Padding, w.Dilation, groups, bias is not null, device), m =>
             {
                 var conv = (Conv2d)m;
+                if (weight is { Stored: { } stored, Type: { } type })
+                {
+                    // Filters of a type of their own kept as stored: [out, in / groups · kh · kw], the same order as ONNX's.
+                    conv.HoldStored(Tensor.Stored(type, stored, [.. conv.Weight.Shape], conv.Weight.Device),
+                        bias is { Stored: { } b, Type: { } bt } ? Tensor.Stored(bt, b, [bias.Size], conv.Weight.Device) : null);
+                    if (bias is { Stored: null })
+                    {
+                        conv.Bias!.Load(bias.AsFloats());
+                    }
+
+                    return;
+                }
+
                 conv.Weight.Load(weight.AsFloats());                                   // [out, in / groups, kh, kw] = [out, in / groups · kh · kw]
                 if (bias is not null)
                 {
@@ -1230,6 +1281,19 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             () => new ConvTranspose2d(inputs, outputs, w.Kernel, w.Stride, w.Padding, outputPadding, w.Dilation, groups, bias is not null, device), m =>
             {
                 var conv = (ConvTranspose2d)m;
+                if (weight is { Stored: { } stored, Type: { } type })
+                {
+                    // Filters of a type of their own kept as stored: [in, out / groups · kh · kw], the same order as ONNX's.
+                    conv.HoldStored(Tensor.Stored(type, stored, [.. conv.Weight.Shape], conv.Weight.Device),
+                        bias is { Stored: { } b, Type: { } bt } ? Tensor.Stored(bt, b, [bias.Size], conv.Weight.Device) : null);
+                    if (bias is { Stored: null })
+                    {
+                        conv.Bias!.Load(bias.AsFloats());
+                    }
+
+                    return;
+                }
+
                 conv.Weight.Load(weight.AsFloats());                                   // [in, out / groups, kh, kw] = [in, out / groups · kh · kw]
                 if (bias is not null)
                 {
@@ -1385,7 +1449,18 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
     private LayerMatch? EmbeddingLayer(OnnxNode gather, string ids) =>
         gather.Op == "Gather" && gather.Inputs.Count == 2 && gather.Inputs[1] == ids && gather.Int("axis", 0) == 0 && Const(gather.Inputs[0]) is { Dims.Length: 2 } table
             ? new([gather], gather.Outputs[0], b => b.Embedding(table.Dims[0], table.Dims[1]), () => new Embedding(table.Dims[0], table.Dims[1], device),
-                m => ((Embedding)m).Weight.Load(table.AsFloats()))
+                m =>
+                {
+                    var embedding = (Embedding)m;
+                    if (table is { Stored: { } stored, Type: { } type })
+                    {
+                        embedding.HoldStored(Tensor.Stored(type, stored, [table.Dims[0], table.Dims[1]], embedding.Weight.Device));   // the table as stored
+                    }
+                    else
+                    {
+                        embedding.Weight.Load(table.AsFloats());
+                    }
+                })
             : null;
 
     private sealed record WindowShape((int Height, int Width) Kernel, (int Height, int Width) Stride, (int Height, int Width) Padding, (int Height, int Width) Dilation,

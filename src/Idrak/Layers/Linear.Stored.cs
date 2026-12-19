@@ -48,6 +48,20 @@ public sealed partial class Linear
         kept?.Dispose();
     }
 
+    // The layer's bias replaced by `bias` ([out] of its type), the earlier one released: a weights file's bias of another
+    // type read into the layer (an ONNX initializer).
+    internal void HoldStoredBias(Tensor bias)
+    {
+        if (bias.Rank != 1 || bias.Shape[0] != OutFeatures)
+        {
+            throw new ArgumentException($"A bias of {this} is [{OutFeatures}], not {Tensor.FormatShape(bias.Shape)}.", nameof(bias));
+        }
+
+        var old = Bias;
+        Bias = bias;
+        old?.Dispose();
+    }
+
     /// <inheritdoc />
     bool IStoredWeights.HoldsStored => _stored is not null || !FloatBias(this);
 

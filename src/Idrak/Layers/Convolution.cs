@@ -190,6 +190,26 @@ public sealed partial class Conv2d : Module, Idrak.Onnx.Abstractions.IOnnxExport
     /// <summary>Per-filter bias, or null.</summary>
     public Tensor? Bias { get; private set; }
 
+    // The filters replaced by `weight` (the same shape, of its type: kept as stored) and the bias by `bias` where given,
+    // the earlier ones released: a weights file's filters of another type read into the layer (an ONNX initializer).
+    internal void HoldStored(Tensor weight, Tensor? bias)
+    {
+        if (!weight.Shape.SequenceEqual(Weight.Shape) || bias is not null && (Bias is null || bias.Size != Bias.Size))
+        {
+            throw new ArgumentException($"Filters of {this} are {Tensor.FormatShape(Weight.Shape)}{(Bias is null ? " with no bias" : $" with a bias of {Bias.Size}")}.", nameof(weight));
+        }
+
+        var (oldWeight, oldBias) = (Weight, bias is null ? null : Bias);
+        Weight = weight;
+        if (bias is not null)
+        {
+            Bias = bias;
+        }
+
+        oldWeight.Dispose();
+        oldBias?.Dispose();
+    }
+
     /// <summary>The window geometry of this layer over an [N, C, H, W] input.</summary>
     public ConvGeometry Geometry(int batch, int height, int width) =>
         new(batch, InChannels, height, width, KernelHeight, KernelWidth, StrideHeight, StrideWidth, PaddingHeight, PaddingWidth)
@@ -415,6 +435,26 @@ public sealed class ConvTranspose2d : Module, Idrak.Onnx.Abstractions.IOnnxExpor
 
     /// <summary>Per-channel bias, or null.</summary>
     public Tensor? Bias { get; private set; }
+
+    // The filters replaced by `weight` (the same shape, of its type: kept as stored) and the bias by `bias` where given,
+    // the earlier ones released: a weights file's filters of another type read into the layer (an ONNX initializer).
+    internal void HoldStored(Tensor weight, Tensor? bias)
+    {
+        if (!weight.Shape.SequenceEqual(Weight.Shape) || bias is not null && (Bias is null || bias.Size != Bias.Size))
+        {
+            throw new ArgumentException($"Filters of {this} are {Tensor.FormatShape(Weight.Shape)}{(Bias is null ? " with no bias" : $" with a bias of {Bias.Size}")}.", nameof(weight));
+        }
+
+        var (oldWeight, oldBias) = (Weight, bias is null ? null : Bias);
+        Weight = weight;
+        if (bias is not null)
+        {
+            Bias = bias;
+        }
+
+        oldWeight.Dispose();
+        oldBias?.Dispose();
+    }
 
     /// <summary>The output height and width for an input of <paramref name="height"/> x <paramref name="width"/>.</summary>
     public (int Height, int Width) OutputSize(int height, int width) =>
