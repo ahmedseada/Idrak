@@ -470,7 +470,8 @@ internal sealed class PdfImageInfo
 /// codec turns ink into light ((255 - K) - X (255 - K) / 255); indexed colours through their table; Lab through XYZ (its
 /// white point scaled to D65) into sRGB; an image mask as grey (0 where it paints, 255 where it does not). A JPEG
 /// (<c>DCTDecode</c>) is decoded by the library's JPEG codec, reached directly, whose decode is its own; JPEG 2000, CCITT
-/// fax and JBIG2 have no decoder in the library (their bytes are given as stored). Safe from several threads.
+/// fax and JBIG2 have no decoder in the library: a codec of the encoding's name handed over decodes them
+/// (<see cref="DocumentOptions.ImageCodecs"/>), else their bytes are given as stored. Safe from several threads.
 /// </summary>
 internal sealed class PdfImage
 {
@@ -769,13 +770,28 @@ internal sealed class PdfImage
     }
 
     // A DCTDecode image is JPEG by PDF's own definition (ISO 32000-2, 7.4.8): the library's one JPEG decoder (Idrak.Imaging's
-    // JpegCodec) decodes it, reached directly. The library has no decoder for JPXDecode, CCITTFaxDecode or JBIG2Decode;
-    // picking a codec by the encoding's name is not on the new design yet.
+    // JpegCodec) decodes it, reached directly. The library has no decoder for JPXDecode, CCITTFaxDecode or JBIG2Decode: a
+    // codec the caller hands over under the encoding's name decodes them (DocumentOptions.ImageCodecs), asked first.
     private static readonly Idrak.Imaging.JpegCodec Jpeg = new();
 
+    // The codec of an encoding: the caller's of that name, else the library's JPEG decoder; null when there is none.
+    internal static IImageCodec? CodecFor(PdfFile file, string encoding)
+    {
+        foreach (var codec in file.ImageCodecs)
+        {
+            if (codec.Name.Equals(encoding, StringComparison.OrdinalIgnoreCase))
+            {
+                return codec;
+            }
+        }
+
+        return encoding == DocumentImage.Jpeg ? Jpeg : null;
+    }
+
     private IImageCodec CodecFor(string encoding) =>
-        encoding == DocumentImage.Jpeg ? Jpeg
-        : throw new NotSupportedException($"{_where} is {encoding}: the library has no decoder for it, and an image codec by name is not on the new design yet (DocumentImage.Bytes gives its data as stored).");
+        CodecFor(_file, encoding)
+        ?? throw new NotSupportedException($"{_where} is {encoding}, which no image codec reads: not registered (the library has no decoder for it; "
+                                           + $"hand one named \"{encoding}\" over in DocumentOptions.ImageCodecs; DocumentImage.Bytes gives its data as stored).");
 
     // A JPEG image through the library's JPEG codec (a JPEG 2000, CCITT or JBIG2 image stops: no decoder): its own decode,
     // bounded by its header's size, which must be the dictionary's.
@@ -1401,11 +1417,12 @@ internal sealed class PdfPageImages(PdfFile file, int page, PdfIssues issues)
         var info = image.Info;
         if (info.Encoding != DocumentImage.Raw)
         {
-            // A JPEG is decoded by the library's JPEG codec (PdfImage); the other encodings have no decoder.
-            if (info.Encoding != DocumentImage.Jpeg)
+            // A JPEG is decoded by the library's JPEG codec (PdfImage), another encoding by a codec of its name handed over.
+            if (PdfImage.CodecFor(file, info.Encoding) is null)
             {
                 issues.Add(DocumentIssue.ImageEncoding,
-                    $"page {page}: {info.Encoding} images: the library has no decoder for them, and an image codec by name is not on the new design yet (DocumentImage.Bytes gives their data as stored)");
+                    $"page {page}: {info.Encoding} images, which no image codec reads: not registered (hand one named \"{info.Encoding}\" over in DocumentOptions.ImageCodecs; "
+                    + "DocumentImage.Bytes gives their data as stored)");
             }
         }
         else if (info.Problem is { } problem)

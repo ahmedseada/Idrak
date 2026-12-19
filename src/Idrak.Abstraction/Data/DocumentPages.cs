@@ -508,8 +508,8 @@ public sealed class DocumentImage
     /// <param name="pixelHeight">Its height in pixels.</param>
     /// <param name="bytes">Reads its stored bytes (called on each <see cref="Bytes"/>; thread-safe).</param>
     /// <param name="decode">
-    /// Decodes it when the format does so itself (raw pixels, a colour space to convert); null when it gives no decoder
-    /// (<see cref="Decode"/> then stops: an image codec by the encoding's name is not on the new design yet).
+    /// Decodes it when the format does so itself (raw pixels, a colour space to convert, an encoding through a codec of its
+    /// name); null when it gives no decoder (<see cref="Decode"/> then stops, naming the encoding).
     /// </param>
     /// <param name="mask">Reads its mask as grey (see <see cref="Mask"/>), or null when it has none; null when the format reads none.</param>
     public DocumentImage(string encoding, int pixelWidth, int pixelHeight, Func<ReadOnlyMemory<byte>> bytes, Func<ImageData>? decode = null, Func<ImageData?>? mask = null)
@@ -565,13 +565,13 @@ public sealed class DocumentImage
 
     /// <summary>The pixels, as the document's format decodes them (raw pixels, a colour space to convert, a JPEG).</summary>
     /// <exception cref="NotSupportedException">The format gives no decoder, or the image is in an encoding the library has
-    /// no decoder for (JPEG 2000, CCITT, JBIG2): an image codec picked by the encoding's name is not on the new design yet
-    /// (<see cref="Bytes"/> gives the data as stored).</exception>
+    /// no decoder for (JPEG 2000, CCITT, JBIG2) and no codec of that name was handed over
+    /// (<see cref="DocumentOptions.ImageCodecs"/>; <see cref="Bytes"/> gives the data as stored).</exception>
     /// <exception cref="InvalidDataException">The stored bytes are damaged.</exception>
     public ImageData Decode() =>
         _decode is not null ? _decode()
         : string.Equals(Encoding, Raw, StringComparison.OrdinalIgnoreCase) ? throw new NotSupportedException($"A {Raw} image is decoded by its document's format, and this one gives no decoder.")
-        : throw new NotSupportedException($"An image in '{Encoding}': an image codec by the encoding's name is not on the new design yet (DocumentImage.Bytes gives its data as stored).");
+        : throw new NotSupportedException($"An image in '{Encoding}': its document's format gives no decoder for it (DocumentImage.Bytes gives its data as stored).");
 
     /// <summary>
     /// The image's mask (a stencil, a soft mask or a colour key) as grey at its own size (spread over the image's place

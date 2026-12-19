@@ -20,7 +20,7 @@ internal abstract partial class Tests
         ("documents pdf: images: every image of every sample that lists them (D4's colour spaces, bit depths, /Decode arrays, masks, JPEGs, inline images and placements; D1's predictors, D6's scans, D7's and D10's images) in content order with its encoding, size, box and matrix (turned, slanted, flipped, mirrored, on a turned page), its bytes as stored (a raw image's samples, a JPEG's file) and its pixels exactly (raw against the expected hashes, Lab within its tolerance, a JPEG as the jpeg codec decodes the same bytes), its mask as coverage (a soft mask's levels, an explicit mask and a stencil 255 where they paint, a colour key 0 inside its ranges)", PdfImagesSamples),
         ("documents pdf: images: the scan-like pages give their one JPEG over the whole page and their hidden OCR text, read together; every image page read in parallel gives the same images (boxes, matrices, pixels, masks) as read in order", PdfImagesScanAndParallel),
         ("documents pdf: images: embedded files (an EmbeddedFiles name tree with kids and limits, file-attachment annotations) with their names, media types, sizes and descriptions, their bytes read back exactly and again, none in the other samples, refused once the document is closed", PdfImagesAttachments),
-        ("documents pdf: images: hand-made files: an encrypted file's XObject and inline image decode; an image drawn by a form takes the form's matrix; JPEG 2000, CCITT and JBIG2 are handed over as stored and named (an issue, a NotSupportedException); the pixel limit is named; a damaged image is left out or refused as damaged with its place kept; a Separation image decodes through its tint transform (D7); a JPEG whose size is not its dictionary's is refused naming both", PdfImagesHandMade),
+        ("documents pdf: images: hand-made files: an encrypted file's XObject and inline image decode; an image drawn by a form takes the form's matrix; JPEG 2000, CCITT and JBIG2 are handed over as stored and named (an issue, a NotSupportedException) unless a codec of their name is handed over; the pixel limit is named; a damaged image is left out or refused as damaged with its place kept; a Separation image decodes through its tint transform (D7); a JPEG whose size is not its dictionary's is refused naming both", PdfImagesHandMade),
     ];
 
     private static readonly float[] PdfImageLevels = [.. Enumerable.Range(0, 256).Select(k => k * (1f / 255f))];
@@ -568,7 +568,7 @@ internal abstract partial class Tests
     }
 
     // JPEG 2000, CCITT (inline, abbreviated) and JBIG2 (after ASCIIHex): handed over as stored, named in an issue and by
-    // Decode (the library has no decoder for them).
+    // Decode (the library has no decoder for them); a codec of the encoding's name handed over decodes them.
     private static void PdfImagesEncodings()
     {
         byte[] fax = [0x00, 0x11, 0x22, 0x33];
@@ -594,13 +594,33 @@ internal abstract partial class Tests
             try
             {
                 image.Decode();
-                Check(false, $"a {image.Encoding} image decoded with no codec registered");
+                Check(false, $"a {image.Encoding} image decoded with no codec handed over");
             }
             catch (NotSupportedException e)
             {
-                Check(e.Message.Contains(image.Encoding, StringComparison.Ordinal), $"\"{e.Message}\" does not name {image.Encoding}");
+                Check(e.Message.Contains(image.Encoding, StringComparison.Ordinal) && e.Message.Contains("DocumentOptions.ImageCodecs", StringComparison.Ordinal),
+                    $"\"{e.Message}\" does not name {image.Encoding} and what to do");
             }
         }
+
+        // A codec of that name handed over decodes them.
+        using var handed = PdfOpened(file.AsMemory(), "encodings.pdf", new DocumentOptions { ImageCodecs = [new PdfStandInCodec(DocumentImage.Jpeg2000)] });
+        var again = handed.ReadPage(0, DocumentParts.Images);
+        var pixels = again.Images[0].Decode();
+        Check(pixels.Width == 10 && pixels.Height == 10, "a jpeg2000 codec handed over decodes the image");
+        Check(again.Issues.Count(i => i.Kind == DocumentIssue.ImageEncoding) == 2, "an encoding with a codec handed over is no longer an issue");
+    }
+
+    // A codec standing in for one an app would hand over: a 10 x 10 grey image whatever it is given.
+    private sealed class PdfStandInCodec(string name) : IImageCodec
+    {
+        public string Name => name;
+
+        public IReadOnlyCollection<string> Extensions => [];
+
+        public ImageInfo? ReadInfo(ReadOnlySpan<byte> header) => null;
+
+        public ImageData Decode(ReadOnlySpan<byte> file) => new([new byte[100]], 10, 10, PdfImageLevels);
     }
 
     // The pixel limit; damaged images (no size: left out, its place kept; an unknown colour space; data cut short); a

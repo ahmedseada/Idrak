@@ -215,6 +215,14 @@ public sealed record DocumentOptions
         init => _cacheBytes = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(CacheBytes), value, $"A cache size is a number of bytes, 0 or more ({CacheBytesVariable}).");
     }
 
+    /// <summary>
+    /// Image codecs of one's own for the encodings a document's images are stored in, asked by the encoding's name
+    /// (<see cref="IImageCodec.Name"/>: <see cref="DocumentImage.Jpeg2000"/>, <see cref="DocumentImage.Ccitt"/>,
+    /// <see cref="DocumentImage.Jbig2"/>, or <see cref="DocumentImage.Jpeg"/> over the library's JPEG decoder): the library
+    /// has no decoder for JPEG 2000, CCITT fax or JBIG2. Empty (the default): the library's only.
+    /// </summary>
+    public IReadOnlyList<IImageCodec> ImageCodecs { get; init; } = [];
+
     // The password is never printed.
     private bool PrintMembers(StringBuilder builder)
     {

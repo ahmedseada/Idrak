@@ -38,12 +38,16 @@ internal sealed class PdfFile : IDisposable
         MaxObjects = options.MaxObjects;
         MaxDepth = options.MaxDepth;
         _password = options.Password;
+        ImageCodecs = options.ImageCodecs;
         _cache = new PdfCache(options.CacheBytes);
         _xref = new PdfXref([], 0, PdfDictionary.Empty, [], 0, repaired: false);   // nothing listed while the cross-reference is read
     }
 
     /// <summary>The name messages give (the file's).</summary>
     public string Name { get; }
+
+    /// <summary>The image codecs of the caller's own, by the encoding's name (<see cref="DocumentOptions.ImageCodecs"/>).</summary>
+    public IReadOnlyList<IImageCodec> ImageCodecs { get; }
 
     public PdfSource Source { get; }
 
