@@ -213,6 +213,25 @@ public sealed class PooledTextSource : IRandomTextSource
             [], [], null, [], "", (1990, 2030));
     }
 
+    /// <summary>The languages whose text pools Idrak.Text ships (<see cref="Library"/>): "ar" and "en".</summary>
+    public static IReadOnlyList<string> LibraryLanguages { get; } = ["ar", "en"];
+
+    /// <summary>
+    /// Idrak.Text's own text pools of <paramref name="language"/> (<see cref="LibraryLanguages"/>), by a fixed switch over
+    /// its names, case ignored; read from the package's resources each time it is asked for (a caller keeps it).
+    /// </summary>
+    /// <exception cref="NotSupportedException">Another language: not registered.</exception>
+    public static PooledTextSource Library(string language)
+    {
+        ArgumentNullException.ThrowIfNull(language);
+        return language.Trim().ToLowerInvariant() switch
+        {
+            "ar" => Embedded("random-text.ar.json"),
+            "en" => Embedded("random-text.en.json"),
+            _ => throw new NotSupportedException($"The random text source '{language}' is not registered (Idrak.Text's: {string.Join(", ", LibraryLanguages)}); give a text pools file or a word list."),
+        };
+    }
+
     internal static PooledTextSource Embedded(string resource)
     {
         using var stream = typeof(PooledTextSource).Assembly.GetManifestResourceStream("Idrak.Text." + resource)

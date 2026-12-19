@@ -8,15 +8,15 @@ namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
 /// The legacy font settings of the commands that read fonts (<c>data synth</c>, <c>data fonts</c>): <c>--font-map FILE</c>
-/// (a map tried before the library's: registering it is not on the new design yet), and <c>--font-maps KEY=VALUE,...</c>
-/// sets <see cref="FontMaps"/> and its <see cref="FontMapDrawing"/> for the command, put back when it ends.
+/// (again for more) reads a map the command hands to Idrak.Imaging's font reads (<see cref="Maps"/>: tried before the
+/// library's), and <c>--font-maps KEY=VALUE,...</c> sets <see cref="FontMaps"/> and its <see cref="FontMapDrawing"/> for
+/// the command, put back when it ends.
 /// </summary>
 internal sealed class FontMapSettings : IDisposable
 {
     /// <summary>The options' help lines.</summary>
     public const string Help = """
-              --font-map FILE     a font map (JSON), again for more: tried before the library's maps (registering
-                                  it is not on the new design yet)
+              --font-map FILE     a font map (JSON), again for more: tried before the library's maps
               --font-maps SET     legacy font settings, KEY=VALUE,...: builtin (on: the library's maps), sidecars (on:
                                   FONT.map.json beside FONT.ttf), digits, marks (on: drawn into mapped fonts lacking them), letters (on: composed),
                                   blank-marks (on: a mark without ink is drawn), slant (0.15), wobble (0.012), seed (7),
@@ -35,26 +35,36 @@ internal sealed class FontMapSettings : IDisposable
     private readonly bool _builtin = FontMaps.Builtin, _sidecars = FontMaps.Sidecars;
     private readonly FontMapDrawing _drawing = FontMaps.Drawing;
 
-    private FontMapSettings()
-    {
-    }
+    private FontMapSettings(IReadOnlyList<FontMap> maps) => Maps = maps;
+
+    /// <summary>The maps <c>--font-map</c> gave, in order: the command hands them to its font reads (FontFiles), tried before the library's.</summary>
+    public IReadOnlyList<FontMap> Maps { get; }
 
     /// <summary>The value options this adds to a command.</summary>
     public static IReadOnlyCollection<string> Options => ["--font-map", "--font-maps"];
 
-    /// <summary>What the font commands' help and messages name: font files (listing the formats' extensions is not on the new design yet).</summary>
-    public static string FontFiles() => "font files";
+    /// <summary>What the font commands' help and messages name: the extensions of Idrak.Imaging's font formats (FontFiles.Formats).</summary>
+    public static string FontFiles() =>
+        string.Join(", ", Idrak.Imaging.FontFiles.Formats.SelectMany(f => f.Extensions).Select(e => e.ToLowerInvariant()).Distinct());
 
     /// <summary>Applies the command's font map options; dispose the result to put the settings back.</summary>
     /// <exception cref="UsageException">A map file that is not valid, or a setting that is not known or not valid.</exception>
     public static FontMapSettings Apply(CommandContext context)
     {
-        if (context.Options("--font-map") is { Count: > 0 } maps)
+        var maps = new List<FontMap>();
+        foreach (string file in context.Options("--font-map"))
         {
-            _ = NotOnTheNewDesign.Yet<FontMap>($"Applying the font map {maps[0]} (--font-map)");
+            try
+            {
+                maps.Add(FontMap.Read(file));
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException or ArgumentException)
+            {
+                throw new UsageException($"--font-map {file}: {e.Message}");
+            }
         }
 
-        var settings = new FontMapSettings();
+        var settings = new FontMapSettings(maps);
         try
         {
             if (context.Option("--font-maps") is { } text)

@@ -724,9 +724,12 @@ public static class SyntheticPages
         value.Equals("none", StringComparison.OrdinalIgnoreCase) ? null
         : File.Exists(value) ? Idrak.Abstraction.Text.RuleTextHabits.Read(value) : HabitsNamed(value);
 
-    /// <summary>The fonts in <paramref name="folder"/> (.ttf, .otf, .ttc; every face of a collection).</summary>
-    /// <exception cref="NotSupportedException">Always for now: reading a folder's fonts through the font formats is not on the new design yet.</exception>
-    public static IReadOnlyList<IFontFace> Fonts(string folder) => throw new NotSupportedException($"The fonts of {folder} read through the font formats are not on the new design yet.");
+    /// <summary>
+    /// The fonts in <paramref name="folder"/> and its subfolders (.ttf, .otf, .ttc; every face of a collection), read through
+    /// Idrak.Imaging's font formats and mapped (FontFiles.ReadFolder): <paramref name="maps"/> tried before the library's.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A font file none of the formats takes, a damaged one, or a map beside one that is not valid.</exception>
+    public static IReadOnlyList<IFontFace> Fonts(string folder, IReadOnlyList<FontMap>? maps = null) => Idrak.Imaging.FontFiles.ReadFolder(folder, null, maps);
 
     /// <summary>The page a record's answer makes as variant <paramref name="variant"/> of record <paramref name="record"/>.</summary>
     /// <exception cref="InvalidDataException">The answer has no page text, or no font has its characters.</exception>

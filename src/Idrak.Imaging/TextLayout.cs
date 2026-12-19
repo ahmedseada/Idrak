@@ -179,6 +179,25 @@ public static class TextLayout
     // Handles takes its script: the joining scripts' "arabic", else "general" (it shapes any script).
     private static readonly OpenTypeShaper[] Shapers = [new ArabicShaper(), new OpenTypeShaper()];
 
+    /// <summary>
+    /// The library's shaper of runs in <paramref name="script"/> (ISO 15924): the first of its fixed list whose own
+    /// Handles takes the script, "arabic" for the joining scripts, else "general" (it shapes any script), as a layout
+    /// shapes its runs.
+    /// </summary>
+    public static ITextShaper Shaper(string script)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+        foreach (var shaper in Shapers)
+        {
+            if (shaper.Handles(script))
+            {
+                return shaper;
+            }
+        }
+
+        throw new NotSupportedException($"No shaper of the library shapes a run in the script {script}.");   // "general" shapes any: not reached
+    }
+
     private static ShapedGlyph[] ShapeRun(IFontFace font, string text, TextRun run, IReadOnlyCollection<string>? features)
     {
         foreach (var shaper in Shapers)

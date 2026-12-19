@@ -162,7 +162,16 @@ internal sealed class DataSynthCommand : Command
         }
 
         using var fontMaps = FontMapSettings.Apply(context);
-        var fonts = SyntheticPages.Fonts(fontsFolder);
+        IReadOnlyList<IFontFace> fonts;
+        try
+        {
+            fonts = SyntheticPages.Fonts(fontsFolder, fontMaps.Maps);
+        }
+        catch (InvalidDataException e)
+        {
+            throw new UsageException(e.Message);
+        }
+
         if (fonts.Count == 0)
         {
             throw new UsageException($"No font was read from {fontsFolder} ({FontMapSettings.FontFiles()}).");
