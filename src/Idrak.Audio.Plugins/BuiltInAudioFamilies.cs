@@ -27,4 +27,10 @@ public static class BuiltInAudioFamilies
 
     /// <summary>The audio-language families (an audio part beside a text decoder): IdrakAudio's.</summary>
     public static IReadOnlyList<IAudioFamily> AudioLanguage { get; } = Array.AsReadOnly<IAudioFamily>([new IdrakAudioLanguageFamily()]);
+
+    /// <summary>
+    /// The "audio" model part over <see cref="AudioLanguage"/> (Idrak.Audio's <c>AudioParts.Of</c>), for the parts a model's
+    /// load or creation is handed (<c>PretrainedOptions.ModelParts</c>, <c>CreateOptions.ModelParts</c>).
+    /// </summary>
+    public static IModelPart ModelPart { get; } = AudioParts.Of(AudioLanguage);
 }

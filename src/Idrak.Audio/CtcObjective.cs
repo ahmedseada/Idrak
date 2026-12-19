@@ -55,9 +55,20 @@ public sealed class CtcObjective : ISpeechTrainingObjective
         return [.. readings.Select(r => r[0].Labels)];
     }
 
-    // Picking the CTC decoders by name is not on the new design yet.
-    private static IReadOnlyList<IReadOnlyList<CtcHypothesis>> DecodedBy(string decoder, Tensor logProbs, int[] steps, CtcDecodeOptions options) =>
-        throw new NotSupportedException($"The CTC decoder '{decoder}' by name is not on the new design yet.");
+    // Each sequence read by the library's CTC decoder `decoder` (CtcDecoders.Of: greedy, beam).
+    private static IReadOnlyList<IReadOnlyList<CtcHypothesis>> DecodedBy(string decoder, Tensor logProbs, int[] steps, CtcDecodeOptions options)
+    {
+        var chosen = CtcDecoders.Of(decoder);
+        int batch = logProbs.Shape[0], frames = logProbs.Shape[1], classes = logProbs.Shape[2];
+        float[] all = logProbs.ToArray();
+        var readings = new IReadOnlyList<CtcHypothesis>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            readings[b] = chosen.Decode(all.AsMemory(b * frames * classes, steps[b] * classes), steps[b], classes, options);
+        }
+
+        return readings;
+    }
 
     private static ICtcSpeechModel Ctc(ITrainableSpeechModel model) =>
         model as ICtcSpeechModel ?? throw new ArgumentException($"The ctc objective trains an ICtcSpeechModel, not a {model.GetType().Name}.", nameof(model));

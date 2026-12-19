@@ -138,9 +138,9 @@ public sealed class IdrakAudioCtcModel : ICtcSpeechModel
     public IAsyncEnumerable<TranscriptSegment> TranscribeStream(IAsyncEnumerable<AudioData> chunks, TranscriptionOptions? options = null, CancellationToken cancellationToken = default) =>
         _transcriber.TranscribeStream(chunks, options, cancellationToken);
 
-    // Picking the CTC decoders by name is not on the new design yet.
+    // The library's CTC decoder `decoder` (CtcDecoders.Of: greedy, beam).
     private static IReadOnlyList<CtcHypothesis> DecodedBy(string decoder, ReadOnlyMemory<float> logProbs, int steps, int classes, CtcDecodeOptions options) =>
-        throw new NotSupportedException($"The CTC decoder '{decoder}' by name is not on the new design yet.");
+        CtcDecoders.Of(decoder).Decode(logProbs, steps, classes, options);
 
     // One stretch's features read: the encoder, a log-softmax and the CTC decoder (greedy, or "beam" above one beam).
     private (int[] Labels, float Score) Read(Tensor features, TranscriptionOptions options, ref TimeSpan encoder, ref TimeSpan decoder)

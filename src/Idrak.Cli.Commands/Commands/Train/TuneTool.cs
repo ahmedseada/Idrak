@@ -1429,7 +1429,7 @@ internal sealed class TuneTool(ToolConsole console)
         bool training = positional.Count > 0 && positional[0] == "train";
         var model = PretrainedModel.Load(folder, new PretrainedOptions
         {
-            Device = device, MaxPositions = context, MergeAdapter = merge ? adapterFolder : null,
+            Device = device, MaxPositions = context, MergeAdapter = merge ? adapterFolder : null, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart],
             WeightPlacement = training ? offload ? new Idrak.Models.Abstractions.WeightPlacements.StreamPlacement() : new Idrak.Models.Abstractions.WeightPlacements.DevicePlacement() : null,
             DeviceLayers = training ? null : Idrak.Models.Abstractions.WeightPlacements.ParseDeviceLayers(deviceLayers, "--device-layers"),
             // Training moves no expert between memories: every expert stays resident (plan 37, R1).

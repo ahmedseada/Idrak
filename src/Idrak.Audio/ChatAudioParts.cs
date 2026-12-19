@@ -25,16 +25,15 @@ public sealed class ChatAudioParts : ITrainableSoftParts
     private readonly IAudioTuningPart? _tuning;                  // the family's trainable side, taken once (rule 75)
     private readonly ITrainableAudioEncoder? _trainable;         // the encoder's training members, when the family trains and built it
 
-    // Making the "memory" feature cache by its name is not on the new design yet (Idrak.Text's memory cache is internal
-    // to it).
-    private static IFeatureCache MemoryCache() => throw new NotSupportedException("The \"memory\" feature cache by name is not on the new design yet.");
+    // A new "memory" feature cache (Idrak.Text's, by the library's name).
+    private static IFeatureCache MemoryCache() => Idrak.Text.TextFeatureCaches.Create(FeatureCaches.Memory);
 
     /// <summary>
     /// A source over <paramref name="audio"/> with <paramref name="encoder"/> (the family's, on the model's device).
     /// </summary>
     /// <param name="audio">The model's audio part.</param>
     /// <param name="encoder">Its encoder (built with <see cref="IPretrainedAudio.CreateEncoder"/> when null, and disposed with this).</param>
-    /// <param name="cache">Where features are kept (not disposed by this); null: a new "memory" one by its name, which is not on the new design yet.</param>
+    /// <param name="cache">Where features are kept (not disposed by this); null: a new "memory" one (disposed with this).</param>
     /// <param name="checkpoint">A text that changes when the checkpoint's weights do, for the cache's keys; the model folder's name when null.</param>
     public ChatAudioParts(IPretrainedAudio audio, IAudioLanguageEncoder? encoder = null, IFeatureCache? cache = null, string? checkpoint = null)
     {

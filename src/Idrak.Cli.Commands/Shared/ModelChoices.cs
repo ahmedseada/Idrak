@@ -319,6 +319,7 @@ internal static class ModelChoices
             model = PretrainedModel.Load(folder, new PretrainedOptions
             {
                 Device = device,
+                ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart],
                 MaxPositions = choice.Context,
                 MergeAdapter = choice.Adapter,
                 AutoWeightsContext = choice.Context ?? DefaultContext,

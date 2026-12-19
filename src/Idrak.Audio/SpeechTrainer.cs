@@ -331,16 +331,15 @@ public static class SpeechTrainer
     internal const string OptimizerFile = "optimizer.safetensors";
     private const string FeatureStage = "audio-features";
 
-    // What the run's options name: the training objective, the augmentations and the cleaning stages are the library's
-    // (their switches). Picking by name the feature cache and the evaluation's metric is not on the new design yet.
+    // What the run's options name, each the library's by its switch: the training objective, the feature cache
+    // (Idrak.Text's TextFeatureCaches), the augmentations, the evaluation's metric and the cleaning stages.
     private static ISpeechTrainingObjective ObjectiveNamed(string name) => SpeechTrainingObjectives.Of(name);
 
-    private static IFeatureCache FeatureCacheNamed(string name, FeatureCacheOptions options) =>
-        throw new NotSupportedException($"The feature cache '{name}' by name is not on the new design yet.");
+    private static IFeatureCache FeatureCacheNamed(string name, FeatureCacheOptions options) => Idrak.Text.TextFeatureCaches.Create(name, options);
 
     private static IAudioAugmentation AugmentationNamed(string name) => AudioAugmentations.Of(name);
 
-    private static ITuningMetric MetricNamed(string name) => throw new NotSupportedException($"The tuning metric '{name}' by name is not on the new design yet.");
+    private static ITuningMetric MetricNamed(string name) => TuningMetrics.Of(name);
 
     private static IAudioCleaner CleanerNamed(string name) => AudioCleaners.Of(name);
 

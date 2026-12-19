@@ -20,7 +20,7 @@ internal abstract partial class Tests
     [
         ("audio train: CtcAlignment.Viterbi gives torchaudio's forced_align path of each utterance of ctc/reference/logp-step1.npy exactly, its log-probability within 1e-4, each label's start and length from the path; MinimumSteps counts a step between equal labels; too few steps, a blank label and a label out of range refused", AudioTrainViterbi),
         ("audio train: a speech source's JSON round trip; SpeechSources.Order a seeded permutation per pass", AudioTrainSpeechSources),
-        ("audio families: the families a caller hands over, walked by name: a model made through IdrakAudio's family (SpeechModels.Create) loads back through the list; without the list, or with families none of which states the architecture, it is not registered naming them; Idrak.Audio.Plugins' lists name their families; a voice converter, a synthesis model and an audio part refused alike without families; VITS's phonemizer and romanizer are its own, uroman-arabic covering Arabic", AudioFamiliesHandedOver),
+        ("audio families: the families a caller hands over, walked by name: a model made through IdrakAudio's family (SpeechModels.Create) loads back through the list and transcribes (greedy and beam, the CTC decoders by name); the audio model part over the audio-language families; without the list, or with families none of which states the architecture, it is not registered naming them; Idrak.Audio.Plugins' lists name their families; a voice converter, a synthesis model and an audio part refused alike without families; VITS's phonemizer and romanizer are its own, uroman-arabic covering Arabic", AudioFamiliesHandedOver),
         ("audio train: AudioAugmentations: \"speed\" makes the sound 1/factor as long (a factor of 1 the same sound), \"noise\" adds white noise at the drawn signal-to-noise ratio, \"spec-mask\" fills at most its masks' widths with the mean feature and leaves the rest; RandomFor gives the same draws for the same seed, pass and utterance and others for another pass; the options' JSON round trip and refusals", AudioTrainAugmentations),
     ];
 
@@ -314,7 +314,9 @@ internal abstract partial class Tests
 
             using (var loaded = SpeechModels.Load(model, new SpeechModelOptions { Device = Device.Cpu, Families = builtIn }))
             {
-                Check(loaded is IdrakAudioCtcModel, $"loaded back through the list: {loaded.GetType().Name}");
+                var tone = new AudioData([.. Enumerable.Range(0, 8000).Select(i => MathF.Sin(i * 0.1f) * 0.3f)], 1, 16000);
+                Check(loaded is IdrakAudioCtcModel && loaded.Transcribe(tone).Text is not null, $"loaded back through the list, transcribes (its CTC decoder by name): {loaded.GetType().Name}");
+                Check(loaded.Transcribe(tone, new TranscriptionOptions { Beams = 4 }).Text is not null, "the beam decoder by name");
             }
 
             NotRegistered(() => SpeechModels.Load(model), "Load without families", IdrakAudioFamily.Architecture, "no family was handed over");
@@ -327,6 +329,12 @@ internal abstract partial class Tests
         {
             Directory.Delete(folder, recursive: true);
         }
+
+        // The audio model part over the handed-over audio-language families, for a model's ModelParts.
+        var part = AudioParts.Of(Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage);
+        var withAudio = new JsonObject { ["audio_config"] = new JsonObject() };
+        Check(part.Kind == ChatParts.Audio && Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart.Kind == ChatParts.Audio && part.In(withAudio) && !part.In(new JsonObject()),
+            "the audio model part: its kind, a config with audio_config has it");
 
         // VITS's text front end: its own phonemizer (espeak-ng, the default) and romanizer (uroman-arabic for Arabic).
         Check(Idrak.Audio.Plugins.Vits.VitsPlugin.Phonemizers.Single().Name == "espeak-ng" && Idrak.Audio.Plugins.Vits.VitsPlugin.Romanizers.Single().Name == Idrak.Audio.Plugins.Vits.VitsPlugin.UromanArabic,

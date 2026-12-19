@@ -119,11 +119,8 @@ public sealed class IdrakAudioLanguageFamily : ICreatableAudioFamily
     /// <inheritdoc />
     public string Name => Architecture;
 
-    // Picking the image attention rules by name is not on the new design yet; none named is the library's causal rule,
-    // reached directly.
-    private static IImageAttentionRule AttentionRuleNamed(string? name) => name is null
-        ? new CausalRule()
-        : throw new NotSupportedException($"The image attention rule '{name}' by name is not on the new design yet.");
+    // The library's image attention rule named (ImageAttentionRules.Of); none named is its causal rule.
+    private static IImageAttentionRule AttentionRuleNamed(string? name) => name is null ? new CausalRule() : ImageAttentionRules.Of(name);
 
     /// <inheritdoc />
     public IPretrainedAudio? Read(AudioCheckpoint checkpoint)

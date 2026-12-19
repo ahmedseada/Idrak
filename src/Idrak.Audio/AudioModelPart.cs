@@ -7,15 +7,24 @@ namespace Idrak.Audio;
 
 /// <summary>
 /// The "audio" model part: an audio-language model's audio side, stored beside its decoder under an <c>audio_config</c>,
-/// read, made and opened through the family of the model's architecture (found by its name, which is not on the new
-/// design yet). Its source is a <see cref="ChatAudioParts"/>
-/// that trains when the family's part does (<see cref="IAudioTuningPart"/>).
+/// read, made and opened through the family of the model's architecture among those handed over (<see cref="AudioParts.Of"/>).
+/// Its source is a <see cref="ChatAudioParts"/> that trains when the family's part does (<see cref="IAudioTuningPart"/>).
 /// </summary>
-internal sealed class AudioModelPart : IModelPart
+internal sealed class AudioModelPart(IReadOnlyList<IAudioFamily> families) : IModelPart
 {
-    // Finding a checkpoint's audio-language family by its architecture name is not on the new design yet.
-    private static IAudioFamily? FindFamily(string architecture) =>
-        throw new NotSupportedException($"The audio family '{architecture}' by name is not on the new design yet.");
+    // The family whose name the architecture is, among those handed over; null when none is.
+    private IAudioFamily? FindFamily(string architecture)
+    {
+        foreach (var family in families)
+        {
+            if (string.Equals(family.Name, architecture, StringComparison.Ordinal))
+            {
+                return family;
+            }
+        }
+
+        return null;
+    }
 
     public string Kind => ChatParts.Audio;
 
@@ -51,10 +60,30 @@ internal sealed class AudioModelPart : IModelPart
         return new ChatAudioParts(audio, new AudioEncoderOptions { Device = options.Device, Trained = options.Trained }, options.Cache, ownsCache: true);
     }
 
-    private static IPretrainedAudio? Read(ModelPartCheckpoint checkpoint)
+    private IPretrainedAudio? Read(ModelPartCheckpoint checkpoint)
     {
-        var family = (AudioFamilies.HasAudio(checkpoint.Config) ? FindFamily(checkpoint.Architecture) : null)
-            ?? throw new InvalidDataException($"The {checkpoint.Architecture} config.json has no audio_config.");
+        if (!AudioFamilies.HasAudio(checkpoint.Config))
+        {
+            throw new InvalidDataException($"The {checkpoint.Architecture} config.json has no audio_config.");
+        }
+
+        var family = FindFamily(checkpoint.Architecture)
+            ?? throw new NotSupportedException($"The audio family '{checkpoint.Architecture}' is not registered: none of the families handed over states it ({string.Join(", ", families.Select(f => f.Name))}).");
         return family.Read(new AudioCheckpoint(checkpoint.Architecture, checkpoint.Config, checkpoint.Tensors, checkpoint.Folder, checkpoint.Open, checkpoint.Notes));
+    }
+}
+
+/// <summary>
+/// The audio model part, for the parts a model's load or creation is handed (<c>PretrainedOptions.ModelParts</c>,
+/// <c>CreateOptions.ModelParts</c>): its "audio" kind read, made and opened through the family of the model's architecture
+/// among the families handed over (Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.AudioLanguage</c>, say).
+/// </summary>
+public static class AudioParts
+{
+    /// <summary>The "audio" model part over <paramref name="families"/>, walked in order, each one's name compared.</summary>
+    public static IModelPart Of(IReadOnlyList<IAudioFamily> families)
+    {
+        ArgumentNullException.ThrowIfNull(families);
+        return new AudioModelPart(families);
     }
 }
