@@ -277,11 +277,13 @@ internal sealed class TuneTool(ToolConsole console)
                 case "--batch": evaluationBatch = NextInt(); break;
                 case "--max-new": maxNew = NextInt(); break;
                 case "--metric":
-                    // auto and the answer metrics score the answers of held-out rows (ChatEvaluation); any other metric
-                    // scores generated text on conversation files, while training and in evaluate.
+                    // auto and the answer metrics score the answers of held-out rows (ChatEvaluation); any other of the
+                    // library's metrics scores generated text on conversation files, while training and in evaluate.
                     string metricName = Next();
                     string named = metricName.Equals(ChatEvaluation.Auto, StringComparison.OrdinalIgnoreCase) ? ChatEvaluation.Auto
-                        : AnswerMetrics.FirstOrDefault(m => m.Equals(metricName, StringComparison.OrdinalIgnoreCase)) ?? metricName;
+                        : TuningMetrics.Names.FirstOrDefault(m => m.Equals(metricName, StringComparison.OrdinalIgnoreCase)) ?? throw new ArgumentException(
+                            $"--metric {metricName}: use auto or a metric of the library's: {string.Join(", ", TuningMetrics.Names)} ({string.Join(", ", AnswerMetrics)} "
+                            + "score answers to questions, the others generated text against the reference).");
                     if (named == ChatEvaluation.Auto || AnswerMetrics.Contains(named, StringComparer.Ordinal))
                     {
                         metric = named;
@@ -988,7 +990,7 @@ internal sealed class TuneTool(ToolConsole console)
         using var run = ConversationTuning.Prepare(model, files, new ConversationTuningOptions
         {
             Evaluation = evalFile, EvaluationFraction = evalFraction, Seed = seed, DataFormat = DataFormat, Images = imagesRoot, System = systemPrompt,
-            Preparation = model.Vision is null ? TuningImages.None : images, VisionParts = VisionPartsGiven, FeatureFolder = FeatureFolder,
+            Preparation = model.Vision is null ? TuningImages.None : images, VisionParts = VisionPartsGiven, FeatureCache = featureCache ?? FeatureCaches.Memory, FeatureFolder = FeatureFolder,
             Audios = audiosRoot, Prompt = audioPrompt, PartKinds = PartKinds, TrainedParts = OtherPartsGiven,
             Metric = tuningMetric, MetricEvery = metricEvery, MetricSamples = metricSamples, MaxNewTokens = maxNew, Think = noThink ? false : null, Tuning = tuning,
         }, new Reporter<TuningStage>(stage =>

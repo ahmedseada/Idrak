@@ -30,7 +30,8 @@ namespace Idrak.Cli.Commands.Serve;
 internal sealed record ServedModel(string Name, string Source, ModelChoices.ModelChoice Choice, string Path, string Folder, IChatTemplate? Template, JsonObject? Config)
 {
     /// <summary>Whether its chat takes images.</summary>
-    public bool ReadsImages => false;                                   // finding its vision family by name: not on the new design yet
+    public bool ReadsImages => Config is { } config && config["vision_config"] is JsonObject && Architecture(config) is { } architecture
+        && ModelChoices.VisionFamilyOf(architecture) is not null && Template?.PartKinds.Contains(ChatParts.Image) == true;
 
     /// <summary>Whether its chat takes sounds.</summary>
     public bool ReadsAudio => Config is { } config && Idrak.Audio.Abstractions.AudioFamilies.HasAudio(config) && Architecture(config) is { } architecture
@@ -393,10 +394,11 @@ internal static class ServeOptions
             var config = File.Exists(configFile) ? JsonNode.Parse(File.ReadAllText(configFile)) as JsonObject : null;
             try
             {
-                // A vision-language model is read by its own vision family: finding it by name is not on the new design yet, so it fails now, not on the first request.
-                if (config?["vision_config"] is JsonObject && ServedModel.Architecture(config) is { } architecture)
+                // A vision-language model is read by its own vision family, one of the tool's: none fails now, not on the first request.
+                if (config?["vision_config"] is JsonObject && ServedModel.Architecture(config) is { } architecture && ModelChoices.VisionFamilyOf(architecture) is null)
                 {
-                    throw new NotSupportedException($"Picking the vision family '{architecture}' by its name is not on the new design yet.");
+                    throw new NotSupportedException($"The vision family '{architecture}' is not registered (the tool's: "
+                                                    + $"{string.Join(", ", ModelChoices.Families.VisionFamilies.SelectMany(f => f.Names))}).");
                 }
             }
             catch (NotSupportedException e)

@@ -230,6 +230,27 @@ internal static class ModelChoices
         }
     }
 
+    /// <summary>
+    /// The families the tool reads models with: Idrak.Text.Plugins' text families, Idrak.Audio.Plugins' audio-language
+    /// ones and Idrak.Vision.Plugins' vision-language ones (with their vision parts).
+    /// </summary>
+    public static Idrak.Models.Abstractions.IFamilyProvider Families { get; } = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All);
+
+    /// <summary>The vision family among the tool's (<see cref="Families"/>) that states the architecture name <paramref name="architecture"/>, or null.</summary>
+    public static Idrak.Models.Abstractions.IVisionFamily? VisionFamilyOf(string architecture)
+    {
+        ArgumentNullException.ThrowIfNull(architecture);
+        foreach (var family in Families.VisionFamilies)
+        {
+            if (family.Names.Contains(architecture, StringComparer.Ordinal))
+            {
+                return family;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>The command's <c>--image-transform</c> pipeline (several joined in order), or null when not given.</summary>
     /// <exception cref="UsageException">An unknown transform (not registered) or option, or a bad value.</exception>
     public static ImageTransformPipeline? ImageTransformsOf(CommandContext context)
@@ -334,7 +355,7 @@ internal static class ModelChoices
                 DeviceLayers = choice.DeviceLayers,
                 ExpertPlacement = choice.MoeExperts,
                 Weights = choice.Weights,
-                Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All),                  // the text families and the vision-language ones
+                Families = Families,                                    // the text families, the audio-language and the vision-language ones
                 ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
             });
             progress.Clear();

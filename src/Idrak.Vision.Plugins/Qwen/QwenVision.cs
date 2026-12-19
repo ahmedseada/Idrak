@@ -178,6 +178,12 @@ public sealed class QwenVision : PretrainedVision, IVisionTuningPart
     /// <param name="grayscale">Turn images to grayscale first (three equal channels), as some fine-tunes ask.</param>
     public QwenImageProcessor Processor(bool grayscale = false) => QwenImageProcessor.FromFolder(_folder, Config, grayscale);
 
+    /// <summary>The vision option keys Qwen-VL takes: the smart resize's pixel budget.</summary>
+    public static IReadOnlyList<string> Keys { get; } = [QwenImageProcessor.MinPixelsKey, QwenImageProcessor.MaxPixelsKey];
+
+    /// <inheritdoc />
+    public override IReadOnlyCollection<string> VisionOptionKeys => Keys;
+
     /// <inheritdoc />
     public override IVisionEncoder CreateEncoder(VisionEncoderOptions? options = null)
     {

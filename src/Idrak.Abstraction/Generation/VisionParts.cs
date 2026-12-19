@@ -30,6 +30,14 @@ public interface IPretrainedVision
     IReadOnlyCollection<string> StoredTensors { get; }
 
     /// <summary>
+    /// The keys of the <see cref="VisionOptions"/> this family's encoder takes (for every image,
+    /// <see cref="VisionEncoderOptions.VisionOptions"/>, and per request); none unless the family says. Callers check
+    /// options against them early (<see cref="VisionOptions.ThrowIfUnknown"/>), when the images are made; the encoder
+    /// checks the values.
+    /// </summary>
+    IReadOnlyCollection<string> VisionOptionKeys => [];
+
+    /// <summary>
     /// Builds the family's vision encoder (with its own preprocessing) from the checkpoint: decoded images in, each
     /// image's features out (<see cref="IVisionEncoder"/>). Dispose it when done.
     /// </summary>
@@ -63,6 +71,9 @@ public abstract class PretrainedVision : IPretrainedVision
 
     /// <inheritdoc />
     public abstract IVisionEncoder CreateEncoder(VisionEncoderOptions? options = null);
+
+    /// <summary>The keys of the <see cref="VisionOptions"/> this family's encoder takes; none unless the family says.</summary>
+    public virtual IReadOnlyCollection<string> VisionOptionKeys => [];
 
     /// <inheritdoc />
     public virtual string Describe() => $"{Family}, {PromptFormat.Name}, image tokens attend: {Attention.Name}";

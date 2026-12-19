@@ -225,6 +225,9 @@ public sealed class Gemma3Vision : PretrainedVision, IVisionTuningPart
             : new ImagePreprocessor { Height = defaults.Height, Width = defaults.Width, Resampling = defaults.Resampling, Mean = defaults.Mean, Std = defaults.Std, Grayscale = grayscale };
     }
 
+    /// <summary>Gemma 3's vision options: pan and scan's (<see cref="Gemma3PanAndScan.Keys"/>).</summary>
+    public override IReadOnlyCollection<string> VisionOptionKeys => Gemma3PanAndScan.Keys;
+
     /// <inheritdoc />
     /// <remarks>
     /// The parts <see cref="VisionEncoderOptions.TrainedParts"/> names (projector, tower) may train.

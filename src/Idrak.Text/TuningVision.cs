@@ -76,9 +76,7 @@ public sealed class TuningVision : IDisposable
     /// <param name="parts">The vision parts that train beside the language model's adapters (<see cref="VisionTuningParts.Projector"/>, <see cref="VisionTuningParts.Tower"/>); none when null.</param>
     /// <param name="cache">Where image features are kept (<see cref="FeatureCaches"/>; not disposed by this); a new "memory" one when null (disposed with this).</param>
     /// <exception cref="InvalidOperationException">The model has no vision part.</exception>
-    /// <exception cref="NotSupportedException">
-    /// Finding the model's vision family is not on the new design yet, or it does not offer a part asked for.
-    /// </exception>
+    /// <exception cref="NotSupportedException">The model's vision family (the one it was loaded with) does not offer a part asked for.</exception>
     /// <exception cref="ArgumentException">A vision option the family does not take.</exception>
     public static TuningVision Create(PretrainedModel model, TuningImages? images = null, IEnumerable<string>? parts = null, IFeatureCache? cache = null)
     {
@@ -92,7 +90,7 @@ public sealed class TuningVision : IDisposable
         var encoder = model.CreateVisionEncoder(new VisionEncoderOptions { Device = model.Device, TrainedParts = asked });
         try
         {
-            // the family's option keys went with the option schema
+            images.ThrowIfUnknown(vision.Family, vision.VisionOptionKeys);
             var tuning = VisionTuningParts.For(vision, asked);
             if ((tuning is not null || model.TrainedVisionTensors.Count > 0) && encoder is not IVisionEncoderStages)
             {

@@ -278,9 +278,9 @@ internal sealed class TuneInitCommand : Command
 
         The values are the library's defaults (rank, alpha, learning rate, lengths); the device given with -d is written
         too. Sizing them to the data and the device's memory is what idrak suggest does, when it is available. With a
-        vision family, the example would tune on images: train.json and val.json as LlamaFactory writes them, the image
-        settings (images, image-transform, vision, train-projector, feature-cache) and a score of generated answers
-        (metric cer); finding the vision families is not on the new design yet.
+        base model folder one of the tool's vision families reads, the example tunes on images: train.json and val.json
+        as LlamaFactory writes them, the image settings (images, image-transform, vision, train-projector,
+        feature-cache) and a score of generated answers (metric cer).
 
         Examples:
           idrak tune init -b Qwen/Qwen3-0.6B --data chats.jsonl
@@ -319,8 +319,17 @@ internal sealed class TuneInitCommand : Command
 
         string model = context.Option("--base") ?? "owner/model";
 
-        // A vision family: the example tunes on images (LlamaFactory's ShareGPT train.json and val.json).
-        List<string> families = [];                                     // the vision families: listing them is not on the new design yet
+        // A base model folder a vision family of the tool's reads: the example tunes on images (LlamaFactory's ShareGPT
+        // train.json and val.json).
+        List<string> families = [];
+        string baseConfig = Path.Combine(model, "config.json");
+        if (File.Exists(baseConfig) && JsonNode.Parse(File.ReadAllText(baseConfig)) is JsonObject config && config["vision_config"] is JsonObject
+            && config["architectures"] is JsonArray { Count: > 0 } names && (string?)names[0] is { } architecture
+            && ModelChoices.VisionFamilyOf(architecture) is { } family)
+        {
+            families.Add(family.Name);
+        }
+
         bool images = families.Count > 0 && loss == "sft";
         var data = context.Options("--data").Count > 0 ? context.Options("--data") : [images ? "train.json" : loss == "sft" ? "chats.jsonl" : "preferences.jsonl"];
         string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(model.Replace(':', '-'))).ToLowerInvariant();

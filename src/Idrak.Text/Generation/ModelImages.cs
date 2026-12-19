@@ -46,6 +46,7 @@ public sealed class ModelImages : IDisposable
             return null;
         }
 
+        visionOptions?.ThrowIfUnknown(vision.Family, vision.VisionOptionKeys);
         return new ModelImages(model, vision, new VisionEncoderOptions { Device = model.Device, VisionOptions = visionOptions }, encoderFactory, transforms);
     }
 
