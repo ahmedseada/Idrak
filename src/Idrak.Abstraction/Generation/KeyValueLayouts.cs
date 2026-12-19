@@ -300,6 +300,9 @@ public static class KeyValueLayouts
     // The float32 layout, whose paths the stored layouts attend by (the device's kernels read the typed cache).
     private static Float32Layout Plain => (Float32Layout)BuiltIn[(int)KeyValueFormat.Float32];
 
+    // Rows of float16 values: the float16 layout's cache where a device has no float16 kernels for the head size.
+    private static readonly StoredLayout StoredF16 = new(Types.F16.Type);
+
     /// <summary>The variable <see cref="DefaultFormat"/> and <see cref="DefaultLayout"/> are read from: "IDRAK_KV_CACHE_TYPE" ("float16", "float32", "int8", "bfloat16" or "auto").</summary>
     public const string FormatVariable = "IDRAK_KV_CACHE_TYPE";
 
@@ -643,13 +646,14 @@ public static class KeyValueLayouts
         public override int RowWidth(int headDim) => headDim % 2 == 0 ? headDim / 2
             : throw new NotSupportedException($"A float16 key/value cache holds two values to an element; head size {headDim} is odd.");
 
-        public IElementType? StoredRow(int headDim, Device device) => device.Backend.HalfKeyValues is null ? Types.F16.Type.ForRow(headDim) : null;
+        // Rows of float16 values where the device has no float16 kernels for the head size.
+        public IElementType? StoredRow(int headDim, Device device) => device.Backend.SupportsHalfKeyValues(headDim) ? null : Types.F16.Type.ForRow(headDim);
 
         public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
         {
             if (cache.Keys.Storage.Typed)
             {
-                StoredLayout.WriteRows(keys, values, cache, position);
+                StoredF16.Write(keys, values, cache, position);
                 return;
             }
 
@@ -658,21 +662,21 @@ public static class KeyValueLayouts
 
         // Decoder models through the lanes; the multi-head attention layer through the span kernels, causal from the position.
         public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels) =>
-            cache.Keys.Storage.Typed ? Plain.Attend(q, cache, context, steps, scale, decoderKernels)
+            cache.Keys.Storage.Typed ? StoredF16.Attend(q, cache, context, steps, scale, decoderKernels)
             : decoderKernels ? Kernels(q, cache, context, steps, scale, default)
                 : Tensor.AttentionComposedHalf(q, cache, context.PositionOf(cache), steps, scale, default, null);
 
         public override Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias) =>
-            cache.Keys.Storage.Typed ? Plain.AttendComposed(q, cache, context, steps, scale, variant, bias)
+            cache.Keys.Storage.Typed ? StoredF16.AttendComposed(q, cache, context, steps, scale, variant, bias)
                 : Tensor.AttentionComposedHalf(q, cache, context.PositionOf(cache), steps, scale, variant, bias);
 
         // The cache as stored: never the full scores (they would need its keys and values as float32).
         public override Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask) =>
-            cache.Keys.Storage.Typed ? Plain.AttendSpans(q, cache, starts, ends, scale, variant, null)
+            cache.Keys.Storage.Typed ? StoredF16.AttendSpans(q, cache, starts, ends, scale, variant, null)
                 : Tensor.AttentionSpansHalf(q, cache, starts, ends, scale, variant);
 
         public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
-            cache.Keys.Storage.Typed ? Plain.AttendVariant(q, cache, context, steps, scale, variant) : Kernels(q, cache, context, steps, scale, variant);
+            cache.Keys.Storage.Typed ? StoredF16.AttendVariant(q, cache, context, steps, scale, variant) : Kernels(q, cache, context, steps, scale, variant);
 
         private static Tensor Kernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant)
         {
@@ -718,28 +722,43 @@ public static class KeyValueLayouts
 
         public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => WriteRows(keys, values, cache, position);
 
-        // The keys and values [rows, steps, headDim] (float32) rounded once into the cache's type at the device-side position.
+        // The keys and values [rows, steps, headDim] (float32) rounded once into the cache's type at the device-side
+        // position: by the device's own kernels where it has them, else by its write of a typed cache.
         internal static void WriteRows(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
         {
+            if (Own(cache))
+            {
+                Tensor.WriteStoredKeyValues(keys, values, cache, position);
+                return;
+            }
+
             Tensor.WriteKeyValues(keys, cache.Keys, position);
             Tensor.WriteKeyValues(values, cache.Values, position);
         }
 
+        // Whether the cache's device attends over it with kernels of its own (IStoredKeyValueBackend: every path through its
+        // span kernel); else through the float32 layout's paths, whose kernels read the typed cache through its type.
+        internal static bool Own(KeyValueCache cache) => cache.Keys.Backend.StoredKeyValues is not null;
+
         public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels) =>
-            Plain.Attend(q, cache, context, steps, scale, decoderKernels);
+            Own(cache) ? Tensor.AttentionComposedStored(q, cache, context.PositionOf(cache), steps, scale, default, null)
+                : Plain.Attend(q, cache, context, steps, scale, decoderKernels);
 
         public override Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias) =>
-            Plain.AttendComposed(q, cache, context, steps, scale, variant, bias);
+            Own(cache) ? Tensor.AttentionComposedStored(q, cache, context.PositionOf(cache), steps, scale, variant, bias)
+                : Plain.AttendComposed(q, cache, context, steps, scale, variant, bias);
 
         // The span kernel over the cache as stored, never the full scores.
         public override Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask) =>
-            Plain.AttendSpans(q, cache, starts, ends, scale, variant, null);
+            Own(cache) ? Tensor.AttentionSpansStored(q, cache, starts, ends, scale, variant) : Plain.AttendSpans(q, cache, starts, ends, scale, variant, null);
 
         public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
-            Plain.AttendVariant(q, cache, context, steps, scale, variant);
+            Own(cache) ? Tensor.AttentionComposedStored(q, cache, context.PositionOf(cache), steps, scale, variant, null)
+                : Plain.AttendVariant(q, cache, context, steps, scale, variant);
 
+        // Token-major output only through the float32 layout's tiled pass (a device's own span kernel writes head-major).
         public Tensor? AttendMerged(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, int kvHeads, AttentionVariant variant) =>
-            Plain.AttendMerged(q, cache, context, steps, scale, kvHeads, variant);
+            Own(cache) ? null : Plain.AttendMerged(q, cache, context, steps, scale, kvHeads, variant);
     }
 
     private sealed class Float32Layout : KeyValueLayout, IRowStartsLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout, IMergedHeadsLayout

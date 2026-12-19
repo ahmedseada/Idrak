@@ -17,7 +17,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] KeyValueStoredGroup =
     [
-        ("kv stored: int8 rows (a float32 scale a row), bfloat16 and, without float16 kernels, float16 rows: the write rounds each key and value row once into the type, bit for bit as KeyValueLayouts.RoundRows (an int8 row by its largest magnitude, a per-element type to nearest); decoding, a prompt's tiled pass and image spans read the cache as stored, against the float64 reference over the cache as stored and within the format's bound over the keys and values as given", KeyValueStoredAttention),
+        ("kv stored: int8 rows (a float32 scale a row), bfloat16 and, without float16 kernels, float16 rows: the write rounds each key and value row once into the type, bit for bit as KeyValueLayouts.RoundRows (an int8 row by its largest magnitude, a per-element type to nearest); decoding, a prompt, a window and a cap, a position bias (the composed path) and image spans read the cache as stored through the layout, against the float64 reference over the cache as stored and within the format's bound over the keys and values as given", KeyValueStoredAttention),
         ("kv stored: the layers attend over a stored cache, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and the composed path, an image block), a position bias", KeyValueStoredLayers),
         ("kv stored: the built-in names (float32, float16, int8, bfloat16, auto) and IDRAK_KV_CACHE_TYPE's default layout; the cache's rounding of a row; a cache's rows are whole words; a device that holds no such cache refuses it when its format is chosen and when a cache is made, naming why", KeyValueStoredNames),
     ];
@@ -153,8 +153,9 @@ internal abstract partial class Tests
         lines.Add($"{layout.Name} dim {dim}: the write's rows bit for bit");
     }
 
-    // Decoding (one step, two query heads a cache row) and a prompt (12 steps: the tiled pass where the device has it)
-    // after 288 positions over two cache rows; plain and with a window of 100 and scores capped at 3.
+    // Decoding (one step, two query heads a cache row) and a prompt (12 steps) after 288 positions over two cache rows,
+    // through the layout as the layers attend (its decoding and prompt paths; with a window of 100 and scores capped at 3
+    // its variant path; with a position bias over the filled slots, alone and with the window and cap, its composed path).
     private static void StoredCausal(Device device, Random random, KeyValueLayout layout, IElementType row, int dim, List<string> lines)
     {
         const int heads = 2, group = 2, before = 288, capacity = 320, window = 100;
@@ -163,15 +164,24 @@ internal abstract partial class Tests
         {
             int filled = before + steps, rows = group * steps;
             float[] q = Spread(random, heads * rows * dim, 1f), k = Spread(random, heads * filled * dim, 1f), v = Spread(random, heads * filled * dim, 2f);
+            float[] bias = Spread(random, steps * filled, 1.5f);                // a row a step, repeating over the heads' rows as a mask's
             float[] rk = Rounded(row, k, dim), rv = Rounded(row, v, dim);
             using var qt = Tensor.From(q, [heads, rows, dim], device);
             using var kt = Tensor.From(k, [heads, filled, dim], device);
             using var vt = Tensor.From(v, [heads, filled, dim], device);
+            using var bt = Tensor.From(bias, [steps, filled], device);
             using var zero = Tensor.From([0f], [1], device);
-            using var position = Tensor.From([before + 0f], [1], device);
             using var cache = new KeyValueCache(heads, capacity, dim, device, layout);
             cache.Layout.Write(kt, vt, cache, zero);
-            foreach (var (name, variant) in new[] { ("causal", default(AttentionVariant)), ($"window {window}, cap 3", new AttentionVariant(window, 3f)) })
+            using var context = new DecodingContext(device, 1, capacity, layout);
+            context.BeginStep(before);
+            context.EndStep(before);
+            context.BeginStep(steps);
+            foreach (var (name, variant, biased) in new[]
+                     {
+                         ("causal", default(AttentionVariant), false), ($"window {window}, cap 3", new AttentionVariant(window, 3f), false),
+                         ("bias", default(AttentionVariant), true), ($"bias, window {window}, cap 3", new AttentionVariant(window, 3f), true),
+                     })
             {
                 (int, int) Range(int h, int i)
                 {
@@ -179,11 +189,12 @@ internal abstract partial class Tests
                     return (variant.Window > 0 && limit > variant.Window ? limit - variant.Window : 0, limit);
                 }
 
-                double[] stored = SpanReference(q, rk, rv, heads, heads, rows, filled, dim, scale, Range, variant.Softcap);
-                double[] given = SpanReference(q, k, v, heads, heads, rows, filled, dim, scale, Range, variant.Softcap);
-                using var y = steps >= 8 && dim <= device.Backend.Capabilities.TiledAttentionHeadDim
-                    ? Tensor.AttentionTiled(qt, cache.Keys, cache.Values, position, steps, scale, variant)
-                    : Tensor.AttentionDecode(qt, cache, position, steps, scale, variant);
+                double Bias(int h, int i, int c) => biased ? bias[(h * rows + i) % steps * filled + c] : 0;
+                double[] stored = SpanReference(q, rk, rv, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
+                double[] given = SpanReference(q, k, v, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
+                using var y = biased ? layout.AttendComposed(qt, cache, context, steps, scale, variant, bt)
+                    : variant.IsPlain ? layout.Attend(qt, cache, context, steps, scale, decoderKernels: true)
+                    : ((ISlidingWindowLayout)layout).AttendVariant(qt, cache, context, steps, scale, variant)!;
                 float[] got = y.ToArray();
                 double own = RelativeRms(got, stored);
                 double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);

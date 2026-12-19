@@ -124,6 +124,56 @@ public sealed partial class Tensor
             : throw new NotSupportedException($"A float16 key/value cache of head size {dim} needs kernels {on.Device} does not have; cache float32 there "
                                               + "(KeyValueFormat.Float32, IDRAK_KV_CACHE_TYPE=float32, or auto).");
 
+    // The stored cache's kernels of `on`'s device (IStoredKeyValueBackend), which the stored layouts reach only where the device has them.
+    private static IStoredKeyValueBackend StoredKernels(Tensor on) =>
+        on.Backend.StoredKeyValues ?? throw new NotSupportedException($"{on.Device} has no kernels of its own over a cache of stored rows.");
+
+    /// <summary>Rounds keys and values [heads, steps, dim] into a cache of stored rows at the device-side position, through the device's own kernels.</summary>
+    internal static void WriteStoredKeyValues(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
+    {
+        int heads = keys._shape[0], steps = keys._shape[1], dim = keys._shape[2];
+        StoredKernels(keys).KeyValueWriteStored(cache.Keys.Storage.Type, keys.Storage, values.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage,
+            heads, steps, cache.Keys._shape[1], dim);
+    }
+
+    /// <summary><see cref="AttentionSpansHalf"/> over a cache of stored rows, through the device's own kernels.</summary>
+    internal static Tensor AttentionSpansStored(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant)
+    {
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], rows = q._shape[1], dim = q._shape[2], kvHeads = cache.Keys._shape[0];
+        int tables = rows == 0 ? 1 : starts.Size / rows;
+        if (q.Rank != 3 || dim != cache.HeadDim || kvHeads == 0 || heads % kvHeads != 0 || starts.Size != ends.Size || tables == 0 || tables * rows != starts.Size
+            || heads % tables != 0)
+        {
+            throw new ArgumentException($"Attention over a cache of {kvHeads} rows of head size {cache.HeadDim} takes q [heads, rows, dim] (heads a multiple of the "
+                + $"cache's rows) and tables of ranges that divide the heads; got {FormatShape(q._shape)} and {starts.Size} starts, {ends.Size} ends.");
+        }
+
+        var y = Empty([heads, rows, dim], q.Device);
+        StoredKernels(q).AttentionSpansStored(cache.Keys.Storage.Type, q.Storage, cache.Keys.Storage, cache.Values.Storage, starts.Storage, ends.Storage, null, null,
+            y.Storage, heads, kvHeads, heads / tables, rows, 1, cache.Keys._shape[1], dim, 1, 0, scale, new AttentionVariant(0, variant.Softcap));
+        return Traced("attention_spans", y, start);
+    }
+
+    /// <summary><see cref="AttentionComposedHalf"/> over a cache of stored rows, through the device's own kernels: decoding, a prompt and the composed paths.</summary>
+    internal static Tensor AttentionComposedStored(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant, Tensor? bias)
+    {
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], queries = q._shape[1], dim = q._shape[2];
+        int columns = bias is null ? 0 : bias._shape[^1], biasRows = bias is null ? 1 : bias.Size / Math.Max(1, columns);
+        if (q.Rank != 3 || heads != cache.Keys._shape[0] || dim != cache.HeadDim || steps <= 0 || queries % steps != 0
+            || bias is not null && (columns == 0 || (long)biasRows * columns != bias.Size || (long)heads * queries % biasRows != 0))
+        {
+            throw new ArgumentException($"Attention over a cache of {cache.Keys._shape[0]} rows of head size {cache.HeadDim} takes q [rows, group · steps, dim] and "
+                + $"a bias whose rows divide the scores'; got {FormatShape(q._shape)}, {steps} steps{(bias is null ? "" : $", a bias {FormatShape(bias._shape)}")}.");
+        }
+
+        var y = Empty([heads, queries, dim], q.Device);
+        StoredKernels(q).AttentionSpansStored(cache.Keys.Storage.Type, q.Storage, cache.Keys.Storage, cache.Values.Storage, null, null, position.Storage,
+            bias?.Storage, y.Storage, heads, heads, 1, queries, steps, cache.Keys._shape[1], dim, biasRows, columns, scale, variant with { Merged = 0 });
+        return Traced("attention_composed", y, start);
+    }
+
     /// <summary>Rounds keys and values [heads, steps, dim] into a float16 cache at the device-side position (both in one pass).</summary>
     internal static void WriteHalfKeyValues(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
     {

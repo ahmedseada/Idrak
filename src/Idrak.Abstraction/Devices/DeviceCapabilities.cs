@@ -103,6 +103,43 @@ public interface IRowAttentionBackend
 }
 
 /// <summary>
+/// Keys and values cached as rows of an element type (the stored cache formats, <c>KeyValueLayouts.Stored</c>: a row of
+/// int8 codes with its float32 scale, bfloat16, float16), written and attended over by the device's own kernels, which
+/// read each row as the type stores it (a value widened only in a register, where a product takes it; never a wider copy
+/// of the cache). A device with none attends over such a cache with the kernels that read a typed input through its
+/// type (the CPU's), or holds none (<see cref="Backend.StoredKeyValueRefusal"/>).
+/// </summary>
+public interface IStoredKeyValueBackend
+{
+    /// <summary>
+    /// Why the device's kernels would not hold one cache tensor of <paramref name="bytes"/> bytes of rows of
+    /// <paramref name="row"/> (an element type's row of <paramref name="dim"/> values), or null where they would: the type's
+    /// rows they read, the head size they take, the shared memory and the storage they bind.
+    /// </summary>
+    string? WhyNoStoredKeyValues(IElementType row, int dim, long bytes);
+
+    /// <summary>
+    /// Rounds keys and values [heads, steps, dim] (float32) into the caches of rows of <paramref name="row"/> ([heads,
+    /// capacity] rows) at slots position[0] + s (slots past the capacity are not written), each row once as
+    /// <c>KeyValueLayouts.RoundRows</c> rounds it, bit for bit.
+    /// </summary>
+    void KeyValueWriteStored(IElementType row, Storage keys, Storage values, Storage cacheKeys, Storage cacheValues, Storage position, int heads, int steps,
+        int capacity, int dim);
+
+    /// <summary>
+    /// Attention of q [heads, rows, dim] over caches of rows of <paramref name="row"/> ([kvHeads, capacity] rows, query head
+    /// h reading cache row h / (heads / kvHeads)) as stored, each query row over its own range of slots: the tables
+    /// <paramref name="starts"/>, <paramref name="ends"/> where given, else causal from <paramref name="position"/>[0]
+    /// within the variant's window; the scores scaled, soft-capped, plus the bias where given; as
+    /// <see cref="IHalfKeyValueBackend.AttentionSpansHalf"/> over a float16 cache. What every attention over such a cache
+    /// runs: decoding, a prompt, the composed paths and image spans.
+    /// </summary>
+    void AttentionSpansStored(IElementType row, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position, Storage? bias,
+        Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
+        AttentionVariant variant);
+}
+
+/// <summary>
 /// Keys and values cached as 16-bit floats (the float16 cache format: each value rounded once to float16 as it is
 /// written, two to a four-byte element of the cache's rows), written and attended over by the device's own kernels, which
 /// read the cache as stored (each value widened only in a register, where a product takes it; never a wider copy of the

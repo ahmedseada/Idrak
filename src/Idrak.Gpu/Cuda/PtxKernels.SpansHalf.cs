@@ -71,10 +71,12 @@ internal static partial class PtxKernels
         return (name, source);
     }
 
-    private static void SpanHalfGeneric(StringBuilder sb, int d)
+    // `named` and `brain`: the same kernel over rows of bfloat16 values (PtxKernels.SpansStored.cs), each 16-bit word
+    // widened as bfloat16's (its bits the high half of a float32's) where float16's is converted.
+    private static void SpanHalfGeneric(StringBuilder sb, int d, string? named = null, bool brain = false)
     {
         int r = 1024 / d, j = d / 32, block = 4 * r;
-        string name = SpanHalfGenericName(d);
+        string name = named ?? SpanHalfGenericName(d);
         var s = new StringBuilder();
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .extern .shared .align 16 .b8 {{name}}_smem[];
@@ -261,7 +263,7 @@ internal static partial class PtxKernels
                 setp.ge.u32 %p5, %r44, %r4;
                 @%p5 bra DOT_END;
                 ld.shared.b16 %hh0, [%r40];
-                cvt.f32.f16 %f4, %hh0;
+            {{Widen16("%f4", "%hh0", "%r50", brain, "")}}
             """);
         for (int i = 0; i < r; i++)
         {
@@ -364,7 +366,8 @@ internal static partial class PtxKernels
 
             for (int c = 0; c < j; c++)
             {
-                s.AppendLine(CultureInfo.InvariantCulture, $"    @%dv{c} cvt.f32.f16 %pv{c}, %hv{c};");
+                s.AppendLine(Widen16(string.Create(CultureInfo.InvariantCulture, $"%pv{c}"), string.Create(CultureInfo.InvariantCulture, $"%hv{c}"), "%r50", brain,
+                    string.Create(CultureInfo.InvariantCulture, $"@%dv{c} ")));
                 s.AppendLine(CultureInfo.InvariantCulture, $"    @%dv{c} fma.rn.f32 %o{i * j + c}, %f13, %pv{c}, %o{i * j + c};");
             }
 
@@ -411,17 +414,37 @@ internal static partial class PtxKernels
         sb.AppendLine(s.ToString());
     }
 
+    // A 16-bit word `h` as a float32 `f`: float16's conversion, or bfloat16's (its bits the high half of the float32's;
+    // through `t`), each line under `guard` (a predicate prefix, or "").
+    private static string Widen16(string f, string h, string t, bool brain, string guard) => brain
+        ? $"    {guard}cvt.u32.u16 {t}, {h};\n    {guard}shl.b32 {t}, {t}, 16;\n    {guard}mov.b32 {f}, {t};"
+        : $"    {guard}cvt.f32.f16 {f}, {h};";
+
+    // A float32's bits `x` rounded to bfloat16's in the low half of `y` (the high half zero): to nearest, a tie to the
+    // even code, an infinity kept, a NaN bfloat16's quiet NaN of its sign, as the type's own writer rounds. Uses t, u, p.
+    private static string BrainRound(string x, string y, string t, string u, string p) =>
+        $"    and.b32 {t}, {x}, 2147483647;\n    setp.gt.u32 {p}, {t}, 2139095040;\n    shr.u32 {u}, {x}, 16;\n    and.b32 {u}, {u}, 1;\n"
+        + $"    add.u32 {u}, {u}, 32767;\n    add.u32 {y}, {x}, {u};\n    shr.u32 {y}, {y}, 16;\n    shr.u32 {u}, {x}, 16;\n    and.b32 {u}, {u}, 32768;\n"
+        + $"    or.b32 {u}, {u}, 32704;\n    selp.b32 {y}, {u}, {y}, {p};";
+
+    // The pair %f1, %f2 rounded to float16 into %r13 (the first in the low half).
+    private static string HalfPair() => "    cvt.rn.f16.f32 %h0, %f1;\n    cvt.rn.f16.f32 %h1, %f2;\n    mov.b32 %r13, {%h0, %h1};";
+
+    // The pair %f1, %f2 rounded to bfloat16 into %r13 (the first in the low half).
+    private static string BrainPair() => "    mov.b32 %r16, %f1;\n" + BrainRound("%r16", "%r18", "%r20", "%r21", "%p3") + "\n    mov.b32 %r22, %f2;\n"
+        + BrainRound("%r22", "%r24", "%r20", "%r21", "%p3") + "\n    shl.b32 %r24, %r24, 16;\n    or.b32 %r13, %r18, %r24;";
+
     // kv_write_h: keys and values [heads, steps, dim] (float32) rounded to float16 into the caches [heads, cap, pairs
     // words] at slots pos + s (past the capacity: not written): thread i a pair of values, the keys' pairs first, then the
-    // values' (n = 2 · heads · steps · pairs).
-    private static void HalfWriteAny(StringBuilder sb) => sb.AppendLine($$"""
-        .visible .entry {{HalfWriteAnyName}}(
+    // values' (n = 2 · heads · steps · pairs). `named` and `brain`: the same into rows of bfloat16 values.
+    private static void HalfWriteAny(StringBuilder sb, string? named = null, bool brain = false) => sb.AppendLine($$"""
+        .visible .entry {{named ?? HalfWriteAnyName}}(
             .param .u64 p_keys, .param .u64 p_values, .param .u64 p_ckeys, .param .u64 p_cvalues, .param .u64 p_pos,
             .param .u32 p_heads, .param .u32 p_steps, .param .u32 p_cap, .param .u32 p_pairs, .param .u32 p_n
         )
         {{EntryOpen()}}
             .reg .pred %p<4>;
-            .reg .b32 %r<20>;
+            .reg .b32 %r<{{(brain ? 32 : 20)}}>;
             .reg .b64 %rd<8>;
             .reg .f32 %f<4>;
             .reg .b16 %h<2>;
@@ -462,9 +485,7 @@ internal static partial class PtxKernels
             mul.wide.u32 %rd1, %r4, 8;
             add.u64 %rd1, %rd1, %rd6;
             ld.global.v2.f32 {%f1, %f2}, [%rd1];
-            cvt.rn.f16.f32 %h0, %f1;
-            cvt.rn.f16.f32 %h1, %f2;
-            mov.b32 %r13, {%h0, %h1};
+        {{(brain ? BrainPair() : HalfPair())}}
             mad.lo.u32 %r14, %r11, %r2, %r12;
             mad.lo.u32 %r14, %r14, %r15, %r8;
             mul.wide.u32 %rd2, %r14, 4;

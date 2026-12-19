@@ -320,8 +320,23 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 
     /// <inheritdoc />
     /// <remarks>The key projection's device asked for one cache tensor of its key/value heads (keys and values alike) at two values a word.</remarks>
-    string? IAttentionCacheInfo.HalfCacheRefusal(long positions) =>
-        HeadDim % 2 != 0 ? $"head size {HeadDim} is odd (two values a word)" : Key.Device.Backend.HalfKeyValueRefusal(HeadDim, KvHeads * positions * (HeadDim / 2));
+    /// <remarks>
+    /// Where the device has no float16 kernels for the head size, it may hold the cache as stored rows of float16 values
+    /// (<see cref="Backend.StoredKeyValueRefusal"/>; the CPU's), which the float16 layout then keeps.
+    /// </remarks>
+    string? IAttentionCacheInfo.HalfCacheRefusal(long positions)
+    {
+        var backend = Key.Device.Backend;
+        if (HeadDim % 2 != 0)
+        {
+            return $"head size {HeadDim} is odd (two values a word)";
+        }
+
+        long words = KvHeads * positions * (HeadDim / 2);
+        return backend.SupportsHalfKeyValues(HeadDim) ? backend.HalfKeyValueRefusal(HeadDim, words)
+            : backend.StoredKeyValueRefusal(Idrak.Abstraction.Types.F16.Type.ForRow(HeadDim), HeadDim, words * sizeof(float)) is { } why
+                ? $"{backend.Name} holds no float16 key/value cache ({why})" : null;
+    }
 
     /// <inheritdoc />
     /// <remarks>The key projection's device asked for one cache tensor of its key/value heads' rows (keys and values alike).</remarks>

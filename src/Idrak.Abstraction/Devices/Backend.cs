@@ -443,6 +443,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     private readonly IGraphCaptureBackend? _graphs;
     private readonly IRowAttentionBackend? _rows;
     private readonly IHalfKeyValueBackend? _half;
+    private readonly IStoredKeyValueBackend? _stored;
     private readonly ISegmentedAttentionBackend? _segmented;
     private readonly IRecurrentKernels? _recurrent;
     private readonly IOffloadingBackend? _offloading;
@@ -464,6 +465,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         _graphs = this as IGraphCaptureBackend;
         _rows = this as IRowAttentionBackend;
         _half = this as IHalfKeyValueBackend;
+        _stored = this as IStoredKeyValueBackend;
         _segmented = this as ISegmentedAttentionBackend;
         _recurrent = this as IRecurrentKernels;
         _offloading = this as IOffloadingBackend;
@@ -2185,11 +2187,10 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// head size <paramref name="dim"/> (<see cref="IHalfKeyValueBackend.WhyNoHalfKeyValues"/>), or null where it would.
     /// </summary>
     /// <remarks>
-    /// A device without float16 kernels of its own holds the float16 cache as stored rows of float16 values where it holds
-    /// such rows (<see cref="StoredKeyValueRefusal"/>), attended over by the kernels that read a cache as its type stores it.
+    /// The float16 kernels' own answer. A device without them for a head size may still hold the float16 cache as stored
+    /// rows of float16 values (<see cref="StoredKeyValueRefusal"/>), which the layers ask where this one refuses.
     /// </remarks>
-    public string? HalfKeyValueRefusal(int dim, long words) => _half is { } own ? own.WhyNoHalfKeyValues(dim, words)
-        : StoredKeyValueRefusal(Types.F16.Type.ForRow(dim), dim, words * sizeof(float)) is { } why ? $"{Name} holds no float16 key/value cache ({why})" : null;
+    public string? HalfKeyValueRefusal(int dim, long words) => _half is { } own ? own.WhyNoHalfKeyValues(dim, words) : $"{Name} holds no float16 key/value cache";
 
     /// <summary>
     /// Why this device would not hold one key/value cache tensor of <paramref name="bytes"/> bytes of rows of
@@ -2203,8 +2204,12 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public virtual string? StoredKeyValueRefusal(IElementType row, int dim, long bytes)
     {
         ArgumentNullException.ThrowIfNull(row);
-        return $"{Name} holds no key/value cache of {row.Name}";
+        return _stored is { } own ? own.WhyNoStoredKeyValues(row, dim, bytes) : $"{Name} holds no key/value cache of {row.Name}";
     }
+
+    // The device's own kernels over a cache of stored rows, or null (the stored layouts' operations reach them through this;
+    // without them they attend through the kernels that read a typed input through its type).
+    internal IStoredKeyValueBackend? StoredKeyValues => _stored;
 
     // The device's own kernels over a float16 cache, or null (the float16 layout's operations reach them through this).
     internal IHalfKeyValueBackend? HalfKeyValues => _half;
