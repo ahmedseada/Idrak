@@ -9,7 +9,9 @@ namespace Idrak.Layers;
 // in its own pass (ReLU, sigmoid, tanh, GELU) runs as one convolution, the norm folded into its weights and bias:
 // scale = γ / √(running variance + ε), weight' = weight · scale (per filter), bias' = (bias - running mean) · scale + β.
 // Sequential runs its layers this way when nothing is recorded for a gradient; the result equals the layers run one by one
-// up to float rounding.
+// up to float rounding. Filters kept as stored (StoredFilters) are not folded: the folded weights would be a float32 copy of
+// them, so the norm runs after the convolution as its own layer (the activation still runs in the convolution's pass when
+// no norm stands between them).
 public sealed partial class Conv2d
 {
     // The activation a module applies, when the convolution can apply it in its pass; null otherwise.
@@ -35,7 +37,8 @@ public sealed partial class Conv2d
             int span = 1;
             if (modules[i] is Conv2d conv)
             {
-                if (i + span < count && modules[i + span] is BatchNorm { IsTraining: false } norm && norm.Channels == conv.OutChannels)
+                if (i + span < count && modules[i + span] is BatchNorm { IsTraining: false } norm && norm.Channels == conv.OutChannels
+                    && !StoredFilters(conv.Weight))
                 {
                     span++;
                 }

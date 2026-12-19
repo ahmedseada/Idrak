@@ -336,8 +336,13 @@ public sealed class LlavaVision : PretrainedVision, IVisionTuningPart
     internal IReadOnlyList<Tensor> Parameters(LlavaImageEncoder own, string part)
     {
         ArgumentNullException.ThrowIfNull(part);
-        return string.Equals(part.Trim(), VisionTuningParts.Projector, StringComparison.OrdinalIgnoreCase) ? [.. own.Projector.Parameters()]
-            : throw new NotSupportedException($"The vision family {Family} does not offer '{part}' for training; it offers: {string.Join(", ", TrainableParts)}.");
+        if (!string.Equals(part.Trim(), VisionTuningParts.Projector, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException($"The vision family {Family} does not offer '{part}' for training; it offers: {string.Join(", ", TrainableParts)}.");
+        }
+
+        PartReading.RequireTrainable(own.Projector, "LLaVA", VisionTuningParts.Projector);
+        return [.. own.Projector.Parameters()];
     }
 
     /// <summary>
@@ -393,6 +398,11 @@ public sealed class LlavaVision : PretrainedVision, IVisionTuningPart
     {
         ArgumentNullException.ThrowIfNull(tensors);
         var taken = new List<string>();
+        if (ProjectorLayers(own).Any(l => tensors.ContainsKey($"{_projector}{l.Name}.weight") || tensors.ContainsKey($"{_projector}{l.Name}.bias")))
+        {
+            PartReading.RequireTrainable(own.Projector, "LLaVA", VisionTuningParts.Projector);
+        }
+
         foreach (var (name, layer) in ProjectorLayers(own))
         {
             int inputs = layer.InFeatures, outputs = layer.OutFeatures;
@@ -439,8 +449,10 @@ public sealed class LlavaVision : PretrainedVision, IVisionTuningPart
     {
         var device = options?.Device ?? Device.Default;
         using var store = _open();
+        // The checkpoint's values as it stores them (never widened); the projector read for training when the options train it.
         return new LlavaImageEncoder(this, ClipVisionTower.FromTensors(Clip, HiddenLayers.Max(), store, _vision, device),
-            LlavaProjector.FromTensors(store, _projector, Clip.Dim * HiddenLayers.Count, Width, ProjectorActivation, ProjectorBias, device),
+            LlavaProjector.FromTensors(PartReading.For(store, options, VisionTuningParts.Projector), _projector, Clip.Dim * HiddenLayers.Count, Width, ProjectorActivation, ProjectorBias,
+                device),
             Preprocessor(options?.Grayscale ?? false), device);
     }
 }
@@ -459,13 +471,21 @@ public sealed class ClipVisionTower : Module
         (_config, _patches, _class, _positions, _preNorm, _layers) = (config, patches, classEmbedding, positions, preNorm, layers);
     }
 
-    /// <summary>Builds the tower's first <paramref name="layers"/> layers from CLIP's tensors under <paramref name="prefix"/>.</summary>
+    /// <summary>
+    /// Builds the tower's first <paramref name="layers"/> layers from CLIP's tensors under <paramref name="prefix"/>: a
+    /// tensor stored in a type of its own kept as stored (never widened), a float32 one as values.
+    /// </summary>
     public static ClipVisionTower FromTensors(ClipVisionConfig config, int layers, ITensorStore store, string prefix, Device device)
     {
         int d = config.Dim, f = config.FfDim;
-        Tensor Read(string name, int[] shape, bool transposed = false) =>
-            Tensor.Persistent(transposed ? store.ReadTransposed(prefix + name) : store.Read(prefix + name), shape, device);
-        Linear Dense(string name, int inputs, int outputs) => Linear.FromWeights(Read($"{name}.weight", [inputs, outputs], true), Read($"{name}.bias", [outputs]));
+        Tensor Read(string name, int[] shape) => StoredWeights.Parameter(store, prefix + name, shape, device);
+        Linear Dense(string name, int inputs, int outputs)
+        {
+            var shape = store.ShapeOf($"{prefix}{name}.weight");
+            return shape.SequenceEqual([outputs, inputs]) ? StoredWeights.Linear(store, prefix + name, device)
+                : throw new InvalidDataException($"{prefix}{name}.weight: shape {Tensor.FormatShape(shape)}, expected [{outputs}, {inputs}].");
+        }
+
         LayerNorm Norm(string name) => LayerNorm.FromWeights(Read($"{name}.weight", [d]), Read($"{name}.bias", [d]), config.LayerNormEpsilon);
 
         var patches = Conv2d.FromWeights(Read("embeddings.patch_embedding.weight", [d, config.Channels, config.PatchSize, config.PatchSize]), null, config.PatchSize, config.PatchSize);
@@ -473,22 +493,9 @@ public sealed class ClipVisionTower : Module
         for (int i = 0; i < layers; i++)
         {
             string l = $"encoder.layers.{i}";
-            // q, k and v side by side in one [d, 3d] projection, as MultiHeadAttention reads them.
-            var weight = new float[d * 3 * d];
-            var bias = new float[3 * d];
-            string[] parts = ["q_proj", "k_proj", "v_proj"];
-            for (int p = 0; p < 3; p++)
-            {
-                var w = store.ReadTransposed($"{prefix}{l}.self_attn.{parts[p]}.weight");
-                for (int row = 0; row < d; row++)
-                {
-                    Array.Copy(w, row * d, weight, row * 3 * d + p * d, d);
-                }
-
-                store.Read($"{prefix}{l}.self_attn.{parts[p]}.bias").CopyTo(bias, p * d);
-            }
-
-            var qkv = Linear.FromWeights(Tensor.Persistent(weight, [d, 3 * d], device), Tensor.Persistent(bias, [3 * d], device));
+            // q, k and v side by side in one projection to 3d, as MultiHeadAttention reads them.
+            var qkv = StoredWeights.FusedProjection(store, [$"{prefix}{l}.self_attn.q_proj", $"{prefix}{l}.self_attn.k_proj", $"{prefix}{l}.self_attn.v_proj"], d, d, bias: true,
+                device);
             var attention = MultiHeadAttention.FromWeights(qkv, Dense($"{l}.self_attn.out_proj", d, d), config.Heads);
             built[i] = TransformerEncoderLayer.FromLayers(Norm($"{l}.layer_norm1"), attention, Norm($"{l}.layer_norm2"), Dense($"{l}.mlp.fc1", d, f), Dense($"{l}.mlp.fc2", f, d),
                 ClipVisionConfig.ActivationLayer(config.Activation));
@@ -544,11 +551,23 @@ public sealed class LlavaProjector : Module
 
     private LlavaProjector(Linear first, Module activation, Linear second) => (_first, _activation, _second) = (first, activation, second);
 
-    /// <summary>Builds it from <c>linear_1</c> and <c>linear_2</c> under <paramref name="prefix"/>.</summary>
+    /// <summary>
+    /// Builds it from <c>linear_1</c> and <c>linear_2</c> under <paramref name="prefix"/>: kept as stored when the checkpoint
+    /// stores a type of its own (never widened), float32 values that train when it stores float32 or is read for training.
+    /// </summary>
     public static LlavaProjector FromTensors(ITensorStore store, string prefix, int inputs, int width, string activation, bool bias, Device device)
     {
-        Linear Dense(string name, int i, int o) => Linear.FromWeights(Tensor.Persistent(store.ReadTransposed($"{prefix}{name}.weight"), [i, o], device),
-            bias ? Tensor.Persistent(store.Read($"{prefix}{name}.bias"), [o], device) : null);
+        Linear Dense(string name, int i, int o)
+        {
+            var shape = store.ShapeOf($"{prefix}{name}.weight");
+            if (!shape.SequenceEqual([o, i]) || bias != store.Contains($"{prefix}{name}.bias"))
+            {
+                throw new InvalidDataException($"{prefix}{name}: the weight is {Tensor.FormatShape(shape)}{(bias ? " with a bias" : "")}; [{o}, {i}] was expected{(bias ? " with one" : "")}.");
+            }
+
+            return StoredWeights.Linear(store, prefix + name, device);
+        }
+
         return new LlavaProjector(Dense("linear_1", inputs, width), ClipVisionConfig.ActivationLayer(activation), Dense("linear_2", width, width));
     }
 

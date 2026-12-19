@@ -67,3 +67,53 @@ public interface ISettingAdvisor<in TSubject> : ISettingAdvisor where TSubject :
     }
 }
 
+
+/// <summary>
+/// Asks advisors for a subject's suggested settings: every advisor handed over, in order (a package's own for the subjects
+/// it ships, an app's), each answering for the subjects it knows; nothing is held between calls.
+/// </summary>
+public static class SettingAdvisors
+{
+    /// <summary>Every advisor's suggestions for <paramref name="situation"/>, in the advisors' order.</summary>
+    public static IReadOnlyList<SettingSuggestion> Suggest(AdviceSituation situation, IReadOnlyList<ISettingAdvisor> advisors)
+    {
+        ArgumentNullException.ThrowIfNull(situation);
+        ArgumentNullException.ThrowIfNull(advisors);
+        var suggestions = new List<SettingSuggestion>();
+        foreach (var advisor in advisors)
+        {
+            suggestions.AddRange(advisor.Suggest(situation));
+        }
+
+        return suggestions;
+    }
+
+    /// <summary>
+    /// Publishes <paramref name="suggestions"/> at <see cref="TelemetryLevel.Suggestions"/>, but for those
+    /// <paramref name="earlier"/> holds (what the subject published before, so each goes out once); nothing when nobody
+    /// listens there.
+    /// </summary>
+    public static void Publish(IReadOnlyList<SettingSuggestion> suggestions, IReadOnlyList<SettingSuggestion> earlier)
+    {
+        ArgumentNullException.ThrowIfNull(suggestions);
+        ArgumentNullException.ThrowIfNull(earlier);
+        if (!Telemetry.IsEnabled(TelemetryLevel.Suggestions))
+        {
+            return;
+        }
+
+        foreach (var suggestion in suggestions)
+        {
+            bool before = false;
+            foreach (var old in earlier)
+            {
+                before |= old.Setting == suggestion.Setting && old.Value == suggestion.Value;
+            }
+
+            if (!before)
+            {
+                Telemetry.Suggestion(in suggestion);
+            }
+        }
+    }
+}

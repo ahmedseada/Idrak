@@ -53,10 +53,11 @@ internal static class ImageModelFiles
     /// <summary>
     /// The image model at <paramref name="path"/> on the command's device, through the family its checkpoint names (one of
     /// <see cref="Families"/>); with <paramref name="weights"/>, the weights <c>idrak train</c> wrote (.ikw) read over the
-    /// checkpoint's.
+    /// checkpoint's. Read to predict, a checkpoint's values of a type of their own stay as stored; read to train
+    /// (<paramref name="trainable"/>, or to take trained weights), every value is its float32 master copy.
     /// </summary>
     /// <exception cref="NotSupportedException">No family states the checkpoint's architecture: the message names the remedy (-P).</exception>
-    public static ImageModel Load(CommandContext context, string path, string? weights = null)
+    public static ImageModel Load(CommandContext context, string path, string? weights = null, bool trainable = false)
     {
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -75,6 +76,7 @@ internal static class ImageModelFiles
             {
                 Device = context.Device,
                 Families = Families(context),
+                Trainable = trainable || weights is not null,
             });
         }
         catch (NotSupportedException e) when (e.Message.Contains(" is not registered", StringComparison.Ordinal))

@@ -447,9 +447,10 @@ public interface IImagePositionRule
 }
 
 /// <summary>
-/// The names of the image position rules. The library has one, <see cref="Grid"/>, the multi-axis placement of Qwen2-VL
-/// and Qwen2.5-VL's <c>get_rope_index</c>, which a prompt whose image features carry axis positions uses. Picking a rule
-/// by its name is not on the new design yet.
+/// The image position rules by name, case ignored. The library has one, <see cref="Grid"/>, the multi-axis placement of
+/// Qwen2-VL and Qwen2.5-VL's <c>get_rope_index</c>, which a prompt whose image features carry axis positions uses. A rule
+/// of one's own implements <see cref="IImagePositionRule"/> and is given where a prompt is placed; another name is not
+/// registered.
 /// </summary>
 public static class ImagePositionRules
 {
@@ -459,6 +460,18 @@ public static class ImagePositionRules
     /// took. The rotary position after a sequence is one past its largest position.
     /// </summary>
     public const string Grid = "grid";
+
+    /// <summary>The library's rules' names.</summary>
+    public static IReadOnlyList<string> Names { get; } = [Grid];
+
+    /// <summary>The library's rule <paramref name="name"/> (case ignored).</summary>
+    /// <exception cref="ArgumentException">The name is not one of the library's: the message names them.</exception>
+    public static IImagePositionRule Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return name.Equals(Grid, StringComparison.OrdinalIgnoreCase) ? new GridRule()
+            : throw new ArgumentException($"The image position rule '{name}' is not registered (the library's: {Grid}).", nameof(name));
+    }
 }
 
 /// <summary>The image position rule <see cref="ImagePositionRules.Grid"/>.</summary>

@@ -232,9 +232,13 @@ public sealed class Gemma3Vision : PretrainedVision, IVisionTuningPart
     /// <remarks>
     /// The parts <see cref="VisionEncoderOptions.TrainedParts"/> names (projector, tower) may train.
     /// </remarks>
+    /// <remarks>
+    /// The checkpoint's values are kept as it stores them (a bfloat16 tower and projector stay bfloat16, never widened); a
+    /// part <see cref="VisionEncoderOptions.TrainedParts"/> names is read for training, as float32 values that train.
+    /// </remarks>
     public override IVisionEncoder CreateEncoder(VisionEncoderOptions? options = null)
     {
-        return Build(options?.Device, Preprocessor(options?.Grayscale ?? false), PanAndScan.With(options?.VisionOptions));
+        return Build(options?.Device, Preprocessor(options?.Grayscale ?? false), PanAndScan.With(options?.VisionOptions), options);
     }
 
     /// <summary>
@@ -245,10 +249,10 @@ public sealed class Gemma3Vision : PretrainedVision, IVisionTuningPart
     /// <param name="preprocessor">How images become pixel values (default <see cref="Preprocessor"/>).</param>
     /// <param name="panAndScan">Pan and scan for every image (default <see cref="PanAndScan"/>); a request's options go over it.</param>
     public Gemma3ImageEncoder CreateEncoder(Device? device, ImagePreprocessor? preprocessor = null, Gemma3PanAndScan? panAndScan = null) =>
-        Build(device, preprocessor, panAndScan);
+        Build(device, preprocessor, panAndScan, null);
 
-    // The encoder.
-    private Gemma3ImageEncoder Build(Device? device, ImagePreprocessor? preprocessor, Gemma3PanAndScan? panAndScan)
+    // The encoder: each part as the checkpoint stores it, or read for training where the options train it.
+    private Gemma3ImageEncoder Build(Device? device, ImagePreprocessor? preprocessor, Gemma3PanAndScan? panAndScan, VisionEncoderOptions? options)
     {
         device ??= Device.Default;
         using var tensors = OpenTensors();
@@ -257,10 +261,11 @@ public sealed class Gemma3Vision : PretrainedVision, IVisionTuningPart
             throw new NotSupportedException("vision_config: vision_use_head (SigLIP's attention-pooling head) is not supported; vision-language models use the patch outputs.");
         }
 
-        var encoder = VisionTransformerEncoder.FromTensors(Encoder.ToTransformer(), tensors, "vision.", device);
+        var encoder = VisionTransformerEncoder.FromTensors(Encoder.ToTransformer(), PartReading.For(tensors, options, VisionTuningParts.Tower), "vision.", device);
         try
         {
-            var projector = Gemma3Projector.FromTensors(tensors, Encoder.Dim, TextDim, PoolSize, ProjectorNormEpsilon, "projector.", device);
+            var projector = Gemma3Projector.FromTensors(PartReading.For(tensors, options, VisionTuningParts.Projector), Encoder.Dim, TextDim, PoolSize, ProjectorNormEpsilon,
+                "projector.", device);
             return new Gemma3ImageEncoder(this, encoder, projector, preprocessor ?? Preprocessor(), panAndScan ?? PanAndScan);
         }
         catch
@@ -289,6 +294,7 @@ public sealed class Gemma3Vision : PretrainedVision, IVisionTuningPart
             VisionTuningParts.Tower => own.Encoder,
             _ => throw new NotSupportedException($"The vision family {Family} does not offer '{part}' for training; it offers: {string.Join(", ", TrainableParts)}."),
         };
+        PartReading.RequireTrainable(module, "Gemma 3", part.Trim().ToLowerInvariant());
         return [.. module.Parameters()];
     }
 
@@ -370,6 +376,7 @@ public sealed class Gemma3Vision : PretrainedVision, IVisionTuningPart
                 continue;
             }
 
+            PartReading.RequireTrainable(own.Projector, "Gemma 3", VisionTuningParts.Projector);
             var target = read();
             if (!value.Shape.SequenceEqual(target.Shape))
             {
@@ -383,6 +390,7 @@ public sealed class Gemma3Vision : PretrainedVision, IVisionTuningPart
         var tower = TowerTensorNames().Where(n => tensors.ContainsKey(Tensors[n].Stored)).ToList();
         if (tower.Count > 0)
         {
+            PartReading.RequireTrainable(own.Encoder, "Gemma 3", VisionTuningParts.Tower);
             foreach (string name in tower)
             {
                 var value = tensors[Tensors[name].Stored];

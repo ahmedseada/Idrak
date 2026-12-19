@@ -211,10 +211,11 @@ public sealed class IdrakVisionPart : PretrainedVision, IVisionTuningPart
     {
         var device = options?.Device ?? Device.Default;
         using var store = _open();
-        var tower = VisionTransformerEncoder.FromTensors(Config.ToTransformer(), store, IdrakVisionFamily.TowerPrefix, device);
+        // The checkpoint's values as it stores them (never widened); a part the options train read for training.
+        var tower = VisionTransformerEncoder.FromTensors(Config.ToTransformer(), PartReading.For(store, options, VisionTuningParts.Tower), IdrakVisionFamily.TowerPrefix, device);
         try
         {
-            var projector = IdrakVisionProjector.FromTensors(Config, Width, store, IdrakVisionFamily.ProjectorPrefix, device);
+            var projector = IdrakVisionProjector.FromTensors(Config, Width, PartReading.For(store, options, VisionTuningParts.Projector), IdrakVisionFamily.ProjectorPrefix, device);
             return new IdrakVisionEncoder(this, tower, projector, Preprocessor(options?.Grayscale ?? false));
         }
         catch
@@ -230,11 +231,9 @@ public sealed class IdrakVisionPart : PretrainedVision, IVisionTuningPart
     /// <summary>The parameters of the part <paramref name="part"/> in <paramref name="own"/> (its <see cref="ITrainableVisionEncoder.ParametersOf"/>).</summary>
     internal IReadOnlyList<Tensor> Parameters(IdrakVisionEncoder own, string part)
     {
-        return Part(part) switch
-        {
-            VisionTuningParts.Projector => [.. own.Projector.Parameters()],
-            _ => [.. own.Tower.Parameters()],
-        };
+        Module module = Part(part) == VisionTuningParts.Projector ? own.Projector : own.Tower;
+        PartReading.RequireTrainable(module, "IdrakVision", Part(part));
+        return [.. module.Parameters()];
     }
 
     /// <summary>The features of the tower's output through <paramref name="own"/>'s projector, recording gradients (its <see cref="ITrainableVisionEncoder.FeaturesForTraining"/>).</summary>
@@ -250,6 +249,7 @@ public sealed class IdrakVisionPart : PretrainedVision, IVisionTuningPart
     /// <summary>The part's tensors in <paramref name="own"/> under the checkpoint's names, as stored (its <see cref="ITrainableVisionEncoder.ExportPart"/>).</summary>
     internal IReadOnlyDictionary<string, Tensor> Export(IdrakVisionEncoder own, string part)
     {
+        _ = Parameters(own, part);                                                      // refuses an unknown part and stored weights
         var values = Part(part) == VisionTuningParts.Projector ? own.Projector.Tensors(IdrakVisionFamily.ProjectorPrefix) : own.Tower.Tensors(IdrakVisionFamily.TowerPrefix);
         return values.ToDictionary(t => t.Name, t => Tensor.From(t.Values, t.Shape, Device.Cpu), StringComparer.Ordinal);
     }
@@ -258,6 +258,11 @@ public sealed class IdrakVisionPart : PretrainedVision, IVisionTuningPart
     internal IReadOnlyCollection<string> Import(IdrakVisionEncoder own, IReadOnlyDictionary<string, Tensor> tensors)
     {
         ArgumentNullException.ThrowIfNull(tensors);
+        foreach (string part in PartsOf(tensors.Keys))
+        {
+            PartReading.RequireTrainable(part == VisionTuningParts.Projector ? own.Projector : own.Tower, "IdrakVision", part);
+        }
+
         var values = tensors.ToDictionary(t => t.Key, t => t.Value.ToArray(), StringComparer.Ordinal);
         return [.. own.Tower.Load(IdrakVisionFamily.TowerPrefix, values), .. own.Projector.Load(IdrakVisionFamily.ProjectorPrefix, values)];
     }

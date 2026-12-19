@@ -145,10 +145,14 @@ public sealed class VisionTransformerEncoder : Module
     /// Builds the encoder from the tensors under <paramref name="prefix"/> (<c>embeddings.patch_embedding.{weight,bias}</c>
     /// [dim, channels, patch, patch], <c>embeddings.position_embedding.weight</c> [patches, dim],
     /// <c>encoder.layers.N.{layer_norm1, self_attn.{q,k,v,out}_proj, layer_norm2, mlp.fc1, mlp.fc2}.{weight,bias}</c> with
-    /// linear weights [out, in], <c>post_layernorm.{weight,bias}</c>), read one at a time. Every tensor is float32 and a
-    /// parameter.
+    /// linear weights [out, in], <c>post_layernorm.{weight,bias}</c>), read one at a time. A tensor stored in a type of its
+    /// own (a bfloat16 checkpoint's) is kept as stored, never widened (<see cref="StoredWeights.KeptAsStored"/>): the
+    /// projections' weights as their products of stored weights read them, the biases, norms, patch filters and position
+    /// embedding through their type where the operations read them. A float32 tensor is a parameter that trains; a store
+    /// read for training (<see cref="StoredWeights.ForTraining"/>) gives every tensor so.
     /// </summary>
     /// <exception cref="InvalidDataException">A tensor's shape disagrees with the configuration, or the activation is unknown.</exception>
+    /// <exception cref="NotSupportedException">The q, k and v projections mix stored types, or one of a block type's biases cannot follow another.</exception>
     public static VisionTransformerEncoder FromTensors(VisionTransformerConfig config, ITensorStore tensors, string prefix, Device? device = null)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -161,24 +165,32 @@ public sealed class VisionTransformerEncoder : Module
         var built = new List<IDisposable>();
         try
         {
-            Tensor Read(string name, int[] shape, bool transposed = false)
+            // The shape vision_config gives, checked before anything is read.
+            void Expect(string full, int[] expected)
             {
-                string full = prefix + name;
                 var stored = tensors.ShapeOf(full);
-                int[] expected = transposed ? [shape[1], shape[0]] : shape;
                 if (!stored.SequenceEqual(expected))
                 {
                     throw new InvalidDataException($"{full}: shape {Tensor.FormatShape(stored)}, expected {Tensor.FormatShape(expected)} from vision_config.");
                 }
+            }
 
-                var tensor = Tensor.Persistent(transposed ? tensors.ReadTransposed(full) : tensors.Read(full), shape, device, requiresGrad: true);
+            // A tensor as stored when of a type of its own, else a float32 parameter.
+            Tensor Read(string name, int[] shape)
+            {
+                Expect(prefix + name, shape);
+                var tensor = StoredWeights.Parameter(tensors, prefix + name, shape, device);
                 built.Add(tensor);
                 return tensor;
             }
 
             Linear Dense(string name, int inputs, int outputs)
             {
-                return Linear.FromWeights(Read($"{name}.weight", [inputs, outputs], transposed: true), Read($"{name}.bias", [outputs]));
+                Expect($"{prefix}{name}.weight", [outputs, inputs]);
+                Expect($"{prefix}{name}.bias", [outputs]);
+                var layer = StoredWeights.Linear(tensors, prefix + name, device);
+                built.Add(layer);
+                return layer;
             }
 
             LayerNorm Norm(string name) => LayerNorm.FromWeights(Read($"{name}.weight", [dim]), Read($"{name}.bias", [dim]), config.LayerNormEpsilon);
@@ -192,31 +204,19 @@ public sealed class VisionTransformerEncoder : Module
             {
                 string l = $"encoder.layers.{i}";
 
-                // q, k and v side by side in one [dim, 3·dim] projection (and one bias), as MultiHeadAttention reads them.
-                var qkvWeight = new float[dim * 3 * dim];
-                var qkvBias = new float[3 * dim];
+                // q, k and v side by side in one projection to 3·dim (and one bias), as MultiHeadAttention reads them.
                 string[] parts = ["q_proj", "k_proj", "v_proj"];
-                for (int part = 0; part < 3; part++)
+                foreach (string part in parts)
                 {
-                    string name = $"{prefix}{l}.self_attn.{parts[part]}";
+                    string name = $"{prefix}{l}.self_attn.{part}";
                     if (!tensors.ShapeOf($"{name}.weight").SequenceEqual([dim, dim]) || !tensors.ShapeOf($"{name}.bias").SequenceEqual([dim]))
                     {
                         throw new InvalidDataException($"{name}: shapes {Tensor.FormatShape(tensors.ShapeOf($"{name}.weight"))} and "
                             + $"{Tensor.FormatShape(tensors.ShapeOf($"{name}.bias"))}, expected [{dim}, {dim}] and [{dim}] from vision_config.");
                     }
-
-                    var weight = tensors.ReadTransposed($"{name}.weight");                 // [in, out]
-                    for (int row = 0; row < dim; row++)
-                    {
-                        Array.Copy(weight, row * dim, qkvWeight, row * 3 * dim + part * dim, dim);
-                    }
-
-                    tensors.Read($"{name}.bias").CopyTo(qkvBias, part * dim);
                 }
 
-                var qkvB = Tensor.Persistent(qkvBias, [3 * dim], device, requiresGrad: true);
-                built.Add(qkvB);
-                var qkv = StoredWeights.Linear(qkvWeight, dim, 3 * dim, qkvB, device);
+                var qkv = StoredWeights.FusedProjection(tensors, [.. parts.Select(part => $"{prefix}{l}.self_attn.{part}")], dim, dim, bias: true, device);
                 built.Add(qkv);
                 var output = Dense($"{l}.self_attn.out_proj", dim, dim);
                 var attention = MultiHeadAttention.FromWeights(qkv, output, config.Heads);
@@ -324,10 +324,17 @@ public sealed class VisionTransformerEncoder : Module
     /// Sets the tensors named and laid out as <see cref="Tensors"/> gives them (q, k and v go into the fused projection,
     /// each where it lies; names absent from <paramref name="values"/> are left as they are); returns the names taken.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The encoder holds values as its checkpoint stores them, which cannot be set (build it from a store read for training).</exception>
     public List<string> Load(string prefix, IReadOnlyDictionary<string, float[]> values)
     {
         ArgumentNullException.ThrowIfNull(prefix);
         ArgumentNullException.ThrowIfNull(values);
+        if (values.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal)) && StoredWeights.HoldsStored(this))
+        {
+            throw new InvalidOperationException("The vision encoder holds values as its checkpoint stores them, which take no trained values: build it from the checkpoint read for "
+                + "training (StoredWeights.ForTraining) to load them.");
+        }
+
         int dim = Config.Dim;
         var taken = new List<string>();
         void Set(string name, Tensor target, Func<float[], float[]>? layout = null)

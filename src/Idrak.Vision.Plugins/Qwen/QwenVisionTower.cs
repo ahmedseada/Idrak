@@ -48,9 +48,11 @@ public sealed class QwenVisionTower : Module
         try
         {
             // The patch embedding's [dim, channels, temporal, patch, patch] kernel read as [dim, patch values]: a product
-            // over each patch's values in the processor's order.
-            var embed = Linear.FromWeights(Tensor.Persistent(tensors.ReadTransposed2D("patch_embed.proj.weight", config.Dim, config.PatchValues),
-                [config.PatchValues, config.Dim], device, requiresGrad: true));
+            // over each patch's values in the processor's order (its stored bytes as they lie when of a type of its own).
+            var embed = StoredWeights.KeptAsStored(tensors, "patch_embed.proj.weight")
+                ? Linear.FromStored(Tensor.Stored(tensors.TypeOf("patch_embed.proj.weight"), tensors.ReadStored("patch_embed.proj.weight"), [config.Dim, config.PatchValues], device))
+                : Linear.FromWeights(Tensor.Persistent(tensors.ReadTransposed2D("patch_embed.proj.weight", config.Dim, config.PatchValues),
+                    [config.PatchValues, config.Dim], device, requiresGrad: true));
             built.Add(embed);
             var blocks = new QwenVisionBlock[config.Depth];
             for (int i = 0; i < blocks.Length; i++)
@@ -302,13 +304,13 @@ internal static class QwenNorm
 {
     public static Module Read(ITensorStore tensors, string name, QwenVlVariant variant, int dim, Device device)
     {
-        var gain = Tensor.Persistent(tensors.Read(name + ".weight"), [dim], device, requiresGrad: true);
+        var gain = StoredWeights.Parameter(tensors, name + ".weight", [dim], device);                // as stored, or values that train
         if (variant == QwenVlVariant.Qwen25Vl)
         {
             return RMSNorm.FromWeights(gain, 1e-6f);
         }
 
-        var bias = Tensor.Persistent(tensors.Read(name + ".bias"), [dim], device, requiresGrad: true);
+        var bias = StoredWeights.Parameter(tensors, name + ".bias", [dim], device);
         return LayerNorm.FromWeights(gain, bias, 1e-6f);
     }
 

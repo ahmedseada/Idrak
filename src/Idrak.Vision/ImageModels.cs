@@ -70,7 +70,8 @@ public static class ImageModels
             ?? throw new InvalidDataException($"{Path.Combine(folder, "config.json")} names no architecture (\"architectures\"); pass ImageModelOptions.Architecture.");
         var family = FamilyNamed(architecture, options);           // refused before any weight is opened
         var notes = new List<string>(format.Notes(folder));
-        using var tensors = format.Open(folder);
+        using var opened = format.Open(folder);
+        var tensors = options.Trainable ? Idrak.Models.StoredWeights.ForTraining(opened) : opened;   // read to train: float32 master copies
         var checkpoint = new ImageCheckpoint(architecture, config, path, folder, tensors, null, options, notes);
         return Finish(family.Read(checkpoint), checkpoint);
     }

@@ -53,8 +53,10 @@ public sealed class Gemma3Projector : Module
                 + $"expected [{visionDim}] and [{visionDim}, {textDim}].");
         }
 
-        var gain = Tensor.Persistent(tensors.Read(normName), [visionDim], device, requiresGrad: true);
-        var projection = StoredWeights.Linear(tensors.Read(projectionName), visionDim, textDim, null, device);              // x · W as stored
+        // Kept as the checkpoint stores them (the projection's [vision, text] values laid out as the layer's rows), or float32
+        // values that train.
+        var gain = StoredWeights.Parameter(tensors, normName, [visionDim], device);
+        var projection = StoredWeights.InputsFirst(tensors, projectionName, visionDim, textDim, null, device);
         return new Gemma3Projector(RMSNorm.FromWeights(gain, normEpsilon, offset: 1f), projection, poolSize);
     }
 

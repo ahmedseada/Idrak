@@ -190,10 +190,11 @@ public sealed class QwenVision : PretrainedVision, IVisionTuningPart
         var device = options?.Device ?? Device.Default;
         var processor = Processor(options?.Grayscale ?? false).With(options?.VisionOptions);
         using var tensors = OpenTensors();
-        var tower = QwenVisionTower.FromTensors(Config, Variant, tensors, device);
+        // The checkpoint's values as it stores them (never widened); a part the options train read for training.
+        var tower = QwenVisionTower.FromTensors(Config, Variant, PartReading.For(tensors, options, VisionTuningParts.Tower), device);
         try
         {
-            var merger = QwenPatchMerger.FromTensors(Config, Variant, tensors, device);
+            var merger = QwenPatchMerger.FromTensors(Config, Variant, PartReading.For(tensors, options, VisionTuningParts.Projector), device);
             return new QwenImageEncoder(this, tower, merger, processor, device);
         }
         catch
@@ -214,6 +215,7 @@ public sealed class QwenVision : PretrainedVision, IVisionTuningPart
     {
         ArgumentNullException.ThrowIfNull(part);
         var module = Part(own, part);
+        PartReading.RequireTrainable(module, "Qwen-VL", Normalized(part));
         return [.. module.Parameters()];
     }
 
@@ -264,11 +266,13 @@ public sealed class QwenVision : PretrainedVision, IVisionTuningPart
         var taken = new List<string>();
         foreach (string part in TrainableParts)
         {
-            var values = Values(own, part).Where(v => tensors.ContainsKey(Tensors[v.Key].Stored)).ToList();
-            if (values.Count == 0)
+            if (!Values(own, part).Keys.Any(n => tensors.ContainsKey(Tensors[n].Stored)))
             {
                 continue;
             }
+
+            PartReading.RequireTrainable(Part(own, part), "Qwen-VL", part);
+            var values = Values(own, part).Where(v => tensors.ContainsKey(Tensors[v.Key].Stored)).ToList();
 
             foreach (var (name, (target, transposed)) in values)
             {

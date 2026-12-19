@@ -162,7 +162,7 @@ internal static class ImageTraining
         Module network;
         if (options.Model is { } checkpoint)
         {
-            family = ImageModelFiles.Load(context, checkpoint);
+            family = ImageModelFiles.Load(context, checkpoint, trainable: true);
             network = family.Network;
         }
         else

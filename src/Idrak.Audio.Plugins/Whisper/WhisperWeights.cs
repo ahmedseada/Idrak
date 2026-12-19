@@ -50,7 +50,9 @@ internal static class WhisperWeights
             throw new InvalidDataException($"The checkpoint's '{name}.weight' is {Tensor.FormatShape(shape)}; [{outputs}, {inputs}] was expected.");
         }
 
-        var linear = StoredWeights.Linear(store, name, device);
+        // Read as float32 values, as every other Whisper tensor is here (StoredWeights.Linear keeps a narrower stored type as
+        // stored; Whisper's layers, their layout record and its training take float32 values).
+        var linear = StoredWeights.Linear(StoredWeights.ForTraining(store), name, device);
         layout?.Add(name, linear);
         return linear;
     }

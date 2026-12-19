@@ -119,6 +119,13 @@ public sealed record ImageModelOptions
     /// none of them states is refused as not registered. None by default: the families are the app's to hand over.
     /// </summary>
     public IReadOnlyList<IImageModelFamily> Families { get; init; } = [];
+
+    /// <summary>
+    /// Whether the model is read to be trained: every tensor as its float32 master copy (the values an optimizer updates,
+    /// <c>StoredWeights.ForTraining</c>). False (the default): read to predict, a tensor stored in a type of its own (a
+    /// bfloat16 checkpoint's) kept as stored, never widened, where the family's layers hold it.
+    /// </summary>
+    public bool Trainable { get; init; }
 }
 
 /// <summary>

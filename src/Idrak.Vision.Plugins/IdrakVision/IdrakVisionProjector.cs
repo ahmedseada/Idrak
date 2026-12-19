@@ -3,6 +3,7 @@
 
 using Idrak.Abstraction.Devices;
 using Idrak.Layers;
+using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Vision;
 
@@ -46,7 +47,11 @@ public sealed class IdrakVisionProjector : Module
 
     internal IReadOnlyList<Linear> Layers => _layers;
 
-    /// <summary>The projector from <c>linear_K.{weight,bias}</c> under <paramref name="prefix"/> (weights [out, in]).</summary>
+    /// <summary>
+    /// The projector from <c>linear_K.{weight,bias}</c> under <paramref name="prefix"/> (weights [out, in]): kept as stored
+    /// when the checkpoint stores a type of its own (never widened), float32 values that train when it stores float32 or is
+    /// read for training.
+    /// </summary>
     public static IdrakVisionProjector FromTensors(IdrakVisionConfig config, int width, ITensorStore tensors, string prefix, Device device)
     {
         var layers = new Linear[config.ProjectorDepth];
@@ -59,9 +64,12 @@ public sealed class IdrakVisionProjector : Module
                 throw new InvalidDataException($"{name}.weight: shape {Tensor.FormatShape(tensors.ShapeOf($"{name}.weight"))}, expected [{width}, {inputs}].");
             }
 
-            var weight = Tensor.Persistent(tensors.ReadTransposed($"{name}.weight"), [inputs, width], device, requiresGrad: true);
-            var bias = config.ProjectorBias ? Tensor.Persistent(tensors.Read($"{name}.bias"), [width], device, requiresGrad: true) : null;
-            layers[k] = Linear.FromWeights(weight, bias);
+            if (config.ProjectorBias != tensors.Contains($"{name}.bias"))
+            {
+                throw new InvalidDataException($"{name}: {(config.ProjectorBias ? "the bias the configuration names is missing" : "a bias the configuration does not name")}.");
+            }
+
+            layers[k] = StoredWeights.Linear(tensors, name, device);
         }
 
         return new IdrakVisionProjector(config, layers);

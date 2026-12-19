@@ -60,6 +60,12 @@ public sealed record ImageReaderOptions
     public bool RememberBatchFit { get; init; } = true;
 
     /// <summary>
+    /// Setting advisors of the caller's own, asked for this reader's suggestions (<see cref="ImageReader.Suggestions"/>)
+    /// before the library's "image reader" advisor; each answers for the subjects it knows. Empty unless given.
+    /// </summary>
+    public IReadOnlyList<ISettingAdvisor> Advisors { get; init; } = [];
+
+    /// <summary>
     /// Whether the reader measures its first read for suggested settings (<see cref="ImageReader.Suggestions"/>: the
     /// device's peak during it above what it holds before and after, the peak reset for the read, and what it has left): null (the default) when telemetry listens at
     /// <see cref="TelemetryLevel.Suggestions"/> (the suggestions are published there, each once), true always, false never.
@@ -219,9 +225,15 @@ public sealed class ImageReader : IDisposable
     }
 
     /// <summary>
-    /// Settings worth changing for this reader: none for now (the setting advisors are not on the new design yet).
+    /// Settings worth changing for this reader, from what its device reports and, once a read was measured
+    /// (<see cref="ImageReaderOptions.Suggest"/>), from that read's figures: the suggestions of the advisors handed over
+    /// (<see cref="ImageReaderOptions.Advisors"/>), then the library's "image reader" advisor's; none where a figure is
+    /// missing.
     /// </summary>
-    public IReadOnlyList<SettingSuggestion> Suggestions() => [];
+    public IReadOnlyList<SettingSuggestion> Suggestions() => SettingAdvisors.Suggest(Situation, Advisors);
+
+    // The advisors asked: the caller's, then the library's.
+    private IReadOnlyList<ISettingAdvisor> Advisors => [.. Options.Advisors, ImageReaderAdvisor.Instance];
 
     private AdviceSituation Situation => new(Model.Device, this, _measured) { Headroom = Options.SuggestionHeadroom };
 
@@ -230,9 +242,17 @@ public sealed class ImageReader : IDisposable
 
     private bool Suggesting => Options.Suggest ?? Telemetry.IsEnabled(TelemetryLevel.Suggestions);
 
-    // Each suggestion once, to the hooks listening at TelemetryLevel.Suggestions: none for now (no advisors).
-    private static void Publish()
+    // Each suggestion once, to the hooks listening at TelemetryLevel.Suggestions: what the device alone decides when the
+    // reader is made, then, once a read was measured, those its figures add.
+    private void Publish()
     {
+        if (_measured is null)
+        {
+            SettingAdvisors.Publish(Suggestions(), []);
+            return;
+        }
+
+        SettingAdvisors.Publish(Suggestions(), SettingAdvisors.Suggest(Situation with { Measured = null }, Advisors));
     }
 
     // The first read after SuggestAfterReads, measured for the suggestions (when wanted and the device reports its free
