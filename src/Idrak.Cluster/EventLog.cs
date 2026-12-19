@@ -29,8 +29,9 @@ public sealed class EventLog
     /// </summary>
     public const int Version = 2;
 
-    // The advisor's setting in the header: on (a byte), its warm steps, and an Int32 older logs filled (written as 0 and
-    // skipped when read).
+    // The advisor's setting in the header: on (a byte), its warm steps, and the decisions its measurement took (an Int32
+    // older logs filled with 0, read as not known; a journal's header is written before they are known, so a log joined
+    // from one that was never sealed holds 0 too).
     internal const int AdviceBytes = 9;
 
     internal static ReadOnlySpan<byte> Magic => "IDRKLOG\0"u8;
@@ -41,10 +42,10 @@ public sealed class EventLog
 
     private readonly Dictionary<(int Rank, long Step), double> _clocks;
 
-    private EventLog(byte[] bytes, int seed, int worldSize, string failures, (bool On, int Steps) advice, IReadOnlyList<Fault> faults, IReadOnlyList<Fault> live,
+    private EventLog(byte[] bytes, int seed, int worldSize, string failures, (bool On, int Steps, int Decisions) advice, IReadOnlyList<Fault> faults, IReadOnlyList<Fault> live,
         IReadOnlyList<ClockRecord> clocks, IReadOnlyList<RankStateChanged> states, IReadOnlyList<TransferRecord> transfers, IReadOnlyList<double?> ends)
     {
-        (Suggest, SuggestSteps) = advice;
+        (Suggest, SuggestSteps, SuggestDecisions) = advice;
         LiveFaults = live;
         Bytes = bytes;
         Seed = seed;
@@ -72,18 +73,28 @@ public sealed class EventLog
 
     /// <summary>
     /// Whether the run's ranks measured for the cluster setting advisor (<see cref="ClusterOptions.Suggest"/> as the run
-    /// resolved it): its slice's two collectives are on the clock, so a replay from this log measures alike.
+    /// resolved it): its figures' collectives are on the clock, so a replay from this log measures alike.
     /// </summary>
     public bool Suggest { get; }
 
     /// <summary>The warm steps the advisor measured (<see cref="ClusterOptions.SuggestSteps"/>).</summary>
     public int SuggestSteps { get; }
 
-    /// <summary><paramref name="options"/> with the advisor's setting this log's run had, so a rerun charges the clock alike.</summary>
+    /// <summary>
+    /// The decisions the run's advisor took (<see cref="ClusterOptions.SuggestDecisions"/>: one figures' collective each, more
+    /// than one when steps that ran a tuning left a rank short of warm steps), or 0 when the log does not know them: one
+    /// joined from a journal that was never sealed replays as the advisor decides then.
+    /// </summary>
+    public int SuggestDecisions { get; }
+
+    /// <summary>
+    /// <paramref name="options"/> with the advisor's setting this log's run had (and the decisions it took, where the log
+    /// knows them), so a rerun charges the clock alike.
+    /// </summary>
     public ClusterOptions AdviceOf(ClusterOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return options with { Suggest = Suggest, SuggestSteps = SuggestSteps };
+        return options with { Suggest = Suggest, SuggestSteps = SuggestSteps, SuggestDecisions = Suggest && SuggestDecisions > 0 ? SuggestDecisions : null };
     }
 
     /// <summary>The faults drawn, in step order (the live ones among them).</summary>
@@ -229,24 +240,32 @@ public sealed class EventLog
     }
 
     // The advisor's setting after the failure model's name (version 2), or a run before the advisor (version 1): off.
-    private static (bool On, int Steps) ReadAdvice(ref Reader r, int version)
+    private static (bool On, int Steps, int Decisions) ReadAdvice(ref Reader r, int version)
     {
         if (version < 2)
         {
-            return (false, new ClusterOptions().SuggestSteps);
+            return (false, new ClusterOptions().SuggestSteps, 0);
         }
 
         bool on = r.Byte() != 0;
         int steps = r.Int32();
-        _ = r.Int32();                                                 // written as 0, skipped
-        return (on, steps);
+        int decisions = Math.Max(0, r.Int32());                        // 0: not known (older logs, a journal's header)
+        return (on, steps, decisions);
     }
 
-    internal static void WriteAdvice(Span<byte> field, (bool On, int Steps) advice)
+    internal static void WriteAdvice(Span<byte> field, (bool On, int Steps, int Decisions) advice)
     {
         field[0] = advice.On ? (byte)1 : (byte)0;
         BinaryPrimitives.WriteInt32LittleEndian(field[1..], advice.Steps);
-        BinaryPrimitives.WriteInt32LittleEndian(field[5..], 0);
+        BinaryPrimitives.WriteInt32LittleEndian(field[5..], Math.Max(0, advice.Decisions));
+    }
+
+    // A finished log's bytes with the advisor's decisions written into its header (a log joined from a journal, whose
+    // header was written before they were known).
+    internal static void WriteDecisions(Span<byte> log, int decisions)
+    {
+        int nameLength = BinaryPrimitives.ReadUInt16LittleEndian(log[(Magic.Length + 10)..]);
+        BinaryPrimitives.WriteInt32LittleEndian(log[(Magic.Length + 12 + nameLength + 5)..], Math.Max(0, decisions));
     }
 
     internal const byte RecordClock = 1, RecordState = 2, RecordTransfer = 3, RecordEnd = 4;
@@ -384,6 +403,10 @@ internal sealed class EventLogWriter : IDisposable
 
     private readonly (bool On, int Steps) _advice;
 
+    // The decisions the advisor's measurement took, as its ranks report them (AdviceDecided): 0 none reported, -1 reports
+    // that differ (a pipeline's replica groups deciding apart), written as 0 (not known).
+    private int _decisions;
+
     public EventLogWriter(int seed, int worldSize, string failures, bool transfers, string? path = null, int flushSteps = 0, (bool On, int Steps) advice = default)
     {
         _advice = advice;
@@ -486,6 +509,24 @@ internal sealed class EventLogWriter : IDisposable
         }
     }
 
+    // A rank's advisor ended its measurement after `decisions` decisions (every rank of a group reports the same count).
+    public void AdviceDecided(int decisions)
+    {
+        if (decisions <= 0)
+        {
+            return;
+        }
+
+        int seen = Interlocked.CompareExchange(ref _decisions, decisions, 0);
+        if (seen != 0 && seen != decisions)
+        {
+            Volatile.Write(ref _decisions, -1);                       // groups that decided apart: not one count to replay
+        }
+    }
+
+    // The decisions to write: 0 when none was reported or the reports differ.
+    private int Decisions => Math.Max(0, Volatile.Read(ref _decisions));
+
     // The log: the header, the faults, then each rank's records (joined from the journal when the run kept one).
     public EventLog Seal()
     {
@@ -511,6 +552,7 @@ internal sealed class EventLogWriter : IDisposable
                 _journal.Dispose();
                 _journal = null;
                 canonical = EventLog.FromJournal(journal);
+                EventLog.WriteDecisions(canonical, Decisions);           // known now, unlike when the journal's header was written
                 File.WriteAllBytes(_path!, canonical);
             }
 
@@ -528,7 +570,7 @@ internal sealed class EventLogWriter : IDisposable
         BinaryPrimitives.WriteInt32LittleEndian(b[(at + 6)..], _worldSize);
         BinaryPrimitives.WriteUInt16LittleEndian(b[(at + 10)..], (ushort)nameLength);
         at += 12 + Encoding.UTF8.GetBytes(_failures, b[(at + 12)..]);
-        EventLog.WriteAdvice(b[at..], _advice);
+        EventLog.WriteAdvice(b[at..], (_advice.On, _advice.Steps, Decisions));
         at += EventLog.AdviceBytes;
         foreach (var stream in (Blocks[])[_faults, .. _ranks])
         {
@@ -575,7 +617,7 @@ internal sealed class EventLogWriter : IDisposable
         BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(at + 6), _worldSize);
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(at + 10), (ushort)nameLength);
         int written = Encoding.UTF8.GetBytes(_failures, header.AsSpan(at + 12));
-        EventLog.WriteAdvice(header.AsSpan(at + 12 + written), _advice);
+        EventLog.WriteAdvice(header.AsSpan(at + 12 + written), (_advice.On, _advice.Steps, 0));   // the decisions not known yet
         journal.Write(header);
         _journal = journal;
         return journal;

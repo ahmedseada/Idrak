@@ -15,6 +15,7 @@ using Idrak.Networking.Compression;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Training;
+using Idrak.Training.Abstractions;
 
 // Plan 23, phase C4: gradient buckets reduced while the backward pass continues (a hook per parameter), the bucket size
 // measured on the first step, compression by name (bf16, top-k with error feedback), local SGD beside all-reduce; and the
@@ -38,7 +39,7 @@ internal abstract partial class DesktopTests : Tests
         ("cluster: a simulated training run with a slow worker shows it as blocked time naming it: the pretrainer's gradient all-reduces on every other rank wait on rank 2, the losses as without the fault", ClusterTrainingSlowWorker),
         ("cluster: a late joiner joins at step N: the pretrainer's other ranks train steps 0 to N-1 over every step's draws, the joiner takes the trained weights and optimizer state, and the run equals the run without the fault (losses and weights within 1e-5)", ClusterTrainingLateJoin),
         ("cluster: a late joiner across the Trainer's epoch end: each step's samples shared among the ranks that take part, so the run equals the run without the fault and every rank ends alike; a source sharded by epoch fails at once naming the cause", ClusterTrainerLateJoin),
-        ("cluster: a replay stops at a step bit for bit: the pretrainer's checkpoint, losses and clocks through step N as the whole run's; a run the cluster advisor measured replays from its log's setting alone; the Trainer's weights as one step's", ClusterTrainingReplay),
+        ("cluster: a replay stops at a step bit for bit: the pretrainer's checkpoint, losses and clocks through step N as the whole run's; a run the cluster advisor measured replays from its log's setting alone, a cold one from its decisions too, past the first; the Trainer's weights as one step's", ClusterTrainingReplay),
         ("cluster: cli cluster sim --failures MODEL --seed S injects the faults into the training and lists them with their replay key; an unknown model is named", ClusterCliSimFailures),
         ("cluster: a rank with no rows in a step takes part in the bucketed reduction as the others do (3 ranks, buckets of a set size sent during the backward pass, two sequences a step): the pretrainer's losses and weights as one process's", ClusterBucketsRankWithoutRows),
     ];
@@ -460,6 +461,19 @@ internal abstract partial class DesktopTests : Tests
     }
 
     // A batch source that is not a DataLoader (sharded by epoch in data parallel).
+    // Stands in for a device's tuning during a rank's first `batches` batches: the process's tuning count moves, so those
+    // steps are cold to the cluster advisor.
+    private sealed class TuningStandIn(int batches) : ITrainerCallback
+    {
+        public void OnBatchEnd(TrainerContext context, BatchCompleted batch)
+        {
+            if (context.Step < batches)
+            {
+                Idrak.Abstraction.Devices.Backend.CountTuning();
+            }
+        }
+    }
+
     private sealed class ForwardedBatches(IBatchSource inner) : IBatchSource
     {
         public IEnumerator<Batch> GetEnumerator() => inner.GetEnumerator();
@@ -558,6 +572,47 @@ internal abstract partial class DesktopTests : Tests
 
             Check(Enumerable.Range(0, 3).Any(r => unlogged.Log!.ClockAt(r, 2) != measured.Log.ClockAt(r, 2)),
                 "without the log the replay does not measure, and its clocks after the advisor's step differ: the log's setting is what matched them");
+
+            // A cold original: rank 0 stands in for a tuning during its first steps (the process's tuning count moves), so
+            // the advisor's first decisions find a rank short of its warm step and it decides again at the next steps. The
+            // log keeps the decisions; a replay from it (where nothing tunes) takes as many at the same steps, so every
+            // clock through step 7 is the run's, past the first decision. Without them (a journal's log, which does not
+            // know them) the replay decides once, and the clocks after its decision differ.
+            var cold = options with { Suggest = true, SuggestSteps = 1 };
+            var spirals = Spirals(50, 3, 1);
+            void FitCold(ClusterRank rank, ClusterOptions settings, bool tune)
+            {
+                using var model = DpClassifier(rank.Device);
+                using var optimizer = new Sgd(model.Parameters(), 0.1f);
+                var trainer = new Trainer(model, optimizer, Losses.CrossEntropy) { Cluster = rank.Collectives, ClusterOptions = settings };
+                if (tune && rank.Rank == 0)
+                {
+                    trainer.Callbacks.Add(new TuningStandIn(3));
+                }
+
+                trainer.Fit(new DataLoader(spirals, 15, shuffle: true, device: rank.Device, seed: 7), 2);
+            }
+
+            var coldTopology = DpTopology(device, 2);
+            var coldRun = InProcessCluster.Run(coldTopology, cold with { Simulation = new SimulationOptions { Seed = 11 } }, rank => FitCold(rank, cold, tune: true));
+            coldRun.ThrowIfFailed();
+            int decisions = coldRun.Log!.SuggestDecisions;
+            Check(coldRun.Log.Suggest && decisions > 1, $"the cold run's advisor decided more than once, and its log keeps how often: {decisions}");
+            var coldReplay = ClusterReplay.Run(coldTopology, options, seed: 11, step: 7, rank => FitCold(rank, options, tune: false), coldRun.Log);
+            coldReplay.ThrowIfFailed();
+            for (int r = 0; r < 2; r++)
+            {
+                for (long s = 0; s <= 7; s++)
+                {
+                    Check(coldReplay.Log!.ClockAt(r, s) is { } at && at == coldRun.Log.ClockAt(r, s),
+                        $"rank {r}'s clock as step {s} began, replayed from the cold run's log ({decisions} decisions): {coldReplay.Log!.ClockAt(r, s)} against {coldRun.Log.ClockAt(r, s)}");
+                }
+            }
+
+            var undecided = ClusterReplay.Run(coldTopology, cold, seed: 11, step: 7, rank => FitCold(rank, cold, tune: false));
+            undecided.ThrowIfFailed();
+            Check(Enumerable.Range(0, 2).Any(r => Enumerable.Range(0, 8).Any(s => undecided.Log!.ClockAt(r, s) != coldRun.Log.ClockAt(r, s))),
+                "without the decisions (a journal's log) the replay decides as it measures, and its clocks after that decision differ: the log's decisions are what matched them");
 
             // The Trainer: one step an epoch (75 samples a rank); a replay through step 0 of three epochs leaves one step's weights.
             var data = Spirals(50, 3, 1);

@@ -33,7 +33,8 @@ internal sealed class ClusterReplayCommand : Command
         through step N: every rank sits out the steps after it, and each rank's clock as it began step N is printed, read
         from the run's event log. --from LOG (a run's cluster-events.idrklog, which idrak cluster sim writes in its run
         folder) compares the faults and, after a rerun, every rank's clock through step N with that run's, bit for bit,
-        and names the first that differs.
+        and names the first that differs; the rerun takes the cluster advisor's setting and decisions from it (a log
+        joined from the journal of a run that never ended does not know the decisions: the rerun's advisor decides as it measures).
 
         Options:
               --topology FILE    the topology file the run used
@@ -151,7 +152,7 @@ internal sealed class ClusterReplayCommand : Command
             options = options with { Simulation = options.Simulation with { Seed = seed, Failures = failures, ReplayStep = step, Mode = SimulationMode.InProcess } };
             if (original is not null)
             {
-                options = original.AdviceOf(options);                  // the advisor's setting the run had: its slice collectives are on the clock (C8c)
+                options = original.AdviceOf(options);                  // the advisor's setting and decisions the run had: its collectives are on the clock (C8c)
             }
 
             options = ClusterSimCommand.WithEventLog(context, options, inner);

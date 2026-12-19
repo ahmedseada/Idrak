@@ -17,7 +17,7 @@ namespace Idrak.Abstraction.Cluster;
 /// <param name="Compression">The buckets' compression ("none", "top-k", …).</param>
 /// <param name="WorldSize">The ranks of the step's group.</param>
 /// <param name="Nodes">The topology's nodes (machines), or 1 when the collectives do not say.</param>
-/// <param name="Steps">The warm steps measured (the first, cold step left out).</param>
+/// <param name="Steps">The warm steps measured on a rank (the first, cold step left out, and the steps that ran a tuning: <see cref="ColdSteps"/>); 0 when the advisor reached <see cref="ClusterOptions.SuggestMaxSteps"/> with none.</param>
 /// <param name="Step">A step's time: its wall time with the network time it waited for counted as the cluster's (the virtual clock's on a simulated transport).</param>
 /// <param name="Exposed">The network time a step waited for after its backward pass.</param>
 /// <param name="Network">The network time of a step's gradient reduction, whether or not the backward pass hid it.</param>
@@ -34,4 +34,24 @@ public sealed record ClusterStepMeasure(ClusterOptions Options, string Sync, str
 
     /// <summary>A step's time apart from the network it waited for (<see cref="Step"/> less <see cref="Exposed"/>).</summary>
     public TimeSpan Compute => Step > Exposed ? Step - Exposed : TimeSpan.Zero;
+
+    /// <summary>
+    /// The cold steps measured on a rank, reported apart and not used for the figures above: steps during which a device of
+    /// the process ran a tuning (<c>Backend.TuningMeasurements</c> moved, rule 76).
+    /// </summary>
+    public int ColdSteps { get; init; }
+
+    /// <summary>A cold step's time (the mean over the cold steps and the ranks), measured as <see cref="Step"/> is; zero without one.</summary>
+    public TimeSpan ColdStep { get; init; }
+}
+
+/// <summary>
+/// A transport whose run keeps a record a replay reproduces (a simulated transport's event log, plan 23, C3): the cluster
+/// advisor reports to it the decisions its measurement took (<see cref="ClusterOptions.SuggestDecisions"/>), so a replay
+/// from the record takes them at the same steps and its clocks are the run's.
+/// </summary>
+public interface IAdviceRecord
+{
+    /// <summary>This rank's advisor ended its measurement after <paramref name="decisions"/> decisions, one figures' collective each.</summary>
+    void AdviceDecided(int decisions);
 }

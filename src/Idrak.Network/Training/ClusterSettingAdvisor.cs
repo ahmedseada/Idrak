@@ -9,7 +9,8 @@ namespace Idrak.Networking.Training;
 /// The library's "cluster" advisor (plan 23, decision 4; asked directly by the gradient reduction's measurement): from what a data-parallel run
 /// measured over its first warm steps (<see cref="ClusterStepMeasure"/>), how to send less when the network takes more of
 /// a step than <see cref="ClusterOptions.SuggestShare"/>. Each suggestion names its figures and how to set it; none is
-/// applied. Nothing is suggested at or under the share.
+/// applied. Nothing is suggested at or under the share. A measurement that found no warm step (every step it measured ran
+/// a device's tuning, rule 76) says so instead: measure more steps (<see cref="ClusterOptions.SuggestMaxSteps"/>).
 /// <list type="bullet">
 /// <item>The hierarchical collective, when ring is set over more than one node and a node holds several ranks.</item>
 /// <item>When the network's share is above it: gradient accumulation
@@ -33,6 +34,17 @@ internal sealed class ClusterSettingAdvisor : ISettingAdvisor<ClusterStepMeasure
     {
         ArgumentNullException.ThrowIfNull(situation);
         ArgumentNullException.ThrowIfNull(m);
+        if (m.Steps == 0 && m.ColdSteps > 0)
+        {
+            // No warm step to advise on: say so, rather than advise on steps that ran a tuning.
+            int more = m.Options.SuggestMaxSteps >= int.MaxValue / 2 ? int.MaxValue : 2 * m.Options.SuggestMaxSteps;
+            yield return new("ClusterOptions.SuggestMaxSteps", Text($"{more}"),
+                Text($"each of the {m.ColdSteps} steps measured ran a device's tuning ({Ms(m.ColdStep.TotalSeconds)} ms a step, cold), so no warm step was left ")
+                + Text($"to advise on; measure more steps (IDRAK_CLUSTER_SUGGEST_MAX_STEPS={more}), or run again once the tuning cache holds the run's shapes"),
+                situation.Device.ToString(), AdvisorName);
+            yield break;
+        }
+
         if (m.Steps == 0 || m.Step <= TimeSpan.Zero)
         {
             yield break;
@@ -48,7 +60,7 @@ internal sealed class ClusterSettingAdvisor : ISettingAdvisor<ClusterStepMeasure
         string device = situation.Device.ToString();
         double step = m.Step.TotalSeconds, exposed = m.Exposed.TotalSeconds, compute = m.Compute.TotalSeconds;
         string figures = Text($"the network takes {Pct(share)} of a step ({Ms(exposed)} of {Ms(step)} ms{(m.Simulated ? " on the simulated links" : "")}, ")
-                         + Text($"{m.Steps} warm steps, {m.WorldSize} ranks), above IDRAK_CLUSTER_SUGGEST_SHARE's {Pct(threshold)}");
+                         + Text($"{m.Steps} warm steps{(m.ColdSteps > 0 ? $" ({m.ColdSteps} that ran a tuning left out)" : "")}, {m.WorldSize} ranks), above IDRAK_CLUSTER_SUGGEST_SHARE's {Pct(threshold)}");
 
         if (m.Nodes > 1 && m.WorldSize > m.Nodes && string.Equals(m.Collective, "ring", StringComparison.OrdinalIgnoreCase))
         {

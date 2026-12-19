@@ -245,8 +245,8 @@ internal abstract partial class Tests
             ["IDRAK_CLUSTER_PIPELINE_MEMORY_TOLERANCE"] = "0.25", ["IDRAK_CLUSTER_STAGE_LAYERS"] = "3, 5,2",
             // C8: the chunk measurement's probe, the measured sizes' file, the event log's flush interval.
             ["IDRAK_CLUSTER_CHUNK_PROBE"] = "1MB", ["IDRAK_CLUSTER_TUNING_FILE"] = "sizes.txt", ["IDRAK_CLUSTER_EVENT_LOG_FLUSH"] = "4",
-            // C8c: the cluster advisor's measurement on or off, the warm steps it measures and its slice.
-            ["IDRAK_CLUSTER_SUGGEST"] = "0", ["IDRAK_CLUSTER_SUGGEST_STEPS"] = "5",
+            // C8c: the cluster advisor's measurement on or off, the warm steps it measures and the steps it measures at most.
+            ["IDRAK_CLUSTER_SUGGEST"] = "0", ["IDRAK_CLUSTER_SUGGEST_STEPS"] = "5", ["IDRAK_CLUSTER_SUGGEST_MAX_STEPS"] = "12",
             // Plan 27, R7: how often the stop agreement's own exchange runs, how long an asker waits.
             ["IDRAK_CLUSTER_STOP_EVERY"] = "4", ["IDRAK_CLUSTER_STOP_WAIT"] = "30",
             // Phase 3: whether the ranks run rank 0's measured kernel choices.

@@ -539,8 +539,11 @@ public static class ClusterGroups
 
 // Some ranks of a transport's group as a group of their own: sends and receives go to the members' ranks; a barrier is
 // messages to the first member and back, on a tag below every collective's.
-internal sealed class SubsetTransport(ITransport whole, int[] members, int rank) : ITransport
+internal sealed class SubsetTransport(ITransport whole, int[] members, int rank) : ITransport, IAdviceRecord
 {
+    // A group's advisor reports to the record of the transport it is cut from, where that keeps one.
+    public void AdviceDecided(int decisions) => (whole as IAdviceRecord)?.AdviceDecided(decisions);
+
     private const int BarrierTag = int.MinValue + 13;
 
     public string Name => whole.Name;

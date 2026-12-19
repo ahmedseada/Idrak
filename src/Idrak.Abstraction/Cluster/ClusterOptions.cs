@@ -454,8 +454,27 @@ public sealed record ClusterOptions
     /// </summary>
     public bool? Suggest { get; init; }
 
-    /// <summary>The warm steps (the first, cold step aside) the advisor measures before it suggests (<c>IDRAK_CLUSTER_SUGGEST_STEPS</c>).</summary>
+    /// <summary>
+    /// The warm steps (the first, cold step aside) the advisor measures before it suggests (<c>IDRAK_CLUSTER_SUGGEST_STEPS</c>).
+    /// A step during which a device of the process ran a tuning (<c>Backend.TuningMeasurements</c> moved) is cold (rule 76):
+    /// it is counted apart and not used, and the advisor keeps stepping until every rank has these warm steps, up to
+    /// <see cref="SuggestMaxSteps"/>.
+    /// </summary>
     public int SuggestSteps { get; init; } = 3;
+
+    /// <summary>
+    /// The steps the advisor measures at most, warm and cold (the first step aside), before it suggests from the warm ones
+    /// it has, or says that it found none (<c>IDRAK_CLUSTER_SUGGEST_MAX_STEPS</c>; at least <see cref="SuggestSteps"/>).
+    /// </summary>
+    public int SuggestMaxSteps { get; init; } = 20;
+
+    /// <summary>
+    /// A replay's: the decisions the replayed run's advisor took (one figures' collective each, from the step its warm
+    /// steps could first be done), so the replay takes them at the same steps whatever its own tuning does, and its clocks
+    /// are the run's; null outside a replay (or for a log that does not know them: a journal), the advisor deciding as it
+    /// measures. Set by the event log (<c>EventLog.AdviceOf</c>), never read from the environment.
+    /// </summary>
+    public int? SuggestDecisions { get; init; }
 
     /// <summary>The calibrated link profiles' file, or null for the tuning cache's (<c>IDRAK_CLUSTER_PROFILES_FILE</c>).</summary>
     public string? ProfilesFile { get; init; }
@@ -531,7 +550,7 @@ public sealed record ClusterOptions
         "IDRAK_CLUSTER_PLACEMENT",
         "IDRAK_CLUSTER_MICROBATCHES", "IDRAK_CLUSTER_SCHEDULE", "IDRAK_CLUSTER_STAGES", "IDRAK_CLUSTER_PIPELINE_BALANCE", "IDRAK_CLUSTER_PIPELINE_CUTS",
         "IDRAK_CLUSTER_PIPELINE_MEMORY_TOLERANCE", "IDRAK_CLUSTER_STAGE_LAYERS", "IDRAK_CLUSTER_SUGGEST_SHARE",
-        "IDRAK_CLUSTER_SUGGEST", "IDRAK_CLUSTER_SUGGEST_STEPS",
+        "IDRAK_CLUSTER_SUGGEST", "IDRAK_CLUSTER_SUGGEST_STEPS", "IDRAK_CLUSTER_SUGGEST_MAX_STEPS",
         "IDRAK_CLUSTER_PROFILES_FILE", "IDRAK_CLUSTER_SEED", "IDRAK_CLUSTER_MODE", "IDRAK_CLUSTER_THROTTLE", "IDRAK_CLUSTER_FAILURES",
         "IDRAK_CLUSTER_REPLAY_STEP", "IDRAK_CLUSTER_CLOCK", "IDRAK_CLUSTER_CARVE_FROM", "IDRAK_CLUSTER_EVENT_LOG", "IDRAK_CLUSTER_EVENT_LOG_FLUSH", "IDRAK_CLUSTER_LOG_TRANSFERS", "IDRAK_CLUSTER_RELEASE_DEVICES",
         "IDRAK_CLUSTER_CONTROL", "IDRAK_CLUSTER_CONTROL_POLL",
@@ -630,6 +649,7 @@ public sealed record ClusterOptions
         if (Read(variable, "IDRAK_CLUSTER_SUGGEST_SHARE") is { } share) o = o with { SuggestShare = Number("IDRAK_CLUSTER_SUGGEST_SHARE", share, "a share from 0 to 1", v => v is >= 0 and <= 1) };
         if (Read(variable, "IDRAK_CLUSTER_SUGGEST") is { } suggest) o = o with { Suggest = Flag("IDRAK_CLUSTER_SUGGEST", suggest) };
         if (Read(variable, "IDRAK_CLUSTER_SUGGEST_STEPS") is { } suggestSteps) o = o with { SuggestSteps = Whole("IDRAK_CLUSTER_SUGGEST_STEPS", suggestSteps, 1) };
+        if (Read(variable, "IDRAK_CLUSTER_SUGGEST_MAX_STEPS") is { } suggestMax) o = o with { SuggestMaxSteps = Whole("IDRAK_CLUSTER_SUGGEST_MAX_STEPS", suggestMax, 1) };
         if (Read(variable, "IDRAK_CLUSTER_PROFILES_FILE") is { } profiles) o = o with { ProfilesFile = profiles };
         if (Read(variable, "IDRAK_CLUSTER_DEVICE") is { } device) o = o with { Device = device };
         if (Read(variable, "IDRAK_CLUSTER_RUN") is { } run) o = o with { RunId = run };

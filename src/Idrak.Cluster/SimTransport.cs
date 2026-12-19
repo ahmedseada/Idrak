@@ -365,9 +365,12 @@ internal sealed class SimHub
 // the run's rank its arrival time is owed to.
 internal readonly record struct SimMessage(byte[] Buffer, int Length, long SentTimestamp, double SentAt, double Arrives, int OwedTo);
 
-internal sealed class SimTransport(SimHub hub, int rank) : ITransport
+internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRecord
 {
     private bool _disposed;
+
+    // The run's event log keeps the advisor's decisions, so a replay from it takes them at the same steps.
+    public void AdviceDecided(int decisions) => hub.World.Log.AdviceDecided(decisions);
 
     public string Name => "sim";
 

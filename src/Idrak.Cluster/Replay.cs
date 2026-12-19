@@ -43,7 +43,8 @@ public static class ClusterReplay
     /// <paramref name="steered"/>'s event log recorded injected again at their steps, so the replay's faults, clocks and
     /// training equal the steered run's through <paramref name="step"/>, bit for bit. (A pause changes no result, so it needs
     /// no replaying; a stop ends the run where a replay's step would.) The cluster advisor's setting is the log's
-    /// (<see cref="EventLog.AdviceOf"/>): its slice collectives are on the clock, so the replay measures as the run did.
+    /// (<see cref="EventLog.AdviceOf"/>): its figures' collectives are on the clock, so the replay takes the decisions the run
+    /// took at the same steps. A log joined from a journal that was never sealed does not know them: its replay decides as it measures.
     /// </summary>
     public static ClusterRunResult Run(IClusterTopology topology, ClusterOptions? options, int seed, long step, Action<ClusterRank> work, EventLog steered)
     {
