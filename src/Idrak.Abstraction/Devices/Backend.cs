@@ -713,13 +713,28 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     [ThreadStatic]
     private static int t_tuningDepth;
 
+    // The tunings begun and ended in this process, every device's (TuningMeasurements).
+    private static long s_tuningMeasurements;
+
     /// <summary>
-    /// Marks the start of a tuning this device measures: the timestamp <see cref="TuningMeasured"/> takes, the depth counted
-    /// so a tuning a candidate's run starts itself reports as nested.
+    /// A count that moves as any device of this process begins or ends a tuning (a measurement of an operation's candidates
+    /// at a new shape class, the CPU's included): a span of work during which it moved ran a tuning, so its time is a cold
+    /// one (rule 76), which a measurement of warm work (the cluster advisor's steps) leaves out.
+    /// </summary>
+    public static long TuningMeasurements => Volatile.Read(ref s_tuningMeasurements);
+
+    // Moves the process's tuning count (as a tuning begins and as it ends; a test stands in for a tuning with it).
+    internal static void CountTuning() => Interlocked.Increment(ref s_tuningMeasurements);
+
+    /// <summary>
+    /// Marks the start of a tuning this device measures: the timestamp <see cref="TuningMeasured(string, int, long)"/> takes,
+    /// the depth counted so a tuning a candidate's run starts itself reports as nested, and the process's count moved
+    /// (<see cref="TuningMeasurements"/>).
     /// </summary>
     protected static long TuningBegan()
     {
         t_tuningDepth++;
+        CountTuning();
         return Stopwatch.GetTimestamp();
     }
 
@@ -727,12 +742,20 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// Reports a tuning this device measured (<see cref="TuningCompleted"/>: <paramref name="operation"/> at a new shape
     /// class, <paramref name="candidates"/> choices timed since <paramref name="began"/>) to telemetry, while someone listens.
     /// </summary>
-    protected void TuningMeasured(string operation, int candidates, long began)
+    protected void TuningMeasured(string operation, int candidates, long began) => TuningMeasured(Kind, operation, candidates, began);
+
+    /// <summary>
+    /// Reports a tuning the devices of <paramref name="kind"/> measured (a tuning that belongs to the kind rather than to one
+    /// device's instance: the CPU's choices), as <see cref="TuningMeasured(string, int, long)"/> does, and moves the process's
+    /// count (<see cref="TuningMeasurements"/>).
+    /// </summary>
+    protected static void TuningMeasured(string kind, string operation, int candidates, long began)
     {
         t_tuningDepth = Math.Max(0, t_tuningDepth - 1);
+        CountTuning();
         if (Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
-            Telemetry.Tuning(new TuningCompleted(Kind, operation, candidates, Stopwatch.GetElapsedTime(began), t_tuningDepth > 0));
+            Telemetry.Tuning(new TuningCompleted(kind, operation, candidates, Stopwatch.GetElapsedTime(began), t_tuningDepth > 0));
         }
     }
 

@@ -402,7 +402,7 @@ public readonly record struct HostFallback(string Device, string Operation, stri
 /// is paid once per class and device: a run whose batches keep landing in new classes (a new batch count or padded length
 /// each step) shows here where its early steps' time went.
 /// </summary>
-/// <param name="Device">The kind of device ("cuda", "vulkan", "hip", …).</param>
+/// <param name="Device">The kind of device ("cpu", "cuda", "vulkan", "hip", …).</param>
 /// <param name="Operation">What was tuned (a convolution's pass, a product's splits, a decoder step's tile, …).</param>
 /// <param name="Candidates">The choices measured.</param>
 /// <param name="Duration">The measuring, first runs and all.</param>

@@ -2166,9 +2166,19 @@ internal sealed partial class CpuBackend
             // each one's median), none timed against a holder and none given a head start; the fastest kept for the
             // machine, a tie within 3 % re-timed head to head (CpuChoices.Pick).
             var each = new ChoiceRuns<TC>(product);
-            var times = CpuChoices.RoundTimes(ref each, count, ref s_productsSettledQuiet);
             var tie = new List<int>();
-            best = product.Candidate(CpuChoices.Pick(ref each, times, tie));
+            double[] times;
+            long began = TuningBegan();                                     // the library's tuning events, as CUDA's and Vulkan's
+            try
+            {
+                times = CpuChoices.RoundTimes(ref each, count, ref s_productsSettledQuiet);
+                best = product.Candidate(CpuChoices.Pick(ref each, times, tie));
+            }
+            finally
+            {
+                TuningMeasured("cpu", ShapeName(product.Description, m, n, k), count, began);
+            }
+
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k),
                 string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"{LaneName(best)} ({string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));

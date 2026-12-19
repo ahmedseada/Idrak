@@ -79,8 +79,18 @@ internal sealed unsafe partial class CpuBackend
                 // (A read's candidates belong to its kind and its type together: no owner of their own holds whether they
                 // settled before, so each read waits for the runtime's quiet in full.)
                 bool unsettled = false;
-                var times = CpuChoices.RoundTimes(ref each, 2, ref unsettled);
-                native = CpuChoices.Pick(ref each, times, tie) == 1;
+                double[] times;
+                long began = TuningBegan();                                 // the library's tuning events, as CUDA's and Vulkan's
+                try
+                {
+                    times = CpuChoices.RoundTimes(ref each, 2, ref unsettled);
+                    native = CpuChoices.Pick(ref each, times, tie) == 1;
+                }
+                finally
+                {
+                    TuningMeasured("cpu", shape, 2, began);
+                }
+
                 ProductRoutes.Chose("cpu", shape, string.Create(CultureInfo.InvariantCulture,
                     $"{(native ? "the kind's lane" : "the type's read")} (the type's read {times[0]:0.####} ms, the kind's lane {times[1]:0.####} ms)"));
             }

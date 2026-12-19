@@ -121,9 +121,20 @@ internal sealed partial class CpuBackend
             var scratch = new Scratch();
             measured.Redirect(ref scratch);
             var each = new LanesCandidates<TR>(measured, candidates[..count].ToArray());
-            var times = CpuChoices.RoundTimes(ref each, count, ref s_widthsSettledQuiet);
             var tie = new List<int>();
-            int at = CpuChoices.Pick(ref each, times, tie);                // a tie re-timed, its outputs in scratch too
+            double[] times;
+            int at;
+            long began = TuningBegan();                                     // the library's tuning events, as CUDA's and Vulkan's
+            try
+            {
+                times = CpuChoices.RoundTimes(ref each, count, ref s_widthsSettledQuiet);
+                at = CpuChoices.Pick(ref each, times, tie);                // a tie re-timed, its outputs in scratch too
+            }
+            finally
+            {
+                TuningMeasured("cpu", "lanes " + shape, count, began);
+            }
+
             scratch.End();
             best = candidates[at];
             var listed = new System.Text.StringBuilder();
