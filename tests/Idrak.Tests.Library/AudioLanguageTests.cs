@@ -180,7 +180,7 @@ internal abstract partial class Tests
         Stages = [new PretrainingStage("stage")
         {
             Trained = trained, Steps = steps, LearningRate = 0.05f, Schedule = "constant", WarmupFraction = 0,
-            Sources = [new PretrainingSource(PretrainingSources.Records, [records]) { Format = "sharegpt", Audios = AudioData("wav") }],
+            Sources = [new PretrainingSource(PretrainingSources.Records, [records]) { PartKinds = [new AudioPartKind()], Format = "sharegpt", Audios = AudioData("wav") }],
         }],
         MaxLength = 64, BatchTokens = 192, SequencesPerStep = 3, Optimizer = "sgd", Momentum = 0, WeightDecay = 0, MaxGradientNorm = 0,
         CudaGraphs = false, KeepCheckpoints = 0,
@@ -191,7 +191,7 @@ internal abstract partial class Tests
     {
         var encoder = new ChatTranscriptEncoder(model.JinjaTemplate!, model.Tokenizer!) { Parts = [source] };
         var format = new ShareGptDataFormat();
-        var file = format.ReadPending(records, new TuningDataOptions { Audios = AudioData("wav") });
+        var file = format.ReadPending(records, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("wav") });
         var sequences = Enumerable.Range(0, (int)file.Count).Select(i => encoder.Encode(file.Read(i), 64)!).ToList();
         return FineTuner.Evaluate(model, sequences, 192, 512, parts: [source]);
     }

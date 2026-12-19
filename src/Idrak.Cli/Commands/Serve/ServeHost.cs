@@ -231,7 +231,8 @@ internal sealed class ServeHost
             }
 
             string name = Served[i].Name;
-            app.MapChatApi($"{Internal}/{i}/api", name, o => o.Tools(ToolExecution.Client).ModelName(name).Version(Version).Images(Limits));
+            app.MapChatApi($"{Internal}/{i}/api", name, o => o.Tools(ToolExecution.Client).ModelName(name).Version(Version).Images(Limits)
+                .PartKinds(new Idrak.Audio.Abstractions.AudioPartKind()));                    // audio parts: sounds for the audio-language models
         }
 
         app.MapGet("/", () => Results.Text("Idrak is running\n"));

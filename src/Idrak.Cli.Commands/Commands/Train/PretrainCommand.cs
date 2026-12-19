@@ -187,7 +187,8 @@ internal sealed class PretrainCommand : Command
         string checkpoint = Pretrainer.LatestCheckpoint(run)
             ?? throw new UsageException($"{run} has no checkpoint yet (the run stopped before its first was written); start it again with idrak pretrain.");
         var state = Pretrainer.ReadCheckpoint(checkpoint);
-        var options = state.Options;
+        var options = WithPartKinds(state.Options);                       // a checkpoint's options keep no kinds: handed over again
+        state = state with { Options = options };
         if (context.Option("--steps") is not null)
         {
             int more = context.IntOption("--steps", 0);
@@ -205,6 +206,16 @@ internal sealed class PretrainCommand : Command
         context.Write($"Resuming  {Path.GetFileName(run)} after step {state.Step} ({options.Stages[Math.Min(state.Stage, options.Stages.Count - 1)].Name})");
         return Execute(context, checkpoint, options, run, state, (int?)settings["log_every"] ?? 10);
     }
+
+    // The run's record sources with the chat part kinds the tool reads them with (the audio kind), as a new run's get them.
+    private static PretrainingOptions WithPartKinds(PretrainingOptions options) => options with
+    {
+        Stages = [.. options.Stages.Select(s => s with { Sources = [.. s.Sources.Select(WithPartKinds)] })],
+        Evaluation = [.. options.Evaluation.Select(WithPartKinds)],
+    };
+
+    private static PretrainingSource WithPartKinds(PretrainingSource source) =>
+        source.Kind == PretrainingSources.Records ? source with { PartKinds = RecordPartKinds } : source;
 
     private static int Execute(CommandContext context, string modelFolder, PretrainingOptions options, string run, PretrainingCheckpoint? resume, int logEvery)
     {
@@ -336,7 +347,7 @@ internal sealed class PretrainCommand : Command
             try
             {
                 var json = JsonNode.Parse(File.ReadAllText(config), documentOptions: CliConfig.ReadOptions) as JsonObject ?? throw new UsageException($"{config} is not a JSON object.");
-                options = PretrainingOptions.FromJson(Resolved(json, Path.GetDirectoryName(Path.GetFullPath(config))!));
+                options = WithPartKinds(PretrainingOptions.FromJson(Resolved(json, Path.GetDirectoryName(Path.GetFullPath(config))!)));   // its record sources read with the tool's kinds
             }
             catch (FileNotFoundException)
             {

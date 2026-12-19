@@ -326,19 +326,19 @@ internal abstract partial class Tests
             }
 
             File.Copy(file, beside);
-            CheckRead(format.Read(beside), "from the file's folder");
-            using (var pending = format.ReadPending(beside))
+            CheckRead(format.Read(beside, new TuningDataOptions { PartKinds = [new AudioPartKind()] }), "from the file's folder");
+            using (var pending = format.ReadPending(beside, new TuningDataOptions { PartKinds = [new AudioPartKind()] }))
             {
                 Check(pending.Count == expected.Count && pending.Images == 0, "pending: counted");
                 CheckRead(Enumerable.Range(0, pending.Count).Select(pending.Read), "pending");
             }
 
             // The same records with no sounds beside them: the audios root a folder, then a zip; the images root alone serves audio too.
-            CheckRead(format.Read(file, new TuningDataOptions { Audios = AudioData("") }), "the fixture with its audios root");
+            CheckRead(format.Read(file, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }), "the fixture with its audios root");
             string copy = Path.Combine(folder, "train.jsonl");
             File.Copy(file, copy);
-            CheckRead(format.Read(copy, new TuningDataOptions { Audios = AudioData("") }), "an audios root");
-            CheckRead(format.Read(copy, new TuningDataOptions { Images = AudioData("") }), "the images root serves sounds");
+            CheckRead(format.Read(copy, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }), "an audios root");
+            CheckRead(format.Read(copy, new TuningDataOptions { PartKinds = [new AudioPartKind()], Images = AudioData("") }), "the images root serves sounds");
             string zip = Path.Combine(folder, "audios.zip");
             using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
             {
@@ -348,8 +348,8 @@ internal abstract partial class Tests
                 }
             }
 
-            CheckRead(format.Read(copy, new TuningDataOptions { Audios = zip }), "a zip");
-            ThrowsNaming<DirectoryNotFoundException>(() => format.Read(copy, new TuningDataOptions { Audios = Path.Combine(folder, "none") }).ToList(), "a root that is not there", "audios root", "neither a folder nor a .zip");
+            CheckRead(format.Read(copy, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = zip }), "a zip");
+            ThrowsNaming<DirectoryNotFoundException>(() => format.Read(copy, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = Path.Combine(folder, "none") }).ToList(), "a root that is not there", "audios root", "neither a folder nor a .zip");
 
             // The messages format: a path, a bare part with the list, a marker in a text part, and a data URL.
             string wav = AudioData("wav/pcm16.wav");
@@ -362,7 +362,7 @@ internal abstract partial class Tests
                 $$"""{"messages": [{"role": "user", "content": [{"type": "audio", "audio": "{{ChatAudio.FromFile(wav).ToDataUrl()}}"}, {"type": "text", "text": "Transcribe."}]}, {"role": "assistant", "content": "d"}]}""",
                 """{"messages": [{"role": "user", "content": "<audio> is kept as text without an audios list"}, {"role": "assistant", "content": "e"}]}""",
             ]);
-            var read = new MessagesDataFormat().Read(messages, new TuningDataOptions { Audios = AudioData("") }).ToList();
+            var read = new MessagesDataFormat().Read(messages, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).ToList();
             Check(read.Count == 5 && read.Take(4).All(t => t.Messages[0].Parts is [ChatAudio a, ChatText { Text: "Transcribe." }] && a.Data.Span.SequenceEqual(File.ReadAllBytes(wav)))
                   && read[4].Messages[0].Parts is [ChatText { Text: "<audio> is kept as text without an audios list" }],
                 $"messages: {string.Join(" | ", read.Select(t => string.Join(", ", t.Messages[0].Parts.Select(p => p.ToString()))))}");
@@ -370,14 +370,14 @@ internal abstract partial class Tests
             // Refusals name the record.
             string bad = Path.Combine(folder, "bad.jsonl");
             File.WriteAllText(bad, """{"conversations": [{"from": "human", "value": "<audio><audio>Transcribe."}, {"from": "gpt", "value": "x"}], "audios": ["wav/pcm16.wav"]}""" + "\n");
-            ThrowsNaming<InvalidDataException>(() => format.Read(bad, new TuningDataOptions { Audios = AudioData("") }).ToList(), "two markers for one entry", "2 audio placeholders", "bad.jsonl");
+            ThrowsNaming<InvalidDataException>(() => format.Read(bad, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).ToList(), "two markers for one entry", "2 audio placeholders", "bad.jsonl");
             File.WriteAllText(bad, """{"conversations": [{"from": "human", "value": "<audio>Transcribe."}, {"from": "gpt", "value": "x"}], "audios": ["wav/none.wav"]}""" + "\n");
-            ThrowsNaming<FileNotFoundException>(() => format.Read(bad, new TuningDataOptions { Audios = AudioData("") }).ToList(), "a missing sound", "none.wav", "bad.jsonl");
+            ThrowsNaming<FileNotFoundException>(() => format.Read(bad, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).ToList(), "a missing sound", "none.wav", "bad.jsonl");
             File.WriteAllText(bad, """{"conversations": [{"from": "human", "value": "<audio>Transcribe."}, {"from": "gpt", "value": "x"}], "audios": ["wav/bad-no-fmt.wav"]}""" + "\n");
-            Check(format.Read(bad, new TuningDataOptions { Audios = AudioData("") }).Single().Messages[0].Parts[0] is ChatAudio, "a damaged file is read as bytes (decoding is the model's)");
+            Check(format.Read(bad, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).Single().Messages[0].Parts[0] is ChatAudio, "a damaged file is read as bytes (decoding is the model's)");
 
             // The kit's data-format suite on the sharegpt file.
-            Conformance.CheckTuningDataFormat(path => format.Read(path, new TuningDataOptions { Audios = AudioData("") }).Select(t => t.Messages), [new TuningDataSample(copy)]).ThrowIfFailed();
+            Conformance.CheckTuningDataFormat(path => format.Read(path, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).Select(t => t.Messages), [new TuningDataSample(copy)]).ThrowIfFailed();
         }
         finally
         {

@@ -36,6 +36,7 @@ public sealed class ChatApiOptions
     internal IToolRegistry? ServerTools { get; private set; }
     internal string? Served { get; private set; }
     internal ImageInputOptions ImageSettings { get; } = new();
+    internal IReadOnlyList<IChatPartKind> Kinds { get; private set; } = [];
     internal string VersionText { get; private set; } =
         typeof(InferenceEngine).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
 
@@ -67,6 +68,18 @@ public sealed class ChatApiOptions
     {
         ArgumentNullException.ThrowIfNull(configure);
         configure(ImageSettings);
+        return this;
+    }
+
+    /// <summary>
+    /// The chat part kinds a message's content parts may be of besides the library's text and image (for example Idrak.Audio's
+    /// <c>AudioPartKind</c>): each part read by the kind whose name its "type" gives (<see cref="ChatParts.ContentFromJson"/>).
+    /// None by default: such a part is refused as not registered.
+    /// </summary>
+    public ChatApiOptions PartKinds(params IChatPartKind[] kinds)
+    {
+        ArgumentNullException.ThrowIfNull(kinds);
+        Kinds = [.. kinds];
         return this;
     }
 
@@ -277,7 +290,7 @@ public static class IdrakEndpointExtensions
         {
             request = await JsonSerializer.DeserializeAsync<ChatApiRequest>(http.Body, Json, token)
                 ?? throw new ArgumentException("empty request body");
-            (chat, var keepAlive, bool given) = ChatApiTranslation.Translate(request, engine.Model<IChatModel>(name).RecommendedSampling);
+            (chat, var keepAlive, bool given) = ChatApiTranslation.Translate(request, engine.Model<IChatModel>(name).RecommendedSampling, settings.Kinds);
             chat = ImageRequests.WithVisionOptions(ImageRequests.Check(chat, settings.ImageSettings, request.Grayscale == true), request.VisionOptions);
             chat = ImageRequests.WithImageTransforms(chat, request.ImageTransforms);
             if (given)

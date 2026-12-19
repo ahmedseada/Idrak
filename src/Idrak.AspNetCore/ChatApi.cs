@@ -105,9 +105,11 @@ public static class ChatApiTranslation
     /// Validates the request and turns it into a <see cref="ChatRequest"/>; throws <see cref="ArgumentException"/> on bad input.
     /// Known options map to <see cref="GenerationOptions"/>; other options are accepted and ignored, as common servers of this API do.
     /// The sampling values the request does not give are the model's <paramref name="recommended"/> ones when given
-    /// (<see cref="IChatModel.RecommendedSampling"/>), else the library's defaults.
+    /// (<see cref="IChatModel.RecommendedSampling"/>), else the library's defaults. A content given as a list of parts is read by
+    /// the library's kinds and <paramref name="kinds"/> (<see cref="ChatParts.ContentFromJson"/>).
     /// </summary>
-    public static (ChatRequest Request, TimeSpan? KeepAlive, bool KeepAliveGiven) Translate(ChatApiRequest request, SamplingSettings? recommended = null)
+    public static (ChatRequest Request, TimeSpan? KeepAlive, bool KeepAliveGiven) Translate(ChatApiRequest request, SamplingSettings? recommended = null,
+        IReadOnlyList<IChatPartKind>? kinds = null)
     {
         if (request.Messages is null)
         {
@@ -123,7 +125,7 @@ public static class ChatApiTranslation
             _ => null,
         };
 
-        var messages = request.Messages.Select(m => new ChatMessage(m.Role, Parts(m), m.Thinking,
+        var messages = request.Messages.Select(m => new ChatMessage(m.Role, Parts(m, kinds), m.Thinking,
             m.ToolCalls?.Select(c => new ToolCall(c.Function.Name, c.Function.Arguments)).ToList(), m.ToolName)).ToList();
         var tools = (request.Tools ?? []).Where(t => t.Type == "function")
             .Select(t => new ToolDefinition(t.Function.Name, t.Function.Description, t.Function.Parameters)).ToList();
@@ -132,7 +134,7 @@ public static class ChatApiTranslation
     }
 
     // A message's images (base64 or data URLs), then its content (a string, or parts in the library's chat JSON).
-    private static List<ChatPart> Parts(ChatApiMessage message)
+    private static List<ChatPart> Parts(ChatApiMessage message, IReadOnlyList<IChatPartKind>? kinds)
     {
         var parts = new List<ChatPart>();
         foreach (string image in message.Images ?? [])
@@ -155,12 +157,12 @@ public static class ChatApiTranslation
                 null => [],
                 JsonValue v when v.TryGetValue(out string? text) => text.Length == 0 ? [] : [new ChatText(text)],
                 JsonValue => [],
-                _ => ContentPartsByKind(),
+                _ => ChatParts.ContentFromJson(message.Content, kinds),
             });
         }
-        catch (FormatException ex)
+        catch (Exception ex) when (ex is FormatException or NotSupportedException)
         {
-            throw new ArgumentException($"content: {ex.Message}");
+            throw new ArgumentException($"content: {ex.Message}");                // a bad part, or a kind not handed over: a 400
         }
         catch (InvalidOperationException ex)
         {
@@ -169,11 +171,6 @@ public static class ChatApiTranslation
 
         return parts;
     }
-
-    // A content given as a list of parts: they were read by their kinds' names (the chat part kinds), which is
-    // not on the new design yet.
-    private static IReadOnlyList<ChatPart> ContentPartsByKind() =>
-        throw new NotSupportedException("Reading a message's content parts by their kinds' names is not on the new design yet.");
 
     /// <summary>
     /// Maps the chat API's option names to <see cref="GenerationOptions"/> (unknown names are ignored), over the model's

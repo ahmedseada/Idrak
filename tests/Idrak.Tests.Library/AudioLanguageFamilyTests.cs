@@ -35,7 +35,7 @@ internal abstract partial class Tests
         Stages = [new PretrainingStage(name)
         {
             Trained = trained, Steps = steps, LearningRate = 0.05f, Schedule = "constant", WarmupFraction = 0,
-            Sources = [new PretrainingSource(PretrainingSources.Records, [AudioLanguageData("records.jsonl")]) { Format = "messages" }],
+            Sources = [new PretrainingSource(PretrainingSources.Records, [AudioLanguageData("records.jsonl")]) { PartKinds = [new AudioPartKind()], Format = "messages" }],
         }],
         MaxLength = 128, BatchTokens = 384, SequencesPerStep = 3, Optimizer = "sgd", Momentum = 0, WeightDecay = 0, MaxGradientNorm = 0,
         CudaGraphs = false, KeepCheckpoints = 0,
@@ -99,7 +99,7 @@ internal abstract partial class Tests
                 }
 
                 var encoder = new ChatTranscriptEncoder(model.JinjaTemplate!, model.Tokenizer!) { Parts = [source] };
-                using var records = new MessagesDataFormat().ReadPending(AudioLanguageData("records.jsonl"));
+                using var records = new MessagesDataFormat().ReadPending(AudioLanguageData("records.jsonl"), new TuningDataOptions { PartKinds = [new AudioPartKind()] });
                 var expected = tuning["records"]!.AsArray();
                 for (int i = 0; i < expected.Count; i++)
                 {
@@ -140,7 +140,7 @@ internal abstract partial class Tests
             var format = new TranscriptsDataFormat();
             string fixture = AudioData("transcripts/train.jsonl");
             var rows = File.ReadAllLines(fixture).Where(l => l.Length > 0).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
-            var read = format.Read(fixture, new TuningDataOptions { Audios = AudioData("") }).ToList();
+            var read = format.Read(fixture, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).ToList();
             Check(read.Count == rows.Count && read.Zip(rows).All(p => p.First.Messages is [{ Role: "user", Parts: [ChatAudio a, ChatText { Text: "Transcribe." }] }, { Role: "assistant" } answer]
                     && a.Data.Span.SequenceEqual(File.ReadAllBytes(AudioData((string)p.Second["audio"]!))) && answer.Content == (string)p.Second["text"]!),
                 $"each row is the sound and the prompt answered by the text ({read.Count} of {rows.Count})");
@@ -149,12 +149,12 @@ internal abstract partial class Tests
             string nemo = Path.Combine(folder, "nemo.jsonl");
             var row = new JsonObject { ["audio_filepath"] = AudioData("wav/pcm16.wav"), ["duration"] = 1.5, ["text"] = "the quick brown fox" };
             File.WriteAllLines(nemo, [row.ToJsonString()]);
-            var bare = format.Read(nemo, new TuningDataOptions { Prompt = "" }).Single();
+            var bare = format.Read(nemo, new TuningDataOptions { PartKinds = [new AudioPartKind()], Prompt = "" }).Single();
             Check(bare.Messages[0].Parts is [ChatAudio] && bare.Messages[1].Content == "the quick brown fox", "NeMo's audio_filepath; an empty prompt gives the sound alone");
             string bad = Path.Combine(folder, "bad.jsonl");
             File.WriteAllLines(bad, [new JsonObject { ["audio"] = "wav/pcm16.wav" }.ToJsonString()]);
             ThrowsNaming<InvalidDataException>(() => format.Read(bad).ToList(), "a row without text", "bad.jsonl", "needs a sound");
-            Conformance.CheckTuningDataFormat(path => format.Read(path, new TuningDataOptions { Audios = AudioData("") }).Select(t => t.Messages), [new TuningDataSample(fixture)]).ThrowIfFailed();
+            Conformance.CheckTuningDataFormat(path => format.Read(path, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).Select(t => t.Messages), [new TuningDataSample(fixture)]).ThrowIfFailed();
 
             // Tuning the audio-language model's projector on transcripts.
             string english = Path.Combine(folder, "train.jsonl");
@@ -164,7 +164,7 @@ internal abstract partial class Tests
             using var source = model.OpenPart(ChatParts.Audio, device);
             source.Train([IdrakAudioLanguageFamily.ProjectorPart]);
             var encoder = new ChatTranscriptEncoder(model.JinjaTemplate!, model.Tokenizer!) { Parts = [source] };
-            var sequences = format.Read(english, new TuningDataOptions { Audios = AudioData("") }).Select(t => encoder.Encode(t, 128)!).ToList();
+            var sequences = format.Read(english, new TuningDataOptions { PartKinds = [new AudioPartKind()], Audios = AudioData("") }).Select(t => encoder.Encode(t, 128)!).ToList();
             var before = source.Export([IdrakAudioLanguageFamily.ProjectorPart]).ToDictionary(t => t.Name, t => t.Values);
             float initial = FineTuner.Evaluate(model, sequences, 384, 512, parts: [source]);
             FineTuner.Train(model, sequences, null, new FineTuningOptions { Epochs = 3, BatchTokens = 384, MaxLength = 128, LearningRate = 1e-2f, Parts = [source] }, Path.Combine(folder, "tuned"));
@@ -197,7 +197,7 @@ internal abstract partial class Tests
     internal static List<TrainingSequence> AudioLanguageSequences(PretrainedModel model, ISoftPartSource source)
     {
         var encoder = new ChatTranscriptEncoder(model.JinjaTemplate!, model.Tokenizer!) { Parts = [source] };
-        using var records = new MessagesDataFormat().ReadPending(AudioLanguageData("records.jsonl"));
+        using var records = new MessagesDataFormat().ReadPending(AudioLanguageData("records.jsonl"), new TuningDataOptions { PartKinds = [new AudioPartKind()] });
         return [.. Enumerable.Range(0, (int)records.Count).Select(i => encoder.Encode(records.Read(i), 128)!)];
     }
 
@@ -341,7 +341,11 @@ internal abstract partial class Tests
                 "the checkpoint holds the trained audio part and the untouched decoder");
             using (var model = PretrainedModel.Load(checkpoint.Folder, new PretrainedOptions { Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Text.Plugins.BuiltInFamilies.All), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Device = device }))
             {
-                var resumed = Pretrainer.Train(model, checkpoint.Options, run, checkpoint);
+                var kinds = checkpoint.Options with                       // a checkpoint's options keep no part kinds: handed over again
+                {
+                    Stages = [.. checkpoint.Options.Stages.Select(st => st with { Sources = [.. st.Sources.Select(src => src with { PartKinds = [new AudioPartKind()] })] })],
+                };
+                var resumed = Pretrainer.Train(model, kinds, run, checkpoint with { Options = kinds });
                 Check(resumed.Losses.SequenceEqual(whole), $"resumed [{string.Join(", ", resumed.Losses)}] against [{string.Join(", ", whole)}]");
                 using var source = model.OpenPart(ChatParts.Audio, device);
                 var chat = new ChatGenerator(model.CreateChat(KeyValueFormat.Float32, 128).Generator, model.ChatTemplate) { Parts = [source] };

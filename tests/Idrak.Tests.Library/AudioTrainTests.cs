@@ -460,7 +460,7 @@ internal abstract partial class Tests
         string file = Path.Combine(folder, "texts.txt");
         File.WriteAllLines(file, texts);
         int alphabet = string.Concat(texts).Distinct().Count() + 2;
-        return new BpeTrainer().Train([file],
+        return TokenizerTrainers.Of(TokenizerTrainers.Bpe).Train([file],
             new TokenizerTrainingOptions { VocabularySize = alphabet, MinFrequency = 1, PreTokenizer = TokenizerTrainers.Metaspace, Workers = 1 });
     }
 
