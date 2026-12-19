@@ -201,8 +201,12 @@ internal sealed partial class StackProfile
             }
 
             list.Sort((a, b) => a.Time.CompareTo(b.Time));
+            // A thread's time is weighed from its first sample: the events it raised before (its start, a type it waited
+            // to see initialized) are far apart from it, and the time between them is not known to be its own (TraceEvent
+            // starts a thread there too; weighed, a thread held at its start reads as running in its first frames).
+            int firstSample = list.FindIndex(o => o.Kind != ObservationKind.Event);
             long lastSample = -1;
-            for (int i = 0; i < list.Count; i++)
+            for (int i = firstSample; i < list.Count; i++)
             {
                 var o = list[i];
                 if (o.Kind != ObservationKind.Event)
