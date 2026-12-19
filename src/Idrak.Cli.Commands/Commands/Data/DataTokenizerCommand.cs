@@ -259,7 +259,15 @@ internal sealed class DataTokenizerCommand : Command
             ExpectedCountFloor = Number(context, "--expected-floor", defaults.ExpectedCountFloor),
             UnknownPenalty = Number(context, "--unknown-penalty", defaults.UnknownPenalty),
         };
-        var trainer = NotOnTheNewDesign.Yet<ITokenizerTrainer>($"Picking the tokenizer trainer '{name}' by its name");
+        ITokenizerTrainer trainer;
+        try
+        {
+            trainer = TokenizerTrainers.Of(name, [.. context.Plugins.OfType<ITokenizerTrainer>()]);   // a plug-in's (-P), else the library's
+        }
+        catch (NotSupportedException e)
+        {
+            throw new NotSupportedException($"{e.Message} A plug-in's trainer is loaded with -P, --plugin.", e);
+        }
 
         // Bad settings are refused before any file is read, named as the command line names them.
         try

@@ -325,11 +325,49 @@ public interface ITokenizerCompanionFiles
 /// <c>BpeTrainer</c> learns it (the same vocabulary and merges, in the same order, from the same files); "unigram",
 /// SentencePiece's unigram language model learned by its procedure (suffix-array seeds, EM with the digamma correction,
 /// pruning by loss), written as tokenizer.json and tokenizer.model; "wordpiece", BERT's model, by frequency (Hugging
-/// Face's <c>WordPieceTrainer</c> with its ties in a fixed order) or by likelihood. Picking a trainer by its name is not
-/// on the new design yet: each trainer's class is made directly.
+/// Face's <c>WordPieceTrainer</c> with its ties in a fixed order) or by likelihood. <see cref="Of"/> gives the trainer of a
+/// name: one handed over (a plug-in's), else the library's.
 /// </summary>
 public static class TokenizerTrainers
 {
+    /// <summary>The library's trainers' names.</summary>
+    public static IReadOnlyList<string> Names { get; } = [Bpe, Unigram, WordPiece];
+
+    /// <summary>
+    /// The trainer named <paramref name="name"/>: the first of <paramref name="trainers"/> (handed over) with that name, else
+    /// the library's (case ignored).
+    /// </summary>
+    /// <exception cref="NotSupportedException">No trainer of that name: the message names them.</exception>
+    public static ITokenizerTrainer Of(string name, IReadOnlyList<ITokenizerTrainer>? trainers = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        foreach (var trainer in trainers ?? [])
+        {
+            if (trainer.Name == name)
+            {
+                return trainer;
+            }
+        }
+
+        if (name.Equals(Bpe, StringComparison.OrdinalIgnoreCase))
+        {
+            return new BpeTrainer();
+        }
+
+        if (name.Equals(Unigram, StringComparison.OrdinalIgnoreCase))
+        {
+            return new UnigramTrainer();
+        }
+
+        if (name.Equals(WordPiece, StringComparison.OrdinalIgnoreCase))
+        {
+            return new WordPieceTrainer();
+        }
+
+        throw new NotSupportedException($"The tokenizer trainer '{name}' is not registered (the library's: {string.Join(", ", Names)}"
+            + $"{((trainers ?? []).Count > 0 ? $"; handed over: {string.Join(", ", trainers!.Select(t => t.Name))}" : "")}).");
+    }
+
     /// <summary>The library's byte-pair-encoding trainer.</summary>
     public const string Bpe = "bpe";
 
