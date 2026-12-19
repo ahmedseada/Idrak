@@ -24,6 +24,8 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli images: EXIF orientations 1 to 8 (JPEG APP1, PNG eXIf) turn images as Pillow's exif_transpose; an 8-bit image stays 8-bit, turned to the same values as its float copy", CliImageExif),
         ("cli images: the Jinja chat template renders image parts; Gemma 3's image prompt format expands them to the processor's text and ids", CliImageTemplate),
+        ("cli vision tuning: image options on a text model and bad names (a data format, a metric) refused, naming the choices", CliVisionTuningRefusals),
+        ("cli vision tuning: tune init writes the text example for a text model and the image one for a vision model; tune.json's image keys (format, images, vision, parts, feature_cache) and the disk feature cache", CliVisionTuneInit),
         ("cli images: run --image with the tiny Gemma 3 gives transformers' 20 greedy tokens (real encoder and reference features), -j, --schema, --grayscale, an alias; chat --image and /image; a text-only model refuses", CliImageRun),
         ("cli images: vlm check reads tools/vlm/compare_real.py's folders (colour, grey from a JPEG, a tall page with pan and scan, image transforms) for the tiny Gemma 3 and reports exact agreement; a changed token is a near-tie or a real difference by --tie", CliImageCompare),
         ("cli images: run --out writes the answer, or the -j document, to a file as UTF-8 without a BOM", CliImageRunOut),
