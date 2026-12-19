@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
+using System.Runtime.InteropServices;
 using Idrak.Abstraction.Diagnostics;
 
 namespace Idrak.Generation;
@@ -509,7 +510,7 @@ public static class BeamSearch
     {
         private readonly HashSet<int>[] _banned = [.. Enumerable.Range(0, beams).Select(_ => new HashSet<int>())];
         private float[] _values = [];
-        private float[] _tokens = [];
+        private int[] _tokens = [];
         private int _k;
 
         // The tokens each live row may not take at `step` (the same rules Filter applies to a row read back).
@@ -566,11 +567,11 @@ public static class BeamSearch
             var (values, tokens) = output.Reshape(beams, v).LogSoftmaxTopK(_k);
             if (_values.Length != beams * _k)
             {
-                (_values, _tokens) = (new float[beams * _k], new float[beams * _k]);
+                (_values, _tokens) = (new float[beams * _k], new int[beams * _k]);
             }
 
             values.CopyTo(_values);
-            tokens.CopyTo(_tokens);
+            tokens.CopyTo(MemoryMarshal.Cast<int, float>(_tokens.AsSpan()));   // int32 words (Types.I32), copied as they are
         }
 
         // Row b's `count` best tokens the row may take, added to the candidates with the beam's score plus their log-probability.
@@ -580,7 +581,7 @@ public static class BeamSearch
             int added = 0;
             for (int j = 0; j < _k && added < count; j++)
             {
-                int token = (int)_tokens[b * _k + j];
+                int token = _tokens[b * _k + j];
                 float value = _values[b * _k + j];
                 if (token < 0 || float.IsNegativeInfinity(value) || float.IsNaN(value))
                 {

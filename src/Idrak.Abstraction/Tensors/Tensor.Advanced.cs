@@ -256,8 +256,9 @@ public sealed partial class Tensor
     }
 
     /// <summary>
-    /// The <paramref name="k"/> best log-probabilities along the last dimension (log-softmax over it) and their indices (in
-    /// the device's index type, int32 on the CPU: <see cref="ToArray"/> reads them as floats), larger first and the smaller index first on equal values, each [..., k]; NaN and -∞ entries are never among
+    /// The <paramref name="k"/> best log-probabilities along the last dimension (log-softmax over it) and their indices (int32
+    /// words of <see cref="Types.I32"/>, as every device's kernel writes them: <see cref="ToArray"/> reads them as floats
+    /// through the type), larger first and the smaller index first on equal values, each [..., k]; NaN and -∞ entries are never among
     /// them, and past a row's last candidate the values are -∞ and the indices -1 (see <c>Backend.LogSoftmaxTopKKernel</c>:
     /// a row with no finite logit, or with a NaN or a +∞ one, has none). Computed where the tensor is, so a search reads
     /// back k values a row instead of the whole row; not differentiated.
@@ -271,7 +272,7 @@ public sealed partial class Tensor
         int cols = _shape[^1], rows = cols == 0 ? 0 : Size / cols;
         int[] shape = [.. _shape[..^1], k];
         var values = Empty(shape, Device);
-        var indices = Empty(shape, Device);
+        var indices = Empty(shape, Types.I32.Type, Device);                // CUDA's and HIP's kernels write int32 words; the CPU writes its indices as the storage's type holds them
         long start = Telemetry.Start(TelemetryLevel.Operations);
         Backend.LogSoftmaxTopK(Storage, values.Storage, indices.Storage, rows, cols, k);
         return (Traced("log_softmax_topk", values, start), indices);
