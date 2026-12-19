@@ -715,6 +715,18 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
     // Each head's new rows into the cache: the source's values (read through its type a chunk at a time where typed) as the
     // cache holds them: float32's own words, or written through the cache's type (a typed cache: its rows whole groups of
     // the type's blocks); a source of the cache's own description copied as its stored bytes (nothing read or rounded).
+    /// <inheritdoc />
+    /// <remarks>
+    /// The CPU's write and attention kernels read and write a typed cache through its type, a row range at a time into the
+    /// thread's buffer (<see cref="TypedRanges"/>), so it holds rows of every type whose values float32 holds; one whose
+    /// values need float64 is refused (never narrowed).
+    /// </remarks>
+    public override string? StoredKeyValueRefusal(IElementType row, int dim, long bytes)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return WideValues(row) ? $"{row.Name}'s values need float64, which the CPU's attention never narrows to float32" : null;
+    }
+
     public override void KeyValueWriteKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
         long start;
@@ -760,7 +772,8 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
                     }
                     else
                     {
-                        cacheType.Write(values, new Span<byte>((byte*)wc + cacheType.ByteCount(to + c), (int)cacheType.ByteCount(length)));
+                        // Each row rounded once as every device's cache write rounds it (a scaled row by its largest value).
+                        Generation.KeyValueLayouts.RoundRows(cacheType, values, new Span<byte>((byte*)wc + cacheType.ByteCount(to + c), (int)cacheType.ByteCount(length)));
                     }
                 }
             }

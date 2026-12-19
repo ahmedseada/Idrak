@@ -68,7 +68,6 @@ public sealed class KeyValueCache : IDisposable
         Format = KeyValueLayouts.FormatOf(layout);
         RowStartsLayout = layout as IRowStartsLayout;
         SlidingWindowLayout = layout as ISlidingWindowLayout;
-        FusedWriteLayout = layout as IFusedWriteLayout;
         MergedHeadsLayout = layout as IMergedHeadsLayout;
         HeadDim = headDim;
         int width = layout.RowWidth(headDim);
@@ -77,6 +76,23 @@ public sealed class KeyValueCache : IDisposable
             throw new InvalidOperationException($"The key/value format gave a row width of {width} for {headDim} values per head.");
         }
 
+        // A format of stored rows on this device: the keys and values are tensors of that type, [rows, capacity, headDim]
+        // values, which the device's kernels write and read as the type stores them; never written by the fused projection
+        // (it writes float32 words).
+        if ((layout as IStoredKeyValueLayout)?.StoredRow(headDim, device) is { } row)
+        {
+            long bytes = (long)rows * capacity * row.ByteCount(headDim);
+            if (device.Backend.StoredKeyValueRefusal(row, headDim, bytes) is { } why)
+            {
+                throw new NotSupportedException($"A key/value cache of {row.Name} on {device}: {why}.");
+            }
+
+            Keys = Tensor.Empty([rows, capacity, headDim], row, device, zeroed: true, track: false);
+            Values = Tensor.Empty([rows, capacity, headDim], row, device, zeroed: true, track: false);
+            return;
+        }
+
+        FusedWriteLayout = layout as IFusedWriteLayout;
         Keys = Tensor.Empty([rows, capacity, width], device, zeroed: true, track: false);
         Values = Tensor.Empty([rows, capacity, width], device, zeroed: true, track: false);
         if (layout is IScaledLayout)
@@ -123,7 +139,7 @@ public sealed class KeyValueCache : IDisposable
     public Tensor? ValueScales { get; private set; }
 
     /// <summary>Device memory used, in bytes.</summary>
-    public long Bytes => 4L * (Keys.Size + Values.Size + (KeyScales?.Size ?? 0) + (ValueScales?.Size ?? 0));
+    public long Bytes => 4L * ((long)Keys.Storage.Length + Values.Storage.Length + (KeyScales?.Storage.Length ?? 0) + (ValueScales?.Storage.Length ?? 0));
 
     /// <summary>
     /// Positions the cache holds now (its slots): what its context needed so far, rounded up, while its caches grow on
@@ -147,13 +163,14 @@ public sealed class KeyValueCache : IDisposable
 
         static Tensor Grown(Tensor rows, int capacity)
         {
-            int n = rows.Shape[0], old = rows.Shape[1], inner = rows.Size / (n * old);
+            int n = rows.Shape[0], old = rows.Shape[1];
             int[] shape = [.. rows.Shape];
             shape[1] = capacity;
-            var grown = Tensor.Empty(shape, rows.Device, zeroed: true, track: false);
+            var grown = rows.Storage.Typed ? Tensor.Empty(shape, rows.Storage.Type, rows.Device, zeroed: true, track: false)
+                : Tensor.Empty(shape, rows.Device, zeroed: true, track: false);
             try
             {
-                rows.Backend.Copy2D(rows.Storage, 0, old * inner, grown.Storage, 0, capacity * inner, n, old * inner, accumulate: false);
+                CopySlots(rows, 0, grown, 0, n, old);
             }
             catch
             {
@@ -187,7 +204,16 @@ public sealed class KeyValueCache : IDisposable
 
         static void Copy(Tensor? from, Tensor? to)
         {
-            if (from is not null && to is not null)
+            if (from is null || to is null)
+            {
+                return;
+            }
+
+            if (from.Storage.Typed)
+            {
+                from.Backend.CopyTo(from.Storage, to.Storage, from.Storage.Length);      // the stored words as they are, never rounded again
+            }
+            else
             {
                 to.Load(from.ToArray());
             }
@@ -213,9 +239,54 @@ public sealed class KeyValueCache : IDisposable
                 return;
             }
 
+            if (rows.Storage.Typed)
+            {
+                CopySlots(rows, from, rows, 0, rows.Shape[0], count);           // each row read whole before it is written
+                return;
+            }
+
             int n = rows.Shape[0], capacity = rows.Shape[1], inner = rows.Size / (n * capacity);
             using var moved = rows.Narrow(1, from, count);
             rows.Backend.Copy2D(moved.Storage, 0, count * inner, rows.Storage, 0, capacity * inner, n, count * inner, accumulate: false);
+        }
+    }
+
+    /// <summary>
+    /// Slots [<paramref name="from"/>, + <paramref name="count"/>) of each of the first <paramref name="rows"/> rows of
+    /// <paramref name="source"/> ([rows, slots, …]) into slots [<paramref name="to"/>, + count) of <paramref name="target"/>
+    /// (the same rows and slot width, on one device): float32 values by the device's Copy2D; a stored type's rows as their
+    /// words are, a row at a time through a pooled buffer (returned in finally), so nothing is rounded again and a row may
+    /// move within its own tensor.
+    /// </summary>
+    internal static void CopySlots(Tensor source, int from, Tensor target, int to, int rows, int count)
+    {
+        if (count <= 0 || rows <= 0)
+        {
+            return;
+        }
+
+        int sourceSlots = source.Shape[1], targetSlots = target.Shape[1];
+        if (!source.Storage.Typed)
+        {
+            int inner = source.Size / (source.Shape[0] * sourceSlots);
+            source.Backend.Copy2D(source.Storage, from * inner, sourceSlots * inner, target.Storage, to * inner, targetSlots * inner, rows, count * inner, accumulate: false);
+            return;
+        }
+
+        int words = source.Storage.Length / (source.Shape[0] * sourceSlots);   // a slot's words: a stored row of whole words
+        var buffer = System.Buffers.ArrayPool<float>.Shared.Rent(count * words);
+        try
+        {
+            var span = buffer.AsSpan(0, count * words);
+            for (int r = 0; r < rows; r++)
+            {
+                source.Backend.DownloadRange(source.Storage, (r * sourceSlots + from) * words, span);
+                target.Backend.UploadRange(span, target.Storage, (r * targetSlots + to) * words);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<float>.Shared.Return(buffer);
         }
     }
 

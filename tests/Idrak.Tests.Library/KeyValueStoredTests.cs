@@ -1,0 +1,502 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Runtime.InteropServices;
+using Idrak;
+using Idrak.Abstraction.Devices;
+using Idrak.Generation;
+using Idrak.Layers;
+using Idrak.Models.Abstractions;
+
+// The key/value caches of stored rows (KeyValueLayouts.Stored: int8 rows with a float32 scale a row, bfloat16, and float16
+// on a device without float16 kernels of its own): the write rounds each row once into the type, bit for bit as
+// KeyValueLayouts.RoundRows; every attention reads the cache as stored, against a float64 reference over the cache as stored
+// (float32 arithmetic) and within the format's bound of the keys and values as given; the layers over such a cache as
+// over a float32 one within its rounding; the names, and a device that holds no such cache refusing it up front.
+internal abstract partial class Tests
+{
+    internal static readonly (string Name, Action<Device> Run)[] KeyValueStoredGroup =
+    [
+        ("kv stored: int8 rows (a float32 scale a row), bfloat16 and, without float16 kernels, float16 rows: the write rounds each key and value row once into the type, bit for bit as KeyValueLayouts.RoundRows (an int8 row by its largest magnitude, a per-element type to nearest); decoding, a prompt's tiled pass and image spans read the cache as stored, against the float64 reference over the cache as stored and within the format's bound over the keys and values as given", KeyValueStoredAttention),
+        ("kv stored: the layers attend over a stored cache, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and the composed path, an image block), a position bias", KeyValueStoredLayers),
+        ("kv stored: the built-in names (float32, float16, int8, bfloat16, auto) and IDRAK_KV_CACHE_TYPE's default layout; the cache's rounding of a row; a cache's rows are whole words; a device that holds no such cache refuses it when its format is chosen and when a cache is made, naming why", KeyValueStoredNames),
+    ];
+
+    // The small decoder with a head size of 8: an int8 row (its scale and 8 codes) and a bfloat16 row are whole words.
+    private static DecoderSpec StoredSpec => SmallSpec with { HeadDim = 8 };
+
+    // The stored layouts `device` holds a cache of head size `dim` in: int8 and bfloat16 rows, and float16 where the device
+    // has no float16 kernels of its own (its float16 cache is then stored rows of float16).
+    private static List<(KeyValueLayout Layout, IElementType Row)> StoredLayouts(Device device, int dim)
+    {
+        var held = new List<(KeyValueLayout, IElementType)>();
+        foreach (string name in new[] { "int8", "bfloat16", "float16" })
+        {
+            var layout = KeyValueLayouts.Of(name);
+            if (((IStoredKeyValueLayout)layout).StoredRow(dim, device) is { } row && device.Backend.StoredKeyValueRefusal(row, dim, 0) is null)
+            {
+                held.Add((layout, row));
+            }
+        }
+
+        return held;
+    }
+
+    // Half a rounding step of a row's value, relative: a float's half ulp (2^-(mantissa + 1)), an integer code with a scale
+    // a row's half step of its largest code (the row's largest value at the largest code).
+    private static double HalfStep(IElementType row)
+    {
+        var code = row.Description.Code;
+        return code.Kind == NumberKind.Float ? Math.Pow(2, -(code.Mantissa + 1)) : 0.5 / ((1 << (code.Bits - (code.Signed ? 1 : 0))) - 1);
+    }
+
+    // The values rows of `dim` values come back as after one rounding into `row` (the cache's rounding, then the type's reader).
+    private static float[] Rounded(IElementType row, float[] values, int dim)
+    {
+        var result = new float[values.Length];
+        var bytes = new byte[row.ByteCount(dim)];
+        for (int at = 0; at < values.Length; at += dim)
+        {
+            KeyValueLayouts.RoundRows(row, values.AsSpan(at, dim), bytes);
+            row.Read(bytes, result.AsSpan(at, dim));
+        }
+
+        return result;
+    }
+
+    internal static void KeyValueStoredAttention(Device device)
+    {
+        var lines = new List<string>();
+        var random = new Random(29);
+        foreach (int dim in new[] { 64, 128, 80 })
+        {
+            var layouts = StoredLayouts(device, dim);
+            if (layouts.Count == 0)
+            {
+                Skip($"{device} holds no key/value cache of stored rows (its StoredKeyValueRefusal)");
+            }
+
+            foreach (var (layout, row) in layouts)
+            {
+                StoredWrites(device, random, layout, row, dim, lines);
+                StoredCausal(device, random, layout, row, dim, lines);
+                StoredSpans(device, random, layout, row, dim, lines);
+            }
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, lines);
+        }
+    }
+
+    // The cache's bytes after its write (two cache rows, 37 positions written as a prompt at slot 3, then one more at 40),
+    // each row bit for bit the type's own writer's; the slots never written stay zero.
+    private static void StoredWrites(Device device, Random random, KeyValueLayout layout, IElementType row, int dim, List<string> lines)
+    {
+        const int heads = 2, first = 3, steps = 37, capacity = 48;
+        float[] k = Spread(random, heads * steps * dim, 3f), v = Spread(random, heads * steps * dim, 0.25f);
+        float[] k1 = Spread(random, heads * dim, 7f), v1 = Spread(random, heads * dim, 1e-3f);
+        using var cache = new KeyValueCache(heads, capacity, dim, device, layout);
+        Check(cache.Keys.Storage.Typed && cache.Keys.Storage.Type.Description == row.Description,
+            $"a {layout.Name} cache holds rows of {row.Name}, not {cache.Keys.Storage.Type.Name}");
+        using (var kt = Tensor.From(k, [heads, steps, dim], device))
+        using (var vt = Tensor.From(v, [heads, steps, dim], device))
+        using (var at = Tensor.From([first + 0f], [1], device))
+        {
+            cache.Layout.Write(kt, vt, cache, at);
+        }
+
+        using (var kt = Tensor.From(k1, [heads, 1, dim], device))
+        using (var vt = Tensor.From(v1, [heads, 1, dim], device))
+        using (var at = Tensor.From([first + steps + 0f], [1], device))
+        {
+            cache.Layout.Write(kt, vt, cache, at);
+        }
+
+        int rowBytes = checked((int)row.ByteCount(dim));
+        var expected = new byte[rowBytes];
+        foreach (var (name, tensor, given, single) in new[] { ("keys", cache.Keys, k, k1), ("values", cache.Values, v, v1) })
+        {
+            int differ = 0;
+            var words = new float[tensor.Storage.Length];
+            tensor.Backend.Download(tensor.Storage, words);
+            var bytes = MemoryMarshal.AsBytes(words.AsSpan());
+            for (int h = 0; h < heads; h++)
+            {
+                for (int slot = 0; slot < capacity; slot++)
+                {
+                    var stored = bytes.Slice((h * capacity + slot) * rowBytes, rowBytes);
+                    if (slot >= first && slot < first + steps)
+                    {
+                        KeyValueLayouts.RoundRows(row, given.AsSpan((h * steps + slot - first) * dim, dim), expected);
+                    }
+                    else if (slot == first + steps)
+                    {
+                        KeyValueLayouts.RoundRows(row, single.AsSpan(h * dim, dim), expected);
+                    }
+                    else
+                    {
+                        expected.AsSpan().Clear();
+                    }
+
+                    if (!stored.SequenceEqual(expected))
+                    {
+                        differ++;
+                    }
+                }
+            }
+
+            Check(differ == 0, $"a {layout.Name} cache (head size {dim}): {differ} of {heads * capacity} {name} rows differ from the cache's rounding (KeyValueLayouts.RoundRows)");
+        }
+
+        lines.Add($"{layout.Name} dim {dim}: the write's rows bit for bit");
+    }
+
+    // Decoding (one step, two query heads a cache row) and a prompt (12 steps: the tiled pass where the device has it)
+    // after 288 positions over two cache rows; plain and with a window of 100 and scores capped at 3.
+    private static void StoredCausal(Device device, Random random, KeyValueLayout layout, IElementType row, int dim, List<string> lines)
+    {
+        const int heads = 2, group = 2, before = 288, capacity = 320, window = 100;
+        float scale = 1f / MathF.Sqrt(dim);
+        foreach (int steps in new[] { 1, 12 })
+        {
+            int filled = before + steps, rows = group * steps;
+            float[] q = Spread(random, heads * rows * dim, 1f), k = Spread(random, heads * filled * dim, 1f), v = Spread(random, heads * filled * dim, 2f);
+            float[] rk = Rounded(row, k, dim), rv = Rounded(row, v, dim);
+            using var qt = Tensor.From(q, [heads, rows, dim], device);
+            using var kt = Tensor.From(k, [heads, filled, dim], device);
+            using var vt = Tensor.From(v, [heads, filled, dim], device);
+            using var zero = Tensor.From([0f], [1], device);
+            using var position = Tensor.From([before + 0f], [1], device);
+            using var cache = new KeyValueCache(heads, capacity, dim, device, layout);
+            cache.Layout.Write(kt, vt, cache, zero);
+            foreach (var (name, variant) in new[] { ("causal", default(AttentionVariant)), ($"window {window}, cap 3", new AttentionVariant(window, 3f)) })
+            {
+                (int, int) Range(int h, int i)
+                {
+                    int limit = before + i % steps + 1;
+                    return (variant.Window > 0 && limit > variant.Window ? limit - variant.Window : 0, limit);
+                }
+
+                double[] stored = SpanReference(q, rk, rv, heads, heads, rows, filled, dim, scale, Range, variant.Softcap);
+                double[] given = SpanReference(q, k, v, heads, heads, rows, filled, dim, scale, Range, variant.Softcap);
+                using var y = steps >= 8 && dim <= device.Backend.Capabilities.TiledAttentionHeadDim
+                    ? Tensor.AttentionTiled(qt, cache.Keys, cache.Values, position, steps, scale, variant)
+                    : Tensor.AttentionDecode(qt, cache, position, steps, scale, variant);
+                float[] got = y.ToArray();
+                double own = RelativeRms(got, stored);
+                double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);
+                string what = steps == 1 ? "decoding" : "a prompt";
+                lines.Add($"{layout.Name} dim {dim} {what} {name}: {own:E2} (stored), {total:E2} of a bound {bound:E2} (given)");
+                Check(own <= 1e-5, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored");
+                Check(total <= bound, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given, past the format's bound {bound:E2}");
+            }
+        }
+    }
+
+    // An image prefill's ranges over a stored cache (two sequences, one cache row each read by two query heads): causal, an
+    // image block seen whole, a row of nothing, the second sequence a window of 30; plain and capped at 2.5.
+    private static void StoredSpans(Device device, Random random, KeyValueLayout layout, IElementType row, int dim, List<string> lines)
+    {
+        const int sequences = 2, group = 2, before = 17, steps = 40, capacity = 64;
+        int kvHeads = sequences, heads = kvHeads * group, filled = before + steps;
+        float scale = 1f / MathF.Sqrt(dim);
+        var starts = new float[sequences * steps];
+        var ends = new float[sequences * steps];
+        for (int b = 0; b < sequences; b++)
+        {
+            for (int i = 0; i < steps; i++)
+            {
+                int end = before + (i is >= 10 and < 25 ? 25 : i + 1), start = b == 1 && end > 30 ? end - 30 : 0;
+                (starts[b * steps + i], ends[b * steps + i]) = i == 5 ? (0f, 0f) : (start, end);
+            }
+        }
+
+        float[] q = Spread(random, heads * steps * dim, 1f), k = Spread(random, kvHeads * filled * dim, 1f), v = Spread(random, kvHeads * filled * dim, 2f);
+        float[] rk = Rounded(row, k, dim), rv = Rounded(row, v, dim);
+        using var qt = Tensor.From(q, [heads, steps, dim], device);
+        using var kt = Tensor.From(k, [kvHeads, filled, dim], device);
+        using var vt = Tensor.From(v, [kvHeads, filled, dim], device);
+        using var st = Tensor.From(starts, [sequences * steps], device);
+        using var en = Tensor.From(ends, [sequences * steps], device);
+        using var zero = Tensor.From([0f], [1], device);
+        using var cache = new KeyValueCache(kvHeads, capacity, dim, device, layout);
+        cache.Layout.Write(kt, vt, cache, zero);
+        (int, int) Range(int h, int i) => ((int)starts[h / (heads / sequences) * steps + i], (int)ends[h / (heads / sequences) * steps + i]);
+        foreach (float cap in new[] { 0f, 2.5f })
+        {
+            double[] stored = SpanReference(q, rk, rv, heads, kvHeads, steps, filled, dim, scale, Range, cap);
+            double[] given = SpanReference(q, k, v, heads, kvHeads, steps, filled, dim, scale, Range, cap);
+            using var y = cache.Layout.AttendSpans(qt, cache, st, en, scale, new AttentionVariant(0, cap), null);
+            float[] got = y.ToArray();
+            double own = RelativeRms(got, stored);
+            double bound = FormatBound(q, k, v, rk, rv, heads, steps, filled, dim, scale, kvHeads), total = LargestGap(got, given);
+            lines.Add($"{layout.Name} dim {dim} spans cap {cap}: {own:E2} (stored), {total:E2} of a bound {bound:E2} (given)");
+            Check(own <= 1e-5, $"image spans over a {layout.Name} cache (dim {dim}, cap {cap}): {own:E2} from the float64 reference over the cache as stored");
+            Check(total <= bound, $"image spans over a {layout.Name} cache (dim {dim}, cap {cap}): {total:E2} from the float64 reference over the keys and values as given, past the format's bound {bound:E2}");
+            Check(got.AsSpan(5 * dim, dim).IndexOfAnyExcept(0f) < 0, "a row of no slots gets zeros");
+        }
+    }
+
+    // The format's bound on attention's output from rounding the keys and values once (to first order, with half again for
+    // the rest): a score moves by at most scale · |q|₁ · the largest key's rounding, so each weight by at most twice that
+    // relative, the output by that times the largest value, plus the largest value's rounding.
+    private static double FormatBound(float[] q, float[] k, float[] v, float[] rk, float[] rv, int heads, int rows, int keyRows, int dim, float scale, int kvHeads = 0)
+    {
+        double keyGap = 0, valueGap = 0, largestValue = 0, largestQ = 0;
+        for (int i = 0; i < k.Length; i++)
+        {
+            keyGap = Math.Max(keyGap, Math.Abs(k[i] - rk[i]));
+            valueGap = Math.Max(valueGap, Math.Abs(v[i] - rv[i]));
+            largestValue = Math.Max(largestValue, Math.Abs(v[i]));
+        }
+
+        for (int r = 0; r < q.Length / dim; r++)
+        {
+            double sum = 0;
+            for (int j = 0; j < dim; j++)
+            {
+                sum += Math.Abs(q[r * dim + j]);
+            }
+
+            largestQ = Math.Max(largestQ, sum);
+        }
+
+        double score = scale * largestQ * keyGap;
+        return 1.5 * (valueGap + 2 * score * largestValue);
+    }
+
+    private static double LargestGap(float[] got, double[] expected)
+    {
+        double largest = 0;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            largest = Math.Max(largest, Math.Abs(got[i] - expected[i]));
+        }
+
+        return largest;
+    }
+
+    internal static void KeyValueStoredLayers(Device device)
+    {
+        var layouts = StoredLayouts(device, 8);
+        if (layouts.Count == 0)
+        {
+            Skip($"{device} holds no key/value cache of stored rows (its StoredKeyValueRefusal)");
+        }
+
+        var float32 = KeyValueLayouts.For(KeyValueFormat.Float32);
+        var lines = new List<string>();
+        foreach (var (stored, row) in layouts)
+        {
+            // Twenty half steps of the format's rounding, relative (float16's: the float16 cache's own 1e-2).
+            float tolerance = (float)(20 * HalfStep(row));
+
+            float[][] Decode(Func<Tensor, DecodingContext, Tensor> model, IKeyValueLayout layout, float[][] inputs, int[] shape, bool prompt, bool opens)
+            {
+                using var context = new DecodingContext(device, 1, 16, layout);
+                var outputs = new List<float[]>();
+                using var noGrad = Autograd.NoGrad();
+                for (int at = 0; at < inputs.Length;)
+                {
+                    int count = prompt ? inputs.Length : 1;
+                    using var scope = new TensorScope();
+                    float[] x = [.. inputs.Skip(at).Take(count).SelectMany(row => row)];
+                    if (opens)
+                    {
+                        context.BeginStep(count);
+                    }
+
+                    float[] y = model(Tensor.From(x, [1, count, .. shape[2..]], device), context).ToArray();
+                    if (opens)
+                    {
+                        context.EndStep(count);
+                    }
+
+                    int per = y.Length / count;
+                    for (int i = 0; i < count; i++)
+                    {
+                        outputs.Add(y[(i * per)..((i + 1) * per)]);
+                    }
+
+                    at += count;
+                }
+
+                return [.. outputs];
+            }
+
+            void Compare(string name, Func<Tensor, DecodingContext, Tensor> model, float[][] inputs, int[] shape, bool opens = false)
+            {
+                foreach (bool prompt in new[] { false, true })
+                {
+                    var reference = Decode(model, float32, inputs, shape, prompt, opens);
+                    var got = Decode(model, stored, inputs, shape, prompt, opens);
+                    float largest = 0f;
+                    for (int i = 0; i < inputs.Length; i++)
+                    {
+                        for (int j = 0; j < reference[i].Length; j++)
+                        {
+                            largest = MathF.Max(largest, MathF.Abs(reference[i][j] - got[i][j]) / MathF.Max(1f, MathF.Abs(reference[i][j])));
+                        }
+
+                        AssertClose(reference[i], got[i], tolerance, $"{stored.Name}: {name}, {(prompt ? "prompt" : "token by token")}, position {i}");
+                    }
+
+                    lines.Add($"{stored.Name} {name} {(prompt ? "prompt" : "steps")}: {largest:E2} from the float32 cache's (tolerance {tolerance:E2})");
+                }
+            }
+
+            int[] ids = [1, 5, 3, 7, 2, 9, 4, 8, 6, 10];
+            float[][] tokens = [.. ids.Select(id => new[] { (float)id })];
+            var (attentionModel, _) = TinyLanguageModel(device);
+            using (attentionModel)
+            {
+                Compare("multi-head attention", attentionModel.ForwardCached, tokens, [1, 1]);
+            }
+
+            bool saved = CausalSelfAttention.WindowKernels;
+            try
+            {
+                foreach (bool kernels in new[] { true, false })
+                {
+                    CausalSelfAttention.WindowKernels = kernels;
+                    foreach (var (name, spec) in new[] { ("decoder", StoredSpec), ("decoder, window 3, cap 5", StoredSpec with { SlidingWindow = 3, AttentionSoftcap = 5f }) })
+                    {
+                        using var decoder = spec.Build(new RandomWeights(41), new DecoderBuildOptions { Device = device });
+                        Compare($"{name}{(kernels ? "" : ", window kernels off")}", decoder.ForwardCached, tokens, [1, 1]);
+                    }
+                }
+            }
+            finally
+            {
+                CausalSelfAttention.WindowKernels = saved;
+            }
+
+            // An image block in the prompt (seen whole), then tokens a step at a time: the decoder's image spans.
+            foreach (var (name, spec) in new[] { ("decoder with an image", StoredSpec), ("decoder with an image, window 3, cap 5", StoredSpec with { SlidingWindow = 3, AttentionSoftcap = 5f }) })
+            {
+                using var decoder = spec.Build(new RandomWeights(41), new DecoderBuildOptions { Device = device });
+                float[] features = RandomArray(new Random(9), 4 * spec.Dim);
+                float[] Run(IKeyValueLayout layout)
+                {
+                    using var context = new DecodingContext(device, 1, 16, layout);
+                    using var noGrad = Autograd.NoGrad();
+                    using var scope = new TensorScope();
+                    var image = Tensor.From(features, [4, spec.Dim], device);
+                    var outputs = new List<float>(decoder.ForwardCached(Tensor.From([1f, 5, 0, 0, 0, 0, 3, 7, 2, 9], [1, 10], device), [new PromptImage(2, image)],
+                        new ImageBlocksRule(), context).ToArray());
+                    foreach (int id in new[] { 4, 8, 6 })
+                    {
+                        outputs.AddRange(decoder.ForwardCached(Tensor.From([(float)id], [1, 1], device), context).ToArray());
+                    }
+
+                    return [.. outputs];
+                }
+
+                float[] reference = Run(float32), got = Run(stored);
+                AssertClose(reference, got, tolerance, $"{stored.Name}: {name}");
+                lines.Add($"{stored.Name} {name}: within {tolerance:E2} of the float32 cache's");
+            }
+
+            // A position bias: a causal multi-head attention layer and a decoder block over hidden states.
+            const int d = 16, heads = 4;
+            var random = new Random(31);
+            float[][] states = [.. Enumerable.Range(0, 9).Select(_ => RandomArray(random, d))];
+            var relative = new RelativePositionBias(heads, 4, bidirectional: false, device, new Random(2));
+            using (var layer = new MultiHeadAttention(new Linear(d, 3 * d, device: device, random: random), new Linear(d, d, device: device, random: random), heads, causal: true)
+                   { PositionBias = relative })
+            {
+                Compare("multi-head attention with a position bias", layer.ForwardCached, states, [1, 1, d], opens: true);
+            }
+
+            var bias = new RelativePositionBias(heads, 3, bidirectional: false, device, new Random(5));
+            var attention = new CausalSelfAttention(d, heads, heads, d / heads, null, 9, device: device, random: random) { PositionBias = bias };
+            using (var block = new Sequential(new DecoderBlock(new RMSNorm(d, device: device), attention, new RMSNorm(d, device: device),
+                       new FeedForward(d, 2 * d, false, FeedForwardActivation.Gelu, device: device, random: random))))
+            {
+                Compare("a decoder block with a position bias", block.ForwardCached, states, [1, 1, d]);
+            }
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, lines);
+        }
+    }
+
+    internal static void KeyValueStoredNames(Device device)
+    {
+        Check(KeyValueLayouts.BuiltIns.Select(l => l.Name).SequenceEqual(["float32", "float16", "int8", "bfloat16", "auto"]),
+            $"the built-in layouts: {string.Join(", ", KeyValueLayouts.BuiltIns.Select(l => l.Name))}");
+        Check(ReferenceEquals(KeyValueLayouts.Of(" INT8 "), KeyValueLayouts.Of("int8")) && ReferenceEquals(KeyValueLayouts.Of("BFloat16"), KeyValueLayouts.Stored(Idrak.Abstraction.Types.BF16.Type))
+              && KeyValueLayouts.NameOf(KeyValueLayouts.Of("int8")) == "int8" && KeyValueLayouts.FormatOf(KeyValueLayouts.Of("int8")) == KeyValueFormat.Custom,
+            "by name, case and spaces ignored; the built-in stored layout of a type; a report's name");
+        var refused = Failure<NotSupportedException>(() => KeyValueLayouts.Of("int4"));
+        Check(refused.Message.Contains("'int4' is not registered", StringComparison.Ordinal) && refused.Message.Contains("int8, bfloat16", StringComparison.Ordinal), refused.Message);
+
+        // The cache's rounding of an int8 row: the scale its largest magnitude over 127, each code the nearest, a tie to even
+        // (-2 / (4 / 127) = -63.5 → -64); a row of zeros all zeros; bfloat16 its nearest number.
+        var int8Row = Idrak.Abstraction.Types.I8.Type.ForRow(4);
+        var bytes = new byte[int8Row.ByteCount(4)];
+        KeyValueLayouts.RoundRows(int8Row, [1f, -2f, 0.5f, 4f], bytes);
+        Check(BitConverter.ToSingle(bytes, 0) == 4f / 127f && ((sbyte[])[(sbyte)bytes[4], (sbyte)bytes[5], (sbyte)bytes[6], (sbyte)bytes[7]]).SequenceEqual(new sbyte[] { 32, -64, 16, 127 }),
+            $"an int8 row: {string.Join(" ", bytes)}");
+        KeyValueLayouts.RoundRows(int8Row, [0f, 0f, 0f, 0f], bytes);
+        Check(bytes.All(b => b == 0), "a row of zeros");
+        var brain = new byte[4];
+        KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.BF16.Type, [1f + 1f / 256, 3f], brain);
+        Check(BitConverter.ToUInt16(brain, 0) == 0x3F80 && BitConverter.ToUInt16(brain, 2) == 0x4040, $"bfloat16: {BitConverter.ToString(brain)} (1 + 2^-8 a tie to even 1)");
+
+        // A row of whole words: an odd head size of bfloat16 takes a half word.
+        var odd = Failure<NotSupportedException>(() => KeyValueLayouts.Of("bfloat16").RowWidth(5));
+        Check(odd.Message.Contains("whole four-byte words", StringComparison.Ordinal), odd.Message);
+        Check(KeyValueLayouts.Of("int8").RowWidth(128) == 33 && KeyValueLayouts.Of("bfloat16").RowWidth(128) == 64, "a row's words: int8's 128 values and scale, bfloat16's 128 values");
+
+        string? saved = Environment.GetEnvironmentVariable(KeyValueLayouts.FormatVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(KeyValueLayouts.FormatVariable, "int8");
+            Check(ReferenceEquals(KeyValueLayouts.DefaultLayout, KeyValueLayouts.Of("int8")) && KeyValueLayouts.DefaultFormat == KeyValueFormat.Custom,
+                "IDRAK_KV_CACHE_TYPE=int8: the default layout");
+            Environment.SetEnvironmentVariable(KeyValueLayouts.FormatVariable, "int3");
+            var bad = Failure<InvalidOperationException>(() => KeyValueLayouts.DefaultLayout);
+            Check(bad.Message.Contains("int3", StringComparison.Ordinal) && bad.Message.Contains("bfloat16", StringComparison.Ordinal), bad.Message);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(KeyValueLayouts.FormatVariable, saved);
+        }
+
+        // A device that holds no cache of a type's rows refuses it, naming why: when a decoder's format is chosen and when a
+        // cache is made; one that holds it makes the cache of that type.
+        using var decoder = StoredSpec.Build(new RandomWeights(41), new DecoderBuildOptions { Device = device });
+        var layers = decoder.Descendants().OfType<IAttentionCacheInfo>().ToList();
+        Check(layers.Count > 0, "the decoder's attention layers");
+        using (var narrow = SmallSpec.Build(new RandomWeights(41), new DecoderBuildOptions { Device = device }))
+        {
+            // Head size 6: an int8 row (its scale and 6 codes) is 10 bytes, so the format is refused when it is chosen.
+            var notWords = Failure<NotSupportedException>(() => KeyValueLayouts.ChosenAt(KeyValueLayouts.Of("int8"), [.. narrow.Descendants().OfType<IAttentionCacheInfo>()], 64));
+            Check(notWords.Message.Contains("whole four-byte words", StringComparison.Ordinal) && notWords.Message.Contains("float32", StringComparison.Ordinal), notWords.Message);
+        }
+
+        foreach (var layout in new[] { KeyValueLayouts.Of("int8"), KeyValueLayouts.Of("bfloat16") })
+        {
+            var row = ((IStoredKeyValueLayout)layout).StoredRow(StoredSpec.HeadDim, device)!;
+            if (device.Backend.StoredKeyValueRefusal(row, StoredSpec.HeadDim, 0) is { } why)
+            {
+                var chosen = Failure<NotSupportedException>(() => KeyValueLayouts.ChosenAt(layout, layers, 64));
+                var made = Failure<NotSupportedException>(() => new KeyValueCache(2, 8, StoredSpec.HeadDim, device, layout));
+                Check(chosen.Message.Contains(why, StringComparison.Ordinal) && made.Message.Contains(why, StringComparison.Ordinal) && !KeyValueLayouts.Holds(layout, layers, 64),
+                    $"{layout.Name} on {device}: {chosen.Message} | {made.Message}");
+            }
+            else
+            {
+                Check(ReferenceEquals(KeyValueLayouts.ChosenAt(layout, layers, 64), layout) && KeyValueLayouts.Holds(layout, layers, 64), $"{layout.Name} held on {device}");
+                using var cache = new KeyValueCache(2, 8, StoredSpec.HeadDim, device, layout);
+                Check(cache.Keys.Storage.Type.Description == row.Description && cache.FusedWriteLayout is null && cache.Bytes == 2L * cache.Keys.Storage.Length * 4,
+                    $"{layout.Name}'s cache on {device}: rows of {cache.Keys.Storage.Type.Name}, never the fused write, {cache.Bytes} bytes");
+            }
+        }
+    }
+}

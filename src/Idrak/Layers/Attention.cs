@@ -134,6 +134,11 @@ public sealed class MultiHeadAttention : Module, ICachedModule, IAttentionCacheI
     /// <inheritdoc />
     bool IAttentionCacheInfo.SupportsSpans() => false;
 
+    /// <inheritdoc />
+    /// <remarks>The projections' device asked for one cache tensor of every head's rows (keys and values alike).</remarks>
+    string? IAttentionCacheInfo.StoredCacheRefusal(IStoredKeyValueLayout layout, long positions) =>
+        layout.StoredRow(HeadDim, _qkv.Device) is { } row ? _qkv.Device.Backend.StoredKeyValueRefusal(row, HeadDim, Heads * positions * row.ByteCount(HeadDim)) : null;
+
     /// <summary>
     /// The factor on each query·key product before the softmax: 1 / √<see cref="HeadDim"/> unless set (a family that
     /// scales nothing sets 1).

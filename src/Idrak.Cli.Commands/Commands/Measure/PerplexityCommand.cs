@@ -93,7 +93,7 @@ internal sealed class PerplexityCommand : Command
         // The cache generation takes for this model and choice (--kv, IDRAK_KV_CACHE_TYPE, else the gate's), so the score
         // carries what the cache's format costs.
         var cache = ModelChoices.CreateGenerator(model, choice).ChosenCacheLayout;
-        string kv = KeyValueLayouts.FormatOf(cache).ToString().ToLowerInvariant();
+        string kv = KeyValueLayouts.NameOf(cache);
         var result = Measure(model, ids, window, context.Device, (done, total) => context.Detail($"  {done} of {total} tokens"), from, cache);
         context.Write(string.Create(CultureInfo.InvariantCulture, $"{choice.Model} on {context.Device}, KV cache {kv}: perplexity {result.Perplexity:F3}"));
         context.Write(string.Create(CultureInfo.InvariantCulture, $"{result.Scored} tokens scored in {result.Windows} window(s) of up to {window} · mean negative log-likelihood {result.MeanNll:F4} · {result.Seconds:F1} s"));

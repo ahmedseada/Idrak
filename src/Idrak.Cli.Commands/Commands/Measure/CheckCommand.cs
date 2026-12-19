@@ -208,7 +208,7 @@ internal sealed class CheckCommand : Command
         {
             ["model"] = choice.Model,
             ["device"] = device.ToString(),
-            ["kv"] = KeyValueLayouts.FormatOf(cache).ToString().ToLowerInvariant(),
+            ["kv"] = KeyValueLayouts.NameOf(cache),
             ["ok"] = failures == 0,
             ["failures"] = failures,
             ["texts"] = texts,

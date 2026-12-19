@@ -321,11 +321,7 @@ public sealed class KeyValuePages : IDisposable
             Copy(source.ValueScales!, target.ValueScales!);
         }
 
-        void Copy(Tensor a, Tensor b)
-        {
-            int rows = a.Shape[0], aSlots = a.Shape[1], bSlots = b.Shape[1], inner = a.Size / (rows * aSlots);
-            a.Backend.Copy2D(a.Storage, from * inner, aSlots * inner, b.Storage, to * inner, bSlots * inner, rows, count * inner, accumulate: false);
-        }
+        void Copy(Tensor a, Tensor b) => KeyValueCache.CopySlots(a, from, b, to, a.Shape[0], count);
     }
 
     // Publishes what the pool holds after a context opened (Telemetry.KeyValuePages, at the inference level).

@@ -151,6 +151,22 @@ public interface IMergedHeadsLayout : IKeyValueLayout
 public interface IFusedWriteLayout : IKeyValueLayout;
 
 /// <summary>
+/// A key/value cache format whose cache holds rows of an element type (<see cref="IElementType.ForRow"/>): the cache's
+/// <see cref="KeyValueCache.Keys"/> and <see cref="KeyValueCache.Values"/> are tensors of that type, [rows, capacity,
+/// headDim] values, each key and value rounded once into it as it is written, and every attention reads the rows as the
+/// type stores them (the device's kernels widen a value only where a product takes it). A device holds such a cache where
+/// its <see cref="Backend.StoredKeyValueRefusal"/> says so; the cache is refused, naming why, where it does not.
+/// </summary>
+public interface IStoredKeyValueLayout : IKeyValueLayout
+{
+    /// <summary>
+    /// The type of a cached row of <paramref name="headDim"/> values on <paramref name="device"/>, or null where the format
+    /// keeps its own words there (float16 on a device with float16 kernels of its own, <see cref="IHalfKeyValueBackend"/>).
+    /// </summary>
+    IElementType? StoredRow(int headDim, Device device);
+}
+
+/// <summary>
 /// A base for a key/value cache format of one's own (<see cref="IKeyValueLayout"/>): it implements <see cref="RowWidth"/>,
 /// <see cref="Write"/> and <see cref="Attend"/>, attending over the cache as its format stores it (from basic operations
 /// every backend has, or kernels of its own; the library never asks a format for a wider copy of what it holds).
@@ -268,7 +284,9 @@ public interface IRowStartsLayout : IKeyValueLayout
 
 /// <summary>
 /// The built-in key/value cache formats' layouts (<see cref="KeyValueFormat"/>): float32, float16, and the precision
-/// gate's choice between them (<see cref="KeyValueFormat.Auto"/>, <see cref="Chosen"/>).
+/// gate's choice between them (<see cref="KeyValueFormat.Auto"/>, <see cref="Chosen"/>); and the built-in stored rows,
+/// int8 rows with a float32 scale a row and bfloat16 (<see cref="Stored"/>: any element type's rows), each key and value
+/// rounded once into the type as it is written.
 /// </summary>
 public static class KeyValueLayouts
 {
@@ -276,18 +294,142 @@ public static class KeyValueLayouts
     private static readonly KeyValueLayout[] BuiltIn = [new Float32Layout(), new Float16Layout()];
     private static readonly KeyValueLayout AutoChoice = new AutoLayout();
 
-    /// <summary>The variable <see cref="DefaultFormat"/> is read from: "IDRAK_KV_CACHE_TYPE" ("float16", "float32" or "auto").</summary>
+    // The built-in stored rows: an int8 row with its float32 scale (I8's ForRow), and bfloat16.
+    private static readonly KeyValueLayout[] StoredBuiltIn = [new StoredLayout(Types.I8.Type), new StoredLayout(Types.BF16.Type)];
+
+    // The float32 layout, whose paths the stored layouts attend by (the device's kernels read the typed cache).
+    private static Float32Layout Plain => (Float32Layout)BuiltIn[(int)KeyValueFormat.Float32];
+
+    /// <summary>The variable <see cref="DefaultFormat"/> and <see cref="DefaultLayout"/> are read from: "IDRAK_KV_CACHE_TYPE" ("float16", "float32", "int8", "bfloat16" or "auto").</summary>
     public const string FormatVariable = "IDRAK_KV_CACHE_TYPE";
 
     private static KeyValueFormat? s_defaultFormat;
 
     /// <summary>
-    /// The built-in layouts, as an input edge walks them asking each its <see cref="KeyValueLayout.Name"/>: float32, float16
-    /// and auto (the gate's choice).
+    /// The built-in layouts, as an input edge walks them asking each its <see cref="KeyValueLayout.Name"/>: float32, float16,
+    /// the stored rows of int8 (a float32 scale a row) and of bfloat16, and auto (the gate's choice).
     /// </summary>
-    public static IReadOnlyList<KeyValueLayout> BuiltIns { get; } = [BuiltIn[0], BuiltIn[1], AutoChoice];
+    public static IReadOnlyList<KeyValueLayout> BuiltIns { get; } = [BuiltIn[0], BuiltIn[1], StoredBuiltIn[0], StoredBuiltIn[1], AutoChoice];
 
-    /// <summary>The built-in layout <paramref name="name"/> names (float32, float16 or auto; case and spaces around ignored).</summary>
+    /// <summary>
+    /// The layout caching keys and values as rows of <paramref name="element"/> (<see cref="IElementType.ForRow"/> of the
+    /// head size: an int8 row holds its float32 scale), each key and value rounded once into the type as it is written and
+    /// read as stored by every attention: the built-in one of that type's description, else one of its own.
+    /// </summary>
+    public static KeyValueLayout Stored(IElementType element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        foreach (var layout in StoredBuiltIn)
+        {
+            if (((StoredLayout)layout).Element.Description == element.Description)
+            {
+                return layout;
+            }
+        }
+
+        return new StoredLayout(element);
+    }
+
+    /// <summary>
+    /// Rounds float32 keys or values into <paramref name="row"/>'s stored rows, whole units of it, as every device's cache
+    /// write does (each row once, the same bytes on every device): a row of integer codes with one float32 scale over the
+    /// row (int8's row, <see cref="IElementType.ForRow"/>) by its largest magnitude, its scale that over the largest code
+    /// (127 for int8) and each code the nearest to the value over the scale, a tie to the even code (a row of zeros: scale
+    /// and codes 0); a per-element type to its nearest number, a tie to the even code (its own writer, as
+    /// <see cref="IElementType.Write(ReadOnlySpan{float}, Span{byte})"/>). The type's own writer of a scaled block searches
+    /// its scale by squared error, which a cache written every step does not pay for.
+    /// </summary>
+    /// <exception cref="ArgumentException">The values are not whole units, or the bytes too few.</exception>
+    public static void RoundRows(IElementType row, ReadOnlySpan<float> values, Span<byte> stored)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var d = row.Description;
+        if (ScaledRow(d) is not var (scaleOffset, codeOffset, codeBytes))
+        {
+            row.Write(values, stored);
+            return;
+        }
+
+        int n = d.Values;
+        if (values.Length % n != 0 || stored.Length < values.Length / n * d.Bytes)
+        {
+            throw new ArgumentException($"{values.Length} values are not whole rows of {n} for {stored.Length} bytes of {row.Name}.", nameof(values));
+        }
+
+        int largest = (1 << (8 * codeBytes - 1)) - 1;
+        for (int r = 0; r < values.Length / n; r++)
+        {
+            var x = values.Slice(r * n, n);
+            var block = stored.Slice(r * d.Bytes, d.Bytes);
+            float extreme = 0f;
+            foreach (float v in x)
+            {
+                extreme = MathF.Max(extreme, MathF.Abs(v));
+            }
+
+            float scale = extreme / largest;
+            System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(block[scaleOffset..], scale);
+            for (int i = 0; i < n; i++)
+            {
+                int code = scale == 0f ? 0 : (int)Math.Clamp(MathF.Round(x[i] / scale, MidpointRounding.ToEven), -largest, largest);
+                var at = block.Slice(codeOffset + i * codeBytes, codeBytes);
+                for (int b = 0; b < codeBytes; b++)
+                {
+                    at[b] = (byte)(code >> (8 * b));
+                }
+            }
+        }
+    }
+
+    // A row of signed integer codes of whole bytes in one plane with one float32 scale over the whole row (no minimum,
+    // sum, offset or group): the scale's byte, the first code's byte and a code's bytes; null for another description.
+    internal static (int Scale, int Codes, int CodeBytes)? ScaledRow(TypeDescription d) =>
+        d is { Scales: [{ Type: { Kind: NumberKind.Float, Bits: 32, Exponent: 8, Mantissa: 23, ExponentBias: 127 }, Pieces: null, Bias: 0 } scale], Mins: null or [], Sums: null or [],
+                Code: { Kind: NumberKind.Integer, Signed: true, Bits: var bits }, CodeOffset: 0, Group: 1,
+                Planes: [{ Group: 1, Stride: 0, Stream: false, Places: null, Radix: 0 } plane] }
+            && scale.Values == d.Values && bits % 8 == 0 && plane.Bits == bits && plane.Offset + d.Values * (bits / 8) <= d.Bytes
+            ? (scale.Offset, plane.Offset, bits / 8) : null;
+
+    /// <summary>The name a report gives <paramref name="layout"/>: its <see cref="KeyValueLayout.Name"/>, or "custom" for a layout of another base.</summary>
+    public static string NameOf(IKeyValueLayout layout)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        return layout is KeyValueLayout named ? named.Name : "custom";
+    }
+
+    /// <summary>
+    /// The layout a generator caches with when it is given none: the format the app set (<see cref="DefaultFormat"/>), else
+    /// the built-in layout <see cref="FormatVariable"/> names (float32, float16, int8, bfloat16 or auto), else auto.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The variable names no built-in layout.</exception>
+    public static IKeyValueLayout DefaultLayout
+    {
+        get
+        {
+            if (s_defaultFormat is { } set)
+            {
+                return For(set);
+            }
+
+            string? name = Environment.GetEnvironmentVariable(FormatVariable)?.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                return AutoChoice;
+            }
+
+            foreach (var layout in BuiltIns)
+            {
+                if (string.Equals(layout.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return layout;
+                }
+            }
+
+            throw new InvalidOperationException($"{FormatVariable}={name}: not a key/value cache format ({string.Join(", ", BuiltIns.Select(l => l.Name))}).");
+        }
+    }
+
+    /// <summary>The built-in layout <paramref name="name"/> names (float32, float16, int8, bfloat16 or auto; case and spaces around ignored).</summary>
     /// <exception cref="NotSupportedException">No built-in layout has that name: the message names them.</exception>
     public static KeyValueLayout Of(string name)
     {
@@ -305,7 +447,8 @@ public static class KeyValueLayouts
 
     /// <summary>
     /// The format a generator caches in when it is given none: what the app sets, else <see cref="FormatVariable"/>
-    /// (IDRAK_KV_CACHE_TYPE: float16 or float32 forces that format, auto the gate's choice), else <see cref="KeyValueFormat.Auto"/>.
+    /// (IDRAK_KV_CACHE_TYPE: float16 or float32 forces that format, auto the gate's choice; a stored built-in, int8 or
+    /// bfloat16, is <see cref="KeyValueFormat.Custom"/>, its layout <see cref="DefaultLayout"/>), else <see cref="KeyValueFormat.Auto"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException">The variable names no built-in format.</exception>
     public static KeyValueFormat DefaultFormat
@@ -331,7 +474,7 @@ public static class KeyValueLayouts
                 }
             }
 
-            throw new InvalidOperationException($"{FormatVariable}={name}: not a key/value cache format (float16, float32 or auto).");
+            throw new InvalidOperationException($"{FormatVariable}={name}: not a key/value cache format ({string.Join(", ", BuiltIns.Select(l => l.Name))}).");
         }
         set => s_defaultFormat = value;
     }
@@ -379,6 +522,20 @@ public static class KeyValueLayouts
         ArgumentNullException.ThrowIfNull(layers);
         if (!ReferenceEquals(layout, AutoChoice))
         {
+            if (layout is StoredLayout stored)
+            {
+                foreach (var layer in layers)
+                {
+                    if ((stored.RowRefusal(layer.HeadDim) ?? layer.StoredCacheRefusal(stored, positions)) is { } reason)
+                    {
+                        throw new NotSupportedException($"A key/value cache of {stored.Name}{(positions > 0 ? $" of {positions} positions" : "")}: {reason}; cache float32 there "
+                            + "(KeyValueFormat.Float32, IDRAK_KV_CACHE_TYPE=float32, or auto).");
+                    }
+                }
+
+                return layout;
+            }
+
             if (positions > 0 && ReferenceEquals(layout, BuiltIn[(int)KeyValueFormat.Float16]))
             {
                 foreach (var layer in layers)
@@ -410,13 +567,27 @@ public static class KeyValueLayouts
 
     /// <summary>
     /// Whether <paramref name="layout"/> holds caches of <paramref name="positions"/> positions for each key/value head of
-    /// every layer: a format other than the built-in float16 does, float16 where no layer's device refuses such a cache
-    /// (<see cref="IAttentionCacheInfo.HalfCacheRefusal"/>).
+    /// every layer: float16 and a stored format's rows where no layer's device refuses such a cache
+    /// (<see cref="IAttentionCacheInfo.HalfCacheRefusal"/>, <see cref="IAttentionCacheInfo.StoredCacheRefusal"/>), any other
+    /// format always.
     /// </summary>
     public static bool Holds(IKeyValueLayout layout, IEnumerable<IAttentionCacheInfo> layers, long positions)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(layers);
+        if (layout is StoredLayout stored)
+        {
+            foreach (var layer in layers)
+            {
+                if ((stored.RowRefusal(layer.HeadDim) ?? layer.StoredCacheRefusal(stored, positions)) is not null)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         if (!ReferenceEquals(layout, BuiltIn[(int)KeyValueFormat.Float16]))
         {
             return true;
@@ -460,7 +631,10 @@ public static class KeyValueLayouts
     // as stored by the device's own kernels (IHalfKeyValueBackend) on every path: the decoding and prompt lanes, and the
     // span kernels for the rest (image spans, a position bias, windows and caps outside the lanes, the multi-head attention
     // layer, every head size the device holds). No path makes a wider copy of the cache.
-    private sealed class Float16Layout : KeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout
+    // A device without float16 kernels of its own (IHalfKeyValueBackend) holds the cache as stored rows of float16 values
+    // (IStoredKeyValueLayout), written and attended over as the stored layouts are, by the kernels that read a cache as its
+    // type stores it: the same values, a value to two bytes.
+    private sealed class Float16Layout : KeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout, IStoredKeyValueLayout
     {
         public override string Name => "float16";
 
@@ -469,22 +643,36 @@ public static class KeyValueLayouts
         public override int RowWidth(int headDim) => headDim % 2 == 0 ? headDim / 2
             : throw new NotSupportedException($"A float16 key/value cache holds two values to an element; head size {headDim} is odd.");
 
-        public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => Tensor.WriteHalfKeyValues(keys, values, cache, position);
+        public IElementType? StoredRow(int headDim, Device device) => device.Backend.HalfKeyValues is null ? Types.F16.Type.ForRow(headDim) : null;
+
+        public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
+        {
+            if (cache.Keys.Storage.Typed)
+            {
+                StoredLayout.WriteRows(keys, values, cache, position);
+                return;
+            }
+
+            Tensor.WriteHalfKeyValues(keys, values, cache, position);
+        }
 
         // Decoder models through the lanes; the multi-head attention layer through the span kernels, causal from the position.
         public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels) =>
-            decoderKernels ? Kernels(q, cache, context, steps, scale, default)
+            cache.Keys.Storage.Typed ? Plain.Attend(q, cache, context, steps, scale, decoderKernels)
+            : decoderKernels ? Kernels(q, cache, context, steps, scale, default)
                 : Tensor.AttentionComposedHalf(q, cache, context.PositionOf(cache), steps, scale, default, null);
 
         public override Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias) =>
-            Tensor.AttentionComposedHalf(q, cache, context.PositionOf(cache), steps, scale, variant, bias);
+            cache.Keys.Storage.Typed ? Plain.AttendComposed(q, cache, context, steps, scale, variant, bias)
+                : Tensor.AttentionComposedHalf(q, cache, context.PositionOf(cache), steps, scale, variant, bias);
 
         // The cache as stored: never the full scores (they would need its keys and values as float32).
         public override Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask) =>
-            Tensor.AttentionSpansHalf(q, cache, starts, ends, scale, variant);
+            cache.Keys.Storage.Typed ? Plain.AttendSpans(q, cache, starts, ends, scale, variant, null)
+                : Tensor.AttentionSpansHalf(q, cache, starts, ends, scale, variant);
 
         public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
-            Kernels(q, cache, context, steps, scale, variant);
+            cache.Keys.Storage.Typed ? Plain.AttendVariant(q, cache, context, steps, scale, variant) : Kernels(q, cache, context, steps, scale, variant);
 
         private static Tensor Kernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant)
         {
@@ -499,6 +687,59 @@ public static class KeyValueLayouts
 
             return Tensor.AttentionDecodeHalf(q, cache, position, steps, scale, variant);
         }
+    }
+
+    // Rows of an element type (its ForRow of the head size: int8's holds its float32 scale), the cache's keys and values
+    // tensors of that type: written through the device's write, which rounds each new row once into the type, and attended
+    // over by the float32 layout's paths, whose kernels read the typed cache as stored (a row range at a time, each value
+    // widened only where a product takes it). Never the fused projection's writes (float32 words); rows of different
+    // lengths decode in float32 (no IRowStartsLayout).
+    private sealed class StoredLayout(IElementType element) : KeyValueLayout, IStoredKeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IMergedHeadsLayout
+    {
+        public IElementType Element => element;
+
+        public override string Name => element.Name;
+
+        public override string Summary => $"rows of {element.Name} (each key and value rounded once as it is written)";
+
+        public IElementType? StoredRow(int headDim, Device device) => element.ForRow(headDim);
+
+        // Four-byte words a row takes: its stored bytes, which must be whole words (the cache's slots move as words, and a
+        // device reads a row from a word's start).
+        public override int RowWidth(int headDim) => RowRefusal(headDim) is { } why ? throw new NotSupportedException($"A key/value cache of {why}.")
+            : checked((int)(element.ForRow(headDim).ByteCount(headDim) / sizeof(float)));
+
+        // Why a row of `headDim` values is not whole words, or null.
+        internal string? RowRefusal(int headDim)
+        {
+            long bytes = element.ForRow(headDim).ByteCount(headDim);
+            return bytes % sizeof(float) == 0 ? null : $"{element.Name} holds whole four-byte words a row; a row of {headDim} values takes {bytes} bytes";
+        }
+
+        public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => WriteRows(keys, values, cache, position);
+
+        // The keys and values [rows, steps, headDim] (float32) rounded once into the cache's type at the device-side position.
+        internal static void WriteRows(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
+        {
+            Tensor.WriteKeyValues(keys, cache.Keys, position);
+            Tensor.WriteKeyValues(values, cache.Values, position);
+        }
+
+        public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels) =>
+            Plain.Attend(q, cache, context, steps, scale, decoderKernels);
+
+        public override Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias) =>
+            Plain.AttendComposed(q, cache, context, steps, scale, variant, bias);
+
+        // The span kernel over the cache as stored, never the full scores.
+        public override Tensor AttendSpans(Tensor q, KeyValueCache cache, Tensor starts, Tensor ends, float scale, AttentionVariant variant, Func<Tensor?>? mask) =>
+            Plain.AttendSpans(q, cache, starts, ends, scale, variant, null);
+
+        public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
+            Plain.AttendVariant(q, cache, context, steps, scale, variant);
+
+        public Tensor? AttendMerged(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, int kvHeads, AttentionVariant variant) =>
+            Plain.AttendMerged(q, cache, context, steps, scale, kvHeads, variant);
     }
 
     private sealed class Float32Layout : KeyValueLayout, IRowStartsLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout, IMergedHeadsLayout

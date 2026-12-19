@@ -158,9 +158,9 @@ internal abstract partial class DesktopTests : Tests
             File.Delete(npy);
         }
 
-        (code, text, _) = RunIdrakOn(device, null, "compare", CliModel, CliModel, "Hello", "--max-tokens", "3", "--kv-b", "auto", "-j");
+        (code, text, _) = RunIdrakOn(device, null, "compare", CliModel, CliModel, "Hello", "--max-tokens", "3", "--kv-b", "int8", "-j");
         json = JsonOf(text, "compare --json");
-        Check(code == 0 && json["results"] is JsonArray { Count: 2 } results && ((string)results[1]!["label"]!).Contains("-k auto"), $"compare: {text}");
+        Check(code == 0 && json["results"] is JsonArray { Count: 2 } results && ((string)results[1]!["label"]!).Contains("-k int8"), $"compare: {text}");
         (code, text, _) = RunIdrakOn(device, null, "compare", CliModel, CliModel, "Hello", "--max-tokens", "3", "--width", "60");
         Check(code == 0 && text.Contains(" | ") && text.Contains("tokens/s"), "compare side by side");
     }

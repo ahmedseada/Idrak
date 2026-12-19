@@ -2184,7 +2184,27 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// Why this device would not hold one float16 key/value cache tensor of <paramref name="words"/> four-byte elements for
     /// head size <paramref name="dim"/> (<see cref="IHalfKeyValueBackend.WhyNoHalfKeyValues"/>), or null where it would.
     /// </summary>
-    public string? HalfKeyValueRefusal(int dim, long words) => _half is { } own ? own.WhyNoHalfKeyValues(dim, words) : $"{Name} holds no float16 key/value cache";
+    /// <remarks>
+    /// A device without float16 kernels of its own holds the float16 cache as stored rows of float16 values where it holds
+    /// such rows (<see cref="StoredKeyValueRefusal"/>), attended over by the kernels that read a cache as its type stores it.
+    /// </remarks>
+    public string? HalfKeyValueRefusal(int dim, long words) => _half is { } own ? own.WhyNoHalfKeyValues(dim, words)
+        : StoredKeyValueRefusal(Types.F16.Type.ForRow(dim), dim, words * sizeof(float)) is { } why ? $"{Name} holds no float16 key/value cache ({why})" : null;
+
+    /// <summary>
+    /// Why this device would not hold one key/value cache tensor of <paramref name="bytes"/> bytes of rows of
+    /// <paramref name="row"/> (an element type's row of <paramref name="dim"/> values, <see cref="IElementType.ForRow"/>:
+    /// each cached key and value rounded once into it as it is written), or null where it would: its write and every
+    /// attention over the cache (decoding, a prompt's, the composed and span paths) reading the rows as the type stores
+    /// them, each value widened only where a product takes it, never a wider copy of the cache. Asked when a cache's format
+    /// is chosen (<see cref="Generation.KeyValueLayouts.ChosenAt"/>), so a cache the device cannot attend over is never
+    /// made. Default: refused, naming the device; a device whose kernels read such a cache says so.
+    /// </summary>
+    public virtual string? StoredKeyValueRefusal(IElementType row, int dim, long bytes)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return $"{Name} holds no key/value cache of {row.Name}";
+    }
 
     // The device's own kernels over a float16 cache, or null (the float16 layout's operations reach them through this).
     internal IHalfKeyValueBackend? HalfKeyValues => _half;

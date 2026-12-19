@@ -70,6 +70,14 @@ public interface IAttentionCacheInfo
     /// </summary>
     string? HalfCacheRefusal(long positions) => null;
 
+    /// <summary>
+    /// Why the device this layer's weights are on would not hold its cache in <paramref name="layout"/>'s stored rows
+    /// (<see cref="Generation.IStoredKeyValueLayout.StoredRow"/> of its head size) for <paramref name="positions"/> positions
+    /// of each of its key/value heads (0: not known), or null where it would (<see cref="Devices.Backend.StoredKeyValueRefusal"/>).
+    /// Default: null (the cache is then refused when it is made, where the device does not hold it).
+    /// </summary>
+    string? StoredCacheRefusal(Generation.IStoredKeyValueLayout layout, long positions) => null;
+
     /// <summary>Whether <paramref name="backend"/> attends for this layer from each row's own start (prompts of different lengths decoded in one batch).</summary>
     bool SupportsRows(Backend backend);
 

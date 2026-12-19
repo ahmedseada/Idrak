@@ -376,7 +376,7 @@ internal static class ModelChoices
     }
 
     /// <summary>
-    /// The built-in layout <paramref name="name"/> names (float16, float32, or auto: the precision gate's choice), walked
+    /// The built-in layout <paramref name="name"/> names (float32, float16, int8, bfloat16, or auto: the precision gate's choice), walked
     /// in <see cref="Idrak.Abstraction.Generation.KeyValueLayouts.BuiltIns"/>; not given, the library's default
     /// (IDRAK_KV_CACHE_TYPE, else auto). Any other name is refused, naming <paramref name="option"/>.
     /// </summary>
@@ -384,7 +384,7 @@ internal static class ModelChoices
     {
         if (string.IsNullOrWhiteSpace(name))
         {
-            return Idrak.Abstraction.Generation.KeyValueLayouts.For(Idrak.Abstraction.Generation.KeyValueLayouts.DefaultFormat);
+            return Idrak.Abstraction.Generation.KeyValueLayouts.DefaultLayout;
         }
 
         foreach (var layout in Idrak.Abstraction.Generation.KeyValueLayouts.BuiltIns)

@@ -82,7 +82,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     /// <summary>
     /// How the KV cache stores keys and values while generating: by default <see cref="KeyValueLayouts.DefaultFormat"/>
     /// (IDRAK_KV_CACHE_TYPE, else <see cref="KeyValueFormat.Auto"/>: float16 where the model's key and value weights'
-    /// precision gate admits it and the device holds such a cache, float32 otherwise).
+    /// precision gate admits it and the device holds such a cache, float32 otherwise; <see cref="KeyValueFormat.Custom"/>
+    /// where the variable names a stored built-in, int8 or bfloat16, cached as <see cref="KeyValueLayouts.DefaultLayout"/>).
     /// </summary>
     public KeyValueFormat CacheFormat { get; init; } = KeyValueLayouts.DefaultFormat;
 
@@ -103,7 +104,9 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             var device = Device;
             if (_layout is not { } kept || kept.Device != device)
             {
-                _layout = kept = (KeyValueLayouts.ChosenAt(CacheLayout ?? KeyValueLayouts.For(CacheFormat), Attention.Layers, ContextLength), device);
+                // A Custom format is the variable's stored built-in (int8, bfloat16): its layout is the default layout.
+                var asked = CacheLayout ?? (CacheFormat == KeyValueFormat.Custom ? KeyValueLayouts.DefaultLayout : KeyValueLayouts.For(CacheFormat));
+                _layout = kept = (KeyValueLayouts.ChosenAt(asked, Attention.Layers, ContextLength), device);
             }
 
             return kept.Layout;
