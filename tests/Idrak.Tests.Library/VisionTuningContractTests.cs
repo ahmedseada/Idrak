@@ -24,6 +24,8 @@ internal abstract partial class Tests
         ("vision tuning contracts: TuningImages parses the command line's transforms, options and grayscale, checks options against a family's keys, saves tuning_images.json and reads it back equal; a bad file is refused naming it", TuningImagesRoundTrip),
         ("vision tuning contracts: cer and wer on known strings (English, Arabic with and without its marks, NFC, a character outside the basic plane, case), corpus sums, options checked; the edit distance takes memory of the shorter text only and equals the row-by-row table (random sequences across 64-element blocks and past 512 symbols, edge cases, characters outside the basic plane); the metrics by name (TuningMetrics.Of), an unknown one refused naming the library's", TuningMetricValues),
         ("vision tuning contracts: the memory and disk feature caches pass the kit's suite; the memory budget is measured and the least recently used goes first; disk entries are safetensors files that outlive the cache, a file under another key is a miss; the caches by name (TextFeatureCaches.Create), an unknown one refused naming the library's", FeatureCacheRoundTrips),
+        ("vision tuning contracts: the tiny Gemma 3 (plug-in) offers its projector and tower: features from the tower's output equal the encoder's, gradients reach the projector (finite differences), the tower and the pixels; another family's encoder is refused", VisionTuningPartGemma3),
+        ("vision tuning contracts: the tiny LLaVA (outside plug-in) offers its projector only (features equal the encoder's, gradients by finite differences); asking for its tower fails naming the parts offered; a family without IVisionTuningPart trains the language model only", VisionTuningPartLlava),
     ];
 
     // ------------------------------------------------------------------------------------------------ data formats
@@ -523,10 +525,146 @@ internal abstract partial class Tests
 
     // ------------------------------------------------------------------------------------------------ trainable parts
 
+    internal static void VisionTuningPartGemma3(Device device)
+    {
+        using var model = PretrainedModel.Load(TestData("vlm/tiny-gemma3"), VlmOptions(device));
+        var vision = model.Vision!;
+        Check(VisionTuningParts.Offered(vision).SequenceEqual(["projector", "tower"]), $"offered: {string.Join(", ", VisionTuningParts.Offered(vision))}");
+        Check(VisionTuningParts.For(vision, []) is null && VisionTuningParts.For(vision, ["Projector", "tower"]) is { } both && ReferenceEquals(both, vision), "asked for nothing, or for what it offers");
+        var tuning = VisionTuningParts.For(vision, ["projector"])!;
+        var notOffered = Failure<NotSupportedException>(() => VisionTuningParts.For(vision, ["projector", "lm_head"]));
+        Check(notOffered.Message.Contains("'lm_head'", StringComparison.Ordinal) && notOffered.Message.Contains("it offers: projector, tower", StringComparison.Ordinal), notOffered.Message);
+
+        using var encoder = vision.CreateEncoder(new VisionEncoderOptions { Device = device });
+        var stages = (IVisionEncoderStages)encoder;
+        var image = new PngCodec().Decode(File.ReadAllBytes(TestData("vlm/image.png")));
+        Check(encoder is ITrainableVisionEncoder trainable && ReferenceEquals(trainable.Vision, vision) && ReferenceEquals(VisionTuningParts.Trainable(vision, encoder), encoder),
+            "the encoder carries the training members (ITrainableVisionEncoder), its vision part the one that built it");
+        CheckTrainableProjector(tuning, encoder, stages, image, device, "tiny Gemma 3");
+
+        // The tower: its output with gradients equals the stage's, and gradients reach its weights and the pixels.
+        using var pixels = stages.PixelValues(image);
+        using var frozen = stages.Tower(pixels);
+        var input = Tensor.From(pixels.ToArray(), pixels.Shape, device, requiresGrad: true);
+        var towerParameters = tuning.Parameters(encoder, "tower");
+        Check(towerParameters.Count > 4, $"{towerParameters.Count} tower parameters");
+        foreach (var p in towerParameters)
+        {
+            p.RequiresGrad = true;
+        }
+
+        var tower = tuning.Tower(encoder, input);
+        AssertClose(frozen.ToArray(), tower.ToArray(), 1e-5f, "the tower's output with gradients");
+        var features = tuning.Features(encoder, tower);
+        var weights = Tensor.From(Weights(features.Size, 5), features.Shape, device);
+        (features * weights).Sum().Backward();
+        Check(input.Grad is { } pixelGrad && pixelGrad.ToArray().Any(v => v != 0f) && pixelGrad.ToArray().All(float.IsFinite), "gradients reach the pixels");
+        Check(towerParameters.Count(p => p.Grad is { } g && g.ToArray().Any(v => v != 0f)) >= towerParameters.Count / 2, "gradients reach the tower's weights");
+
+        // Refusals: another family's encoder, a part not offered.
+        Check(Failure<NotSupportedException>(() => tuning.Parameters(encoder, "decoder")).Message.Contains("it offers: projector, tower", StringComparison.Ordinal), "a part not offered");
+        using var llava = PretrainedModel.Load(LlavaData("tiny-llava"), VlmOptions(device));
+        using var otherEncoder = llava.Vision!.CreateEncoder(new VisionEncoderOptions { Device = device });
+        Check(Failure<ArgumentException>(() => tuning.Features(otherEncoder, frozen)).Message.Contains("LlavaImageEncoder is not an encoder of this Gemma3ForConditionalGeneration vision part", StringComparison.Ordinal), "another family's encoder");
+    }
+
+    internal static void VisionTuningPartLlava(Device device)
+    {
+        var image = new PngCodec().Decode(File.ReadAllBytes(TestData("vlm/image.png")));
+        foreach (string folder in new[] { "tiny-llava", "tiny-llava-full" })
+        {
+            using var model = PretrainedModel.Load(LlavaData(folder), VlmOptions(device));
+            var vision = model.Vision!;
+            Check(VisionTuningParts.Offered(vision).SequenceEqual(["projector"]), $"{folder}: offered {string.Join(", ", VisionTuningParts.Offered(vision))}");
+            var tower = Failure<NotSupportedException>(() => VisionTuningParts.For(vision, ["tower"]));
+            Check(tower.Message.Contains("LlavaForConditionalGeneration does not offer 'tower'", StringComparison.Ordinal) && tower.Message.Contains("it offers: projector", StringComparison.Ordinal),
+                $"{folder}: {tower.Message}");
+            var tuning = VisionTuningParts.For(vision, ["projector"])!;
+            using var encoder = vision.CreateEncoder(new VisionEncoderOptions { Device = device });
+            CheckTrainableProjector(tuning, encoder, (IVisionEncoderStages)encoder, image, device, folder);
+            using var pixels = ((IVisionEncoderStages)encoder).PixelValues(image);
+            Check(Failure<NotSupportedException>(() => tuning.Tower(encoder, pixels)).Message.Contains("it offers: projector", StringComparison.Ordinal), $"{folder}: no tower forward");
+            Check(Failure<NotSupportedException>(() => tuning.Parameters(encoder, "tower")).Message.Contains("it offers: projector", StringComparison.Ordinal), $"{folder}: no tower parameters");
+        }
+
+        // A family without IVisionTuningPart trains the language model only.
+        var plain = new PlainVision();
+        Check(VisionTuningParts.Offered(plain).Count == 0 && VisionTuningParts.For(plain, []) is null, "a plain family offers nothing");
+        var none = Failure<NotSupportedException>(() => VisionTuningParts.For(plain, ["projector"]));
+        Check(none.Message.Contains("PlainVisionForTest offers no vision parts to train (it trains the language model only)", StringComparison.Ordinal), none.Message);
+    }
+
+    // The projector trains: features from the tower's output equal the encoder's stage; gradients reach every projector
+    // parameter and agree with central finite differences on the largest one.
+    internal static void CheckTrainableProjector(IVisionTuningPart tuning, IVisionEncoder encoder, IVisionEncoderStages stages, ImageData image, Device device, string what)
+    {
+        using var pixels = stages.PixelValues(image);
+        using var expected = stages.Features(pixels);
+        using var towerOutput = stages.Tower(pixels);
+        var parameters = tuning.Parameters(encoder, "projector");
+        Check(parameters.Count >= 2, $"{what}: {parameters.Count} projector parameters");
+        foreach (var p in parameters)
+        {
+            p.ZeroGrad();
+            p.RequiresGrad = true;
+        }
+
+        var features = tuning.Features(encoder, towerOutput);
+        AssertClose(expected.ToArray(), features.ToArray(), 1e-5f, $"{what}: features from the tower's output");
+        var weights = Tensor.From(Weights(features.Size, 11), features.Shape, device);
+        var loss = (features * weights).Sum();
+        loss.Backward();
+        Check(parameters.All(p => p.Grad is { } g && g.ToArray().All(float.IsFinite) && g.ToArray().Any(v => v != 0f)), $"{what}: every projector parameter has a gradient");
+
+        float Loss()
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var f = tuning.Features(encoder, towerOutput);
+            using var product = f * weights;
+            using var sum = product.Sum();
+            return sum.ToArray()[0];
+        }
+
+        foreach (var p in parameters.Take(2))
+        {
+            float[] values = p.ToArray(), gradient = p.Grad!.ToArray();
+            int at = Enumerable.Range(0, gradient.Length).MaxBy(i => MathF.Abs(gradient[i]));
+            const float Step = 1e-2f;
+            float original = values[at];
+            values[at] = original + Step;
+            p.Load(values);
+            float up = Loss();
+            values[at] = original - Step;
+            p.Load(values);
+            float down = Loss();
+            values[at] = original;
+            p.Load(values);
+            float numeric = (up - down) / (2 * Step);
+            Check(MathF.Abs(numeric - gradient[at]) <= 2e-2f * MathF.Max(1f, MathF.Abs(gradient[at])),
+                $"{what}: d loss / d {Tensor.FormatShape(p.Shape)}[{at}] is {gradient[at]}, finite differences {numeric}");
+        }
+    }
+
     internal static float[] Weights(int count, int seed)
     {
         var random = new Random(seed);
         return [.. Enumerable.Range(0, count).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+    }
+
+    // A vision family that does not implement IVisionTuningPart.
+    internal sealed class PlainVision : PretrainedVision
+    {
+        public override string Family => "PlainVisionForTest";
+
+        public override int Width => 8;
+
+        public override IImagePromptFormat PromptFormat => throw new NotSupportedException();
+
+        public override IImageAttentionRule Attention => new CausalRule();
+
+        public override IReadOnlyCollection<string> StoredTensors => [];
+
+        public override IVisionEncoder CreateEncoder(VisionEncoderOptions? options = null) => throw new NotSupportedException();
     }
 
     // ------------------------------------------------------------------------------------------------ helpers

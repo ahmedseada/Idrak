@@ -17,6 +17,7 @@ internal abstract partial class Tests
     [
         ("SigLIP encoder and Gemma 3 projector: the tiny model's patch embeddings, encoder outputs and projected features match transformers in every layout", SiglipMatchesReference),
         ("SigLIP encoder and Gemma 3 projector: image.png through the preprocessor, as a file, bytes and chat images, gives transformers' projected features", SiglipEndToEnd),
+        ("SigLIP encoder and Gemma 3 projector: a bfloat16 checkpoint keeps the projections, the projector and every other vision tensor as stored (bfloat16, half the projection bytes, never widened) and gives the float32-weight encoder's features, image-prompt logits and greedy tokens within float rounding; TrainedParts reads the parts as float32 master copies", SiglipBFloat16Weights),
     ];
 
     internal static void SiglipMatchesReference(Device device)
@@ -111,4 +112,79 @@ internal abstract partial class Tests
 
     internal static float MaxDifference(float[] expected, float[] actual) =>
         expected.Length != actual.Length ? float.PositiveInfinity : expected.Zip(actual, (a, b) => MathF.Abs(a - b)).Max();
+
+    internal static void SiglipBFloat16Weights(Device device)
+    {
+        string folder = BFloat16Copy(TestData("vlm/tiny-gemma3"));
+        try
+        {
+            float[] pixels = ReadNpyFloat32(TestData("vlm/reference/pixel_values-png.npy"));
+            using var model = PretrainedModel.Load(folder, VlmOptions(device));
+            var vision = (Gemma3Vision)model.Vision!;
+            using var half = (Gemma3ImageEncoder)vision.CreateEncoder(new VisionEncoderOptions { Device = device });
+            using var full = (Gemma3ImageEncoder)vision.CreateEncoder(new VisionEncoderOptions
+            {
+                Device = device, TrainedParts = [VisionTuningParts.Tower, VisionTuningParts.Projector],
+            });
+            var halfLinears = half.Descendants().OfType<Linear>().ToList();
+            var fullLinears = full.Descendants().OfType<Linear>().ToList();
+            Check(halfLinears.Count == 2 * 4 + 1 && halfLinears.All(l => l.Stored is { } s && s.Type.Name == "bfloat16"),
+                $"by default a bfloat16 checkpoint's projections stay bfloat16 ({halfLinears.Count(l => l.Stored is not null)} of {halfLinears.Count})");
+            Check(half.Parameters().All(p => p.Type.Name == "bfloat16") && half.Encoder.Patches.Weight.Type.Name == "bfloat16",
+                "every other vision tensor (norms, biases, the patch filters, the positions, the projector's gain) stays bfloat16 too: nothing widened");
+            Check(fullLinears.Count == halfLinears.Count && fullLinears.All(l => l.Stored is null) && full.Parameters().All(p => p.Type.Name == "float32"),
+                "TrainedParts reads every weight as its float32 master copy");
+            long halfBytes = halfLinears.Sum(l => l.Stored!.ToBytes().LongLength), fullBytes = fullLinears.Sum(l => 4L * l.Weight.Size);
+            Check(halfBytes * 2 == fullBytes, $"projection weights {halfBytes} bytes against {fullBytes} in float32");
+
+            // The same weight values computed either way: the features agree within float rounding.
+            using var input = Tensor.From(pixels, [1, 3, 56, 56], device);
+            float[] halfFeatures, fullFeatures;
+            using (var a = half.Encode(input))
+            using (var b = full.Encode(input))
+            {
+                halfFeatures = a.ToArray();
+                fullFeatures = b.ToArray();
+            }
+
+            float scale = fullFeatures.Max(MathF.Abs), featureDifference = MaxDifference(fullFeatures, halfFeatures);
+            AssertClose(fullFeatures, halfFeatures, 2e-6f * Math.Max(scale, 1f), "bfloat16-weight features against float32-weight ones");
+
+            // Through the decoder: the image prompt's logits and 20 greedy tokens.
+            using var noGrad = Autograd.NoGrad();
+            var (ids, _) = ImagePromptReference();
+            var decoder = model.Network;
+            var rule = vision.Attention;
+            using var halfTensor = Tensor.From(halfFeatures, [1, 4, 24], device);
+            using var fullTensor = Tensor.From(fullFeatures, [1, 4, 24], device);
+            using var prompt = Ids(ids, device);
+            (float[] Logits, List<int> Tokens) Run(Tensor features)
+            {
+                var images = ImagePrefill.Locate(ids, vision.ImageTokens.ImageToken, [features]);
+                using var context = new DecodingContext(device, batch: 1, capacity: 64);
+                var logits = decoder.ForwardCached(prompt, images, rule, context).ToArray();
+                var tokens = new List<int>();
+                float[] last = logits[^366..];
+                for (int step = 0; step < 20; step++)
+                {
+                    tokens.Add(ArgMax(last));
+                    using var next = Ids([tokens[^1]], device);
+                    last = decoder.ForwardCached(next, context).ToArray();
+                }
+
+                return (logits, tokens);
+            }
+
+            var (halfLogits, halfTokens) = Run(halfTensor);
+            var (fullLogits, fullTokens) = Run(fullTensor);
+            float logitDifference = MaxDifference(fullLogits, halfLogits);
+            AssertClose(fullLogits, halfLogits, 1e-5f * Math.Max(fullLogits.Max(MathF.Abs), 1f), "image-prompt logits");
+            Check(halfTokens.SequenceEqual(fullTokens), $"greedy tokens {string.Join(" ", halfTokens)} and {string.Join(" ", fullTokens)}");
+            Console.WriteLine($"    bfloat16 checkpoint on {device}: projection weights {halfBytes} bytes (float32: {fullBytes}); largest difference {featureDifference:G3} (features), {logitDifference:G3} (logits)");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 }

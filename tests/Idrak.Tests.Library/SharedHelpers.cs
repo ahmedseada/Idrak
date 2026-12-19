@@ -222,6 +222,51 @@ internal abstract partial class Tests
         return ([.. result.Losses], weights);
     }
 
+    // The vision-language tests' checkpoints are read with Idrak.Vision.Plugins' families (the text ones they build on with
+    // them) and the Jinja chat template reader, handed over as an app does.
+    internal static PretrainedOptions VlmOptions(Device device) => new()
+    {
+        Device = device, Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All, ChatTemplateReader = JinjaChatTemplate.Reader,
+    };
+
+    /// <summary>
+    /// The tiny Gemma 3 vision checkpoint read with the text families alone (an app that hands over Idrak.Text.Plugins'
+    /// families only) is refused naming its architecture: no fallback to any family, and a text checkpoint needs no
+    /// vision family.
+    /// </summary>
+    internal static void Gemma3VisionNotRegistered(Device device)
+    {
+        try
+        {
+            using var _ = PretrainedModel.Load(TestData("vlm/tiny-gemma3-v5"), new PretrainedOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+            Check(false, "a vision checkpoint whose family is not handed over is refused");
+        }
+        catch (NotSupportedException e)
+        {
+            Check(e.Message.Contains("'Gemma3ForConditionalGeneration'", StringComparison.Ordinal) && e.Message.Contains("none of the families handed over states that name", StringComparison.Ordinal),
+                $"the error names the architecture: {e.Message}");
+        }
+    }
+
+    // A checkpoint folder copied with its safetensors rewritten as bfloat16 (every tensor rounded to bfloat16, as real
+    // checkpoints store them; those asFloat32 picks kept float32), beside its other files; the caller deletes the folder.
+    internal static string BFloat16Copy(string folder, Func<string, int, bool>? asFloat32 = null)
+    {
+        string copy = Path.Combine(Path.GetTempPath(), $"idrak-bf16-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(copy);
+        foreach (string file in Directory.GetFiles(folder))
+        {
+            File.Copy(file, Path.Combine(copy, Path.GetFileName(file)));
+        }
+
+        foreach (string file in Directory.GetFiles(copy, "*.safetensors"))
+        {
+            RewriteSafetensors(file, "BF16", Idrak.Abstraction.Types.BF16.Type, asFloat32);
+        }
+
+        return copy;
+    }
+
     // From ClusterOverlapTests.cs.
     // Runs `work` on every rank with the network telemetry recorded.
     internal static (T[] Results, MetricsRecorder Metrics) OverlapRun<T>(IClusterTopology topology, ClusterOptions options, Func<ClusterRank, T> work)

@@ -22,6 +22,7 @@ internal abstract partial class Tests
         ("rope scaling: linear and llama3 unchanged; YaRN and dynamic NTK match the reference formulas; a configuration's rope_scaling read by the methods' own names (Llama's adding llama3), another refused naming theirs; a spec's scaling written and read back by its method's name", RopeScalingMethods),
         ("pretrained: Mistral, Qwen2, Gemma 2 and Gemma 3 configs read windows, soft-capping and scales; a Gemma 2 checkpoint loads", ModelFamilyConfigs),
         ("gguf: YaRN scaling keys are read and match the Hugging Face config with the same rope_scaling", GgufYarn),
+        ("pretrained: Gemma3ForConditionalGeneration loads in its three tensor layouts and both config formats; a text prompt gives transformers' logits; the vision part is read as data", Gemma3VisionLanguageLoads),
     ];
 
     internal static void RopeScalingMethods(Device device)

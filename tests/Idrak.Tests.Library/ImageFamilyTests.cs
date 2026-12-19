@@ -20,6 +20,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] ImageFamilyGroup =
     [
         ("image families: the library holds no family; an architecture no family handed over states is refused before any weight is opened, naming the families handed over; a config without an architecture, a folder without config.json and an ONNX file naming none are refused", ImageFamiliesRefuse),
+        ("image families: a family of the test reads a safetensors folder with StoredWeights (Conv2d and Linear kept bfloat16 as stored, never widened; a batch norm stored bfloat16 refused naming its tensor and type; float32 master copies when read to train), matches the same layers built by hand, carries labels, preprocessing and notes; a description without a decoder or network is refused", ImageFamiliesLoadTensors),
         ("image families: an ONNX file finds its family by its \"architecture\" and \"config\" metadata (or the options), its network imported once and owned by the model", ImageFamiliesLoadOnnx),
         ("image families: DetectionDecoders has only the generic \"boxes-scores\" (rows and columns, xyxy, xywh, cxcywh, normalized, logits); an unknown name is refused naming both lists; a decoder handed over is asked first", ImageFamiliesDecoders),
         ("image families: ModelDetector with a family's preprocessing maps boxes back through the resize and the center crop, per image size in one call, and takes a decoder by name; ModelSegmenter with a preprocessor (a crop refused); predictors refuse the wrong task", ImageFamiliesPredictors),
@@ -331,5 +332,64 @@ internal abstract partial class Tests
         var reference = Conformance.CheckImageModelFamily(_ => Wrap(images => [.. images.Select(Mean)]),
             [new ImageFamilySample("good", [image], [[0f, 0f]])], options with { RandomCases = 0 });
         Check(reference.Failures.Any(f => f.Check == "the reference's outputs"), $"outputs that are not the reference's: {reference}");
+    }
+
+    internal static void ImageFamiliesLoadTensors(Device device)
+    {
+        string folder = TempFolder("image-tensors");
+        var (tensors, reference) = SmallClassifier(device);
+        try
+        {
+            // bfloat16 as real checkpoints store them; the batch norm's tensors float32, as the layer holds them.
+            string file = Path.Combine(folder, "model.safetensors");
+            SafeTensorsWriter.Write(file, tensors);
+            RewriteSafetensors(file, "BF16", Idrak.Abstraction.Types.BF16.Type, asFloat32: (name, _) => name.StartsWith("bn.", StringComparison.Ordinal));
+            File.WriteAllText(Path.Combine(folder, "config.json"), $$$"""{"architectures": ["{{{TestFamily}}}"], "id2label": {"1": "dog", "0": "cat"}}""");
+            File.WriteAllText(Path.Combine(folder, "preprocessor_config.json"), """{"do_resize": true, "size": {"height": 8, "width": 8}, "resample": 2, "do_normalize": false}""");
+            var options = new ImageModelOptions
+            {
+                Device = device,
+                Families = [new SmallFamily(TestFamily), new SmallFamily("IdrakTestNoDecoder", m => m with { Task = ImageTask.Detection }),
+                    new SmallFamily("IdrakTestNoLabels", m => m with { Labels = [] })],
+            };
+            using var model = ImageModels.Load(folder, options);
+            Check(model.Architecture == TestFamily && model.Task == ImageTask.Classification && model.Labels!.SequenceEqual(["cat", "dog"])
+                  && model.InputShape!.SequenceEqual([3, 8, 8]) && model.Preprocessor is { Height: 8, Normalize: false }, "the description");
+            Check(model.Notes.SequenceEqual(["read by the test's family", "a note of the family's own"]), $"notes: {string.Join("; ", model.Notes)}");
+            Check(!model.Network.IsTraining, "the network is in evaluation mode");
+            var fc = (Linear)model.Network.Children().Last();
+            var conv = (Conv2d)model.Network.Children().First();
+            Check(fc.Stored is { Type.Name: "bfloat16" } && conv.Weight.Type.Name == "bfloat16", "a bfloat16 checkpoint's fc weight and convolution filters stay bfloat16 (as stored)");
+
+            var x = Tensor.From(RandomArray(new Random(3), 2 * 3 * 8 * 8), [2, 3, 8, 8], device);
+            AssertClose(reference.Predict(x).ToArray(), model.Network.Predict(x).ToArray(), 1e-5f, "the family's network and the same layers by hand");
+            using (var wide = ImageModels.Load(file, options with { Trainable = true }))
+            {
+                Check(((Linear)wide.Network.Children().Last()).Stored is null && ((Conv2d)wide.Network.Children().First()).Weight.Type.Name == "float32",
+                    "read to train: float32 master copies");
+                AssertClose(reference.Predict(x).ToArray(), wide.Network.Predict(x).ToArray(), 1e-5f, "float32 weights; a .safetensors file names its folder");
+            }
+
+            ExpectRefusal<InvalidOperationException>(() => ImageModels.Load(folder, options with { Architecture = "IdrakTestNoDecoder" }), "a detector without a decoder name", "no decoder");
+            ExpectRefusal<InvalidOperationException>(() => ImageModels.Load(folder, options with { Architecture = "IdrakTestNoLabels" }), "an empty list of labels", "empty labels");
+
+            // A batch norm stored in bfloat16: refused naming the tensor and its type (never widened); read to train, it loads.
+            SafeTensorsWriter.Write(file, tensors);
+            RewriteSafetensors(file, "BF16", Idrak.Abstraction.Types.BF16.Type);
+            ExpectRefusal<NotSupportedException>(() => ImageModels.Load(folder, options), "'bn.weight' as bfloat16", "a batch norm stored as bfloat16");
+            using (var trainable = ImageModels.Load(folder, options with { Trainable = true }))
+            {
+                AssertClose(reference.Predict(x).ToArray(), trainable.Network.Predict(x).ToArray(), 1e-5f, "every tensor bfloat16, read to train");
+            }
+
+            // A tensor missing: the error names it.
+            SafeTensorsWriter.Write(file, tensors.Where(t => t.Name != "bn.running_var"));
+            ExpectRefusal<InvalidDataException>(() => ImageModels.Load(folder, options), "'bn.running_var'", "a missing tensor");
+        }
+        finally
+        {
+            reference.Dispose();
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }

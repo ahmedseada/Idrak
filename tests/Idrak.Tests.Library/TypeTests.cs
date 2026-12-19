@@ -1205,7 +1205,7 @@ internal abstract partial class Tests
 
     // A safetensors file of float32 tensors written again with each tensor stored as `type` (safetensors' dtype `dtype`).
     // sFloat32: the tensors (by name and shape) stored as float32 of the values 	ype gives them (its rounding, exactly).
-    private static void RewriteSafetensors(string file, string dtype, IElementType type, Func<string, int, bool>? asFloat32 = null)
+    internal static void RewriteSafetensors(string file, string dtype, IElementType type, Func<string, int, bool>? asFloat32 = null)
     {
         var bytes = File.ReadAllBytes(file);
         long length = BitConverter.ToInt64(bytes, 0);
