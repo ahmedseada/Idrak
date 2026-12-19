@@ -47,10 +47,11 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>The backend whose choices this one runs (a cluster rank following rank 0), or null.</summary>
     internal CudaBackend? Leader => _leader;
 
-    // Every choice known now: measured or taken here ("t"), read from the cache file (read again; "p") and lent ("l").
-    internal MeasuredChoices ExportChoices()
+    /// <inheritdoc />
+    /// <remarks>Every choice known now: measured or taken here ("t"), read from the cache file (read again; "p") and lent ("l").</remarks>
+    public override MeasuredChoices ExportChoices()
     {
-        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        var entries = new List<MeasuredChoice>();
         lock (_tuned)
         {
             _persisted ??= [];
@@ -64,36 +65,39 @@ internal sealed unsafe partial class CudaBackend
 
             foreach (var (key, value) in _persisted ?? [])
             {
-                entries["p " + Format(key)] = value.ToString(CultureInfo.InvariantCulture);
+                entries.Add(new MeasuredChoice("p " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
             }
 
             foreach (var (key, value) in _tuned)
             {
-                entries["t " + Format(key)] = RecordValue(value).ToString(CultureInfo.InvariantCulture);
+                entries.Add(new MeasuredChoice("t " + Format(key), RecordValue(value).ToString(CultureInfo.InvariantCulture)));
             }
 
             foreach (var (key, value) in _lent)
             {
-                entries["l " + Format(key)] = value.ToString(CultureInfo.InvariantCulture);
+                entries.Add(new MeasuredChoice("l " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
             }
         }
 
         return new MeasuredChoices(Kind, ChoicesIdentity, Name, entries);
     }
 
-    // Takes `choices` in place of this backend's own when measured on this CUDA device, driver and build (never written to its file).
-    internal MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
+    /// <inheritdoc />
+    /// <remarks>Taken when measured on this CUDA device, driver and build; never written to its cache file.</remarks>
+    public override MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
     {
+        ArgumentNullException.ThrowIfNull(choices);
         if (Refusal(choices.Kind, choices.Identity, choices.Device) is { } refused)
         {
             return refused;
         }
 
-        var tables = new Dictionary<char, Dictionary<TuneKey, int>> { ['t'] = [], ['p'] = [], ['l'] = [] };
+        // The measured or taken ("t"), the cache file's ("p") and the lent ("l") choices, by the entry's first letter.
+        Dictionary<TuneKey, int> tuned = [], persisted = [], lent = [];
         foreach (var (name, value) in choices.Entries)
         {
-            if (name.Length > 2 && name[1] == ' ' && tables.TryGetValue(name[0], out var table) && TryParse(name[2..], out var key)
-                && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int choice))
+            var table = name.Length > 2 && name[1] == ' ' ? name[0] switch { 't' => tuned, 'p' => persisted, 'l' => lent, _ => null } : null;
+            if (table is not null && TryParse(name[2..], out var key) && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int choice))
             {
                 table[key] = choice;
             }
@@ -104,35 +108,49 @@ internal sealed unsafe partial class CudaBackend
         {
             _tuned.Clear();
             _lent.Clear();
-            foreach (var (key, value) in tables['t'])
+            foreach (var (key, value) in tuned)
             {
                 _tuned[key] = value;
             }
 
-            foreach (var (key, value) in tables['l'])
+            foreach (var (key, value) in lent)
             {
                 _lent[key] = value;
             }
 
-            _persisted = tables['p'];
-            _imported = new Dictionary<TuneKey, int>(tables['p']);
-            foreach (var (key, value) in tables['t'])
+            _persisted = persisted;
+            _imported = new Dictionary<TuneKey, int>(persisted);
+            foreach (var (key, value) in tuned)
             {
                 _imported[key] = value;
             }
         }
 
-        return new MeasuredChoicesResult(true, tables['t'].Count + tables['p'].Count, $"took rank 0's {tables['t'].Count + tables['p'].Count} choices ({choices.Device})");
+        int taken = tuned.Count + persisted.Count;
+        return new MeasuredChoicesResult(true, taken, $"took rank 0's {taken} choices ({choices.Device})");
     }
 
-    // Shares `leader`'s tables and measuring lock from now on, when it runs on this CUDA device, driver and build.
-    internal MeasuredChoicesResult FollowChoices(CudaBackend leader)
+    /// <inheritdoc />
+    /// <remarks>Shares the leader's tables and measuring lock from now on, when it runs on this CUDA device, driver and build.</remarks>
+    public override MeasuredChoicesResult FollowChoices(Backend leader)
     {
+        ArgumentNullException.ThrowIfNull(leader);
         if (ReferenceEquals(leader, this))
         {
             return new MeasuredChoicesResult(true, TunedCount, "rank 0's own backend");
         }
 
+        if (leader is not CudaBackend cuda)
+        {
+            return new MeasuredChoicesResult(false, 0, $"kept its own: rank 0 runs on another kind of device ({leader.Kind}: {leader.Name}) than {Name}");
+        }
+
+        return Follow(cuda);
+    }
+
+    // Shares `leader`'s tables and measuring lock from now on, when it runs on this CUDA device, driver and build.
+    private MeasuredChoicesResult Follow(CudaBackend leader)
+    {
         if (Refusal(leader.Kind, leader.ChoicesIdentity, leader.Name) is { } refused)
         {
             return refused;
@@ -153,11 +171,12 @@ internal sealed unsafe partial class CudaBackend
             _leader = leader;
         }
 
-        return new MeasuredChoicesResult(true, known.Entries.Count, $"shares rank 0's choices ({leader.Name})");
+        return new MeasuredChoicesResult(true, known.Count, $"shares rank 0's choices ({leader.Name})");
     }
 
-    // Back to this backend's own choices: read from its cache file when next needed.
-    internal void LeaveChoices()
+    /// <inheritdoc />
+    /// <remarks>Its own choices again, read from its cache file when next needed.</remarks>
+    public override void LeaveChoices()
     {
         if (_leader is null && _imported is null)
         {

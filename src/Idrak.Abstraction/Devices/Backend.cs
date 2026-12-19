@@ -759,6 +759,50 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         }
     }
 
+    // ---------------------------------------------------------------- measured choices shared between a cluster's ranks
+
+    /// <summary>
+    /// Every choice this backend measured at run time that decides which kernel runs (and so the last bits of a result): those
+    /// measured in this process and those its cache keeps for its device and driver (read again, so choices other processes
+    /// or backends of the device stored since are included), with what they apply to (<see cref="MeasuredChoices.Identity"/>).
+    /// Null for a backend that measures none such (the default; the CPU's measured cut-overs decide how work is split across
+    /// threads, never a result). A cluster's rank 0 hands them to the other ranks (<see cref="Cluster.ClusterOptions.ShareTuning"/>).
+    /// </summary>
+    public virtual MeasuredChoices? ExportChoices() => null;
+
+    /// <summary>
+    /// Makes <paramref name="choices"/> (another process's rank 0, <see cref="ExportChoices"/>) this backend's in place of its
+    /// own when they were measured on its kind of device, device and driver: a choice taken is not measured again here, and
+    /// is not written to this backend's cache. Otherwise it keeps its own and the result says why. The result's
+    /// <see cref="MeasuredChoicesResult.Choices"/> counts the choices taken. The default (a backend that measures none) keeps
+    /// its own.
+    /// </summary>
+    public virtual MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
+    {
+        ArgumentNullException.ThrowIfNull(choices);
+        return new MeasuredChoicesResult(false, 0, $"kept its own: rank 0's choices are {choices.Kind} choices ({choices.Device}); {Name} measures none of its own to replace");
+    }
+
+    /// <summary>
+    /// In one process: this backend uses <paramref name="leader"/>'s choices from now on, live (a choice neither knows yet is
+    /// measured once, by whichever needs it first, into the leader's), when both run on the same kind of device, device and
+    /// driver; otherwise it keeps its own and the result says why. Until <see cref="LeaveChoices"/>. Null for a backend that
+    /// measures none (the default): there is nothing to follow.
+    /// </summary>
+    public virtual MeasuredChoicesResult? FollowChoices(Backend leader)
+    {
+        ArgumentNullException.ThrowIfNull(leader);
+        return null;
+    }
+
+    /// <summary>
+    /// Ends <see cref="FollowChoices"/> or <see cref="ImportChoices"/>: this backend takes its own choices again (read from its
+    /// cache when next needed). Nothing to do for a backend that measures none (the default) or follows no one.
+    /// </summary>
+    public virtual void LeaveChoices()
+    {
+    }
+
     // A call off the fast path: counted when traced, and the path the next calls take resolved when it is not yet.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Traced(int operation)

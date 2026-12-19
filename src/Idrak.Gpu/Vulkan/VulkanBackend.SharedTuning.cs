@@ -54,11 +54,14 @@ internal sealed partial class VulkanBackend
         return chosen;
     }
 
-    // Every choice known now, its cache read again (choices other backends and processes of this device stored since are
-    // added; those known here stay): the width, the measured choices and those lent to neighbouring shapes.
-    internal MeasuredChoices ExportChoices()
+    /// <inheritdoc />
+    /// <remarks>
+    /// Every choice known now, its cache read again (choices other backends and processes of this device stored since are
+    /// added; those known here stay): the width first, then the measured choices and those lent to neighbouring shapes.
+    /// </remarks>
+    public override MeasuredChoices ExportChoices()
     {
-        var entries = new Dictionary<string, string>(StringComparer.Ordinal) { ["width"] = Width.ToString(CultureInfo.InvariantCulture) };
+        var entries = new List<MeasuredChoice> { new("width", Width.ToString(CultureInfo.InvariantCulture)) };
         lock (_tuned)
         {
             if (_leader is null && !_imported)
@@ -69,30 +72,34 @@ internal sealed partial class VulkanBackend
 
             foreach (var (key, value) in _tuned)
             {
-                entries[Format(key)] = RecordValue(value).ToString(CultureInfo.InvariantCulture);
+                entries.Add(new MeasuredChoice(Format(key), RecordValue(value).ToString(CultureInfo.InvariantCulture)));
             }
 
             foreach (var (key, value) in _lent)
             {
-                entries["lent " + Format(key)] = value.ToString(CultureInfo.InvariantCulture);
+                entries.Add(new MeasuredChoice("lent " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
             }
         }
 
         return new MeasuredChoices(Kind, ChoicesIdentity, Name, entries);
     }
 
-    // Takes `choices` in place of this backend's own when they were measured on its device and driver: the width, then the
-    // table (nothing written to the cache file). Otherwise keeps its own and says why.
-    internal MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
+    /// <inheritdoc />
+    /// <remarks>
+    /// Taken when they were measured on this device and driver: the width, then the table (nothing written to the cache
+    /// file). Otherwise it keeps its own and says why.
+    /// </remarks>
+    public override MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
     {
+        ArgumentNullException.ThrowIfNull(choices);
         if (Refusal(choices.Kind, choices.Identity, choices.Device) is { } refused)
         {
             return refused;
         }
 
-        if (!choices.Entries.TryGetValue("width", out string? text) || !int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int width) || !WidthFits(width))
+        if (choices.ValueOf("width") is not { } text || !int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int width) || !WidthFits(width))
         {
-            return new MeasuredChoicesResult(false, 0, $"kept its own: rank 0's width ({text ?? "none"}) does not fit {Name}");
+            return new MeasuredChoicesResult(false, 0, $"kept its own: rank 0's width ({choices.ValueOf("width") ?? "none"}) does not fit {Name}");
         }
 
         var tuned = new Dictionary<VulkanTuneKey, int>();
@@ -130,15 +137,26 @@ internal sealed partial class VulkanBackend
         return new MeasuredChoicesResult(true, tuned.Count, $"took rank 0's {tuned.Count} choices at width {width} ({choices.Device})");
     }
 
-    // Shares `leader`'s table from now on when it runs on this device and driver: this backend's width becomes the leader's
-    // and its choices are the leader's (read from the leader's cache first). Otherwise keeps its own and says why.
-    internal MeasuredChoicesResult FollowChoices(VulkanBackend leader)
+    /// <inheritdoc />
+    /// <remarks>
+    /// Shares the leader's table from now on when it runs on this device and driver: this backend's width becomes the
+    /// leader's and its choices are the leader's (read from the leader's cache first). Otherwise it keeps its own and says why.
+    /// </remarks>
+    public override MeasuredChoicesResult FollowChoices(Backend leader)
     {
+        ArgumentNullException.ThrowIfNull(leader);
         if (ReferenceEquals(leader, this))
         {
             return new MeasuredChoicesResult(true, TunedCount, "rank 0's own backend");
         }
 
+        return leader is VulkanBackend vulkan ? Follow(vulkan)
+            : new MeasuredChoicesResult(false, 0, $"kept its own: rank 0 runs on another kind of device ({leader.Kind}: {leader.Name}) than {Name}");
+    }
+
+    // Shares `leader`'s table from now on when it runs on this device and driver.
+    private MeasuredChoicesResult Follow(VulkanBackend leader)
+    {
         if (Refusal(leader.Kind, leader.ChoicesIdentity, leader.Name) is { } refused)
         {
             return refused;
@@ -159,11 +177,12 @@ internal sealed partial class VulkanBackend
         }
 
         _leader = leader;
-        return new MeasuredChoicesResult(true, leaderChoices.Entries.Count - 1, $"shares rank 0's choices at width {leader.Width} ({leader.Name})");
+        return new MeasuredChoicesResult(true, leaderChoices.Count - 1, $"shares rank 0's choices at width {leader.Width} ({leader.Name})");
     }
 
-    // Back to this backend's own choices and width: its table read again from its cache when next needed.
-    internal void LeaveChoices()
+    /// <inheritdoc />
+    /// <remarks>Its own choices and width again: its table read again from its cache when next needed.</remarks>
+    public override void LeaveChoices()
     {
         if (_leader is null && !_imported)
         {

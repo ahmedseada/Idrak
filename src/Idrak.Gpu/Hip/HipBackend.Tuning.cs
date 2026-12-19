@@ -182,10 +182,15 @@ internal sealed unsafe partial class HipBackend
 
     // ---- Sharing between a cluster's ranks (ClusterOptions.ShareTuning) -----------------------------------------------------
 
-    internal MeasuredChoices ExportChoices() => new(Kind, ChoicesIdentity, Name, Tuning.Export());
+    /// <inheritdoc />
+    /// <remarks>The packed few-row products' depths and k splits: measured here ("t") and the cache file's (read again; "p").</remarks>
+    public override MeasuredChoices ExportChoices() => new(Kind, ChoicesIdentity, Name, Tuning.Export());
 
-    internal MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
+    /// <inheritdoc />
+    /// <remarks>Taken when measured on this HIP device, driver and build; never written to its cache file.</remarks>
+    public override MeasuredChoicesResult ImportChoices(MeasuredChoices choices)
     {
+        ArgumentNullException.ThrowIfNull(choices);
         if (Refusal(choices.Kind, choices.Identity, choices.Device) is { } refused)
         {
             return refused;
@@ -196,13 +201,22 @@ internal sealed unsafe partial class HipBackend
         return new MeasuredChoicesResult(true, taken, $"took rank 0's {taken} choices ({choices.Device})");
     }
 
-    internal MeasuredChoicesResult FollowChoices(HipBackend leader)
+    /// <inheritdoc />
+    /// <remarks>Shares the leader's table and its measuring lock from now on, when it runs on this HIP device, driver and build.</remarks>
+    public override MeasuredChoicesResult FollowChoices(Backend leader)
     {
+        ArgumentNullException.ThrowIfNull(leader);
         if (ReferenceEquals(leader, this))
         {
             return new MeasuredChoicesResult(true, Tuning.Count, "rank 0's own backend");
         }
 
+        return leader is HipBackend hip ? Follow(hip)
+            : new MeasuredChoicesResult(false, 0, $"kept its own: rank 0 runs on another kind of device ({leader.Kind}: {leader.Name}) than {Name}");
+    }
+
+    private MeasuredChoicesResult Follow(HipBackend leader)
+    {
         if (Refusal(leader.Kind, leader.ChoicesIdentity, leader.Name) is { } refused)
         {
             return refused;
@@ -214,7 +228,9 @@ internal sealed unsafe partial class HipBackend
         return new MeasuredChoicesResult(true, shared.Count, $"shares rank 0's choices ({leader.Name})");
     }
 
-    internal void LeaveChoices()
+    /// <inheritdoc />
+    /// <remarks>Its own choices again, read from its cache file when next needed.</remarks>
+    public override void LeaveChoices()
     {
         _leader = null;
         Volatile.Write(ref _tuning, null);                                     // its own again, read from its cache file when next needed
@@ -320,9 +336,9 @@ internal sealed class HipTuningTable
     }
 
     /// <summary>Every choice known: "t key" for those measured or taken here, "p key" for those the file keeps (read again).</summary>
-    internal Dictionary<string, string> Export()
+    internal List<MeasuredChoice> Export()
     {
-        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        var entries = new List<MeasuredChoice>();
         lock (_gate)
         {
             if (_path is not null)
@@ -332,12 +348,12 @@ internal sealed class HipTuningTable
 
             foreach (var (key, value) in _persisted ?? [])
             {
-                entries["p " + Format(key)] = value.ToString(CultureInfo.InvariantCulture);
+                entries.Add(new MeasuredChoice("p " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
             }
 
             foreach (var (key, value) in _tuned)
             {
-                entries["t " + Format(key)] = value.ToString(CultureInfo.InvariantCulture);
+                entries.Add(new MeasuredChoice("t " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
             }
         }
 
@@ -345,7 +361,7 @@ internal sealed class HipTuningTable
     }
 
     /// <summary>Takes another process's choices (<see cref="Export"/>'s entries) in place of these; they are never written to the file. Returns how many.</summary>
-    internal int Import(IReadOnlyDictionary<string, string> entries)
+    internal int Import(IReadOnlyList<MeasuredChoice> entries)
     {
         lock (_gate)
         {

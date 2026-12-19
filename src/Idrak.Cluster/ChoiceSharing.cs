@@ -7,7 +7,8 @@ namespace Idrak.Cluster;
 
 /// <summary>
 /// Every rank of a cluster run runs rank 0's measured kernel choices (<see cref="ClusterOptions.ShareTuning"/>), through
-/// the backends' <c>IMeasuredChoicesProvider</c>s only (none on the new design yet: nothing is shared), before any rank's work makes or stores a choice of its own:
+/// the backends' own sharing (<see cref="Backend.ExportChoices"/>, <see cref="Backend.ImportChoices"/>,
+/// <see cref="Backend.FollowChoices"/>), before any rank's work makes or stores a choice of its own:
 /// ranks that each measured their own could pick different algorithms for one shape (results that differ in the last
 /// bits), so a seeded run on N ranks would not run the kernels one process runs. Rank 0 measures (or reads its cache) as
 /// always. In one process (<see cref="InProcessCluster"/>) each rank's backend follows rank 0's live, from before the ranks'
@@ -22,14 +23,46 @@ internal static class ChoiceSharing
     private const int Tag = int.MinValue + 21;
 
     /// <summary>
-    /// In one process, before the ranks' threads start: each rank's outcome (null: nothing shared). No backend shares its
-    /// choices on the new design yet, so nothing is shared.
+    /// In one process, before the ranks' threads start: each rank's backend after rank 0's follows rank 0's
+    /// (<see cref="Backend.FollowChoices"/>: on the same kind of device, device and driver); the result is each rank's outcome
+    /// (null: nothing shared, for rank 0 and devices that measure nothing). Disposing it gives each follower its own choices
+    /// again.
     /// </summary>
     public static Following Follow(IReadOnlyList<Device> devices, ClusterOptions options)
     {
         ArgumentNullException.ThrowIfNull(devices);
         ArgumentNullException.ThrowIfNull(options);
-        return new Following(new MeasuredChoicesResult?[devices.Count]);
+        var results = new MeasuredChoicesResult?[devices.Count];
+        if (!options.ShareTuning || devices.Count < 2)
+        {
+            return new Following(devices, results);
+        }
+
+        Backend leader;
+        try
+        {
+            leader = devices[0].Backend;                                   // rank 0's, started first: it measures or reads its cache
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return new Following(devices, results);                        // rank 0's own thread meets the error again, naming it
+        }
+
+        for (int r = 1; r < devices.Count; r++)
+        {
+            try
+            {
+                results[r] = devices[r].Backend.FollowChoices(leader);     // null: it measures nothing to share
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                results[r] = new MeasuredChoicesResult(false, 0, $"kept its own: {e.Message}");   // its own thread meets the error again
+            }
+
+            Report(r, devices[r], results[r]);
+        }
+
+        return new Following(devices, results);
     }
 
     /// <summary>
@@ -49,7 +82,8 @@ internal static class ChoiceSharing
 
         if (transport.Rank == 0)
         {
-            byte[] payload = [];                                        // no backend shares its choices on the new design yet
+            // Nothing when sharing is off or the device measures nothing (the other ranks then take nothing either).
+            byte[] payload = options.ShareTuning ? device.Backend.ExportChoices()?.ToBytes() ?? [] : [];
             BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
             for (int r = 1; r < transport.WorldSize; r++)
             {
@@ -86,9 +120,7 @@ internal static class ChoiceSharing
             return null;
         }
 
-        var choices = MeasuredChoices.FromBytes(bytes);
-        var mine = device.Backend;
-        var result = new MeasuredChoicesResult(false, 0, $"kept its own: rank 0's choices are {choices.Kind} choices ({choices.Device}); {mine.Name} measures none of its own to replace");
+        var result = device.Backend.ImportChoices(MeasuredChoices.FromBytes(bytes));
         Report(transport.Rank, device, result);
         return result;
     }
@@ -101,14 +133,30 @@ internal static class ChoiceSharing
         }
     }
 
-    /// <summary>The ranks' outcomes in one process.</summary>
-    public sealed class Following(MeasuredChoicesResult?[] results) : IDisposable
+    /// <summary>The ranks' outcomes in one process; disposing it ends every rank's following.</summary>
+    public sealed class Following(IReadOnlyList<Device> devices, MeasuredChoicesResult?[] results) : IDisposable
     {
+        private bool _left;
+
         /// <summary>Each rank's outcome (null: nothing shared).</summary>
         public IReadOnlyList<MeasuredChoicesResult?> Results => results;
 
+        /// <summary>Every rank that follows rank 0's choices takes its own again.</summary>
         public void Dispose()
         {
+            if (_left)
+            {
+                return;
+            }
+
+            _left = true;
+            for (int r = 1; r < results.Length; r++)
+            {
+                if (results[r] is { Taken: true })
+                {
+                    devices[r].Backend.LeaveChoices();
+                }
+            }
         }
     }
 }
