@@ -216,7 +216,7 @@ internal abstract partial class Tests
         Check(recognizer.Transcribe(fast, options with { Language = "ar" }).Text == recognizer.Transcribe(Resampler.Resample(fast, 16000), options with { Language = "ar" }).Text, "44.1 kHz is resampled to the model's rate");
 
         // Device memory: no more bytes after any call than after the second (the caches made once, nothing kept per call;
-        // a GPU may still give back what its first calls' measurements held, so fewer is no growth).
+        // a CUDA or Vulkan device may still give back what its first calls' measurements held, so fewer is no growth).
         var held = new List<long>();
         var times = new List<double>();
         for (int i = 0; i < 4; i++)

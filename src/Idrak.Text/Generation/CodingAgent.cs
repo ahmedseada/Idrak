@@ -273,8 +273,8 @@ public sealed class CodingAgent(IChatModel model, AgentOptions? options = null)
     private const int PromptWidth = 110;
 
     /// <summary>
-    /// The instructions the agent gets by default with every coding language (<see cref="CodingLanguages.All"/>):
-    /// <see cref="SystemPrompt"/> of every language (none on the new design yet).
+    /// The instructions the agent gets with no coding language (<see cref="SystemPrompt"/> of none): how to work, the line
+    /// on checking the work naming no build or test command. With languages handed over, <see cref="SystemPrompt"/> of them.
     /// </summary>
     public static string DefaultSystemPrompt => SystemPrompt([]);
 

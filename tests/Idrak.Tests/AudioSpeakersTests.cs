@@ -165,7 +165,8 @@ internal abstract partial class DesktopTests : Tests
             }
 
             // idrak speak --voice and --list-voices, against the library on the device the command is given (-d cpu): a load
-            // without one takes Device.Default, the best GPU found.
+            // without one takes Device.Default (the CPU unless set; an edge sets it to the device, CUDA, Vulkan or the CPU, that
+            // runs a model step fastest).
             string wav = Path.Combine(root, "p226.wav");
             float[] expected;
             using (var model = (VitsSynthesizer)SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis, Device = Device.Cpu }))
