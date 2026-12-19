@@ -28,6 +28,7 @@ internal abstract partial class Tests
         ("data loaders: image transforms flip, shift, rotate and add noise as computed directly, seeded by epoch and sample", LoaderTransforms),
         ("data loaders: token files and .npy arrays are memory-mapped, read in their own element types, and train like the same samples in memory", LoaderMappedFiles),
         ("data loaders: a stream is batched in order or shuffled in a buffer, counted after an epoch, and trains like a Dataset", LoaderStreams),
+        ("data loaders: TableSamples reads JSON Lines, Parquet and CSV columns (arrays, classes) and streams them", LoaderTables),
     ];
 
     // A source that only forwards to a dataset, so the loader cannot take any Dataset shortcut.
@@ -809,5 +810,63 @@ internal abstract partial class Tests
         var fromStream = TrainedWeights(new DataLoader(new DatasetStream(data), 8, device: device), 4, 1, device);
         var fromMemory = TrainedWeights(new DataLoader(data, 8, device: device), 4, 1, device);
         AssertClose(fromMemory, fromStream, 1e-6f, "weights trained from a stream and from memory");
+    }
+
+    internal static void LoaderTables(Device device)
+    {
+        // Parquet and its JSON Lines twin: the same numbers, booleans as 1 and 0.
+        string data = Path.Combine(AppContext.BaseDirectory, "data", "parquet");
+        if (!Directory.Exists(data))
+        {
+            data = Path.Combine(DataFolder(), "parquet");
+        }
+
+        string[] features = ["id", "half", "flag", "small"], targets = ["price"];
+        var parquet = TableSamples.Load(Path.Combine(data, "snappy-v1.parquet"), features, targets);
+        var jsonl = TableSamples.Load(Path.Combine(data, "snappy-v1.jsonl"), features, targets);
+        Check(parquet.Count == 40 && parquet.FeatureNames.SequenceEqual(features) && parquet.TargetNames.SequenceEqual(targets), $"parquet: {parquet}");
+        AssertClose(jsonl.Features.ToArray(), parquet.Features.ToArray(), 0, "Parquet and JSON Lines features");
+        AssertClose(jsonl.Targets.ToArray(), parquet.Targets.ToArray(), 0, "Parquet and JSON Lines targets");
+        var rows = File.ReadAllLines(Path.Combine(data, "snappy-v1.jsonl")).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+        float[] expected = [.. rows.SelectMany(r => features.Select(f => r[f]!.GetValueKind() == System.Text.Json.JsonValueKind.True ? 1f
+            : r[f]!.GetValueKind() == System.Text.Json.JsonValueKind.False ? 0f : (float)(double)r[f]!))];
+        AssertClose(expected, jsonl.Features.ToArray(), 0, "the values as written");
+        SameTraining(new Forwarding(parquet), jsonl, device, "table");
+
+        // Classes, arrays and a CSV file; streamed in order.
+        string folder = TempFolder();
+        try
+        {
+            string path = Path.Combine(folder, "points.jsonl");
+            File.WriteAllLines(path, Enumerable.Range(0, 30).Select(i => new JsonObject
+            {
+                ["xy"] = new JsonArray(i * 0.5, -i),
+                ["z"] = $"{i % 4}",
+                ["label"] = i % 3 == 0 ? "red" : i % 3 == 1 ? "green" : "blue",
+            }.ToJsonString()));
+            var points = TableSamples.Load(path, ["xy", "z"], ["label"], classes: ["red", "green", "blue"]);
+            Check(points.FeatureNames.SequenceEqual(["xy[0]", "xy[1]", "z"]) && points.TargetNames.SequenceEqual(["red", "green", "blue"]), $"names: {points}");
+            AssertClose([3.5f, -7f, 3f], points.GetFeatures(7).ToArray(), 0, "an array and a number in text");
+            AssertClose([0, 1, 0], points.GetTargets(7).ToArray(), 0, "a one-hot class");
+            var streamed = Epoch(new DataLoader(TableSamples.Stream(path, ["xy", "z"], ["label"], ["red", "green", "blue"]), 8, device: device));
+            SameEpoch(streamed, Epoch(new DataLoader(points, 8, device: device)), "the table as a stream");
+
+            File.WriteAllText(path, "{\"x\": 1, \"y\": 2}\n{\"x\": \"high\", \"y\": 3}\n");
+            try
+            {
+                TableSamples.Load(path, ["x"], ["y"]);
+                Check(false, "a cell that is not a number");
+            }
+            catch (FormatException e)
+            {
+                Check(e.Message.Contains("row 2", StringComparison.Ordinal) && e.Message.Contains("'x'", StringComparison.Ordinal), e.Message);
+            }
+
+            Throws<ArgumentException>(() => TableSamples.Load(path, ["w"], ["y"]), "an unknown column");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }
