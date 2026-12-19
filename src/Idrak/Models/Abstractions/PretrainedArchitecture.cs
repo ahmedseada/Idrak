@@ -65,6 +65,9 @@ public interface IFamilyProvider
     /// </summary>
     IReadOnlyList<IGgufChatTemplate> GgufChatTemplates => [];
 
+    /// <summary>The families' own tool-call formats (a Qwen coder's XML calls, Mistral's, ...), handed over to their chat templates (<c>ChatTemplateRequest.ToolCallFormats</c>).</summary>
+    IReadOnlyList<IToolCallFormat> ToolCallFormats => [];
+
     /// <summary>
     /// The vision parts of its vision-language families (each stating its names, <see cref="IVisionFamily.Names"/>), for a
     /// checkpoint with a vision_config: read beside the text decoder of the family of the same name.

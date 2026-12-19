@@ -136,6 +136,12 @@ public interface IChatTemplate
     ToolCallFormat ToolCalls { get; }
 
     /// <summary>
+    /// The tool-call format the model writes its calls in (<see cref="IToolCallFormat"/>): each reply's calls are parsed by
+    /// its parser. "json" unless the template says otherwise (a Jinja template detects it among the formats handed over).
+    /// </summary>
+    IToolCallFormat ToolCallsFormat => ToolCallFormats.Of(ToolCallFormats.Json);
+
+    /// <summary>
     /// Appends the prompt for the next assistant turn to <paramref name="prompt"/> (the caller's buffer: what it holds
     /// already is kept, and nothing else is copied). <paramref name="think"/>: true asks for reasoning, false suppresses
     /// it (the template closes an empty reasoning block), null leaves it to the model.
@@ -156,6 +162,9 @@ public abstract class ChatTemplate : IChatTemplate
 
     /// <inheritdoc />
     public virtual ToolCallFormat ToolCalls => ToolCallFormat.Tagged;
+
+    /// <inheritdoc />
+    public virtual IToolCallFormat ToolCallsFormat => ToolCallFormats.Of(ToolCallFormats.Json);
 
     /// <inheritdoc />
     public abstract IReadOnlyList<string> StopSequences { get; }
@@ -377,7 +386,7 @@ public sealed class ChatOutputParser
         _template = template;
         _separateThinking = separateThinking;
         _toolNames = toolNames;
-        _calls = new JsonToolCallParser(new ToolCallContext(template, tools ?? [], toolNames));
+        _calls = template.ToolCallsFormat.Create(new ToolCallContext(template, tools ?? [], toolNames));
     }
 
     /// <summary>Processes new text.</summary>

@@ -388,7 +388,7 @@ internal static class ServeOptions
             string path = ModelChoices.Resolve(context, choice.Model);
             string folder = ModelCache.FormatOf(path).Prepare(path);
             var tokenizer = PretrainedTokenizers.TryLoad(folder);
-            var template = JinjaChatTemplate.Load(folder, tokenizer);
+            var template = JinjaChatTemplate.Load(folder, tokenizer, Idrak.Text.Plugins.BuiltInFamilies.All.ToolCallFormats);
             string configFile = System.IO.Path.Combine(folder, "config.json");
             var config = File.Exists(configFile) ? JsonNode.Parse(File.ReadAllText(configFile)) as JsonObject : null;
             try

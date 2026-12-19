@@ -79,8 +79,14 @@ public sealed record ToolCallProbe(string? Source, string? Call)
 /// </summary>
 public interface IToolCallFormat
 {
+    /// <summary>The format's name ("json", "pythonic", a family's own).</summary>
+    string Name { get; }
+
     /// <summary>Whether the template <paramref name="probe"/> shows writes its calls in this format.</summary>
     bool Detect(ToolCallProbe probe);
+
+    /// <summary>A parser of one reply's calls in this format.</summary>
+    IToolCallParser Create(ToolCallContext context);
 }
 
 /// <summary>
@@ -89,11 +95,51 @@ public interface IToolCallFormat
 /// list); it takes any template.</item> <item>"pythonic": a Python list of calls,
 /// <c>[get_weather(city="Paris"), now()]</c>.</item> </list> A family's own format is its plug-in's (Idrak.Text.Plugins
 /// has "qwen3-coder", "mistral", "harmony" and "deepseek", each with its family, on <see cref="MarkedToolCallParser"/> and
-/// <see cref="ToolCallText"/>). Picking one by its name, or detecting one from a template among several, is not on the
-/// new design yet.
+/// <see cref="ToolCallText"/>), handed over to the chat templates (<see cref="ChatTemplateRequest.ToolCallFormats"/>): <see cref="Of"/>
+/// gives one by its name, <see cref="Detect"/> the one a template writes in.
 /// </summary>
 public static class ToolCallFormats
 {
+    /// <summary>The library's formats, in the order <see cref="Detect"/> asks them after those handed over: pythonic, then json (which takes any template).</summary>
+    public static IReadOnlyList<IToolCallFormat> Library { get; } = [new PythonicFormat(), new JsonFormat()];
+
+    /// <summary>The format named <paramref name="name"/>: the first of <paramref name="formats"/> (handed over) with it, else the library's.</summary>
+    /// <exception cref="NotSupportedException">No format of that name: the message names them.</exception>
+    public static IToolCallFormat Of(string name, IReadOnlyList<IToolCallFormat>? formats = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        foreach (var format in (formats ?? []).Concat(Library))
+        {
+            if (format.Name == name)
+            {
+                return format;
+            }
+        }
+
+        throw new NotSupportedException($"The tool-call format '{name}' is not registered (the library's: {Pythonic}, {Json}"
+            + $"{((formats ?? []).Count > 0 ? $"; handed over: {string.Join(", ", formats!.Select(f => f.Name))}" : "")}); "
+            + "a family's own format is handed over by its plug-in (Idrak.Text.Plugins: BuiltInFamilies.ToolCallFormats).");
+    }
+
+    /// <summary>
+    /// The format a template writes its calls in, as <paramref name="probe"/> shows it: the first of
+    /// <paramref name="formats"/> (handed over: a family's own), then of the library's, whose detector accepts it ("json"
+    /// takes any).
+    /// </summary>
+    public static IToolCallFormat Detect(ToolCallProbe probe, IReadOnlyList<IToolCallFormat>? formats = null)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        foreach (var format in (formats ?? []).Concat(Library))
+        {
+            if (format.Detect(probe))
+            {
+                return format;
+            }
+        }
+
+        return Library[^1];
+    }
+
     /// <summary>JSON calls in the template's <see cref="ToolCallFormat"/>.</summary>
     public const string Json = "json";
 

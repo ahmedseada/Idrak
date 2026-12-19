@@ -56,7 +56,7 @@ public sealed class JinjaChatTemplate : ChatTemplate
         public IChatTemplate? Read(ChatTemplateRequest request)
         {
             ArgumentNullException.ThrowIfNull(request);
-            return Load(request.Folder, request.Tokenizer);
+            return Load(request.Folder, request.Tokenizer, request.ToolCallFormats);
         }
     }
 
@@ -88,7 +88,21 @@ public sealed class JinjaChatTemplate : ChatTemplate
     /// </summary>
     public ToolCallFormat? CallFormat { get; init; }
 
+    /// <summary>
+    /// The tool-call formats beside the library's (json, pythonic) the template's calls may be written in, handed over
+    /// (the families' own: Idrak.Text.Plugins' qwen3-coder, mistral, harmony and deepseek); asked first when the format is
+    /// detected.
+    /// </summary>
+    public IReadOnlyList<IToolCallFormat> Formats { get; init; } = [];
+
+    /// <summary>
+    /// The name of the tool-call format the model writes calls in (one of <see cref="Formats"/> or the library's); when not
+    /// set, detected from the template (<see cref="ToolCallFormats.Detect"/> of <see cref="ProbeToolCalls"/>).
+    /// </summary>
+    public string? CallFormatName { get; init; }
+
     private ToolCallFormat? _detectedCalls;
+    private IToolCallFormat? _callsFormat;
     private (string Text, int Shared, int SharedTail)? _probe;
     private bool _probed;
 
@@ -97,6 +111,11 @@ public sealed class JinjaChatTemplate : ChatTemplate
 
     /// <inheritdoc />
     public override ToolCallFormat ToolCalls => CallFormat ?? (_detectedCalls ??= DetectToolCallFormat());
+
+    /// <inheritdoc />
+    /// <remarks>The one <see cref="CallFormatName"/> names; else "json" when <see cref="CallFormat"/> gives a JSON shape; else detected once from the probe call.</remarks>
+    public override IToolCallFormat ToolCallsFormat => _callsFormat ??= CallFormatName is { } name ? ToolCallFormats.Of(name, Formats)
+        : CallFormat is not null ? ToolCallFormats.Of(ToolCallFormats.Json) : ToolCallFormats.Detect(ProbeToolCalls(), Formats);
 
     /// <summary>
     /// What tool-call format detectors see of this template: its source, and the assistant turn rendered with one probe
@@ -356,9 +375,10 @@ public sealed class JinjaChatTemplate : ChatTemplate
     /// <summary>
     /// Loads the chat template of the model in <paramref name="folder"/> (chat_template.jinja, chat_template.json or the
     /// "chat_template" of tokenizer_config.json), or null when it has none. Stop sequences are the end-of-sequence token
-    /// and every token listed as eos_token_id in generation_config.json or config.json.
+    /// and every token listed as eos_token_id in generation_config.json or config.json. <paramref name="formats"/>: the
+    /// tool-call formats beside the library's its calls may be written in (<see cref="Formats"/>).
     /// </summary>
-    public static JinjaChatTemplate? Load(string folder, ITokenizer? tokenizer = null)
+    public static JinjaChatTemplate? Load(string folder, ITokenizer? tokenizer = null, IReadOnlyList<IToolCallFormat>? formats = null)
     {
         var config = ReadJson(Path.Combine(folder, "tokenizer_config.json"));
         string? source = null, toolSource = null;
@@ -415,7 +435,7 @@ public sealed class JinjaChatTemplate : ChatTemplate
             }
         }
 
-        return new JinjaChatTemplate(source, stops, bos, eos, toolSource, name) { AddBosToken = addBos };
+        return new JinjaChatTemplate(source, stops, bos, eos, toolSource, name) { AddBosToken = addBos, Formats = formats ?? [] };
     }
 
     /// <summary>

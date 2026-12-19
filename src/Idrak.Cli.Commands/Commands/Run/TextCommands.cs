@@ -22,7 +22,7 @@ internal sealed record ModelText(string Model, string Folder, IPretrainedTokeniz
         string folder = ModelCache.FormatOf(path).Prepare(path);   // a .gguf file: its tokenizer and template from the metadata
         var tokenizer = PretrainedTokenizers.TryLoad(folder)
             ?? throw new InvalidOperationException($"{choice.Model} has no tokenizer.");
-        return new ModelText(choice.Model, folder, tokenizer, JinjaChatTemplate.Load(folder, tokenizer));
+        return new ModelText(choice.Model, folder, tokenizer, JinjaChatTemplate.Load(folder, tokenizer, Idrak.Text.Plugins.BuiltInFamilies.All.ToolCallFormats));
     }
 }
 

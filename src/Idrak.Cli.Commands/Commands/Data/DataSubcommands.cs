@@ -303,7 +303,7 @@ internal sealed class DataStatsCommand : Command
                 string resolved = ModelChoices.Resolve(context, choice.Model);
                 if (Directory.Exists(resolved) && PretrainedTokenizers.TryLoad(resolved) is { } pretrained)
                 {
-                    (tokenizer, template) = (pretrained, JinjaChatTemplate.Load(resolved, pretrained));
+                    (tokenizer, template) = (pretrained, JinjaChatTemplate.Load(resolved, pretrained, Idrak.Text.Plugins.BuiltInFamilies.All.ToolCallFormats));
                     contextLength ??= JsonNode.Parse(File.Exists(Path.Combine(resolved, "config.json")) ? File.ReadAllText(Path.Combine(resolved, "config.json")) : "{}")?["max_position_embeddings"]?.GetValue<int>();
                 }
                 else

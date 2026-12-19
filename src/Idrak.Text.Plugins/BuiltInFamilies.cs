@@ -63,4 +63,8 @@ public sealed class BuiltInFamilies : IFamilyProvider
 
     /// <inheritdoc />
     public IReadOnlyList<IGgufChatTemplate> GgufChatTemplates { get; } = Array.AsReadOnly<IGgufChatTemplate>([LlamaArchitectures.ChatTemplateFallback()]);
+
+    /// <summary>The families' own tool-call formats: qwen3-coder, mistral, harmony and deepseek.</summary>
+    public IReadOnlyList<IToolCallFormat> ToolCallFormats { get; } = Array.AsReadOnly<IToolCallFormat>(
+        [new Qwen.Qwen3CoderToolCallFormat(), new Mistral.MistralToolCallFormat(), new Harmony.HarmonyToolCallFormat(), new DeepSeek.DeepSeekToolCallFormat()]);
 }

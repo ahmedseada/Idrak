@@ -106,7 +106,7 @@ internal sealed class ModelFacts
         try
         {
             var tokenizer = PretrainedTokenizers.TryLoad(folder);
-            if (JinjaChatTemplate.Load(folder, tokenizer) is { } chat)
+            if (JinjaChatTemplate.Load(folder, tokenizer, Idrak.Text.Plugins.BuiltInFamilies.All.ToolCallFormats) is { } chat)
             {
                 template = chat.Source;
                 templateSource = File.Exists(Path.Combine(folder, "chat_template.jinja")) ? "chat_template.jinja"

@@ -633,7 +633,7 @@ public sealed class PretrainedModel : IDisposable
         long tokenizing = Stopwatch.GetTimestamp();
         var tokenizer = PretrainedTokenizers.TryLoad(folder, options.Tokenizer);
         tokenizer?.PadVocabulary(spec.Vocabulary);
-        var template = options.ChatTemplateReader?.Read(new ChatTemplateRequest(folder, tokenizer));      // the folder's own file
+        var template = options.ChatTemplateReader?.Read(new ChatTemplateRequest(folder, tokenizer) { ToolCallFormats = options.Families?.ToolCallFormats ?? [] });   // the folder's own file
         long tokenized = Stopwatch.GetTimestamp();
         var model = new PretrainedModel(folder, config, spec, network, tokenizer, template, notes, maxPositions, architecture,
             options.Device ?? Idrak.Abstraction.Device.Default, vision);

@@ -702,7 +702,7 @@ public sealed class CodingAgent(IChatModel model, AgentOptions? options = null)
             [context.Template.ToolCalls.ArgumentsKey] = ExampleArguments(example),
         }.ToJsonString();
         var format = context.Template.ToolCalls;
-        string how = context.Template is UnknownTemplate || ToolCallFormatNameOf(context.Template) != ToolCallFormats.Json
+        string how = context.Template is UnknownTemplate || ToolCallFormatNameOf(context) != ToolCallFormats.Json
             ? "To call a tool, write the call in your chat template's own tool-call format, as you were trained to, never inside a markdown code block. "
               + "As JSON, a call reads:\n" + call
             : format.Open.Length == 0
@@ -736,12 +736,10 @@ public sealed class CodingAgent(IChatModel model, AgentOptions? options = null)
         return arguments;
     }
 
-    // A template that is not known: calls are read with the common "arguments" key, and the correction's example is generic.
-    // A template's tool-call format by name was detected through the formats (ToolCallFormats): not on the new
-    // design yet.
-    private static string ToolCallFormatNameOf(IChatTemplate template) =>
-        throw new NotSupportedException($"The tool-call format of {template.GetType().Name} by name is not on the new design yet.");
+    // The name of the format the context's template writes its calls in (IChatTemplate.ToolCallsFormat).
+    private static string ToolCallFormatNameOf(ToolCallContext context) => context.Template.ToolCallsFormat.Name;
 
+    // A template that is not known: calls are read with the common "arguments" key, and the correction's example is generic.
     private sealed class UnknownTemplate : ChatTemplate
     {
         public static readonly UnknownTemplate Instance = new();
