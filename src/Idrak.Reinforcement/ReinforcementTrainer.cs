@@ -53,21 +53,43 @@ public static class ReinforcementTrainer
         IProgressReporter? progress = null, CancellationToken cancellationToken = default) =>
         new ReinforcementTrainer<TObservation, TAction>(environmentKind, policy, options) { Progress = progress }.Train(cancellationToken);
 
-    /// <summary>Trains <paramref name="policy"/> in environments of the kind <paramref name="environmentKind"/> names (picking it by its name is not on the new design yet).</summary>
+    /// <summary>
+    /// Trains <paramref name="policy"/> in environments of the kind <paramref name="environmentKind"/> names, among the kinds
+    /// handed over (<paramref name="kinds"/>, walked in order, each asked by its name, case ignored: a plug-in's, such as
+    /// Idrak.Reinforcement.Plugins' classic control kinds, or an app's).
+    /// </summary>
     /// <typeparam name="TObservation">The environment's observations.</typeparam>
     /// <typeparam name="TAction">Its actions.</typeparam>
     /// <param name="environmentKind">The kind's name.</param>
+    /// <param name="kinds">The kinds handed over.</param>
     /// <param name="policy">What acts and learns.</param>
     /// <param name="options">The run's settings; null for <see cref="ReinforcementOptions.FromEnvironment"/>.</param>
     /// <param name="progress">Where the run's progress is shown; null for nowhere.</param>
     /// <param name="cancellationToken">Stops the run between iterations.</param>
-    /// <exception cref="NotSupportedException">Always for now: picking the kinds by name is not on the new design yet.</exception>
-    public static ReinforcementResult Train<TObservation, TAction>(string environmentKind, IPolicy<TObservation, TAction> policy, ReinforcementOptions? options = null,
-        IProgressReporter? progress = null, CancellationToken cancellationToken = default) =>
-        Train(EnvironmentKindNamed(environmentKind), policy, options, progress, cancellationToken);
+    /// <exception cref="NotSupportedException">No kind of that name was handed over: the message names those that were.</exception>
+    public static ReinforcementResult Train<TObservation, TAction>(string environmentKind, IReadOnlyList<IEnvironmentKind> kinds, IPolicy<TObservation, TAction> policy,
+        ReinforcementOptions? options = null, IProgressReporter? progress = null, CancellationToken cancellationToken = default) =>
+        Train(Kind(environmentKind, kinds), policy, options, progress, cancellationToken);
 
-    // Picking the environment kinds by name is not on the new design yet.
-    private static IEnvironmentKind EnvironmentKindNamed(string name) => throw new NotSupportedException($"The environment kind '{name}' by name is not on the new design yet.");
+    /// <summary>
+    /// The kind <paramref name="name"/> names among <paramref name="kinds"/> (walked in order, each asked by its name, case
+    /// ignored).
+    /// </summary>
+    /// <exception cref="NotSupportedException">None of that name: the message names the kinds handed over.</exception>
+    public static IEnvironmentKind Kind(string name, IReadOnlyList<IEnvironmentKind> kinds)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(kinds);
+        foreach (var kind in kinds)
+        {
+            if (string.Equals(kind.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return kind;
+            }
+        }
+
+        throw new NotSupportedException($"The environment kind '{name}' is not registered (handed over: {(kinds.Count == 0 ? "none" : string.Join(", ", kinds.Select(k => k.Name)))}).");
+    }
 }
 
 /// <summary>
@@ -156,45 +178,53 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
 
     /// <summary>
     /// The run's control point at each iteration boundary (Plan 27, R11), or null for none: the dashboard's pause, resume and
-    /// stop, or a launcher's control file, as <c>RunSteerings.For</c> gave them for the policy's collectives (on a
+    /// stop, or a launcher's control file, as the run's providers give them (<c>ClusterProviders.Steering</c>) for the policy's collectives (on a
     /// cluster every rank's trainer takes its own rank's). The boundary before iteration N is its step N (0 for the first).
     /// </summary>
     public IRunSteering? Steering { get; init; }
 
+    /// <summary>
+    /// An app's own policy loss, used instead of the one <see cref="ReinforcementOptions.Algorithm"/> names among the library's
+    /// (<see cref="ReinforcementChoices.PolicyLoss"/>); null: the named one.
+    /// </summary>
+    public IPolicyLoss? Loss { get; init; }
+
+    /// <summary>
+    /// An app's own advantage estimator, used instead of the one <see cref="ReinforcementOptions.Estimator"/> (or the
+    /// algorithm's default) names among the library's (<see cref="ReinforcementChoices.Estimator"/>); null: the named one.
+    /// </summary>
+    public IAdvantageEstimator? Estimator { get; init; }
+
+    /// <summary>
+    /// An app's own preference pair source, used instead of the one <see cref="ReinforcementOptions.Pairs"/> names among the
+    /// library's (<c>PreferencePairSources.Of</c>, with <see cref="ReinforcementOptions.PairOptions"/>); it trains on
+    /// preferences as a named one does. Null: the named one, or none.
+    /// </summary>
+    public IPreferencePairSource? PairSource { get; init; }
+
     /// <summary>Runs the iterations (see the type), on the calling thread.</summary>
     /// <param name="cancellationToken">Stops the run between iterations.</param>
-    /// <exception cref="NotSupportedException">Always for now: the policy loss, the pair source and the advantage estimator were picked by name, which is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A policy loss, advantage estimator or pair source named that is not the library's (an app's own is handed over: <see cref="Loss"/>, <see cref="Estimator"/>, <see cref="PairSource"/>).</exception>
     public ReinforcementResult Train(CancellationToken cancellationToken = default) => TrainAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
-
-    // Picking the pair sources by name, made with the run's PairOptions, is not on the new design yet.
-    private static IPreferencePairSource PairSourceNamed(string name) => throw new NotSupportedException($"The preference pair source '{name}' by name is not on the new design yet.");
-
-    // Picking the policy losses by the run's algorithm, made with its settings (Clip, KlWeight, KlEstimator,
-    // EntropyWeight, ValueWeight, Normalization, LossOptions), is not on the new design yet.
-    private static IPolicyLoss LossNamed(ReinforcementOptions o) => throw new NotSupportedException($"The policy loss '{o.Algorithm}' by name is not on the new design yet.");
-
-    // Picking the advantage estimators by name, made with the run's settings (Gamma, Lambda, GroupScale,
-    // NormalizeAdvantages, EstimatorOptions), is not on the new design yet.
-    private static IAdvantageEstimator EstimatorNamed(string name) => throw new NotSupportedException($"The advantage estimator '{name}' by name is not on the new design yet.");
 
     /// <summary>Runs the iterations (see the type); awaits the environments that wait.</summary>
     /// <param name="cancellationToken">Stops the run between iterations.</param>
-    /// <exception cref="NotSupportedException">Always for now: the policy loss, the pair source and the advantage estimator were picked by name, which is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A policy loss, advantage estimator or pair source named that is not the library's (an app's own is handed over: <see cref="Loss"/>, <see cref="Estimator"/>, <see cref="PairSource"/>).</exception>
     public async ValueTask<ReinforcementResult> TrainAsync(CancellationToken cancellationToken = default)
     {
         var o = Options;
         o.Validate();
         // Preference training (Craft's plan, R0): a pair source's choices and a preference loss instead of a policy loss.
-        var pairSource = o.Pairs is { } pairsName ? PairSourceNamed(pairsName) : null;
+        var pairSource = PairSource ?? (o.Pairs is { } pairsName ? PreferencePairSources.Of(pairsName, o.PairOptions) : null);
         IPreferencePolicy<TObservation, TAction>? preferences = null;
         if (pairSource is not null)
         {
             preferences = _policy as IPreferencePolicy<TObservation, TAction> ?? throw new NotSupportedException(
-                $"ReinforcementOptions.Pairs ({o.Pairs}) trains on preferences: {_policy.GetType().Name} is not an IPreferencePolicy (Idrak.Text's LanguageModelPolicy is).");
+                $"{(PairSource is not null ? "ReinforcementTrainer.PairSource" : $"ReinforcementOptions.Pairs ({o.Pairs})")} trains on preferences: {_policy.GetType().Name} is not an IPreferencePolicy (Idrak.Text's LanguageModelPolicy is).");
             preferences.CheckPreferences(o.PreferenceLoss, o.PreferenceLossOptions, o.PreferenceReference);   // an unknown loss fails before the first rollout
         }
 
-        var loss = pairSource is null ? LossNamed(o) : null;
+        var loss = pairSource is null ? Loss ?? ReinforcementChoices.PolicyLoss(o) : null;
         int groupSize = GroupSize(o, pairSource?.NeedsGroups == true);
         if (o.EpisodesPerIteration % groupSize != 0)
         {
@@ -202,9 +232,10 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
                 $"ReinforcementOptions.EpisodesPerIteration ({o.EpisodesPerIteration}) is not a multiple of the group size ({groupSize}): each group plays the same situation, so the episodes fill whole groups."));
         }
 
-        if (o.Estimator is { } named)
+        IAdvantageEstimator? estimator = Estimator;
+        if (estimator is null && o.Estimator is { } named)
         {
-            _ = EstimatorNamed(named);                                                   // an unknown name fails before the first rollout
+            estimator = ReinforcementChoices.Estimator(named, o);                         // an unknown name fails before the first rollout
         }
 
         int epochs = o.Epochs > 0 ? o.Epochs : pairSource is null && string.Equals(o.Algorithm, ReinforcementNames.Ppo, StringComparison.OrdinalIgnoreCase) ? 4 : 1;
@@ -312,7 +343,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
             IterationSummary summary;
             using (batch)
             {
-                var estimator = EstimatorNamed(EstimatorName(o, batch.HasValues));
+                estimator ??= ReinforcementChoices.Estimator(EstimatorName(o, batch.HasValues), o);   // the algorithm's default, made once
                 batch.Estimate(estimator);
                 OnBatch?.Invoke(iteration, batch);
                 var rolloutTime = Stopwatch.GetElapsedTime(rolloutStart);

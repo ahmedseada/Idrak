@@ -102,6 +102,13 @@ public sealed record LanguageModelPolicyOptions
     /// </summary>
     public bool SpreadPasses { get; init; } = SettingSwitch(SpreadPassesVariable) ?? true;
 
+    /// <summary>
+    /// The preference losses a run's <c>ReinforcementOptions.PreferenceLoss</c> may name besides the library's (an app's own,
+    /// made with its options): walked in order, each asked by its name (case ignored), before the library's
+    /// (<see cref="FineTuningLosses.Preference"/>: dpo, orpo, simpo); one handed over takes no loss options by key. None by default.
+    /// </summary>
+    public IReadOnlyList<IFineTuningLoss> PreferenceLosses { get; init; } = [];
+
     internal static string? Setting(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value.Trim() : null;
 
     internal static bool? SettingSwitch(string name) => Setting(name)?.ToLowerInvariant() switch
@@ -564,7 +571,27 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
             return made.Loss;
         }
 
-        var loss = FineTuningLosses.Preference(name, options);
+        IFineTuningLoss? loss = null;
+        foreach (var handed in Options.PreferenceLosses)
+        {
+            if (string.Equals(handed.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                loss = options is { Count: > 0 }
+                    ? throw new ArgumentException($"The preference loss {handed.Name} was handed over made with its options; it takes none by key (given '{string.Join("', '", options.Keys)}').", nameof(options))
+                    : handed;
+                break;
+            }
+        }
+
+        try
+        {
+            loss ??= FineTuningLosses.Preference(name, options);
+        }
+        catch (NotSupportedException e) when (Options.PreferenceLosses.Count > 0)
+        {
+            throw new NotSupportedException($"{e.Message} Handed over: {string.Join(", ", Options.PreferenceLosses.Select(l => l.Name))}.", e);
+        }
+
         _preference = (name, options, loss);
         return loss;
     }

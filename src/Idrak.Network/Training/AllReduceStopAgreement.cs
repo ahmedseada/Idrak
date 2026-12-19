@@ -10,7 +10,10 @@ internal sealed class AllReduceStopAgreementProvider : IStopAgreementProvider
 
     public string Summary => "the ranks' stop flags summed in the gradient reduction's header (4 bytes a step), else in a one-value all-reduce at the step boundary";
 
-    public IStopAgreement Create(ICollectives collectives, ClusterOptions options) => new AllReduceStopAgreement(collectives, options);
+    // One agreement per rank's collectives, kept on them where they hold it (IRankHeld): the trainer's and the gradient
+    // synchronisation's are the same, so the synchronisation carries its flag in the gradient header.
+    public IStopAgreement Create(ICollectives collectives, ClusterOptions options) =>
+        collectives is IRankHeld held ? held.StopAgreement ??= new AllReduceStopAgreement(collectives, options) : new AllReduceStopAgreement(collectives, options);
 }
 
 /// <summary>

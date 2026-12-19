@@ -426,6 +426,15 @@ internal sealed class DistillCommand : Command
         }
 
         string divergence = context.Option("--divergence") ?? o.Divergence;
+        try
+        {
+            divergence = TeacherDivergences.Of(divergence).Name;                // the library's three by name (forward, reverse, jsd)
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException($"--divergence {divergence}: {e.Message}");
+        }
+
         o = o with
         {
             Divergence = divergence,

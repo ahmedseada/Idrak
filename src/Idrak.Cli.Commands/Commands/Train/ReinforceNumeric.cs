@@ -147,9 +147,16 @@ internal static class ReinforceNumeric
             throw new UsageException($"--env {name}: its observations are {observations}; a policy of numbers reads a box of floats.");
         }
 
-        // The algorithm: a policy loss (on-policy) or a Q-learning loss (off-policy); picking it by its name is not on the new design yet.
+        // The algorithm: one of the library's Q-learning losses (off-policy) or else a policy loss (on-policy), which the
+        // trainer checks as the run starts (ReinforcementChoices).
         string algorithm = context.Option("--algorithm") ?? ReinforceCommand.Text("IDRAK_RL_ALGORITHM") ?? ReinforcementNames.Ppo;
-        bool offPolicy = NotOnTheNewDesign.Yet<bool>($"Picking the algorithm '{algorithm}' (a policy loss or a Q-learning loss) by its name");
+        bool offPolicy = ReinforcementChoices.IsQLoss(algorithm);
+        if (!offPolicy && !ReinforcementNames.Algorithms.Contains(algorithm.Trim(), StringComparer.OrdinalIgnoreCase))
+        {
+            throw new UsageException($"{(context.Option("--algorithm") is null ? "IDRAK_RL_ALGORITHM=" : "--algorithm ")}{algorithm}: in the {name} environment use "
+                + $"{string.Join(", ", ReinforcementNames.Algorithms)} (the library's policy losses, on-policy) or {Idrak.Reinforcement.Abstractions.QLosses.Dqn} (its Q-learning loss, off-policy)"
+                + $"{(algorithm.Equals(ReinforceCommand.Distill, StringComparison.OrdinalIgnoreCase) ? "; distill is a language model's" : "")}.");
+        }
 
         var network = NetworkOptions(context);
         var lines = context.Json ? new StringWriter() : null;
@@ -485,7 +492,19 @@ internal static class ReinforceNumeric
     }
 
 
-    private static string Optimizer(string name) => throw new UsageException($"The optimizer {name}: picking an optimizer by its name is not on the new design yet.");
+    // The library's optimizer of that name (OptimizerKinds: adamw, adam, sgd), checked here so a wrong one fails before the run.
+    private static string Optimizer(string name)
+    {
+        try
+        {
+            _ = OptimizerKinds.Of(name);
+            return name.Trim();
+        }
+        catch (ArgumentException e)
+        {
+            throw new UsageException($"--optimizer {name}: {e.Message}");
+        }
+    }
 
     // Options of the other path (or of a language model), refused naming them.
     private static void Refuse(CommandContext context, IEnumerable<string> options, string why)

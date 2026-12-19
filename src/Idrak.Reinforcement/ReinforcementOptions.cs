@@ -257,7 +257,7 @@ public sealed record ReinforcementOptions
         }
     }
 
-    // The settings that cannot work, refused before a run starts (picking by name is not on the new design yet).
+    // The settings that cannot work, refused before a run starts (the names are checked as the run starts: ReinforcementChoices).
     internal void Validate()
     {
         static void Positive(int value, string name)

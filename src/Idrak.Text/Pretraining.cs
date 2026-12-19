@@ -337,7 +337,7 @@ public static partial class Pretrainer
     private static IStopAgreement StopAgreementFor(ICollectives collectives, ClusterOptions? options)
     {
         var o = options ?? collectives.Context?.Options ?? ClusterOptions.FromEnvironment();
-        return ClusterProviders.StopAgreement(o.Providers, collectives).Create(collectives, o);
+        return ClusterProviders.StopAgreement(o.Providers, collectives, o.StopAgreement).Create(collectives, o);
     }
 
     // The library's pretraining source of a name (PretrainingSources.Of: tokens, records).

@@ -350,15 +350,17 @@ internal sealed class InProcessSteeringProvider : IRunSteeringProvider
 
     public string Summary => "a simulated run's ranks held and stopped at their trainer's boundaries through the run's control (the dashboard's in-process run)";
 
+    // One steering per rank, kept on its collectives (SimStepper.Steering): the rank's step gate then lets every step
+    // through, the trainer holding it at its own boundaries.
     public IRunSteering? Create(ICollectives? collectives, ClusterOptions options) =>
-        collectives is SimStepper { World.Control: { } control } stepper ? new InProcessSteering(control, stepper.RealRank, stepper.Device) : null;
+        collectives is SimStepper { World.Control: { } control } stepper ? stepper.Steering ??= new InProcessSteering(control, stepper.RealRank, stepper.Device) : null;
 }
 
 /// <summary>
 /// One rank of a steered in-process run at its trainer's boundaries (Plan 27, R11): the run control's hold, as its step gate
 /// holds a step (every rank waits at the same boundary while paused, the boundaries counted as the control's steps), and a
 /// stop told on every rank at the boundary after the highest one begun when it was asked. The control's own step gate lets
-/// this rank's gradient steps through meanwhile (<c>RunSteerings.Steered</c>), so a stop never cuts an iteration.
+/// this rank's gradient steps through meanwhile (SimStepper.Steering), so a stop never cuts an iteration.
 /// </summary>
 internal sealed class InProcessSteering(ClusterRunControl control, int rank, Device device) : IRunSteering
 {

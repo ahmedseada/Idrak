@@ -386,6 +386,7 @@ internal static class EnvironmentVariables
         new("IDRAK_CLUSTER_PORT", Cluster, "0 (the system picks)", "The port this rank listens on for its peers", ClusterRun),
         new("IDRAK_CLUSTER_TIMEOUT", Cluster, "120", "Seconds any wait for a peer lasts", ClusterRun),
         new("IDRAK_CLUSTER_RETRIES", Cluster, "3", "Connection attempts at the rendezvous", ClusterRun),
+        new("IDRAK_CLUSTER_STOP", Cluster, "auto: shared for in-process simulated ranks, else all-reduce", "How the ranks agree on a stop one of them asks for (Ctrl+C, a timeout): all-reduce, shared, or an app's; every rank then stops at the same step", ClusterRun),
         new("IDRAK_CLUSTER_STOP_EVERY", Cluster, "1", "Step boundaries between the stop agreement's own one-value all-reduces when no collective of the step carried the flag", ClusterRun),
         new("IDRAK_CLUSTER_STOP_WAIT", Cluster, "0 (as long as the step takes)", "Seconds a rank that asked to stop waits for the ranks to agree before it leaves its step on its own, saying why", ClusterRun),
         new("IDRAK_CLUSTER_CHUNK_BYTES", Cluster, "measured at the first collective over a real transport, kept in the tuning cache", "The bytes of a chunk in flight (B, KB, MB, GB); on the simulator unset is one message a piece", ClusterRun),

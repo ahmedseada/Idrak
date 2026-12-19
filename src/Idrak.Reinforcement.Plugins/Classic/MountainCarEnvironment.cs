@@ -22,6 +22,31 @@ public sealed record MountainCarOptions
 
     /// <summary>The high bound of the start position's uniform draw (Gymnasium's −0.4). Option <c>reset-high</c>.</summary>
     public double ResetHigh { get; init; } = -0.4;
+
+    /// <summary>
+    /// The settings the kind's <paramref name="options"/> give: max-steps (0: no limit), goal-velocity, reset-low and
+    /// reset-high (positions on the track); the defaults for those not given.
+    /// </summary>
+    /// <exception cref="ArgumentException">An option the kind does not take, or a bad value.</exception>
+    public static MountainCarOptions FromOptions(IReadOnlyDictionary<string, string>? options)
+    {
+        const string kind = MountainCarEnvironment.KindName;
+        var settings = new MountainCarOptions();
+        foreach (var (key, text) in options ?? (IEnumerable<KeyValuePair<string, string>>)[])
+        {
+            settings = key switch
+            {
+                "max-steps" => settings with { MaxSteps = ClassicOptionText.Whole(kind, key, text, 0) },
+                "goal-velocity" => settings with { GoalVelocity = ClassicOptionText.Real(kind, key, text) },
+                "reset-low" => settings with { ResetLow = ClassicOptionText.Real(kind, key, text, MountainCarEnvironment.MinPosition, MountainCarEnvironment.MaxPosition) },
+                "reset-high" => settings with { ResetHigh = ClassicOptionText.Real(kind, key, text, MountainCarEnvironment.MinPosition, MountainCarEnvironment.MaxPosition) },
+                _ => throw ClassicOptionText.Unknown(kind, key, "max-steps, goal-velocity, reset-low, reset-high"),
+            };
+        }
+
+        return settings.ResetLow <= settings.ResetHigh ? settings
+            : throw new ArgumentException($"The {kind} environment's reset-low ({settings.ResetLow}) is above its reset-high ({settings.ResetHigh}).");
+    }
 }
 
 /// <summary>

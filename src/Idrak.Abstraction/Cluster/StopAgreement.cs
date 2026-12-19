@@ -304,11 +304,14 @@ public abstract class StopAgreement : IStopAgreement
 /// What the stop agreements share (Plan 27, R7). The library's: Idrak.Network's "all-reduce" (the flag carried in the
 /// gradient reduction's header, else a one-value all-reduce at the boundary: for ranks that are processes of their own,
 /// on one machine or many) and Idrak.Cluster's "shared" (an in-process simulated cluster's ranks agree through the run's
-/// memory, no message, whatever ranks take part in a step). Picking a run's agreement by its name is not on the new
-/// design yet.
+/// memory, no message, whatever ranks take part in a step). A run's agreement is the one <see cref="ClusterOptions.StopAgreement"/>
+/// names among those handed over (<see cref="ClusterProviders.StopAgreement"/>), or picked for the collectives ("auto").
 /// </summary>
 public static class StopAgreements
 {
+    /// <summary>The setting that picks the agreement for the collectives (<see cref="ClusterOptions.StopAgreement"/>): "auto".</summary>
+    public const string Automatic = "auto";
+
     /// <summary>
     /// Ties <paramref name="token"/> to <paramref name="agreement"/>: a cancellation asks for a stop (<paramref name="reason"/>)
     /// instead of leaving; disposing unties it. Already cancelled: it asks at once.

@@ -64,6 +64,7 @@ internal sealed class ReinforceCommand : Command
     public override string Usage => $$"""
         MODEL --env NAME [--data FILE | --suite DIR] -o DIR [options]
         --env NAME -o DIR [options]   (an environment of numbers: bandit, cartpole, pendulum, mountain-car; no MODEL)
+        --list
 
         The model's adapters (LoRA, as idrak tune trains them) learn from what the model does in an environment: each
         iteration plays episodes with the model's own sampled replies, scores them, estimates each one's advantage and
@@ -74,7 +75,8 @@ internal sealed class ReinforceCommand : Command
         (IDRAK_CLUSTER_CONTROL, in one process too) pauses the run there, resumes it as if nothing happened, or stops it
         there with its checkpoint; the dashboard shows the iterations, rewards and pass rate from DIR/log.jsonl.
 
-        Environments (picking one by its name is not on the new design yet):
+        Environments (--env NAME, case ignored; the classic control kinds bandit, cartpole, pendulum and mountain-car
+        train a policy of numbers without a model, see below):
           prompts     chat prompts with references (--data, conversations as idrak tune reads them: the last assistant
                       message is the reference), the reply scored by --reward (exact by default: a reward or metric name,
                       or weighted terms such as exact:1,length:0.1; a term's options with --env-option term.key=value)
@@ -128,6 +130,8 @@ internal sealed class ReinforceCommand : Command
                                   the default) or base (IDRAK_RL_PREFERENCE_REFERENCE)
               --resume            go on from the latest checkpoint in DIR/checkpoints (IDRAK_RL_RESUME: another one)
           -o, --out DIR           where the adapter and the checkpoints go
+              --list              the names each choice takes: environments, rewards, algorithms, estimators, sandboxes,
+                                  divergences, pair sources and preference losses
               --shards N          the shards a rollout is cut into: a shard's episodes act together, and on a cluster each
                                   rank plays its shards' episodes; the same count gives the same episodes on any number
                                   of ranks (default 0: one per rank, so one in one process; IDRAK_RL_SHARDS)
@@ -160,12 +164,13 @@ internal sealed class ReinforceCommand : Command
           idrak reinforce Qwen/Qwen3-0.6B --env prompts --data chats.jsonl --algorithm distill --teacher Qwen/Qwen3-8B -o runs/d
           idrak cluster sim --topology two.json -- reinforce Qwen/Qwen3-0.6B --data m.jsonl --algorithm grpo --shards 4 -o rl
           idrak reinforce Qwen/Qwen3-0.6B --env prompts --data math.jsonl --reward exact --pairs group --loss dpo --group 4 -o runs/dpo
+          idrak reinforce --list
         {{ReinforceNumeric.UsageExamples}}
         """;
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = [.. OwnValues, .. TuneTool.SessionValueOptions, .. ClusterJoin.Options, .. ReinforceNumeric.ValueOptions];
 
-    public override IReadOnlyCollection<string> Flags { get; } = ["--resume", "--no-think", .. TuneTool.SessionFlags, .. ReinforceNumeric.Flags];
+    public override IReadOnlyCollection<string> Flags { get; } = ["--list", "--resume", "--no-think", .. TuneTool.SessionFlags, .. ReinforceNumeric.Flags];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>
     {
@@ -174,6 +179,11 @@ internal sealed class ReinforceCommand : Command
 
     public override int Run(CommandContext context)
     {
+        if (context.Flag("--list"))
+        {
+            return List(context);
+        }
+
         using var cluster = ClusterJoin.Join(context, ownsRank: true);    // --cluster FILE: one rank of a real cluster; --rank is the adapter's
 
         // The environment.
@@ -181,7 +191,7 @@ internal sealed class ReinforceCommand : Command
         IEnvironmentKind kind;
         try
         {
-            kind = NotOnTheNewDesign.Yet<IEnvironmentKind>($"Picking the environment kind '{envName}' by its name");
+            kind = ReinforcementTrainer.Kind(envName, EnvironmentChoices.Kinds);
         }
         catch (NotSupportedException e)
         {
@@ -435,15 +445,14 @@ internal sealed class ReinforceCommand : Command
 
     /// <summary>
     /// The run's control point at its boundaries (Plan 27, R11): the dashboard's in-process control of this cluster rank, or
-    /// the control file a launcher set (IDRAK_CLUSTER_CONTROL; in one process too); null when nothing steers the run.
-    /// Picking the way it is steered is not on the new design yet: a run that could be steered stops.
+    /// the control file a launcher set (IDRAK_CLUSTER_CONTROL; in one process too), the first steering the tool's cluster
+    /// providers hand over (ClusterChoices) that steers the run; null when nothing steers it.
     /// </summary>
     internal static global::Idrak.Abstraction.Cluster.IRunSteering? Steering()
     {
         var rank = ClusterSession.Current;
         var options = rank?.Context.Options ?? Idrak.Cli.Shared.ClusterChoices.FromEnvironment();
-        return rank is null && options.Simulation.Control is null ? null
-            : NotOnTheNewDesign.Yet<global::Idrak.Abstraction.Cluster.IRunSteering>("Picking the way the run is steered (the dashboard's control, a launcher's control file)");
+        return global::Idrak.Abstraction.Cluster.ClusterProviders.Steering(options.Providers, rank?.Collectives, options);
     }
 
     // The run's settings: ReinforcementOptions.FromEnvironment, then each option given on the command line in its place.
@@ -487,6 +496,53 @@ internal sealed class ReinforceCommand : Command
             throw new UsageException("--loss, --reference, --pair-option and --loss-option set the preference rounds of --pairs NAME: give --pairs (group, verdict).");
         }
 
+        // The names, checked against the library's before anything loads: the pair source and the preference loss (with
+        // their options), the algorithm (a policy loss with its options, or distill) and the estimator.
+        if (o.Pairs is { } source)
+        {
+            try
+            {
+                _ = PreferencePairSources.Of(source, o.PairOptions);
+            }
+            catch (Exception e) when (e is NotSupportedException or ArgumentException)
+            {
+                throw new UsageException($"{(context.Option("--pairs") is null ? "IDRAK_RL_PAIRS=" : "--pairs ")}{source}: {e.Message}");
+            }
+
+            try
+            {
+                _ = FineTuningLosses.Preference(o.PreferenceLoss, o.PreferenceLossOptions);
+            }
+            catch (Exception e) when (e is NotSupportedException or ArgumentException)
+            {
+                throw new UsageException($"{(context.Option("--loss") is null ? "IDRAK_RL_PREFERENCE_LOSS=" : "--loss ")}{o.PreferenceLoss}: {e.Message}");
+            }
+        }
+
+        if (o.Pairs is null && !o.Algorithm.Equals(Distill, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                _ = ReinforcementChoices.PolicyLoss(o);
+            }
+            catch (Exception e) when (e is NotSupportedException or ArgumentException)
+            {
+                throw new UsageException($"{(context.Option("--algorithm") is null ? "IDRAK_RL_ALGORITHM=" : "--algorithm ")}{o.Algorithm}: {e.Message} Or {Distill} (on-policy distillation alone).");
+            }
+        }
+
+        if (o.Estimator is { } named)
+        {
+            try
+            {
+                _ = ReinforcementChoices.Estimator(named, o);
+            }
+            catch (Exception e) when (e is NotSupportedException or ArgumentException)
+            {
+                throw new UsageException($"{(context.Option("--estimator") is null ? "IDRAK_RL_ESTIMATOR=" : "--estimator ")}{named}: {e.Message}");
+            }
+        }
+
         if (o.GroupSize > 0 && o.EpisodesPerIteration % o.GroupSize != 0)
         {
             throw new UsageException(string.Create(CultureInfo.InvariantCulture,
@@ -528,6 +584,11 @@ internal sealed class ReinforceCommand : Command
 
         if (context.Option("--suite") is { } suite)
         {
+            if (suites is null)
+            {
+                throw new UsageException($"The {kindName} environment does not take 'suite': it plays no suite of tasks{(prompts ? " (give --data FILE)" : "")}.");
+            }
+
             options[suites?.SuiteKey ?? "suite"] = suite;
         }
 
@@ -539,6 +600,13 @@ internal sealed class ReinforceCommand : Command
 
         if (context.Option("--sandbox") is { } sandbox)
         {
+            // The library's "process", or one of those the tool hands its coding runs (CodingChoices.Sandboxes).
+            if (!sandbox.Trim().Equals("process", StringComparison.OrdinalIgnoreCase)
+                && !CodingChoices.Sandboxes.Any(s => s.Name.Equals(sandbox.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new UsageException($"--sandbox {sandbox}: not registered (the library's: process; the tool's: {string.Join(", ", CodingChoices.Sandboxes.Select(s => s.Name))}).");
+            }
+
             options[suites?.SandboxKey ?? "sandbox"] = sandbox.Trim();
         }
 
@@ -590,6 +658,15 @@ internal sealed class ReinforceCommand : Command
         }
 
         string divergence = context.Option("--divergence") ?? o.Divergence;
+        try
+        {
+            divergence = TeacherDivergences.Of(divergence).Name;                // the library's three by name (forward, reverse, jsd)
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException($"--divergence {divergence}: {e.Message}");
+        }
+
         float beta = Float(context, "--beta", 0f, 1f) ?? o.Beta;
         if (beta is <= 0f or >= 1f)
         {
@@ -624,6 +701,50 @@ internal sealed class ReinforceCommand : Command
             WarmupFraction = warmup,
             Scheduler = LearningRateSchedules.Factory(options.Schedule, new LearningRateScheduleSettings(warmup, tuning.MinLearningRate, options.ScheduleSettings.DecayFraction)),
         };
+    }
+
+    // --list: what a run's names choose among, section by section: the tool's environment kinds (EnvironmentChoices), the
+    // rewards (Idrak.Text's and the coding plug-ins'), the policy losses and distill, the Q-learning loss, the estimators,
+    // the sandboxes, the divergences, the pair sources and the preference losses.
+    private static int List(CommandContext context)
+    {
+        var sections = new (string Name, IReadOnlyList<string> Names)[]
+        {
+            ("environments", [.. EnvironmentChoices.Kinds.Select(k => k.Name)]),
+            ("rewards", [TextRewards.Metric, TextRewards.Pattern, TextRewards.Json, TextRewards.Length, TextRewards.Judge, TextRewards.Sum,
+                .. Idrak.Reinforcement.Plugins.Coding.CodingRewards.All.Select(r => r.Name), .. Idrak.Reinforcement.Plugins.CSharp.CSharpRewards.All.Select(r => r.Name)]),
+            ("algorithms", [.. ReinforcementNames.Algorithms, Distill]),
+            ("off-policy", [Idrak.Reinforcement.Abstractions.QLosses.Dqn]),
+            ("estimators", ReinforcementNames.Estimators),
+            ("sandboxes", ["process", .. CodingChoices.Sandboxes.Select(s => s.Name)]),
+            ("divergences", [.. TeacherDivergences.Library.Select(d => d.Name)]),
+            ("pairs", [PreferencePairSources.Group, PreferencePairSources.Verdict]),
+            ("preference-losses", [PreferenceLosses.Dpo, PreferenceLosses.Orpo, PreferenceLosses.SimPo]),
+        };
+        if (context.Json)
+        {
+            var json = new JsonObject();
+            foreach (var (name, names) in sections)
+            {
+                json[name] = new JsonArray([.. names.Select(n => (JsonNode)new JsonObject { ["name"] = n })]);
+            }
+
+            context.WriteJson(json);
+            return ExitCodes.Ok;
+        }
+
+        foreach (var (name, names) in sections)
+        {
+            context.Write($"{name}:");
+            foreach (string entry in names)
+            {
+                context.Write($"  {entry} ");
+            }
+
+            context.Write("");
+        }
+
+        return ExitCodes.Ok;
     }
 
     // --reference: a PreferenceReferences name.

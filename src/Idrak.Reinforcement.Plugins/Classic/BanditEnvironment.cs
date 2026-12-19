@@ -32,6 +32,55 @@ public sealed record BanditOptions
     /// <summary>The pulls of an episode (each a step; the last one terminates it). Option <c>pulls</c>.</summary>
     public int Pulls { get; init; } = 1;
 
+    /// <summary>
+    /// The settings the kind's <paramref name="options"/> give: arms, means (numbers separated by commas), spreads (one, or
+    /// one per arm), means-seed and pulls; the defaults for those not given (a value of blanks is the default).
+    /// </summary>
+    /// <exception cref="ArgumentException">An option the kind does not take, a bad value, or means and spreads of other counts than the arms.</exception>
+    public static BanditOptions FromOptions(IReadOnlyDictionary<string, string>? options)
+    {
+        const string kind = BanditEnvironment.KindName;
+        var settings = new BanditOptions();
+        bool armsGiven = false;
+        foreach (var (key, text) in options ?? (IEnumerable<KeyValuePair<string, string>>)[])
+        {
+            if (ClassicOptionText.Blank(text))
+            {
+                continue;
+            }
+
+            switch (key)
+            {
+                case "arms":
+                    settings = settings with { Arms = ClassicOptionText.Whole(kind, key, text, 1) };
+                    armsGiven = true;
+                    break;
+                case "means":
+                    settings = settings with { Means = ClassicOptionText.Reals(kind, key, text) };
+                    break;
+                case "spreads":
+                    settings = settings with { Spreads = ClassicOptionText.Reals(kind, key, text, 0) };
+                    break;
+                case "means-seed":
+                    settings = settings with { MeansSeed = ClassicOptionText.Whole(kind, key, text, int.MinValue) };
+                    break;
+                case "pulls":
+                    settings = settings with { Pulls = ClassicOptionText.Whole(kind, key, text, 1) };
+                    break;
+                default:
+                    throw ClassicOptionText.Unknown(kind, key, "arms, means, spreads, means-seed, pulls");
+            }
+        }
+
+        if (!armsGiven && settings.Means is { } means)
+        {
+            settings = settings with { Arms = means.Count };                       // as many arms as the means
+        }
+
+        settings.Check();
+        return settings;
+    }
+
     // The arms' means and spreads, checked: as many as the arms (one spread may stand for all).
     internal (double[] Means, double[] Spreads) Resolve()
     {

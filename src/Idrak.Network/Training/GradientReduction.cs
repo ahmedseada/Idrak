@@ -116,7 +116,7 @@ internal partial class GradientReduction : SyncCore
     private long _launchTicks, _stagingWaitTicks;
 
     // compression: how each bucket is compressed (an all-reduce run's; a sharded one reduce-scatters float32). stop: the
-    // ranks' stop agreement whose flag rides in the header (null: none carried); both were looked up by name.
+    // ranks' stop agreement whose flag rides in the header (null: the run's providers' for these collectives, if it carries one).
     public GradientReduction(ICollectives collectives, Optimizer optimizer, ClusterOptions options, IGradientCompression? compression, bool sharded = false,
                              ICarriedStopAgreement? stop = null)
         : base(collectives, optimizer, options)
@@ -147,7 +147,11 @@ internal partial class GradientReduction : SyncCore
         _layout = NewLayout(ValuesOf(options.BucketBytes ?? BucketSizing.ProbeBytes));
         if (collectives.WorldSize > 1)
         {
-            _stop = stop;
+            // The ranks' stop agreement whose flag rides in the header: the one given, else the one the run's providers give
+            // for these collectives (kept on them, IRankHeld, so the trainer's is the same), where it carries a flag.
+            _stop = stop ?? (options.Providers.StopAgreements.Count > 0
+                ? ClusterProviders.StopAgreement(options.Providers, collectives, options.StopAgreement).Create(collectives, options) as ICarriedStopAgreement
+                : null);
         }
 
         if (collectives.Transport?.Capabilities.CrossProcess != true)

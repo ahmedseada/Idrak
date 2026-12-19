@@ -10,8 +10,9 @@ internal sealed class SharedStopAgreementProvider : IStopAgreementProvider
 
     public string Summary => "an in-process simulated cluster's ranks agree on a stop through the run's memory: no message, whatever ranks take part in a step";
 
+    // One agreement per rank, kept on its collectives (IRankHeld), so the trainer and its synchronisation share it.
     public IStopAgreement Create(ICollectives collectives, ClusterOptions options) => collectives is SimStepper stepper
-        ? new SharedStopAgreement(stepper.World.Stops, stepper.RealRank, stepper.World.World, options.StopWait)
+        ? stepper.StopAgreement ??= new SharedStopAgreement(stepper.World.Stops, stepper.RealRank, stepper.World.World, options.StopWait)
         : throw new NotSupportedException($"The shared stop agreement serves an in-process simulated cluster's ranks (the sim transport), not {collectives.Name} collectives over "
                                           + $"{collectives.Transport?.Name ?? "a transport of their own"}: use all-reduce (IDRAK_CLUSTER_STOP=all-reduce, or auto).");
 }

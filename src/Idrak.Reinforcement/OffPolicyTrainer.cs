@@ -182,10 +182,16 @@ public sealed class OffPolicyTrainer : IDisposable
 
     /// <summary>
     /// The run's control point at each round's boundary (Plan 27, R11), or null for none: a launcher's control file, as
-    /// <c>RunSteerings.For</c> gave it for a run in one process. The boundary before a round is its step: the
-    /// environment steps done before it.
+    /// the run's providers give it (<c>ClusterProviders.Steering</c>) for a run in one process. The boundary before a round
+    /// is its step: the environment steps done before it.
     /// </summary>
     public IRunSteering? Steering { get; init; }
+
+    /// <summary>
+    /// An app's own Q-learning loss, used instead of the one <see cref="OffPolicyOptions.Algorithm"/> names among the
+    /// library's (<see cref="ReinforcementChoices.QLoss"/>); null: the named one.
+    /// </summary>
+    public IQLoss? Loss { get; init; }
 
     /// <summary>The online network's value of each action at <paramref name="observation"/>.</summary>
     public float[] Values(float[] observation)
@@ -272,21 +278,17 @@ public sealed class OffPolicyTrainer : IDisposable
 
     /// <summary>Runs the rounds (see the type), on the calling thread.</summary>
     /// <param name="cancellationToken">Stops the run between rounds.</param>
-    /// <exception cref="NotSupportedException">Always for now: the loss was picked by name, which is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A loss named that is not the library's (an app's own is handed over: <see cref="Loss"/>).</exception>
     public OffPolicyResult Train(CancellationToken cancellationToken = default) => TrainAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
-
-    // Picking the Q-learning losses by the run's algorithm, made with its settings (DoubleQ, Huber, LossOptions), is not
-    // on the new design yet.
-    private static IQLoss LossNamed(OffPolicyOptions o) => throw new NotSupportedException($"The Q-learning loss '{o.Algorithm}' by name is not on the new design yet.");
 
     /// <summary>Runs the rounds (see the type); awaits the environments that wait.</summary>
     /// <param name="cancellationToken">Stops the run between rounds.</param>
-    /// <exception cref="NotSupportedException">Always for now: the loss was picked by name, which is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A loss named that is not the library's (an app's own is handed over: <see cref="Loss"/>).</exception>
     public async ValueTask<OffPolicyResult> TrainAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var o = Options;
-        var loss = LossNamed(o);
+        var loss = Loss ?? ReinforcementChoices.QLoss(o);
         bool needsNext = loss.NeedsNextValues();
         int environments = o.Environments;
         long rounds = (o.Steps + environments - 1) / environments;

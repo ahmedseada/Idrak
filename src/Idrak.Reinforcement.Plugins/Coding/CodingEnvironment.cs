@@ -4,7 +4,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Reinforcement;
+using Idrak.Models.Abstractions;
 using Idrak.Reinforcement.Plugins.Coding.Abstractions;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
@@ -124,6 +126,32 @@ public sealed class CodingEnvironmentKind : ISuiteEnvironmentKind, IRewardedEnvi
     /// <inheritdoc />
     public string Name { get; }
 
+    /// <summary>
+    /// The coding languages the kind's runs choose from (the option <c>languages</c>: names, all, none or detected in the
+    /// tasks' folders; a variant's own language among them): the caller's, such as Idrak.Text.Plugins' own or an app's.
+    /// None given: the runs know no language.
+    /// </summary>
+    public IReadOnlyList<ICodingLanguage> AvailableLanguages { get; init; } = [];
+
+    /// <summary>
+    /// The sandboxes the option <c>sandbox</c> (or IDRAK_SANDBOX) names one of, beside the library's "process": this
+    /// plug-in's container sandbox (<see cref="ContainerSandbox"/>, Docker or Podman) unless the caller hands others.
+    /// </summary>
+    public IReadOnlyList<ICommandSandbox> AvailableSandboxes { get; init; } = [new ContainerSandbox()];
+
+    /// <summary>
+    /// The rewards the option <c>reward</c>'s expression names (found by name before the library's own, <c>TextRewards</c>):
+    /// this plug-in's coding rewards (<see cref="CodingRewards.All"/>) unless the caller hands others (a variant's own, such
+    /// as the C# plug-in's <c>CSharpRewards.All</c>, beside them; an app's).
+    /// </summary>
+    public IReadOnlyList<IRewardFunction> Rewards { get; init; } = CodingRewards.All;
+
+    /// <summary>The model families a judge reward term reads its model with (Idrak.Text.Plugins' BuiltInFamilies.All, an app's); null: none.</summary>
+    public IFamilyProvider? Families { get; init; }
+
+    /// <summary>The device kinds a judge reward term's device is found in (Idrak.Gpu's BuiltInDevices.All); null: the CPU's kind alone.</summary>
+    public IDeviceKinds? DeviceKinds { get; init; }
+
     /// <summary>The variant the kind runs (null for the plain coding environment).</summary>
     public ICodingEnvironmentVariant? Variant => _variant;
 
@@ -198,6 +226,13 @@ internal sealed record CodingSettings(string? Suite, string? Filter, string Rewa
 
     // command-timeout and verify-timeout as given (null: measured per task), and the measured limits' multiple and least.
     public TimeSpan? GivenCommandTimeout { get; init; }
+
+    // The rewards the kind was given, found by name before the library's (TextRewards), and what a judge term loads with.
+    public IReadOnlyList<IRewardFunction> Rewards { get; init; } = [];
+
+    public IFamilyProvider? Families { get; init; }
+
+    public IDeviceKinds? DeviceKinds { get; init; }
 
     public TimeSpan? GivenVerifyTimeout { get; init; }
 
@@ -330,7 +365,8 @@ internal sealed record CodingSettings(string? Suite, string? Filter, string Rewa
         var tools = new CodingToolOptions
         {
             Sandbox = sandbox, CommandTimeout = commandTimeout is { } c ? TimeSpan.FromSeconds(c) : MostCommand, MaxMemoryBytes = memory, MaxProcesses = processes, MaxCpus = cpus, Network = network, ReadBeforeEdit = readBeforeEdit,
-            Languages = languages, Environment = kind.VariantOptions?.Variables(variantOptions),
+            Languages = languages, Environment = kind.VariantOptions?.Variables(variantOptions), AvailableLanguages = kind.AvailableLanguages,
+            AvailableSandboxes = kind.AvailableSandboxes,
         };
         string identity = string.Join("\n", options.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"))
                           + $"\n#sandbox={sandbox}\n#workspaces={workspaces}\n#keep={keep}\n#languages={languages}";
@@ -340,6 +376,7 @@ internal sealed record CodingSettings(string? Suite, string? Filter, string Rewa
             GivenCommandTimeout = commandTimeout is { } commandSeconds ? TimeSpan.FromSeconds(commandSeconds) : null,
             GivenVerifyTimeout = verifyTimeout is { } verifySeconds ? TimeSpan.FromSeconds(verifySeconds) : null,
             TimeoutScale = scale, TimeoutLeast = TimeSpan.FromSeconds(least),
+            Rewards = kind.Rewards, Families = kind.Families, DeviceKinds = kind.DeviceKinds,
         };
     }
 
@@ -393,9 +430,6 @@ internal sealed class CodingSuiteRun
     private int _users, _slots;
     private long _largest;
 
-    // Picking the coding languages by name or by what the tasks hold is not on the new design yet.
-    private static IReadOnlyList<ICodingLanguage> LanguagesNamed(string choice) => throw new NotSupportedException($"The coding languages '{choice}' by name are not on the new design yet.");
-
     public CodingSuiteRun(CodingSettings settings, IReadOnlyList<CodingTask> tasks, Lock kind, Action forget, ICodingEnvironmentVariant? variant = null)
     {
         Settings = settings;
@@ -404,14 +438,17 @@ internal sealed class CodingSuiteRun
         _kind = kind;
         _forget = forget;
 
-        // The languages once for the run, named explicitly for every workspace's tools, so the tools' definitions and the
-        // prompt are the same in every episode.
-        Languages = LanguagesNamed(settings.Languages);
+        // The languages once for the run (detected: in any task's folders) among those the kind was given, named explicitly
+        // for every workspace's tools, so the tools' definitions and the prompt are the same in every episode.
+        var available = settings.Tools.AvailableLanguages;
+        Languages = settings.Languages.Trim().Equals(CodingLanguages.Detected, StringComparison.OrdinalIgnoreCase)
+            ? [.. available.Where(l => tasks.Any(t => (t.Base is { } b && l.Detect(b, settings.Tools.DetectionDepth)) || (t.Workspace is { } w && l.Detect(w, settings.Tools.DetectionDepth))))]
+            : CodingLanguages.Resolve(settings.Languages, available);
         Tools = settings.Tools with { Languages = Languages.Count == 0 ? CodingLanguages.None : string.Join(",", Languages.Select(l => l.Name)) };
         SystemPrompt = settings.SystemPrompt ?? CodingAgent.SystemPrompt(Languages);
         if (variant is not null)
         {
-            var language = LanguagesNamed(variant.Language)[0];
+            var language = CodingLanguages.Resolve(variant.Language, available)[0];
             tasks = [.. tasks.Select(t => variant.Task(t, language, settings.VariantOptions))];
         }
 
@@ -427,7 +464,7 @@ internal sealed class CodingSuiteRun
             var probe = new CodingTools(_work, Tools);
             Sandbox = probe.Sandbox;
             Definitions = [.. probe.All.Select(t => t.Definition)];
-            _ = TextRewards.ScoreAsync(settings.Reward, [], settings.RewardOptions).AsTask().GetAwaiter().GetResult();   // a bad reward fails now, not at the first episode's end
+            _ = TextRewards.ScoreAsync(settings.Reward, [], settings.RewardOptions, settings.Rewards, settings.Families, settings.DeviceKinds).AsTask().GetAwaiter().GetResult();   // a bad reward fails now, not at the first episode's end
         }
         catch
         {
@@ -785,7 +822,7 @@ public sealed class CodingEnvironment : IEnvironment<ChatObservation, ChatMessag
         _run.Hooks?.AfterVerify(task, workspace, verification, info, settings.VariantOptions);
 
         Verification = verification;
-        var scores = await TextRewards.ScoreAsync(settings.Reward, [new RewardInput(task.Prompt, last.Content, null, info)], settings.RewardOptions, cancellationToken)
+        var scores = await TextRewards.ScoreAsync(settings.Reward, [new RewardInput(task.Prompt, last.Content, null, info)], settings.RewardOptions, settings.Rewards, settings.Families, settings.DeviceKinds, cancellationToken)
             .ConfigureAwait(false);
         var observation = Observation();
         DeleteWorkspace();

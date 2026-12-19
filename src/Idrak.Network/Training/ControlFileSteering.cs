@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using Idrak.Networking.Abstractions;
 
 namespace Idrak.Networking.Training;
 
@@ -12,8 +13,22 @@ internal sealed class ControlFileSteeringProvider : IRunSteeringProvider
 
     public string Summary => "a launcher's control file (IDRAK_CLUSTER_CONTROL): rank 0 reads it at each trainer boundary and tells every rank in one broadcast; one process reads it alone";
 
-    public IRunSteering? Create(ICollectives? collectives, ClusterOptions options) =>
-        options.Simulation.Control is { } path ? new ControlFileSteering(path, collectives, options.Simulation.ControlPoll) : null;
+    // One steering per rank's collectives, kept on them (IRankHeld.Steering): their gradient syncs' step gates then
+    // let every step through, the trainer holding the rank at its own boundaries.
+    public IRunSteering? Create(ICollectives? collectives, ClusterOptions options)
+    {
+        if (options.Simulation.Control is not { } path)
+        {
+            return null;
+        }
+
+        if (collectives is IRankHeld held)
+        {
+            return held.Steering ??= new ControlFileSteering(path, collectives, options.Simulation.ControlPoll);
+        }
+
+        return new ControlFileSteering(path, collectives, options.Simulation.ControlPoll);
+    }
 }
 
 /// <summary>

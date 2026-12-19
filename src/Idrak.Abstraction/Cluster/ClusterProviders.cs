@@ -122,15 +122,21 @@ public sealed record ClusterProviders : IClusterProviders
     public static IGradientSyncProvider GradientSync(IClusterProviders providers, string name) => Named(providers.GradientSyncs, s => s.Name, name, "gradient synchronisation");
 
     /// <summary>
-    /// The stop agreement a run over <paramref name="collectives"/> uses among those handed over: "shared" when the
+    /// The stop agreement a run over <paramref name="collectives"/> uses among those handed over: the one
+    /// <paramref name="name"/> names (<see cref="ClusterOptions.StopAgreement"/>), or for "auto" (and null) "shared" when the
     /// collectives' group can change from step to step (<see cref="IStepGroup"/>: an in-process simulated cluster's ranks)
     /// and it is handed over, else "all-reduce".
     /// </summary>
     /// <exception cref="NotSupportedException">The agreement is not handed over (not registered): the message names those handed over.</exception>
-    public static IStopAgreementProvider StopAgreement(IClusterProviders providers, ICollectives collectives)
+    public static IStopAgreementProvider StopAgreement(IClusterProviders providers, ICollectives collectives, string? name = null)
     {
         ArgumentNullException.ThrowIfNull(providers);
         ArgumentNullException.ThrowIfNull(collectives);
+        if (name is not null && !string.Equals(name.Trim(), Idrak.Abstraction.Cluster.StopAgreements.Automatic, StringComparison.OrdinalIgnoreCase))
+        {
+            return Named(providers.StopAgreements, s => s.Name, name.Trim(), "stop agreement");
+        }
+
         bool shared = false;
         foreach (var agreement in providers.StopAgreements)
         {

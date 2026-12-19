@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Reinforcement;
+using Idrak.Models.Abstractions;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Reinforcement.Abstractions;
 
@@ -75,6 +77,18 @@ public sealed class PromptsEnvironmentKind : IPromptDataEnvironmentKind, IReward
     /// <inheritdoc />
     public string Name { get; }
 
+    /// <summary>
+    /// The rewards the option <c>reward</c>'s expression may name besides the library's (an app's, a plug-in's), found by
+    /// name before them (<see cref="TextRewards.ScoreAsync"/>); none by default.
+    /// </summary>
+    public IReadOnlyList<IRewardFunction> Rewards { get; init; } = [];
+
+    /// <summary>The model families a judge reward term reads its model with (Idrak.Text.Plugins' BuiltInFamilies.All, an app's); null: none.</summary>
+    public IFamilyProvider? Families { get; init; }
+
+    /// <summary>The device kinds a judge reward term's device is found in (Idrak.Gpu's BuiltInDevices.All); null: the CPU's kind alone.</summary>
+    public IDeviceKinds? DeviceKinds { get; init; }
+
     /// <inheritdoc />
     public string? DataKey => _tasks is null ? "data" : null;
 
@@ -97,7 +111,7 @@ public sealed class PromptsEnvironmentKind : IPromptDataEnvironmentKind, IReward
     public IEnvironmentKind WithTasks(IReadOnlyList<ChatTranscript> conversations, ITokenizer? tokenizer)
     {
         ArgumentNullException.ThrowIfNull(conversations);
-        return new PromptsEnvironmentKind([.. conversations.Select(PromptTask.FromTranscript)], _tools, Name) { Tokenizer = tokenizer };
+        return new PromptsEnvironmentKind([.. conversations.Select(PromptTask.FromTranscript)], _tools, Name) { Tokenizer = tokenizer, Rewards = Rewards, Families = Families, DeviceKinds = DeviceKinds };
     }
 
     /// <summary>Counts each answer's tokens into the episode's info (<see cref="EpisodeInfoKeys.Tokens"/>, for the length reward); null: not counted.</summary>
@@ -138,7 +152,7 @@ public sealed class PromptsEnvironmentKind : IPromptDataEnvironmentKind, IReward
             }
         }
 
-        var expression = RewardExpression.Parse(reward, rewardOptions);
+        var expression = RewardExpression.Parse(reward, rewardOptions, rewards: Rewards, families: Families, kinds: DeviceKinds);
         var tasks = _tasks ?? (data.Length > 0 ? [.. ChatTranscript.ReadJsonLines(data).Select(PromptTask.FromTranscript)]
             : throw new ArgumentException($"The {Name} environment reads its tasks from the option data (a chat-transcript JSON-lines file).", nameof(request)));
         if (tasks.Count == 0)

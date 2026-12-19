@@ -27,8 +27,16 @@ namespace Idrak.Networking.Abstractions;
 /// says which ("device" or "host"). <see cref="ClusterOptions.DeviceCollectives"/> turns the device path off.
 /// </para>
 /// </summary>
-internal abstract partial class HostCollectives : ICollectives, IShardedHostValueCollectives, IAllToAllHostValueCollectives
+internal abstract partial class HostCollectives : ICollectives, IShardedHostValueCollectives, IAllToAllHostValueCollectives, IRankHeld
 {
+    /// <inheritdoc />
+    public IStopAgreement? StopAgreement { get; set; }
+
+    // The steering a trainer took over these collectives (ControlFileSteeringProvider), or null: a gradient sync's step
+    // gate holds the rank at each step only while no trainer steers it at its own boundaries.
+    /// <inheritdoc />
+    public IRunSteering? Steering { get; set; }
+
     private long _chunkBytes;
     private bool _chunkKnown;
     private bool _measuring;

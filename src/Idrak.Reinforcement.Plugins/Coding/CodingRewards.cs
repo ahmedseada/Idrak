@@ -94,6 +94,24 @@ public static class CodingRewards
         }
     }
 
+    // A reward's number options by key (a run's expression gives them as term.key): each key one of `keys`, its value a
+    // finite number; the others refused naming them. `values` holds the constructor's values, replaced where given.
+    private static void Numbers(string reward, IReadOnlyDictionary<string, string>? options, ReadOnlySpan<string> keys, Span<float> values)
+    {
+        foreach (var (key, text) in options ?? (IEnumerable<KeyValuePair<string, string>>)[])
+        {
+            int at = keys.IndexOf(key);
+            if (at < 0)
+            {
+                throw new ArgumentException($"The reward {reward} takes no option '{key}' (it takes {string.Join(", ", keys.ToArray())}).", nameof(options));
+            }
+
+            values[at] = float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v) && float.IsFinite(v)
+                ? v
+                : throw new ArgumentException($"The reward {reward}'s option '{key}' takes a number, not '{text}'.", nameof(options));
+        }
+    }
+
     private static ValueTask<float[]> Score(IReadOnlyList<RewardInput> inputs, CancellationToken cancellationToken, Func<RewardInput, float> score)
     {
         ArgumentNullException.ThrowIfNull(inputs);
@@ -133,27 +151,31 @@ public static class CodingRewards
         }
     }
 
-    // −penalty (0.01) per reply of the coding agent past free (0).
+    // −penalty (0.01) per reply of the coding agent past free (0); the options penalty and free (a run's rounds.penalty, rounds.free).
     private sealed class RoundsReward(float penalty = 0.01f, float free = 0f) : IRewardFunction
     {
         public string Name => RoundsPenalty;
 
         public ValueTask<float[]> ScoreAsync(IReadOnlyList<RewardInput> inputs, IReadOnlyDictionary<string, string>? options = null, CancellationToken cancellationToken = default)
         {
-            NoOptions(Name, options);
-            return Score(inputs, cancellationToken, input => -penalty * Math.Max(0f, Count(Name, input, CodingInfo.Rounds) - free));
+            Span<float> given = [penalty, free];
+            Numbers(Name, options, ["penalty", "free"], given);
+            float p = given[0], f = given[1];
+            return Score(inputs, cancellationToken, input => -p * Math.Max(0f, Count(Name, input, CodingInfo.Rounds) - f));
         }
     }
 
-    // −penalty (0.05) per tool call of the coding agent that failed.
+    // −penalty (0.05) per tool call of the coding agent that failed; the option penalty (a run's tool-errors.penalty).
     private sealed class ToolErrorsReward(float penalty = 0.05f) : IRewardFunction
     {
         public string Name => ToolErrorsPenalty;
 
         public ValueTask<float[]> ScoreAsync(IReadOnlyList<RewardInput> inputs, IReadOnlyDictionary<string, string>? options = null, CancellationToken cancellationToken = default)
         {
-            NoOptions(Name, options);
-            return Score(inputs, cancellationToken, input => -penalty * Count(Name, input, CodingInfo.ToolErrors));
+            Span<float> given = [penalty];
+            Numbers(Name, options, ["penalty"], given);
+            float p = given[0];
+            return Score(inputs, cancellationToken, input => -p * Count(Name, input, CodingInfo.ToolErrors));
         }
     }
 }

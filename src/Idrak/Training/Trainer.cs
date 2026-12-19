@@ -338,7 +338,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
 
         // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary (Plan 27, R7), so no rank
         // leaves a step the others are in; in one process the token stops the loop after the current batch, as before.
-        var agreement = Cluster is { } ranks ? ClusterProviders.StopAgreement(clusterOptions!.Providers, ranks).Create(ranks, clusterOptions) : null;
+        var agreement = Cluster is { } ranks ? ClusterProviders.StopAgreement(clusterOptions!.Providers, ranks, clusterOptions.StopAgreement).Create(ranks, clusterOptions) : null;
         agreement?.Reset();
         using var asks = agreement?.Watch(cancellationToken) ?? default;
         bool Cancelled() => agreement is null && cancellationToken.IsCancellationRequested;

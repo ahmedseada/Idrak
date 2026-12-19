@@ -12,7 +12,7 @@ using Idrak.Reinforcement.Abstractions;
 namespace Idrak.Reinforcement;
 
 /// <summary>
-/// The settings of a <see cref="ModulePolicy{TAction}"/>: its optimizer, made by name (not on the new design yet), and the
+/// The settings of a <see cref="ModulePolicy{TAction}"/>: its optimizer, made by name (OptimizerKinds: adam, adamw, sgd), and the
 /// networks <see cref="PolicyNetworks"/> builds for it (hidden widths, activation, a value head).
 /// </summary>
 public sealed record ModulePolicyOptions

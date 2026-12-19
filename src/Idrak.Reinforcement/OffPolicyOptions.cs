@@ -184,7 +184,7 @@ public sealed record OffPolicyOptions
             : throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"{name}={text} is not a whole number of at least {min}."));
     }
 
-    // The settings that cannot work, refused before a run starts (picking by name is not on the new design yet).
+    // The settings that cannot work, refused before a run starts (the loss's name is checked as the run starts: ReinforcementChoices.QLoss).
     internal void Validate()
     {
         static void Check(bool ok, string name, object value, string rule)

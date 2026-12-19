@@ -77,6 +77,24 @@ public static class CSharpRewards
         }
     }
 
+    // A reward's number options by key (a run's expression gives them as term.key): each key one of `keys`, its value a
+    // finite number; the others refused naming them. `values` holds the constructor's values, replaced where given.
+    private static void Numbers(string reward, IReadOnlyDictionary<string, string>? options, ReadOnlySpan<string> keys, Span<float> values)
+    {
+        foreach (var (key, text) in options ?? (IEnumerable<KeyValuePair<string, string>>)[])
+        {
+            int at = keys.IndexOf(key);
+            if (at < 0)
+            {
+                throw new ArgumentException($"The reward {reward} takes no option '{key}' (it takes {string.Join(", ", keys.ToArray())}).", nameof(options));
+            }
+
+            values[at] = float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v) && float.IsFinite(v)
+                ? v
+                : throw new ArgumentException($"The reward {reward}'s option '{key}' takes a number, not '{text}'.", nameof(options));
+        }
+    }
+
     private sealed class TestsReward : IRewardFunction
     {
         public string Name => Tests;
@@ -93,19 +111,21 @@ public static class CSharpRewards
     }
 
     // 1 when the C# task's build passed, else 0, less error (0.1) per error and warning (0) per warning in the build's logs,
-    // at least floor (-1).
+    // at least floor (-1); the options error, warning and floor (a run's csharp-build.error, ...).
     private sealed class BuildReward(float error = 0.1f, float warning = 0f, float floor = -1f) : IRewardFunction
     {
         public string Name => Build;
 
         public ValueTask<float[]> ScoreAsync(IReadOnlyList<RewardInput> inputs, IReadOnlyDictionary<string, string>? options = null, CancellationToken cancellationToken = default)
         {
-            NoOptions(Name, options);
+            Span<float> given = [error, warning, floor];
+            Numbers(Name, options, ["error", "warning", "floor"], given);
+            float e = given[0], w = given[1], f = given[2];
             return Score(inputs, cancellationToken, input =>
             {
-                float score = (Flag(Name, input, CSharpInfo.BuildPassed) ? 1f : 0f) - error * Count(Name, input, CSharpInfo.BuildErrors)
-                              - warning * Count(Name, input, CSharpInfo.BuildWarnings);
-                return Math.Max(floor, score);
+                float score = (Flag(Name, input, CSharpInfo.BuildPassed) ? 1f : 0f) - e * Count(Name, input, CSharpInfo.BuildErrors)
+                              - w * Count(Name, input, CSharpInfo.BuildWarnings);
+                return Math.Max(f, score);
             });
         }
     }

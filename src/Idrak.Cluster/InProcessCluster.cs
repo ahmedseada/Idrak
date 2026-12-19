@@ -345,10 +345,17 @@ public static class InProcessCluster
 /// of the ranks that take part (its own queues over the same clock, numbered from 0, with the topology of those ranks).
 /// When the group changes its ranks meet at a barrier, so a late joiner's clock moves to theirs as it joins.
 /// </summary>
-internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCollectives, IAllToAllHostValueCollectives
+internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCollectives, IAllToAllHostValueCollectives, IRankHeld
 {
     private readonly SimTransport _root;
     private readonly SimWorld _world;
+
+    // The steering a trainer took over this rank (InProcessSteeringProvider), or null: the step gate holds the rank at each
+    // step only while no trainer steers it at its own boundaries.
+    public IRunSteering? Steering { get; set; }
+
+    // The rank's stop agreement (the shared one, or all-reduce over these collectives), the trainer's and the synchronisation's.
+    public IStopAgreement? StopAgreement { get; set; }
     private readonly ICollectivesProvider _provider;
     private readonly ClusterContext _context;
     private readonly Dictionary<SimHub, (SimTransport Transport, ICollectives Collectives)> _groups = [];
@@ -415,8 +422,8 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
             throw new ArgumentOutOfRangeException(nameof(step), step, $"rank {Real} began step {Step}; steps go forward");
         }
 
-        // A steered run waits here while paused, and stops here (phase C9).
-        if (_world.Control is { } control)
+        // A steered run waits here while paused, and stops here (phase C9), unless a trainer steers the rank at its own boundaries.
+        if (_world.Control is { } control && Steering is null)
         {
             control.Gate(Real, step, Device);
         }

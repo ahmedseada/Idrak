@@ -22,6 +22,28 @@ public sealed record CartPoleOptions
 
     /// <summary>The high bound of each start element's uniform draw (Gymnasium's 0.05). Option <c>reset-high</c>.</summary>
     public double ResetHigh { get; init; } = 0.05;
+
+    /// <summary>The settings the kind's <paramref name="options"/> give: max-steps (0: no limit), sutton-barto, reset-low and reset-high; the defaults for those not given.</summary>
+    /// <exception cref="ArgumentException">An option the kind does not take, or a bad value.</exception>
+    public static CartPoleOptions FromOptions(IReadOnlyDictionary<string, string>? options)
+    {
+        const string kind = CartPoleEnvironment.KindName;
+        var settings = new CartPoleOptions();
+        foreach (var (key, text) in options ?? (IEnumerable<KeyValuePair<string, string>>)[])
+        {
+            settings = key switch
+            {
+                "max-steps" => settings with { MaxSteps = ClassicOptionText.Whole(kind, key, text, 0) },
+                "sutton-barto" => settings with { SuttonBartoReward = ClassicOptionText.Flag(kind, key, text) },
+                "reset-low" => settings with { ResetLow = ClassicOptionText.Real(kind, key, text) },
+                "reset-high" => settings with { ResetHigh = ClassicOptionText.Real(kind, key, text) },
+                _ => throw ClassicOptionText.Unknown(kind, key, "max-steps, sutton-barto, reset-low, reset-high"),
+            };
+        }
+
+        return settings.ResetLow <= settings.ResetHigh ? settings
+            : throw new ArgumentException($"The {kind} environment's reset-low ({settings.ResetLow}) is above its reset-high ({settings.ResetHigh}).");
+    }
 }
 
 /// <summary>

@@ -109,7 +109,7 @@ public sealed class FineTuningSession : IDisposable
     private static IStopAgreement StopAgreementFor(ICollectives collectives, ClusterOptions? options)
     {
         var o = options ?? collectives.Context?.Options ?? ClusterOptions.FromEnvironment();
-        return ClusterProviders.StopAgreement(o.Providers, collectives).Create(collectives, o);
+        return ClusterProviders.StopAgreement(o.Providers, collectives, o.StopAgreement).Create(collectives, o);
     }
 
     // What a run sets up before its steps (FineTuner.Train's order): the image side, adapters (resumed), the trained

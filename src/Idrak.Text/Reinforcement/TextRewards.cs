@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Reinforcement;
 using Idrak.Models;
+using Idrak.Models.Abstractions;
 using Idrak.Text.Abstractions;
 
 namespace Idrak.Text.Reinforcement;
@@ -52,12 +53,21 @@ public static class TextRewards
 
     /// <summary>
     /// Scores <paramref name="inputs"/> with a reward expression: one reward or metric name ("exact"), or terms with
-    /// weights ("exact:1,length:0.1"), each term's options as "term.key" in <paramref name="options"/>.
+    /// weights ("exact:1,length:0.1"), each term's options as "term.key" in <paramref name="options"/>. A term's name is
+    /// first looked for among <paramref name="rewards"/> (the caller's: a plug-in's, an app's; walked in order, each asked by
+    /// its name, case ignored), then among the library's.
     /// </summary>
-    /// <exception cref="NotSupportedException">A term names no reward or tuning metric: the message names them.</exception>
+    /// <param name="expression">The reward expression.</param>
+    /// <param name="inputs">The answers to score.</param>
+    /// <param name="options">The terms' options, written term.key.</param>
+    /// <param name="rewards">The rewards handed over (a plug-in's, an app's), found by name before the library's.</param>
+    /// <param name="families">The model families a judge term reads its model with (Idrak.Text.Plugins' BuiltInFamilies.All, an app's); none: a judge cannot load one.</param>
+    /// <param name="kinds">The device kinds a judge term's device is found in (Idrak.Gpu's BuiltInDevices.All); null: the CPU's kind alone.</param>
+    /// <param name="cancellationToken">Stops the call.</param>
+    /// <exception cref="NotSupportedException">A term names no reward or tuning metric: the message names them, and those handed over.</exception>
     public static ValueTask<float[]> ScoreAsync(string expression, IReadOnlyList<RewardInput> inputs, IReadOnlyDictionary<string, string>? options = null,
-        CancellationToken cancellationToken = default) =>
-        RewardExpression.Parse(expression, options).ScoreAsync(inputs, cancellationToken);
+        IReadOnlyList<IRewardFunction>? rewards = null, IFamilyProvider? families = null, IDeviceKinds? kinds = null, CancellationToken cancellationToken = default) =>
+        RewardExpression.Parse(expression, options, rewards: rewards, families: families, kinds: kinds).ScoreAsync(inputs, cancellationToken);
 
     // The options by key the contract still passes: a reward's options are its constructor's, so every key is one it does
     // not take.
@@ -215,9 +225,22 @@ internal sealed class LengthReward : IRewardFunction
     }
 }
 
-// "sum": a weighted sum, terms = "exact:1,length:0.1" (rewards, or metrics through metric), each term's options as
-// term.key in termOptions.
-internal sealed class SumReward(string terms, IReadOnlyDictionary<string, string>? termOptions = null) : IRewardFunction
+// A reward handed over, scored with its term's options as they are (the reward checks them).
+internal sealed class OptionedReward(IRewardFunction reward, IReadOnlyDictionary<string, string> termOptions) : IRewardFunction
+{
+    public string Name => reward.Name;
+
+    public ValueTask<float[]> ScoreAsync(IReadOnlyList<RewardInput> inputs, IReadOnlyDictionary<string, string>? options = null, CancellationToken cancellationToken = default)
+    {
+        TextRewards.NoOptions(Name, options);
+        return reward.ScoreAsync(inputs, termOptions, cancellationToken);
+    }
+}
+
+// "sum": a weighted sum, terms = "exact:1,length:0.1" (rewards, or metrics through metric; those handed over first), each
+// term's options as term.key in termOptions.
+internal sealed class SumReward(string terms, IReadOnlyDictionary<string, string>? termOptions = null, IReadOnlyList<IRewardFunction>? rewards = null,
+    IFamilyProvider? families = null, IDeviceKinds? kinds = null) : IRewardFunction
 {
     public string Name => TextRewards.Sum;
 
@@ -226,7 +249,7 @@ internal sealed class SumReward(string terms, IReadOnlyDictionary<string, string
         ArgumentNullException.ThrowIfNull(inputs);
         TextRewards.NoOptions(Name, options);
         ArgumentException.ThrowIfNullOrWhiteSpace(terms);
-        return RewardExpression.Parse(terms, termOptions, skip: "terms").ScoreAsync(inputs, cancellationToken);
+        return RewardExpression.Parse(terms, termOptions, skip: "terms", rewards, families, kinds).ScoreAsync(inputs, cancellationToken);
     }
 }
 
@@ -245,6 +268,7 @@ public sealed class JudgeReward : IRewardFunction
     private readonly int _maxLength = 2048;
     private readonly string _question, _yes, _no;
     private readonly IDeviceKinds? _kinds;
+    private readonly IFamilyProvider? _families;
     private (PretrainedModel Model, AnswerScorer Scorer)? _loaded;
     private readonly Lock _gate = new();
 
@@ -259,7 +283,8 @@ public sealed class JudgeReward : IRewardFunction
     /// The device kinds <paramref name="device"/> is found in, walked in order, each kind's own name compared (Idrak.Gpu's
     /// <c>BuiltInDevices.All</c>); null: the CPU's kind alone.
     /// </param>
-    public JudgeReward(string model, string question, string yes, string no, string device = "cpu", int maxLength = 2048, IDeviceKinds? kinds = null)
+    /// <param name="families">The model families the judge's model is read with (Idrak.Text.Plugins' BuiltInFamilies.All, an app's); null: none, and the load says so.</param>
+    public JudgeReward(string model, string question, string yes, string no, string device = "cpu", int maxLength = 2048, IDeviceKinds? kinds = null, IFamilyProvider? families = null)
         : this(question, yes, no, TextRewards.Judge)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
@@ -269,6 +294,7 @@ public sealed class JudgeReward : IRewardFunction
         _device = device;
         _maxLength = maxLength;
         _kinds = kinds;
+        _families = families;
     }
 
     /// <summary>A judge on <paramref name="scorer"/>'s model, named <paramref name="name"/>.</summary>
@@ -326,7 +352,7 @@ public sealed class JudgeReward : IRewardFunction
         {
             if (_loaded is null)
             {
-                var judge = PretrainedModel.Load(_model!, new PretrainedOptions { Device = DeviceOf(_device, _kinds), ChatTemplateReader = JinjaChatTemplate.Reader });
+                var judge = PretrainedModel.Load(_model!, new PretrainedOptions { Device = DeviceOf(_device, _kinds), ChatTemplateReader = JinjaChatTemplate.Reader, Families = _families });
                 judge.Network.Eval();
                 _loaded = (judge, new AnswerScorer(judge, _maxLength));
             }
@@ -373,11 +399,21 @@ internal sealed class RewardExpression
     // metric (metric: a tuning metric's name, exact unless given; the rest its options), regex (pattern; whole, ignore_case),
     // json (repaired: a number, 0.5; repair: lenient), length (budget, 256; unit: tokens, words or characters; penalty),
     // judge (model, question, yes, no; device, cpu; max_length, 2048), sum (terms; the rest its terms' options); any
-    // other name a tuning metric's, scored by the metric reward. Neither: "not registered", naming both.
-    private static IRewardFunction RewardNamed(string name, IReadOnlyDictionary<string, string> options)
+    // other name a tuning metric's, scored by the metric reward. Before them, the rewards handed over (the caller's, walked in
+    // order, each asked by its name), which take the term's options as they are. None: "not registered", naming all.
+    private static IRewardFunction RewardNamed(string name, IReadOnlyDictionary<string, string> options, IReadOnlyList<IRewardFunction>? rewards, IFamilyProvider? families,
+        IDeviceKinds? kinds)
     {
         string key = name.Trim();
         bool Is(string reward) => key.Equals(reward, StringComparison.OrdinalIgnoreCase);
+        foreach (var handed in rewards ?? [])
+        {
+            if (Is(handed.Name))
+            {
+                return options.Count == 0 ? handed : new OptionedReward(handed, options);
+            }
+        }
+
         if (Is(TextRewards.Metric))
         {
             string metric = Text(options, "metric") ?? TuningMetrics.ExactMatch;
@@ -419,12 +455,12 @@ internal sealed class RewardExpression
             Only(key, options, "model", "question", "yes", "no", "device", "max_length");
             string Needed(string option) => Text(options, option) ?? throw new ArgumentException($"The reward {key} needs its {option} ({key}.{option}).");
             return new JudgeReward(Needed("model"), Needed("question"), Needed("yes"), Needed("no"), Text(options, "device") ?? "cpu",
-                (int)Number(key, options, "max_length", 2048f));
+                (int)Number(key, options, "max_length", 2048f), kinds, families);
         }
 
         if (Is(TextRewards.Sum))
         {
-            return new SumReward(Text(options, "terms") ?? throw new ArgumentException($"The reward {key} needs its terms (sum.terms)."), options);
+            return new SumReward(Text(options, "terms") ?? throw new ArgumentException($"The reward {key} needs its terms (sum.terms)."), options, rewards, families, kinds);
         }
 
         if (TuningMetrics.Names.Any(n => n.Equals(key, StringComparison.OrdinalIgnoreCase)))
@@ -432,8 +468,9 @@ internal sealed class RewardExpression
             return new MetricReward(TuningMetrics.Of(key, options), key);
         }
 
-        throw new NotSupportedException($"The reward or metric '{name}' is not registered (the rewards: {TextRewards.Metric}, {TextRewards.Pattern}, {TextRewards.Json}, "
-            + $"{TextRewards.Length}, {TextRewards.Judge}, {TextRewards.Sum}; the tuning metrics: {string.Join(", ", TuningMetrics.Names)}).");
+        throw new NotSupportedException($"The reward or metric '{name}' is not registered (handed over: {(rewards is { Count: > 0 } ? string.Join(", ", rewards.Select(r => r.Name)) : "none")}; "
+            + $"the rewards: {TextRewards.Metric}, {TextRewards.Pattern}, {TextRewards.Json}, {TextRewards.Length}, {TextRewards.Judge}, {TextRewards.Sum}; "
+            + $"the tuning metrics: {string.Join(", ", TuningMetrics.Names)}).");
     }
 
     // A term's text option, or null where it is not given.
@@ -465,8 +502,10 @@ internal sealed class RewardExpression
 
 
 
-    // `skip`: a key of the caller's own among the options (a sum's "terms"), passed over.
-    public static RewardExpression Parse(string expression, IReadOnlyDictionary<string, string>? options, string? skip = null)
+    // `skip`: a key of the caller's own among the options (a sum's "terms"), passed over. `rewards`: the caller's, found by
+    // name before the library's. `families` and `kinds`: what a judge term reads its model with and finds its device in.
+    public static RewardExpression Parse(string expression, IReadOnlyDictionary<string, string>? options, string? skip = null, IReadOnlyList<IRewardFunction>? rewards = null,
+        IFamilyProvider? families = null, IDeviceKinds? kinds = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expression);
         var result = new RewardExpression();
@@ -492,7 +531,7 @@ internal sealed class RewardExpression
                 }
             }
 
-            var reward = RewardNamed(name, own);
+            var reward = RewardNamed(name, own, rewards, families, kinds);
             names.Add(name);
             result._terms.Add((reward, weight));
         }

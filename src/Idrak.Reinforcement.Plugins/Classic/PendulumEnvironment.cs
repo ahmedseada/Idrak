@@ -22,6 +22,27 @@ public sealed record PendulumOptions
 
     /// <summary>The start angular velocity is drawn uniformly from [−this, this) (Gymnasium's 1, its y_init). Option <c>reset-speed</c>.</summary>
     public double ResetSpeed { get; init; } = 1.0;
+
+    /// <summary>The settings the kind's <paramref name="options"/> give: max-steps (0: no limit), g, reset-angle and reset-speed (at least 0); the defaults for those not given.</summary>
+    /// <exception cref="ArgumentException">An option the kind does not take, or a bad value.</exception>
+    public static PendulumOptions FromOptions(IReadOnlyDictionary<string, string>? options)
+    {
+        const string kind = PendulumEnvironment.KindName;
+        var settings = new PendulumOptions();
+        foreach (var (key, text) in options ?? (IEnumerable<KeyValuePair<string, string>>)[])
+        {
+            settings = key switch
+            {
+                "max-steps" => settings with { MaxSteps = ClassicOptionText.Whole(kind, key, text, 0) },
+                "g" => settings with { Gravity = ClassicOptionText.Real(kind, key, text) },
+                "reset-angle" => settings with { ResetAngle = ClassicOptionText.Real(kind, key, text, 0) },
+                "reset-speed" => settings with { ResetSpeed = ClassicOptionText.Real(kind, key, text, 0) },
+                _ => throw ClassicOptionText.Unknown(kind, key, "max-steps, g, reset-angle, reset-speed"),
+            };
+        }
+
+        return settings;
+    }
 }
 
 /// <summary>

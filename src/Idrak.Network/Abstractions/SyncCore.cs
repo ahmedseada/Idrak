@@ -112,8 +112,8 @@ internal abstract class SyncCore : IGradientSync
             // last step (SimulationOptions.ReplayStep, every rank alike) as ClusterRank.BeginStep has it.
             CurrentStep = step;
             _fixedPresent = Options.Simulation.ReplayStep is not { } last || step <= last;
-            // A launcher's pause, resume and stop (phase C9).
-            if (_fixedPresent && Options.Simulation.Control is { } control)
+            // A launcher's pause, resume and stop (phase C9), unless a trainer steers the run at its own boundaries.
+            if (_fixedPresent && Options.Simulation.Control is { } control && (Collectives as IRankHeld)?.Steering is null)
             {
                 Steer(control, step);
             }
