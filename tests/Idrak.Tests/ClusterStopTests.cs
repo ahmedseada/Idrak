@@ -544,13 +544,16 @@ internal abstract partial class DesktopTests : Tests
             var variables = new Dictionary<string, string?> { ["IDRAK_RL_ENVIRONMENTS"] = "1", ["IDRAK_RL_PARALLEL_STEPS"] = "off", ["IDRAK_CLUSTER_TIMEOUT"] = "600" };
             (int Code, string Out, string Err) run = (0, "", "");
             var watch = Stopwatch.StartNew();
-            WithEnvironment(variables, () => run = ClusterCli(["cluster", "sim", "--topology", topology, "--", .. Reinforce(1000, "--timeout", "4s")]));
+            // Far more iterations than the --timeout leaves room for, however fast an iteration runs (a tiny decoder's take
+            // milliseconds), so every rank stops on the timeout, not at the end.
+            const int Many = 1_000_000;
+            WithEnvironment(variables, () => run = ClusterCli(["cluster", "sim", "--topology", topology, "--", .. Reinforce(Many, "--timeout", "4s")]));
             Check(run.Code == 0 && run.Out.Contains("rank 1", StringComparison.Ordinal) && watch.Elapsed < StopBound,
                 $"every rank ended after its --timeout (exit {run.Code}, {watch.Elapsed.TotalSeconds:F1} s; the collectives' timeout 600 s)\n{run.Out}\n{run.Err}");
             var stopped = run.Out.Split('\n').Where(l => l.StartsWith("stopped after ", StringComparison.Ordinal)).ToList();
             Check(stopped.Count == 1, $"rank 0 alone says it stopped: {run.Out}");
             int iterations = int.Parse(stopped[0]["stopped after ".Length..].Split(' ')[0], CultureInfo.InvariantCulture);
-            Check(iterations is > 0 and < 1000 && File.Exists(Path.Combine(output, "adapter_model.safetensors")),
+            Check(iterations is > 0 and < Many && File.Exists(Path.Combine(output, "adapter_model.safetensors")),
                 $"the ranks stopped after {iterations} iterations, the adapter written: {stopped[0]}");
             string[] saved = [.. Directory.GetDirectories(Path.Combine(output, "checkpoints")).Select(d => Path.GetFileName(d)).Order(StringComparer.Ordinal)];
             Check(saved.SequenceEqual([$"iteration-{iterations:D6}"]), $"one checkpoint, the stop's: {string.Join(", ", saved)}");
