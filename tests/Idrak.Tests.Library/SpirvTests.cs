@@ -192,6 +192,9 @@ internal abstract partial class Tests
         // … and the float16 key/value cache's kernels, each form likewise.
         kernels.AddRange(Enumerable.Range(0, VulkanKernels.HalfForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
             .Select(butterfly => (Width: w, Kernel: VulkanKernels.Half((VulkanKernels.HalfForm)form, w, butterfly), Butterfly: butterfly)))));
+        // … and the stored rows' cache kernels (bfloat16 rows, int8 rows: their writes, spans and decoding), each form likewise.
+        kernels.AddRange(Enumerable.Range(0, VulkanKernels.StoredForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
+            .Select(butterfly => (Width: w, Kernel: VulkanKernels.Stored((VulkanKernels.StoredForm)form, w, butterfly), Butterfly: butterfly)))));
         Check(kernels.Count > 40 * widths.Length, $"only {kernels.Count} kernels");
         foreach (var (width, kernel, _) in kernels)
         {

@@ -137,6 +137,15 @@ public interface IStoredKeyValueBackend
     void AttentionSpansStored(IElementType row, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position, Storage? bias,
         Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
         AttentionVariant variant);
+
+    /// <summary>
+    /// <see cref="Backend.AttentionDecode"/> over caches of rows of <paramref name="row"/> (keys and values [heads, capacity]
+    /// rows) through the device's decoding lane: the positions split over blocks, each split's rows read as stored, the
+    /// splits combined; false where the device has no such lane for the rows, head size or variant (the caller then attends
+    /// through <see cref="AttentionSpansStored"/>).
+    /// </summary>
+    bool AttentionDecodeStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
+        int capacity, int dim, float scale, AttentionVariant variant);
 }
 
 /// <summary>

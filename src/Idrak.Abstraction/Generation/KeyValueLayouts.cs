@@ -741,8 +741,16 @@ public static class KeyValueLayouts
         internal static bool Own(KeyValueCache cache) => cache.Keys.Backend.StoredKeyValues is not null;
 
         public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels) =>
-            Own(cache) ? Tensor.AttentionComposedStored(q, cache, context.PositionOf(cache), steps, scale, default, null)
-                : Plain.Attend(q, cache, context, steps, scale, decoderKernels);
+            Own(cache) ? OwnKernels(q, cache, context, steps, scale, default, decoderKernels) : Plain.Attend(q, cache, context, steps, scale, decoderKernels);
+
+        // A decoder's decoding step (fewer than 8 new positions) through the device's decoding lane where it has one for
+        // the rows and head size; a prompt, the multi-head attention layer and the rest through its span kernel.
+        private static Tensor OwnKernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, bool decoderKernels)
+        {
+            var position = context.PositionOf(cache);
+            return decoderKernels && steps < 8 && Tensor.AttentionDecodeStored(q, cache, position, steps, scale, variant) is { } decoded ? decoded
+                : Tensor.AttentionComposedStored(q, cache, position, steps, scale, variant, null);
+        }
 
         public override Tensor AttendComposed(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, Tensor? bias) =>
             Own(cache) ? Tensor.AttentionComposedStored(q, cache, context.PositionOf(cache), steps, scale, variant, bias)
@@ -753,8 +761,7 @@ public static class KeyValueLayouts
             Own(cache) ? Tensor.AttentionSpansStored(q, cache, starts, ends, scale, variant) : Plain.AttendSpans(q, cache, starts, ends, scale, variant, null);
 
         public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
-            Own(cache) ? Tensor.AttentionComposedStored(q, cache, context.PositionOf(cache), steps, scale, variant, null)
-                : Plain.AttendVariant(q, cache, context, steps, scale, variant);
+            Own(cache) ? OwnKernels(q, cache, context, steps, scale, variant, decoderKernels: true) : Plain.AttendVariant(q, cache, context, steps, scale, variant);
 
         // Token-major output only through the float32 layout's tiled pass (a device's own span kernel writes head-major).
         public Tensor? AttendMerged(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, int kvHeads, AttentionVariant variant) =>

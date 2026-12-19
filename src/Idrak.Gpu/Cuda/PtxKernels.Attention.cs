@@ -52,6 +52,32 @@ internal static partial class PtxKernels
     /// <summary>Whether the attention lanes take head size <paramref name="dim"/> (the SIMT kernels: whole warps of a row).</summary>
     public static bool AttentionTakes(int dim) => dim > 0 && dim % 32 == 0 && dim <= AttentionMaxDim;
 
+    /// <summary>The decoding lane's split and direct kernels over a cache of stored rows (their module's slots).</summary>
+    internal const int StoredPartSlot = 0, StoredDirectSlot = 1, StoredSlots = 2;
+
+    /// <summary>
+    /// The SIMT decoding lane over a cache of stored rows read as <paramref name="read"/> (bfloat16 values, or int8 codes after
+    /// their float32 scale) for head size <paramref name="dim"/> (PTX 6.0, sm_50): the split kernel and the direct one, as
+    /// the plain module's over float32 and float16 caches; the splits are combined by the plain module's combine.
+    /// <paramref name="kernels"/>: what it declares.
+    /// </summary>
+    internal static string AttentionStored(PtxHeader header, int dim, StoredRead read, List<AttentionKernel> kernels)
+    {
+        int form = read switch
+        {
+            StoredRead.Brain16 => 2,
+            StoredRead.Codes8 => 3,
+            _ => throw new ArgumentOutOfRangeException(nameof(read), read, "The SIMT decoding lane reads bfloat16 rows and int8 rows."),
+        };
+        var sb = new StringBuilder();
+        sb.AppendLine($".version {header.Version("6.0")}");
+        sb.AppendLine($".target {header.Target("sm_50")}");
+        sb.AppendLine(".address_size 64");
+        kernels.Add(SimtDecode(sb, dim, form, part: true, StoredPartSlot));
+        kernels.Add(SimtDecode(sb, dim, form, part: false, StoredDirectSlot));
+        return sb.ToString();
+    }
+
     /// <summary>
     /// The plain module of head size <paramref name="dim"/> (PTX 6.0, sm_50: any device): SIMT decoding over either cache
     /// form, the splits' combine, and the float16 cache's write. <paramref name="kernels"/>: what it declares.
@@ -252,6 +278,84 @@ internal static partial class PtxKernels
         t.L($"st.global.f32 [%rd30], %f61;");
     }
 
+    // `count` elements of a cache row of `form` (0 float32, 1 float16, 2 bfloat16, 3 int8 codes) from byte address `address`
+    // into float registers `target`0..: float32 and float16 as LoadRow; bfloat16 its 16-bit words widened as bfloat16's
+    // (the bits a float32's high half); int8 codes sign-extended, each a float (the row's scale applied by the caller).
+    private static void LoadRowForm(AttentionText t, string target, int first, int count, int form, string address, string scratch)
+    {
+        if (form < 2)
+        {
+            LoadRow(t, target, first, count, form == 1, address, scratch);
+            return;
+        }
+
+        if (form == 2)
+        {
+            if (count % 2 != 0)
+            {
+                for (int e = 0; e < count; e++)
+                {
+                    t.L($"ld.global.nc.b16 %h0, [{address}+{2 * e}];");
+                    t.L($"cvt.u32.u16 %r56, %h0;");
+                    t.L($"shl.b32 %r56, %r56, 16;");
+                    t.L($"mov.b32 %{target}{first + e}, %r56;");
+                }
+
+                return;
+            }
+
+            int words = count / 2, w = words % 4 == 0 ? 4 : words % 2 == 0 ? 2 : 1;
+            for (int e = 0; e < words; e += w)
+            {
+                string regs = string.Join(", ", Enumerable.Range(e, w).Select(i => string.Create(CultureInfo.InvariantCulture, $"%{scratch}{i}")));
+                string vector = w == 1 ? "" : string.Create(CultureInfo.InvariantCulture, $".v{w}");
+                t.L($"ld.global.nc{vector}.b32 {(w == 1 ? regs : "{" + regs + "}")}, [{address}+{4 * e}];");
+            }
+
+            for (int e = 0; e < words; e++)
+            {
+                t.L($"shl.b32 %r56, %{scratch}{e}, 16;");
+                t.L($"mov.b32 %{target}{first + 2 * e}, %r56;");
+                t.L($"and.b32 %r56, %{scratch}{e}, 0xFFFF0000;");
+                t.L($"mov.b32 %{target}{first + 2 * e + 1}, %r56;");
+            }
+
+            return;
+        }
+
+        // int8 codes: a lane's share starts 4 + lane · count bytes into the row (aligned to its own size up to a word).
+        if (count == 1)
+        {
+            t.L($"ld.global.nc.s8 %r56, [{address}];");
+            t.L($"cvt.rn.f32.s32 %{target}{first}, %r56;");
+            return;
+        }
+
+        if (count == 2)
+        {
+            t.L($"ld.global.nc.b16 %h0, [{address}];");
+            t.L($"cvt.u32.u16 %r57, %h0;");
+            for (int b = 0; b < 2; b++)
+            {
+                t.L($"bfe.s32 %r56, %r57, {8 * b}, 8;");
+                t.L($"cvt.rn.f32.s32 %{target}{first + b}, %r56;");
+            }
+
+            return;
+        }
+
+        for (int word = 0; word < count / 4; word++)
+        {
+            t.L($"ld.global.nc.b32 %{scratch}{word}, [{address}+{4 * word}];");
+        }
+
+        for (int e = 0; e < count; e++)
+        {
+            t.L($"bfe.s32 %r56, %{scratch}{e / 4}, {8 * (e % 4)}, 8;");
+            t.L($"cvt.rn.f32.s32 %{target}{first + e}, %r56;");
+        }
+    }
+
     // ------------------------------------------------------------------ SIMT decoding
 
     // Decoding attention on the SIMT cores over a float32 (form 0) or float16 (form 1) cache: block (x, y) takes the query
@@ -262,12 +366,16 @@ internal static partial class PtxKernels
     // the running maximum, sum and weighted values (online softmax), masked positions skipped. The four warps' partials
     // are combined through shared memory, then each warp writes 32 consecutive outputs of a row a turn: `part`, a split's
     // part (max, sum, o[dim]) at out[(row · splits + y) · (dim + 2)], else y = o / sum (one split).
+    //
+    // Forms 2 and 3 (AttentionStored): a cache of bfloat16 rows, or of int8 rows (the row's float32 scale, then its codes):
+    // a lane's codes widened in registers, each position's key scale applied once to its score after the butterflies, and
+    // its value scale to its weight (the codes then added as they are).
     private static AttentionKernel SimtDecode(StringBuilder sb, int dim, int form, bool part, int slot)
     {
         const int Rows = AttentionDecodeRows;
         int e = dim / 32, turn = e <= 4 ? 4 : 2;
-        bool half = form == 1;
-        string name = string.Create(CultureInfo.InvariantCulture, $"attn_simt_{(half ? "h" : "f")}{(part ? "_part" : "_y0")}_d{dim}");
+        bool codes = form == 3;
+        string name = string.Create(CultureInfo.InvariantCulture, $"attn_simt_{form switch { 0 => "f", 1 => "h", 2 => "b", _ => "q" }}{(part ? "_part" : "_y0")}_d{dim}");
         string[] pointers = ["q", "keys", "values", "pos", "out"];
         (string, string)[] scalars = [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("f32", "scale"), ("u32", "window"), ("f32", "softcap")];
         string registers = string.Create(CultureInfo.InvariantCulture, $"""
@@ -280,6 +388,8 @@ internal static partial class PtxKernels
                 .reg .f32 %k<{turn * e}>;
                 .reg .f32 %v<{turn * e}>;
                 .reg .f32 %sc<{turn}>;
+                .reg .f32 %ks<{turn}>;
+                .reg .f32 %vs<{turn}>;
                 .reg .b32 %w<8>;
                 .shared .align 16 .f32 {name}_ml[{4 * Rows * 2}];
                 .shared .align 16 .f32 {name}_o[{4 * Rows * dim}];
@@ -287,7 +397,7 @@ internal static partial class PtxKernels
         int parameters = AttentionHead(sb, name, pointers, scalars, AttentionThreads, 0, registers);
         var t = new AttentionText(sb);
         AttentionPointers(t, pointers);
-        int bytes = half ? 2 : 4;
+        int bytes = form switch { 0 => 4, 1 or 2 => 2, _ => 1 }, rowBytes = codes ? dim + 4 : dim * bytes;
         t.L($"ld.param.u32 %r3, [p_rph];");
         t.L($"ld.param.u32 %r9, [p_steps];");
         t.L($"ld.param.u32 %r10, [p_cap];");
@@ -367,6 +477,11 @@ internal static partial class PtxKernels
         // scores of the turn at once into its running maximum, sum and values (a turn's position past the split's end, the
         // row's limit or before its window's start counts as -inf: nothing).
         t.L($"mul.wide.u32 %rd2, %r24, {bytes};");
+        if (codes)
+        {
+            t.L($"add.u64 %rd2, %rd2, 4;");                                // the codes after the row's scale
+        }
+
         t.L($"add.u32 %r26, %r20, %r2;");
         t.L($"SL:");
         t.L($"setp.ge.u32 %p3, %r26, %r21;");
@@ -377,12 +492,20 @@ internal static partial class PtxKernels
             t.L($"setp.lt.u32 %p{20 + u}, %r27, %r21;");
             t.L($"selp.b32 %r27, %r27, %r26, %p{20 + u};");
             t.L($"add.u32 %r27, %r27, %r22;");
-            t.L($"mul.wide.u32 %rd3, %r27, {dim * bytes};");
-            t.L($"add.u64 %rd3, %rd3, %rd2;");
+            t.L($"mul.wide.u32 %rd10, %r27, {rowBytes};");
+            t.L($"add.u64 %rd3, %rd10, %rd2;");
             t.L($"add.u64 %rd4, %rd3, %b_keys;");
             t.L($"add.u64 %rd5, %rd3, %b_values;");
-            LoadRow(t, "k", u * e, e, half, "%rd4", "w");
-            LoadRow(t, "v", u * e, e, half, "%rd5", "w");
+            if (codes)
+            {
+                t.L($"add.u64 %rd11, %rd10, %b_keys;");
+                t.L($"add.u64 %rd12, %rd10, %b_values;");
+                t.L($"ld.global.nc.f32 %ks{u}, [%rd11];");
+                t.L($"ld.global.nc.f32 %vs{u}, [%rd12];");
+            }
+
+            LoadRowForm(t, "k", u * e, e, form, "%rd4", "w");
+            LoadRowForm(t, "v", u * e, e, form, "%rd5", "w");
         }
 
         for (int g = 0; g < Rows; g++)
@@ -404,6 +527,14 @@ internal static partial class PtxKernels
                 {
                     t.L($"shfl.sync.bfly.b32 %f4, %sc{u}, {lanes}, 31, 0xffffffff;");
                     t.L($"add.f32 %sc{u}, %sc{u}, %f4;");
+                }
+            }
+
+            if (codes)
+            {
+                for (int u = 0; u < turn; u++)
+                {
+                    t.L($"mul.f32 %sc{u}, %sc{u}, %ks{u};");                   // the key's scale, once
                 }
             }
 
@@ -434,9 +565,16 @@ internal static partial class PtxKernels
                 t.L($"sub.f32 %f7, %sc{u}, %f5;");
                 Exp(t, "%f7", "%f7");
                 t.L($"add.f32 %l{g}, %l{g}, %f7;");
+                string weight = "%f7";
+                if (codes)
+                {
+                    t.L($"mul.f32 %f40, %f7, %vs{u};");                         // the value's scale, in its weight
+                    weight = "%f40";
+                }
+
                 for (int i = 0; i < e; i++)
                 {
-                    t.L($"fma.rn.f32 %o{g * e + i}, %f7, %v{u * e + i}, %o{g * e + i};");
+                    t.L($"fma.rn.f32 %o{g * e + i}, {weight}, %v{u * e + i}, %o{g * e + i};");
                 }
             }
 

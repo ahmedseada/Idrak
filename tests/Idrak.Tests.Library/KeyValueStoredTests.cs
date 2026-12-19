@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using Idrak;
 using Idrak.Abstraction.Devices;
 using Idrak.Generation;
+using Idrak.Gpu.Cuda;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 
@@ -192,16 +193,37 @@ internal abstract partial class Tests
                 double Bias(int h, int i, int c) => biased ? bias[(h * rows + i) % steps * filled + c] : 0;
                 double[] stored = SpanReference(q, rk, rv, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
                 double[] given = SpanReference(q, k, v, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
-                using var y = biased ? layout.AttendComposed(qt, cache, context, steps, scale, variant, bt)
-                    : variant.IsPlain ? layout.Attend(qt, cache, context, steps, scale, decoderKernels: true)
-                    : ((ISlidingWindowLayout)layout).AttendVariant(qt, cache, context, steps, scale, variant)!;
-                float[] got = y.ToArray();
-                double own = RelativeRms(got, stored);
-                double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);
-                string what = steps == 1 ? "decoding" : "a prompt";
-                lines.Add($"{layout.Name} dim {dim} {what} {name}: {own:E2} (stored), {total:E2} of a bound {bound:E2} (given)");
-                Check(own <= 1e-5, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored");
-                Check(total <= bound, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given, past the format's bound {bound:E2}");
+
+                // A decoding step through the device's decoding lane: its measured split count, then one split, 4 and 16
+                // (combined), each forced in turn (CUDA: the SIMT lane, 384 + splits, where it takes the head size; Vulkan:
+                // the decoding kernel's splits).
+                bool cuda = device.Backend is CudaBackend && dim % 32 == 0, vulkan = device.Backend is Idrak.Gpu.Vulkan.VulkanBackend;
+                int?[] lanes = steps == 1 && !biased && (cuda || vulkan) ? [null, 1, 4, 16] : [null];
+                foreach (int? lane in lanes)
+                {
+                    CudaBackend.ForcedDecodeLane = cuda && lane is int count ? 384 + count : null;
+                    Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = vulkan ? lane : null;
+                    float[] got;
+                    try
+                    {
+                        using var y = biased ? layout.AttendComposed(qt, cache, context, steps, scale, variant, bt)
+                            : variant.IsPlain ? layout.Attend(qt, cache, context, steps, scale, decoderKernels: true)
+                            : ((ISlidingWindowLayout)layout).AttendVariant(qt, cache, context, steps, scale, variant)!;
+                        got = y.ToArray();
+                    }
+                    finally
+                    {
+                        CudaBackend.ForcedDecodeLane = null;
+                        Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = null;
+                    }
+
+                    double own = RelativeRms(got, stored);
+                    double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);
+                    string what = steps == 1 ? lane is int forced ? $"decoding ({forced} splits)" : "decoding" : "a prompt";
+                    lines.Add($"{layout.Name} dim {dim} {what} {name}: {own:E2} (stored), {total:E2} of a bound {bound:E2} (given)");
+                    Check(own <= 1e-5, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored");
+                    Check(total <= bound, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given, past the format's bound {bound:E2}");
+                }
             }
         }
     }

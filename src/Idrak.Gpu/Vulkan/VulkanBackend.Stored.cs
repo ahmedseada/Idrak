@@ -108,6 +108,24 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
         DispatchKernel(StoredKernel(spans, Width, Limits.SubgroupReductions), RowGroups(blocks), 1, 1, storages, push);
     }
 
+    // Decoding through the stored rows' decoding kernel (attention_decode_sb, attention_decode_s8: the float16 cache's
+    // decoding kernel with the rows read as stored), its width and splits measured per shape as every decoding kernel's
+    // (Attend: format 140 bfloat16 rows, 150 int8 rows; 143 and 153 windowed: apart from the float16 lanes' 24 + 8 · offered and the block lane's 90), the splits merged by attention_combine.
+    bool IStoredKeyValueBackend.AttentionDecodeStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        var read = PtxKernels.StoredReadOf(row.Description);
+        if (variant.Merged > 0 || VulkanKernels.StoredDecodeOf(read) is not { } form)
+        {
+            return false;
+        }
+
+        StoredFits(row, dim, q, keys, values, position, y);
+        Span<Storage> storages = [q, keys, values, position, y];
+        Attend(AttentionKernel.OfStored(form), read == PtxKernels.StoredRead.Codes8 ? 150 : 140, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        return true;
+    }
+
     // The head sizes the kernels of `read` take, or null where they take `dim`: even (bfloat16, two values a word) or a
     // multiple of 4 (int8 codes, four a word), up to the attention kernels' largest.
     private static string? StoredDim(PtxKernels.StoredRead read, int dim) =>

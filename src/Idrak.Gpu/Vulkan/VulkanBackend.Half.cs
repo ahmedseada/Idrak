@@ -33,11 +33,13 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
 {
     // The kernel an attention dispatch runs (Attend, the tiled and row passes): a generated kernel (the float32 cache's),
     // or a float16 cache kernel by its form.
-    private readonly record struct AttentionKernel(VulkanKernelSpec? Spec, VulkanKernels.HalfForm Form)
+    private readonly record struct AttentionKernel(VulkanKernelSpec? Spec, VulkanKernels.HalfForm Form, VulkanKernels.StoredForm? Stored = null)
     {
         public static implicit operator AttentionKernel(VulkanKernelSpec spec) => new(spec, default);
 
         public static AttentionKernel Half(VulkanKernels.HalfForm form) => new(null, form);
+
+        public static AttentionKernel OfStored(VulkanKernels.StoredForm form) => new(null, default, form);
     }
 
     // Widths a kernel is built for (MinWidth to MaxWidth, powers of two), and the float16 cache's kernels: a slot per
@@ -357,7 +359,8 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
             return;
         }
 
-        DispatchKernel(HalfKernel(kernel.Form, width, subgroups ?? Limits.SubgroupReductions), groupsX, groupsY, groupsZ, storages, push);
+        DispatchKernel(kernel.Stored is { } stored ? StoredKernel(stored, width, subgroups ?? Limits.SubgroupReductions)
+            : HalfKernel(kernel.Form, width, subgroups ?? Limits.SubgroupReductions), groupsX, groupsY, groupsZ, storages, push);
     }
 
     // A head size the float32 cache's kernels take, even (two values a word), and the kernels on with every float16 kernel

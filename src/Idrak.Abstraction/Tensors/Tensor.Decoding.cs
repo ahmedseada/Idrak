@@ -155,6 +155,26 @@ public sealed partial class Tensor
         return Traced("attention_spans", y, start);
     }
 
+    /// <summary>
+    /// Decoding attention of q [heads, rowsPerHead, dim] over a cache of stored rows filled up to <paramref name="position"/>
+    /// (as <see cref="AttentionDecode"/>) through the device's decoding lane; null where it has none for the rows, head size
+    /// or variant.
+    /// </summary>
+    internal static Tensor? AttentionDecodeStored(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant)
+    {
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], rowsPerHead = q._shape[1], dim = q._shape[2];
+        var y = Empty([heads, rowsPerHead, dim], q.Device);
+        if (!StoredKernels(q).AttentionDecodeStored(cache.Keys.Storage.Type, q.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage, y.Storage,
+                heads, rowsPerHead, steps, cache.Keys._shape[1], dim, scale, variant))
+        {
+            y.Dispose();
+            return null;
+        }
+
+        return Traced("attention_decode", y, start);
+    }
+
     /// <summary><see cref="AttentionComposedHalf"/> over a cache of stored rows, through the device's own kernels: decoding, a prompt and the composed paths.</summary>
     internal static Tensor AttentionComposedStored(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant, Tensor? bias)
     {

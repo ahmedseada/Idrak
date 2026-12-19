@@ -101,6 +101,186 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             U(biasColumns));
     }
 
+    // ------------------------------------------------------------------ the decoding lane
+
+    // The SIMT decoding lane over stored rows (PtxKernels.AttentionStored): a slot per way of reading (bfloat16, int8) and
+    // head size the lanes take (a multiple of 32 up to AttentionMaxDim), loaded on first use; its splits combined by the
+    // plain module's combine.
+    private sealed class StoredLaneKernels
+    {
+        public readonly CudaFunction?[] Kernels = new CudaFunction?[PtxKernels.StoredSlots];
+        public bool Loaded;
+    }
+
+    private readonly StoredLaneKernels[] _storedLanes = [.. Enumerable.Range(0, 2 * (PtxKernels.AttentionMaxDim / 32)).Select(_ => new StoredLaneKernels())];
+
+    // Decoding over a cache of stored rows through the SIMT lane: its split count measured per shape over the filled
+    // lengths (as float16's SIMT lane), the splits combined; false where the lane does not take the rows or the head size
+    // (the span kernel attends).
+    bool IStoredKeyValueBackend.AttentionDecodeStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        var read = PtxKernels.StoredReadOf(row.Description);
+        if (variant.Merged > 0 || StoredLane(read, dim) is not { } kernels || Lanes(dim) is not { } lanes || lanes.Plain[PtxKernels.CombineSlot] == 0)
+        {
+            return false;
+        }
+
+        int form = read == PtxKernels.StoredRead.Codes8 ? 3 : 2;
+        var a = new LaneAttention(form, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        Span<int> candidates = stackalloc int[SplitCountsLength];
+        candidates = candidates[..SplitCounts(SimtSplits(capacity), candidates)];
+        int forcedAt = -1;
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            candidates[i] += 384;
+            forcedAt = ForcedDecodeLane == candidates[i] ? i : forcedAt;
+        }
+
+        int formulaAt = Math.Min(candidates.Length - 1, 4);
+        var key = new TuneKey(TuneOp.DecodeSplits, WindowedTuning(form == 3 ? 64 : 60, variant, capacity), TuneSizes.Class(heads * rowsPerHead),
+            TuneSizes.Class(capacity), dim, rowsPerHead);
+        int choice = ForcedDecodeLane is int forced ? Offered(forced, forcedAt, candidates)
+            : TryTuned(key, candidates, candidates[formulaAt], out int known) ? known : MeasureStoredLane(key, candidates.ToArray(), formulaAt, a, kernels, lanes);
+        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
+        RunStoredLane(choice, a, kernels, lanes, P(position));
+        return true;
+    }
+
+    // Measures the stored lane's split counts over the filled lengths of DecodeTuneLengths (scratch positions), replayed with
+    // the caches rotated past the L2 as a step reads each layer's (as MeasureLanes).
+    private int MeasureStoredLane(TuneKey key, int[] candidates, int formulaAt, LaneAttention a, CudaFunction?[] kernels, AttentionLanes lanes)
+    {
+        int[] lengths = DecodeTuneLengths(a.Capacity);
+        Storage? positions = null;
+        ulong At(int i)
+        {
+            if (positions is null)
+            {
+                positions = Allocate(lengths.Length, zeroed: false);
+                Upload([.. lengths.Select(n => n - 1f)], positions);
+            }
+
+            return P(positions) + (ulong)(4 * i);
+        }
+
+        try
+        {
+            return Tune(key, candidates, formulaAt, c =>
+            {
+                for (int i = 0; i < lengths.Length; i++)
+                {
+                    RunStoredLane(c, a, kernels, lanes, At(i));
+                }
+            }, part: (c, i) => RunStoredLane(c, a, kernels, lanes, At(i)), parts: lengths.Length,
+                replay: new Replayed([a.Keys, a.Values], (c, i, kv) => RunStoredLane(c, a with { Keys = kv[0], Values = kv[1] }, kernels, lanes, At(i)), lengths.Length)
+                { Step = true });
+        }
+        finally
+        {
+            positions?.Release();
+        }
+    }
+
+    // Runs the stored lane with `choice` (384 + splits): one split written directly; else the splits' parts and the plain
+    // module's combine.
+    private void RunStoredLane(int choice, in LaneAttention a, CudaFunction?[] kernels, AttentionLanes lanes, ulong at)
+    {
+        int splits = Math.Max(1, choice % 128);
+        int rows = a.Heads * a.RowsPerHead, zb = (a.RowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows;
+        uint gridX = (uint)(a.Heads * zb);
+        Storage? part = splits == 1 ? null : Allocate(rows * splits * (a.Dim + 2), zeroed: false);
+        try
+        {
+            Span<ulong> args = stackalloc ulong[12];
+            int n = 0;
+            args[n++] = P(a.Q);
+            args[n++] = P(a.Keys);
+            args[n++] = P(a.Values);
+            args[n++] = at;
+            args[n++] = part is null ? P(a.Y) : P(part);
+            args[n++] = U(a.RowsPerHead);
+            args[n++] = U(a.Steps);
+            args[n++] = U(a.Capacity);
+            args[n++] = F(a.Scale);
+            args[n++] = U(a.Variant.Window);
+            args[n++] = F(a.Variant.Softcap);
+            args[n++] = U((int)gridX);
+            Launch(kernels[part is null ? PtxKernels.StoredDirectSlot : PtxKernels.StoredPartSlot], gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
+            if (part is not null)
+            {
+                n = 0;
+                args[n++] = P(part);
+                args[n++] = P(a.Y);
+                args[n++] = U(splits);
+                args[n++] = U(rows);
+                Launch(lanes.Plain[PtxKernels.CombineSlot], (uint)rows, 1, 1, (uint)a.Dim, 1, args[..n]);
+            }
+        }
+        finally
+        {
+            part?.Release();
+        }
+    }
+
+    // The stored lane of `read` and head size `dim` (loaded on first use), or null where it does not take them or its module
+    // did not load.
+    private CudaFunction?[]? StoredLane(PtxKernels.StoredRead read, int dim)
+    {
+        if (!PtxKernels.AttentionTakes(dim) || read is not (PtxKernels.StoredRead.Brain16 or PtxKernels.StoredRead.Codes8))
+        {
+            return null;
+        }
+
+        var slot = _storedLanes[(read == PtxKernels.StoredRead.Codes8 ? 1 : 0) * (PtxKernels.AttentionMaxDim / 32) + dim / 32 - 1];
+        if (!Volatile.Read(ref slot.Loaded))
+        {
+            lock (slot)
+            {
+                if (!slot.Loaded)
+                {
+                    LoadStoredLane(slot, read, dim);
+                    Volatile.Write(ref slot.Loaded, true);
+                }
+            }
+        }
+
+        return slot.Kernels[PtxKernels.StoredPartSlot] is not null && slot.Kernels[PtxKernels.StoredDirectSlot] is not null ? slot.Kernels : null;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LoadStoredLane(StoredLaneKernels slot, PtxKernels.StoredRead read, int dim)
+    {
+        var kernels = new List<PtxKernels.AttentionKernel>();
+        string what = $"the stored rows' decoding lane ({read}) of head size {dim}";
+        var text = Ptx(header =>
+        {
+            kernels.Clear();
+            return PtxKernels.AttentionStored(header, dim, read, kernels);
+        });
+        if (LoadModuleText(what, text, out string? reason) is not { } loaded)
+        {
+            KeepPath($"{what}: not loaded, the span kernel attends ({reason})");
+            KeepFailure($"{what}: {reason}");
+            return;
+        }
+
+        using var quiet = DeviceException.Handled();
+        try
+        {
+            foreach (var kernel in kernels)
+            {
+                slot.Kernels[kernel.Slot] = loaded.Function(kernel.Name, kernel.Parameters, 0, -1);
+            }
+        }
+        catch (CudaException e)
+        {
+            Array.Clear(slot.Kernels);
+            KeepFailure($"{what}: {e.Message}");
+        }
+    }
+
     // The stored-row module of `read` for head size `dim`'s class, or the reason there is none.
     private HalfSpanKernels StoredOf(PtxKernels.StoredRead read, IElementType row, int dim) =>
         Stored(read, dim) ?? throw new NotSupportedException($"A key/value cache of {row.Name} of head size {dim} has no kernels on {Name}.");

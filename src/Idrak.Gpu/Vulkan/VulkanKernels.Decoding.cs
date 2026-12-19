@@ -214,9 +214,13 @@ internal static partial class VulkanKernels
     //   written again only after the next tile's barriers.
     //
     // With `half` (attention_decode_h): the keys and values are a float16 cache's words (two values a word,
-    // VulkanKernels.Half.cs), each widened in a register where a product takes it, in the same order as above.
-    private static SpirvKernel Attention(string name, bool rows = false, bool half = false)
+    // VulkanKernels.Half.cs), each widened in a register where a product takes it, in the same order as above. With
+    // `form` (VulkanKernels.Stored.cs): a cache of stored rows, bfloat16 words widened as bfloat16's, or int8 rows (the
+    // row's float32 scale, then its codes four a word) whose codes are sign-extended in registers: a key's score its scale
+    // times the dot of its codes, a value's weight times its scale (its codes then added as they are).
+    private static SpirvKernel Attention(string name, bool rows = false, bool half = false, Idrak.Gpu.Cuda.PtxKernels.StoredRead form = Idrak.Gpu.Cuda.PtxKernels.StoredRead.Half16)
     {
+        bool codes = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Codes8, brain = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Brain16;
         int lanes = Block, dimsPerLane = Math.Max(1, AttentionMaxDim / lanes), widthBits = System.Numerics.BitOperations.Log2((uint)lanes);
         int staged = dimsPerLane * lanes;
 
@@ -237,13 +241,14 @@ internal static partial class VulkanKernels
         var scores = k.Shared("scores", staged);
         var weights = k.Shared("weights", staged);
         var exps = weights;
+        var scaled = codes ? k.Shared("scaled", staged) : weights;          // int8 rows: each weight times its value's scale
         var scratch = k.Shared("scratch", lanes);
         var totals = k.Shared("totals", lanes);
         var lane = k.LocalX;
         var start = position[k.Int(0)].ToInt();
         var splits = k.GroupsY;
         var splitBits = k.FindMsb(k.Max(splits, k.Int(1)));
-        var words = half ? dim / 2 : dim;
+        var words = !half ? dim : codes ? dim / 4 + 1 : dim / 2;
 
         // Blocks of B = 2^blockBits positions; parts of 2^laneBits invocations.
         var blockBits = k.Select(dim > 1, k.FindMsb(dim - 1) + 1, k.Int(0));
@@ -257,7 +262,10 @@ internal static partial class VulkanKernels
         var perLane = block.ShiftRight(laneBits);                            // positions an invocation scores per block
 
         // Dimension dd of cached row `slot` (= head · capacity + position) of a cache (a float16 cache: its half of the word).
-        Val At(Buf cache, Val slot, Val dd) => half ? k.HalfOf(cache.UInt(slot * words + dd.ShiftRight(k.Int(1))), dd & 1) : cache[slot * dim + dd];
+        Val At(Buf cache, Val slot, Val dd) =>
+            codes ? k.BitFieldSExtract(cache.Int(slot * words + 1 + dd.ShiftRight(k.Int(2))), (dd & 3).ShiftLeft(k.Int(3)), k.Int(8)).ToFloat()
+            : brain ? BrainOf(k, cache.UInt(slot * words + dd.ShiftRight(k.Int(1))), dd & 1)
+            : half ? k.HalfOf(cache.UInt(slot * words + dd.ShiftRight(k.Int(1))), dd & 1) : cache[slot * dim + dd];
 
         // q · k_slot · scale, a word of the key row at a time (four words per step, loaded before they are used), each
         // term a fused multiply-add in turn (a float16 cache's word: its two dimensions in turn).
@@ -275,7 +283,31 @@ internal static partial class VulkanKernels
                 dot.V = k.Fma(query[d0 + 1], high, dot.V);
             }
 
-            Unrolled(k, words, rounds, w => keys.Int(rowStart + w), half ? Pair : Word);
+            void Brains(Val w, Val bits)
+            {
+                var word = bits.AsUInt();
+                var d0 = w * 2;
+                dot.V = k.Fma(query[d0], (word << 16).AsFloat(), dot.V);
+                dot.V = k.Fma(query[d0 + 1], (word >> 16 << 16).AsFloat(), dot.V);
+            }
+
+            void Codes(Val w, Val bits)
+            {
+                var d0 = w * 4;
+                for (int b = 0; b < 4; b++)
+                {
+                    dot.V = k.Fma(query[d0 + b], k.BitFieldSExtract(bits, 8 * b, 8).ToFloat(), dot.V);
+                }
+            }
+
+            if (codes)
+            {
+                // The codes' words after the row's scale, then the scale once.
+                Unrolled(k, words - 1, rounds, w => keys.Int(rowStart + 1 + w), Codes);
+                return Capped(k, dot.V * keys.UInt(rowStart).AsFloat() * scale, softcap);
+            }
+
+            Unrolled(k, words, rounds, w => keys.Int(rowStart + w), brain ? Brains : half ? Pair : Word);
             return Capped(k, dot.V * scale, softcap);
         }
 
@@ -359,6 +391,10 @@ internal static partial class VulkanKernels
                         var at = part.ShiftLeft(blockBits) + offset;
                         var e = k.Exp(scores[at] - blockMax.V);
                         exps[at] = e;
+                        if (codes)
+                        {
+                            scaled[at] = e * values.UInt((first + begin + offset) * words).AsFloat();   // the value's scale, in its weight
+                        }
                     });
                 }
 
@@ -376,16 +412,16 @@ internal static partial class VulkanKernels
                         var tally = k.Local(0f);
                         k.If(leader, () => Unrolled(k, used, rounds, w => At(values, first + begin + w, dj), (w, v) =>
                         {
-                            sum.V = k.Fma(weights[row0 + w], v, sum.V);
+                            sum.V = k.Fma(scaled[row0 + w], v, sum.V);
                             tally.V = k.AddRounded(tally.V, exps[row0 + w]);
                         }), () => k.If(dj < dim, () => Unrolled(k, used, rounds, w => At(values, first + begin + w, dj),
-                            (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V))));
+                            (w, v) => sum.V = k.Fma(scaled[row0 + w], v, sum.V))));
                         k.If(leader, () => totals[part] = tally.V);
                     }
                     else
                     {
                         k.If(dj < dim, () => Unrolled(k, used, rounds, w => At(values, first + begin + w, dj),
-                            (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V)));
+                            (w, v) => sum.V = k.Fma(scaled[row0 + w], v, sum.V)));
                     }
 
                     acc[jj].V = sum.V;

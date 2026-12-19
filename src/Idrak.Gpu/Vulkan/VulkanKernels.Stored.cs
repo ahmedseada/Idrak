@@ -26,10 +26,24 @@ internal static partial class VulkanKernels
 
         /// <summary>attention_spans_s8: every attention over rows of int8 codes after their scale.</summary>
         CodesSpans,
+
+        /// <summary>attention_decode_sb: decoding attention over rows of bfloat16 values (its splits merged by attention_combine).</summary>
+        BrainDecode,
+
+        /// <summary>attention_decode_s8: decoding attention over rows of int8 codes after their scale (its splits merged by attention_combine).</summary>
+        CodesDecode,
     }
 
     /// <summary>The number of <see cref="StoredForm"/>s.</summary>
-    internal const int StoredForms = 4;
+    internal const int StoredForms = 6;
+
+    /// <summary>The decoding form of rows read as <paramref name="read"/>, or null where no kernel here reads them.</summary>
+    internal static StoredForm? StoredDecodeOf(PtxKernels.StoredRead read) => read switch
+    {
+        PtxKernels.StoredRead.Brain16 => StoredForm.BrainDecode,
+        PtxKernels.StoredRead.Codes8 => StoredForm.CodesDecode,
+        _ => null,
+    };
 
     /// <summary>The write and span forms of rows read as <paramref name="read"/>, or null where no kernel here reads them.</summary>
     internal static (StoredForm Write, StoredForm Spans)? StoredFormsOf(PtxKernels.StoredRead read) => read switch
@@ -49,6 +63,8 @@ internal static partial class VulkanKernels
             StoredForm.BrainSpans => static () => SpanAttention("attention_spans_sb", logSumExp: false, half: true, PtxKernels.StoredRead.Brain16),
             StoredForm.CodesWrite => CodesWrite,
             StoredForm.CodesSpans => static () => SpanAttention("attention_spans_s8", logSumExp: false, half: true, PtxKernels.StoredRead.Codes8),
+            StoredForm.BrainDecode => static () => Attention("attention_decode_sb", half: true, form: PtxKernels.StoredRead.Brain16),
+            StoredForm.CodesDecode => static () => Attention("attention_decode_s8", half: true, form: PtxKernels.StoredRead.Codes8),
             _ => throw new ArgumentOutOfRangeException(nameof(form), form, "A stored cache kernel's form."),
         });
     }
