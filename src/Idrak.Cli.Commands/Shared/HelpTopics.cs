@@ -151,7 +151,7 @@ internal static class HelpTopics
             the others of its group: the same situation played again) and updates the adapters with a policy loss. The
             general part (rollouts, advantages, losses, the trainer, checkpoints) is Idrak.Reinforcement; the language-model
             policy, the prompts environment and the text rewards are Idrak.Text's; environments several apps use (coding)
-            are Idrak.Reinforcement.Plugins'. Picking an environment by its name is not on the new design yet.
+            are Idrak.Reinforcement.Plugins'. A name that is none of these is refused with "not registered".
 
             An environment whose observations are numbers (the classic environments: bandit, cartpole, pendulum and
             mountain-car) needs no model: idrak reinforce builds a small network from --hidden, --activation and
@@ -159,6 +159,7 @@ internal static class HelpTopics
             Gaussian one for a box) or off-policy (dqn: a Q-network with a target network and a replay buffer, discrete
             actions only). DIR receives the policy or the Q-network and idrak-reinforce.json, its settings.
 
+              idrak reinforce --list                  the names a run takes (environments, rewards, losses, ...)
               idrak reinforce MODEL --env prompts --data FILE --reward exact -o DIR
                                                       prompts with references, the reply scored by a reward expression
               idrak reinforce MODEL --env coding --suite DIR -o DIR
@@ -184,8 +185,8 @@ internal static class HelpTopics
                                                       paused, resumed and stopped at an iteration, every rank at the same one;
                                                       its iterations, rewards and pass rate shown from DIR/log.jsonl
 
-            Listing the environments, rewards, policy and Q-learning losses, advantage estimators, command sandboxes
-            and teacher divergences is not on the new design yet.
+            idrak reinforce --list names the environments, rewards, policy and Q-learning losses, advantage estimators,
+            command sandboxes, teacher divergences, pair sources and preference losses.
 
             A run is reproducible from its seed (--seed, IDRAK_RL_SEED) on every device and thread count; it writes
             checkpoints into DIR/checkpoints and goes on from the latest with --resume. A coding episode runs the model's
