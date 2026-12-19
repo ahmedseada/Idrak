@@ -56,7 +56,8 @@ public abstract partial class Backend
     /// The products of a mixture's experts over rows grouped by expert: for each expert e, rows offsets[e] to
     /// offsets[e + 1] of x [rows, k] (the offsets as <see cref="RouteTopK"/> writes them, read where they are) give those
     /// rows of y [rows, n] = x·weight_e + bias_e, with weight_e [k, n] and bias_e [n] or null. Each expert's rows hold what
-    /// its own product (<see cref="MatMul"/>, then the bias added) over just those rows gives, bit for bit.
+    /// its own layer's product and bias on this device (<see cref="MatMulBias"/>, or <see cref="MatMul"/> where it has no
+    /// bias) over just those rows gives, bit for bit: the CPU starts each output's sum from its bias.
     /// </summary>
     public virtual void ExpertMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
     {

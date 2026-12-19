@@ -7,9 +7,9 @@ namespace Idrak.Abstraction.Devices.Cpu;
 
 // The mixture-of-experts operations (Backend.Routing.cs): the routing (each token's k most probable experts, ties to the
 // lowest index, in increasing expert order; the weights' sum in that order), and each expert's products over its rows,
-// the float32 product over exactly those rows (each output fused in k's order from zero, so the rows a product covers
-// never change a value), the bias added after it, and the gated activation over those rows (element-wise: the same
-// bits by any split). Indices and offsets are read and written as their storages' types hold them (IndicesOf).
+// the float32 product over exactly those rows (each output fused in k's order from its bias, or from zero without one, as
+// MatMulBias sums, so the rows a product covers never change a value), and the gated activation over those rows
+// (element-wise: the same bits by any split). Indices and offsets are read and written as their storages' types hold them (IndicesOf).
 internal sealed unsafe partial class CpuBackend
 {
     public override void RouteTopKKernel(Storage probabilities, Storage weights, Storage offsets, Storage tokenOfRow, Storage slotRow, int tokens, int experts, int k,
@@ -272,18 +272,16 @@ internal sealed unsafe partial class CpuBackend
         return ((int)first, (int)(end - first));
     }
 
-    // c [rows, n] = a [rows, k] · w [k, n], then the bias added to each row, as a layer's product and bias: a typed w read
-    // through its type as the product packs it, a typed bias once, its own size.
+    // c [rows, n] = a [rows, k] · w [k, n] + the bias, as a layer's product and bias (MatMulBias): each output's sum started
+    // from its bias, a typed w read through its type as the product packs it, a typed bias once, its own size.
     private static void Project(float* a, Storage w, Storage? bias, float* c, int rows, int n, int k)
     {
         fixed (float* pw = D(w), wb = bias is null ? null : D(bias))
         {
-            Product(a, pw, null, c, 1, rows, n, k, false, false, 0f, bType: NativeFloats(w) ? null : TypedB(w, "the experts' product"));
-            if (bias is not null)
-            {
-                var tb = new TypedInput(bias, wb, 3, n, "the experts' product");
-                Rows(CpuLaneSites.AddRowVector, new RowVectorRows(c, tb.Range(0, n), c, n, rows, gelu: false), rows, n, 1);
-            }
+            // Each output's sum started from its bias, as MatMulBias does: a cold expert computed by a layer of its own
+            // gives the grouped product's bits.
+            float* pbias = bias is null ? null : new TypedInput(bias, wb, 3, n, "the experts' product").Range(0, n);
+            Product(a, pw, pbias, c, 1, rows, n, k, false, false, 0f, bType: NativeFloats(w) ? null : TypedB(w, "the experts' product"));
         }
     }
 }

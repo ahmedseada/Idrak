@@ -427,7 +427,7 @@ internal static partial class GcnKernels
     // ---- gemv_nn_f32 -----------------------------------------------------------------------------------------------
 
     // gemv_nn_f32; with multi, gemv_multi_f32 (CUDA's MatMulManyKernel): up to three products of the input a [m ≤ 8, k],
-    // y_j = a · w_j (+ bias_j, after the sum, as the CPU's product then AddRowVector) with w_j [k, n_j], grid y picking j
+    // y_j = a · w_j (+ bias_j, after the sum, as MatMul then AddRowVector) with w_j [k, n_j], grid y picking j
     // (its weights, bias, output and width selected once at the start) and grid x the widest product's columns (the
     // blocks past n_j end at once), one row group; otherwise gemv_nn_f32's body, its order of summation the same.
     private static GcnKernelSource GemvNN(bool multi = false)
