@@ -363,8 +363,9 @@ public sealed class IdrakMauiOptions
     public bool KeepSettings { get; set; } = true;
 
     /// <summary>
-    /// Whether the library's progress goes to the "maui" reporter when nothing else names one (<c>IDRAK_PROGRESS</c> is set
-    /// to it in the process unless it is set already). True by default.
+    /// Whether the library's progress goes to the app's <see cref="ProgressCenter"/> (the "maui" reporter, handed over to
+    /// <see cref="ProgressReporters"/> for the process) when no option or <c>IDRAK_PROGRESS</c> names another reporter.
+    /// True by default.
     /// </summary>
     public bool UseMauiProgress { get; set; } = true;
 

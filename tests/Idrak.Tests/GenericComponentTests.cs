@@ -26,7 +26,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("generic components: timings probe: time per operation by name and shape and per layer type and depth in a run of its own, the device waited for meanwhile and restored after, nothing subscribed outside the run", GenericTimingsProbe),
         ("generic components: char tokenizer: the default reads UTF-16 units with the ids it always gave on BMP text (and its file as before); whole code points read a surrogate pair as one id, a lone half as U+FFFD, the unknown character may be any code point, files carry the setting; GPT training's rune tokenizer gives the same ids; the tokenizer suite passes", GenericCharTokenizer),
-        ("generic components: progress: the library's console, plain, json and quiet reporters, in order; console redraws in place as the tool's line did, plain writes lines at intervals, json writes records, quiet nothing; the choice by option, IDRAK_PROGRESS (refused when unknown, in the tool too) or the output; an unknown reporter refused", GenericProgress),
+        ("generic components: progress: the library's console, plain, json and quiet reporters, in order; console redraws in place as the tool's line did, plain writes lines at intervals, json writes records, quiet nothing; the choice by option, IDRAK_PROGRESS (refused when unknown, in the tool too) or the output; an unknown reporter refused; a reporter an app hands over joins them (named, or the default before the output), never under a library name, gone when taken back", GenericProgress),
         ("generic components: keyword index: Bm25Index passes the keyword-index suite, with its settings too; the re-ranker's BM25 ranked the matching passages the same", GenericKeywordIndex),
         ("generic components: network architectures: gpt with the GPT samples' sizes and random is their network weight for weight", GenericNetworkRecipes),
         ("generic components: json numbers: NaN and infinity written as null by the converters (nullable forms too) and the writer helpers, null read back as NaN, finite numbers written as the serializer writes them, and the profile's json writer writing a NaN value as null", GenericJsonNumbers),
@@ -224,6 +224,52 @@ internal abstract partial class DesktopTests : Tests
         // An unknown name refused.
         ThrowsNaming<NotSupportedException>(() => ProgressReporters.Start("x", options: new ProgressOptions { Reporter = "fancy", Output = new StringWriter() }), "an unknown reporter",
             ["'fancy'", "console, plain, json, quiet"]);
+
+        // A reporter an app hands over for the process: named beside the library's, by an option or IDRAK_PROGRESS, the
+        // default when it asks to be (before the output decides), never under a library name; taken back, gone.
+        var made = new List<ProgressRequest>();
+        IProgressReporter Sink(ProgressRequest request)
+        {
+            made.Add(request);
+            return ProgressReporters.Start(request.Label, request.Total, request.Unit, new ProgressOptions { Reporter = "quiet", Output = request.Output });
+        }
+
+        ThrowsNaming<ArgumentException>(() => ProgressReporters.HandOver("Plain", "an app's", Sink), "a library name", ["'Plain'", "console, plain, json, quiet"]);
+        WithEnvironment(new Dictionary<string, string?> { [ProgressReporters.EnvironmentVariable] = null }, () =>
+        {
+            try
+            {
+                ProgressReporters.HandOver("app-sink", "an app's own view", Sink);
+                Check(ProgressReporters.Names.SequenceEqual(["console", "plain", "json", "quiet", "app-sink"]) && ProgressReporters.Describe().EndsWith("app-sink: an app's own view", StringComparison.Ordinal),
+                    $"the names: {string.Join(", ", ProgressReporters.Names)}");
+                Check(ProgressReporters.Choose(new ProgressOptions { Output = new StringWriter() }) == "quiet", "not the default unless it asks: the output decides");
+                using (var named = ProgressReporters.Start("pull x", 10, ProgressUnit.Bytes, new ProgressOptions { Reporter = "APP-SINK", Output = new StringWriter() }))
+                {
+                    named.Report(3);
+                }
+
+                Check(made.Count == 1 && made[0] is { Label: "pull x", Total: 10, Unit: ProgressUnit.Bytes }, "the option names it");
+                ProgressReporters.HandOver("app-sink", "an app's own view", Sink, byDefault: true);
+                Check(ProgressReporters.Choose(new ProgressOptions { Output = new StringWriter() }) == "app-sink" && ProgressReporters.Choose(new ProgressOptions { Reporter = "json" }) == "json",
+                    "the default when it asks, an option still wins");
+                using (ProgressReporters.Start("load y", options: new ProgressOptions { Output = new StringWriter() }))
+                {
+                }
+
+                Check(made.Count == 2 && made[1].Label == "load y", "the library's own progress, started without a reporter, reaches it");
+                WithEnvironment(new Dictionary<string, string?> { [ProgressReporters.EnvironmentVariable] = "plain" }, () =>
+                    Check(ProgressReporters.Choose(new ProgressOptions { Output = new StringWriter() }) == "plain" && ProgressReporters.FromValue(" app-sink ") == "app-sink",
+                        "IDRAK_PROGRESS still chooses, and may name it"));
+            }
+            finally
+            {
+                ProgressReporters.TakeBack();
+            }
+
+            Check(ProgressReporters.Names.Count == 4 && ProgressReporters.Choose(new ProgressOptions { Output = new StringWriter() }) == "quiet", "taken back: the library's alone");
+            ThrowsNaming<NotSupportedException>(() => ProgressReporters.Start("x", options: new ProgressOptions { Reporter = "app-sink", Output = new StringWriter() }), "taken back",
+                ["'app-sink'"]);
+        });
     }
 
     // ------------------------------------------------------------------ G5: keyword indexes

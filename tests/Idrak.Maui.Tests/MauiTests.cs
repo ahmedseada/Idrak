@@ -34,6 +34,7 @@ internal static partial class MauiTests
         ("maui features: the placeholder page and its view model open for every planned feature, with its title, glyph, summary, what it will need and what it will do", PlaceholderOpens),
         ("maui features: a ready feature the app hands over in a planned one's name keeps its place in the menu; one that sets no order or state is ready and sorts after the ordered ones, by title", PlannedReplaced),
         ("maui theme: the planned mark has its style and colours in light and dark, readable on its own ground, a card's and the page's; the placeholder view takes sizes and colours from theme keys", PlannedMark),
+        ("maui progress: the app's center, handed over (UseMauiProgress), is the 'maui' reporter and the default: the library's own progress (a pull started without a reporter) shows on it as an item; IDRAK_PROGRESS still chooses; taken back after", ProgressRegistered),
         ("maui progress: thousands of reports between two showings make one UI update; the item shows the amounts, share, rate and time left; the detail is asked once a showing", ProgressThrottled),
         ("maui progress: stages, finishing with a message and clearing the item; nothing is shown after the end", ProgressStages),
         ("maui models: a memory-pressure signal from the unload level up unloads the idle models and keeps one in use; below it only cached memory is returned", ModelsReleased),
@@ -478,6 +479,43 @@ internal static partial class MauiTests
         public override DateTimeOffset GetUtcNow() => new DateTimeOffset(2026, 10, 26, 0, 0, 0, TimeSpan.Zero).AddTicks(_ticks);
 
         public void Advance(TimeSpan time) => _ticks += time.Ticks;
+    }
+
+    private static void ProgressRegistered()
+    {
+        var center = new ProgressCenter(TimeSpan.FromMilliseconds(250));
+        string? before = Environment.GetEnvironmentVariable(ProgressReporters.EnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(ProgressReporters.EnvironmentVariable, null);
+            center.HandOver();                                                       // as UseIdrak does with UseMauiProgress
+            Check(ProgressReporters.Names.Contains(ProgressCenter.ReporterName) && ProgressReporters.Choose() == ProgressCenter.ReporterName, $"chose {ProgressReporters.Choose()}");
+            using (var reporter = ProgressReporters.Start("load", null, ProgressUnit.Items))
+            {
+                reporter.Advance(3);
+                Check(center.Items.Count == 1 && center.Items[0].Done == 3 && center.ItemOf(reporter) is not null, "the reporter shows on the center (no app: the reporting thread itself)");
+            }
+
+            // The library's own progress: a pull started without a reporter shows on the app's center, its bytes counted.
+            InStore("progress-pull", _ =>
+            {
+                var hub = TinyModel(new FakeHub(), "lab/progress");
+                var stored = new ModelStore(new IdrakMauiOptions(), new HttpClient(hub)).PullAsync("lab/progress").GetAwaiter().GetResult();
+                var item = center.Items.LastOrDefault(i => i.Label.Contains("lab/progress", StringComparison.Ordinal));
+                Check(stored.Complete && item is not null && item.Done > 0, $"the pull on the center: {string.Join("; ", center.Items.Select(i => $"{i.Label} {i.Done}"))}");
+            });
+
+            // IDRAK_PROGRESS still names another; taken back, the library's alone.
+            Environment.SetEnvironmentVariable(ProgressReporters.EnvironmentVariable, ProgressReporters.PlainReporter);
+            Check(ProgressReporters.Choose() == ProgressReporters.PlainReporter, "IDRAK_PROGRESS chooses before the app's default");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ProgressReporters.EnvironmentVariable, before);
+            ProgressReporters.TakeBack();
+        }
+
+        Check(!ProgressReporters.Names.Contains(ProgressCenter.ReporterName), "taken back");
     }
 
     private static void ProgressThrottled()

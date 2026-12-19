@@ -8,8 +8,8 @@ namespace Idrak.Maui;
 
 /// <summary>
 /// What is in progress in the app, for views to bind: one <see cref="ProgressItem"/> a piece of work, made by the "maui"
-/// progress reporter (<c>MauiProgressReporterKind</c> by
-/// <c>UseIdrak</c>). Every change reaches <see cref="Items"/> and the items on the UI thread, at most once an
+/// progress reporter (<see cref="ReporterName"/>, handed over to <see cref="ProgressReporters"/> by <c>UseIdrak</c>,
+/// <see cref="HandOver"/>). Every change reaches <see cref="Items"/> and the items on the UI thread, at most once an
 /// <see cref="Interval"/> a piece of work: a report between showings stores its amount and nothing else.
 /// </summary>
 public sealed class ProgressCenter
@@ -46,7 +46,19 @@ public sealed class ProgressCenter
     /// <summary>The work in progress and the latest finished, oldest first; changed on the UI thread only.</summary>
     public ObservableCollection<ProgressItem> Items { get; } = [];
 
-    /// <summary>A reporter showing on this center (what the "maui" kind makes; <see cref="ProgressReporters.Start"/> names it).</summary>
+    /// <summary>The name the center's reporter is handed over under (<see cref="HandOver"/>): "maui".</summary>
+    public const string ReporterName = "maui";
+
+    /// <summary>
+    /// Hands this center over to <see cref="ProgressReporters"/> as the "maui" reporter for the whole process, the one
+    /// picked when no option or <c>IDRAK_PROGRESS</c> names another (<paramref name="byDefault"/>): the library's own
+    /// progress (a pull, a load started without a reporter) shows here as an item.
+    /// </summary>
+    public void HandOver(bool byDefault = true) =>
+        ProgressReporters.HandOver(ReporterName, "an app's bindable progress (what, how far, speed, time left), updated on the UI thread at most once a progress interval",
+            request => new MauiProgressReporter(this, request, _time), byDefault);
+
+    /// <summary>A reporter showing on this center (what the "maui" reporter makes; <see cref="ProgressReporters.Start"/> names it).</summary>
     public IProgressReporter Start(string label, long? total = null, ProgressUnit unit = ProgressUnit.Items, TimeSpan? interval = null) =>
         new MauiProgressReporter(this, new ProgressRequest(label, total, unit, TextWriter.Null, interval), _time);
 

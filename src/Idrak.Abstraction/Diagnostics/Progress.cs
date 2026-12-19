@@ -118,9 +118,10 @@ public sealed record ProgressOptions
 /// <item>"json": one JSON object a line at intervals (a second by default) and one when a stage ends, for tools.</item>
 /// <item>"quiet": nothing; counts only, at the cost of a field write.</item>
 /// </list>
-/// <see cref="Start"/> picks one by <see cref="ProgressOptions.Reporter"/>, else <c>IDRAK_PROGRESS</c>, else by the output:
-/// "console" for the console's own stream on a terminal, "plain" for it redirected, "quiet" for any other writer. The
-/// reporters are a fixed list, each picked by its own name.
+/// <see cref="Start"/> picks one by <see cref="ProgressOptions.Reporter"/>, else <c>IDRAK_PROGRESS</c>, else the one an app
+/// handed over to be the default (<see cref="HandOver"/>), else by the output: "console" for the console's own stream on a
+/// terminal, "plain" for it redirected, "quiet" for any other writer. The reporters are a fixed list and at most one an
+/// app hands over for the whole process (its own progress view), each picked by its own name.
 /// </summary>
 public static class ProgressReporters
 {
@@ -150,8 +151,59 @@ public static class ProgressReporters
         new(QuietReporter, "nothing shown", request => new QuietProgressReporter(request)),
     ];
 
-    /// <summary>The reporters' names, in order.</summary>
-    public static IReadOnlyCollection<string> Names { get; } = [.. Reporters.Select(r => r.Name)];
+    // The library's reporters' names, in order.
+    private static readonly string[] LibraryNames = [.. Reporters.Select(r => r.Name)];
+
+    // The reporter an app handed over for the whole process (HandOver), and whether it is the default; null: none.
+    private static Handed? s_handed;
+
+    // A handed-over reporter and whether Choose picks it when nothing names a reporter.
+    private sealed record Handed(Reporter Reporter, bool ByDefault);
+
+    /// <summary>The reporters' names, in order: the library's, then the one an app handed over (<see cref="HandOver"/>).</summary>
+    public static IReadOnlyCollection<string> Names => Volatile.Read(ref s_handed) is { } handed ? [.. LibraryNames, handed.Reporter.Name] : LibraryNames;
+
+    /// <summary>
+    /// Hands <paramref name="create"/> over as the reporter named <paramref name="name"/> for the whole process (an app's
+    /// own progress view): <see cref="ProgressOptions.Reporter"/> and <c>IDRAK_PROGRESS</c> may name it beside the
+    /// library's, and with <paramref name="byDefault"/> <see cref="Choose"/> picks it when neither names one (before
+    /// choosing by the output), so the library's own progress (a pull, a load) shows there. One at a time: a later one
+    /// takes its place (<see cref="TakeBack"/> ends it).
+    /// </summary>
+    /// <exception cref="ArgumentException">The name is empty or one of the library's.</exception>
+    public static void HandOver(string name, string summary, Func<ProgressRequest, IProgressReporter> create, bool byDefault = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(summary);
+        ArgumentNullException.ThrowIfNull(create);
+        if (Library(name) is not null)
+        {
+            throw new ArgumentException($"'{name}' is one of the library's progress reporters ({string.Join(", ", LibraryNames)}): a handed-over one has a name of its own.", nameof(name));
+        }
+
+        Volatile.Write(ref s_handed, new Handed(new Reporter(name.Trim(), summary, create), byDefault));
+    }
+
+    /// <summary>Takes back the reporter an app handed over (<see cref="HandOver"/>), if any: the library's alone again.</summary>
+    public static void TakeBack() => Volatile.Write(ref s_handed, null);
+
+    // The library's reporter of that name (any case), or null.
+    private static Reporter? Library(string name)
+    {
+        foreach (var reporter in Reporters)
+        {
+            if (reporter.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return reporter;
+            }
+        }
+
+        return null;
+    }
+
+    // The reporter of that name: the library's, else the one handed over; null for another.
+    private static Reporter? Named(string name) =>
+        Library(name) ?? (Volatile.Read(ref s_handed) is { } handed && handed.Reporter.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase) ? handed.Reporter : null);
 
     // A reporter of the list: its name, a line for listings, and how it is made for one piece of work.
     private sealed class Reporter(string name, string summary, Func<ProgressRequest, IProgressReporter> create)
@@ -163,8 +215,9 @@ public static class ProgressReporters
         public IProgressReporter Create(ProgressRequest request) => create(request);
     }
 
-    /// <summary>Each reporter as "name: summary", one per line.</summary>
-    public static string Describe() => string.Join("\n", Reporters.Select(r => $"{r.Name}: {r.Summary}"));
+    /// <summary>Each reporter as "name: summary", one per line (the one an app handed over last).</summary>
+    public static string Describe() =>
+        string.Join("\n", (Volatile.Read(ref s_handed) is { } handed ? [.. Reporters, handed.Reporter] : Reporters).Select(r => $"{r.Name}: {r.Summary}"));
 
     /// <summary>
     /// The reporter named by <c>IDRAK_PROGRESS</c>, or null when it is not set.
@@ -181,15 +234,15 @@ public static class ProgressReporters
 
         // The reporters walked here, where the variable's text comes in, each one's own name compared (any case).
         string name = value.Trim();
-        return Reporters.Any(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ? name
+        return Named(name) is not null ? name
             : throw new ArgumentException($"{EnvironmentVariable}={value} is not a progress reporter (reporters: {string.Join(", ", Names)}).");
     }
 
     /// <summary>
     /// The reporter <see cref="Start"/> makes for <paramref name="options"/>: <see cref="ProgressOptions.Reporter"/>, else
-    /// <c>IDRAK_PROGRESS</c>, else by the output: "console" when it is the console's error or standard output and that
-    /// goes to a terminal, "plain" when it is redirected or the platform has no console window (a phone's app), "quiet"
-    /// for any other writer.
+    /// <c>IDRAK_PROGRESS</c>, else the one an app handed over as the default (<see cref="HandOver"/>), else by the output:
+    /// "console" when it is the console's error or standard output and that goes to a terminal, "plain" when it is
+    /// redirected or the platform has no console window (a phone's app), "quiet" for any other writer.
     /// </summary>
     public static string Choose(ProgressOptions? options = null)
     {
@@ -201,6 +254,11 @@ public static class ProgressReporters
         if (FromEnvironment() is { } chosen)
         {
             return chosen;
+        }
+
+        if (Volatile.Read(ref s_handed) is { ByDefault: true } handed)
+        {
+            return handed.Reporter.Name;
         }
 
         var output = options?.Output ?? Console.Error;
@@ -220,8 +278,7 @@ public static class ProgressReporters
         ArgumentNullException.ThrowIfNull(label);
         // The reporter the options or the variable name: the reporters walked here, each one's own name compared (any case).
         string name = Choose(options);
-        var reporter = Reporters.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-            ?? throw new NotSupportedException($"No progress reporter '{name}' (reporters: {string.Join(", ", Names)}).");
+        var reporter = Named(name) ?? throw new NotSupportedException($"No progress reporter '{name}' (reporters: {string.Join(", ", Names)}).");
         return reporter.Create(new ProgressRequest(label, total, unit, options?.Output ?? Console.Error, options?.Interval));
     }
 

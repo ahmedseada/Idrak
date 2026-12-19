@@ -56,6 +56,10 @@ public static class IdrakMauiBuilderExtensions
         }
 
         var progress = new ProgressCenter(options.ProgressInterval);
+        if (options.UseMauiProgress)
+        {
+            progress.HandOver();                                                    // the library's own progress shows on the app's center
+        }
 
         var services = builder.Services;
         services.AddSingleton(options);
