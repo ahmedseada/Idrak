@@ -16,7 +16,7 @@ public static class LibraryScans
     private static readonly Lazy<ScanProfile[]> Made = new(MakeProfiles);
 
     // The library's transforms alone, one delegate for every parse.
-    private static readonly Func<string, IImageTransform?> Library = name => Transform(name);
+    private static readonly Func<string, IImageTransform?> Library = name => LibraryImageTransforms.Named(name);
 
     /// <summary>The library's scan degradations and paper effects, in the order they are asked (after the Pillow operations).</summary>
     public static IReadOnlyList<IImageTransform> Effects { get; } = Array.AsReadOnly<IImageTransform>([.. ScanTransforms.All, .. PaperTransforms.All]);
@@ -25,35 +25,17 @@ public static class LibraryScans
     public static IReadOnlyList<ScanProfile> Profiles => Made.Value;
 
     /// <summary>The names of the transforms a profile may name (the library's), for messages.</summary>
-    public static string Names => string.Join(", ", LibraryImageTransforms.All.Concat(Effects).Select(t => t.Name));
+    public static string Names => LibraryImageTransforms.Known(null);
 
     /// <summary>The library's profiles' names, for messages.</summary>
     public static string ProfileNames => string.Join(", ", Made.Value.Select(p => p.Name));
 
     /// <summary>
-    /// The transform <paramref name="name"/> names: the first of <paramref name="own"/> (the caller's) of that name, then
-    /// the library's Pillow operation of it (<see cref="LibraryImageTransforms.Named"/>), then its scan degradation or
-    /// paper effect (case ignored); null when none is.
+    /// The transform <paramref name="name"/> names, as every pipeline resolves it (<see cref="LibraryImageTransforms.Named"/>:
+    /// the first of <paramref name="own"/> of that name, then the library's Pillow operation, then its scan degradation or
+    /// paper effect, case ignored); null when none is.
     /// </summary>
-    public static IImageTransform? Transform(string name, IReadOnlyList<IImageTransform>? own = null)
-    {
-        ArgumentNullException.ThrowIfNull(name);
-        if (LibraryImageTransforms.Named(name, own) is { } named)
-        {
-            return named;
-        }
-
-        string asked = name.Trim();
-        foreach (var effect in Effects)
-        {
-            if (effect.Name.Equals(asked, StringComparison.OrdinalIgnoreCase))
-            {
-                return effect;
-            }
-        }
-
-        return null;
-    }
+    public static IImageTransform? Transform(string name, IReadOnlyList<IImageTransform>? own = null) => LibraryImageTransforms.Named(name, own);
 
     /// <summary>A lookup of the transforms <paramref name="own"/> hands over, then the library's: what a scan profile written as text names its steps through.</summary>
     public static Func<string, IImageTransform?> Lookup(IReadOnlyList<IImageTransform>? own = null) => own is null ? Library : name => Transform(name, own);

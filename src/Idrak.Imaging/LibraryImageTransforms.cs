@@ -7,15 +7,17 @@ using System.Text.Json.Nodes;
 namespace Idrak.Imaging;
 
 /// <summary>
-/// The library's image transforms (<see cref="ImageTransforms"/>), Pillow's operations byte for byte
-/// (<see cref="PillowImageOps"/>), by a fixed switch over their names; transforms a caller hands over are asked first.
-/// Pipelines written as text or JSON are parsed with them (<see cref="Parse"/>, <see cref="FromJson"/>).
+/// The library's image transforms (<see cref="ImageTransforms"/>): Pillow's operations byte for byte
+/// (<see cref="PillowImageOps"/>), by a fixed switch over their names, then its scan degradations and paper effects
+/// (<see cref="LibraryScans.Effects"/>: ScanTransforms' and PaperTransforms' lists, walked in order); transforms a caller
+/// hands over are asked first. Pipelines written as text or JSON are parsed with them (<see cref="Parse"/>,
+/// <see cref="FromJson"/>), and so are scan profiles (<see cref="LibraryScans"/>): one resolver for both.
 /// </summary>
 public static class LibraryImageTransforms
 {
     /// <summary>
     /// The transform named <paramref name="name"/> (ignoring case): the first of <paramref name="own"/> with that name,
-    /// else the library's; null when there is none.
+    /// else the library's Pillow operation of it, else its scan degradation or paper effect; null when there is none.
     /// </summary>
     public static IImageTransform? Named(string name, IReadOnlyList<IImageTransform>? own = null)
     {
@@ -32,7 +34,21 @@ public static class LibraryImageTransforms
             }
         }
 
-        return Library(trimmed.ToLowerInvariant());
+        return Library(trimmed.ToLowerInvariant()) ?? Effect(trimmed);
+    }
+
+    // The library's scan degradation or paper effect of that name (case ignored), its lists walked in order; null for another.
+    private static IImageTransform? Effect(string name)
+    {
+        foreach (var effect in LibraryScans.Effects)
+        {
+            if (effect.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return effect;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The pipeline written as text (<see cref="ImageTransformPipeline.Parse"/>), its names <paramref name="own"/>'s first, then the library's.</summary>
@@ -46,8 +62,8 @@ public static class LibraryImageTransforms
         ImageTransformPipeline.FromJson(json, name => Named(name, own), () => Known(own));
 
     // The names there are, for messages.
-    private static string Known(IReadOnlyList<IImageTransform>? own) =>
-        $"the library's: {string.Join(", ", All.Select(t => t.Name))}{(own is { Count: > 0 } ? $"; handed over: {string.Join(", ", own.Select(t => t.Name))}" : "")}";
+    internal static string Known(IReadOnlyList<IImageTransform>? own) =>
+        $"the library's: {string.Join(", ", All.Concat(LibraryScans.Effects).Select(t => t.Name))}{(own is { Count: > 0 } ? $"; handed over: {string.Join(", ", own.Select(t => t.Name))}" : "")}";
 
     private static int CheckSize(ImageTransformStep step)
     {
