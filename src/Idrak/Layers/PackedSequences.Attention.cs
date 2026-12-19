@@ -22,7 +22,9 @@ public sealed partial class PackedSequences
         int heads = q.Shape[0], rowsPerHead = q.Shape[1], dim = q.Shape[2], steps = keys.Shape[1];
         var y = Tensor.Empty([heads, rowsPerHead, dim], q.Device);
         bool record = Autograd.IsEnabled && (q.RequiresGrad || keys.RequiresGrad || values.RequiresGrad);
-        var lse = record ? Tensor.Empty([heads, rowsPerHead], q.Device, track: false) : null;
+        // Every recording pass and a checkpoint's first pass ask for the log-sum-exp, whichever tensors need gradients, so a
+        // first pass runs the kernel its recompute runs (Checkpointing.Inference: it cannot tell which of its tensors would).
+        var lse = Checkpointing.Inference ? null : Tensor.Empty([heads, rowsPerHead], q.Device, track: false);
         if (!q.Backend.AttentionSegmented(q.Storage, keys.Storage, values.Storage, y.Storage, lse?.Storage, packing.Starts.Storage, packing.Ends.Storage,
                 heads, headsPerRow, rowsPerHead, steps, dim, scale, variant))
         {
@@ -47,6 +49,10 @@ public sealed partial class PackedSequences
 
                 lse.Dispose();
             }, q, keys, values);
+        }
+        else
+        {
+            lse?.Dispose();
         }
 
         return Tensor.Traced("attention_packed", y, start);

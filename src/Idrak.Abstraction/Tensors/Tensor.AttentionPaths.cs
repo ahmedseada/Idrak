@@ -131,7 +131,7 @@ public sealed partial class Tensor
         }
 
         int batch = packed._shape[0], rows = packed._shape[1], width = packed._shape[2], tables = starts.Size / rows;
-        if (Autograd.IsEnabled && packed.RequiresGrad || Autograd.IsFirstPass || tables == 0 || batch * heads % tables != 0 || starts.Device != packed.Device || ends.Device != packed.Device)
+        if (Autograd.IsEnabled || Autograd.IsFirstPass || tables == 0 || batch * heads % tables != 0 || starts.Device != packed.Device || ends.Device != packed.Device)
         {
             return null;
         }
@@ -293,7 +293,7 @@ public sealed partial class Tensor
     {
         int heads = q._shape[0], rows = q._shape[1], dim = q._shape[2], kvHeads = keys._shape[0], keyRows = keys._shape[1];
         int group = heads / kvHeads;
-        if (!Autograd.IsFirstPass && (!Autograd.IsEnabled || !(q.RequiresGrad || keys.RequiresGrad || values.RequiresGrad)))   // a first pass: its recompute's operations
+        if (!Autograd.IsFirstPass && !Autograd.IsEnabled)   // a recording pass and a first pass alike: the recompute's operations, whichever tensors need gradients
         {
             using var grouped = group == 1 ? null : q.Reshape(kvHeads, group * rows, dim);
             using var scores = (grouped ?? q).MatMul(keys, transposeB: true);

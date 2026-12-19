@@ -201,7 +201,7 @@ public sealed partial class Linear
     /// </summary>
     internal static Tensor? StoredGatedPair(Tensor input, Linear[] gateUp, FeedForwardActivation activation)
     {
-        if (Autograd.IsEnabled || gateUp is not [var gate, var up] || gate._stored is not { } g || up._stored is not { } u || !Plain(gate) || !Plain(up)
+        if (!Checkpointing.Inference || gateUp is not [var gate, var up] || gate._stored is not { } g || up._stored is not { } u || !Plain(gate) || !Plain(up)
             || g.Storage.Description is not { } description || !Equals(description, u.Storage.Description) || g.Shape[0] != u.Shape[0] || g.Shape[1] != u.Shape[1]
             || input.Shape[^1] != g.Shape[1] || g.Device != input.Device || u.Device != input.Device)
         {
@@ -242,7 +242,7 @@ public sealed partial class Linear
     /// composition faster (Backend.StoredEpilogueFused, kind 1). Asked before anything is computed.
     /// </summary>
     internal static bool StoredAddNormOffered(Linear layer, int m, Device device) =>
-        !Autograd.IsEnabled && m > 0 && PlainStored(layer) && layer._stored!.Storage.Description is { } description && layer._stored.Device == device
+        Checkpointing.Inference && m > 0 && PlainStored(layer) && layer._stored!.Storage.Description is { } description && layer._stored.Device == device
         && device.Backend.StoredEpilogueFused(1, 0, description, m, layer._stored.Shape[0], layer._stored.Shape[1]) != false;
 
     /// <summary>

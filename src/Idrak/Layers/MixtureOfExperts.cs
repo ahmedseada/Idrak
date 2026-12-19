@@ -245,7 +245,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         // Whether the device runs the routing and these experts' operations (float32 layers: RoutesExperts; layers kept as
         // stored: RoutesStoredExperts).
         bool kernels = StoredExperts() ? backend.RoutesStoredExperts : backend.RoutesExperts;
-        var form = allResident && kernels && !Autograd.IsEnabled ? ExpertsOnDevice(backend, device) : ExpertForm.None;   // the experts run through the device's operations
+        var form = allResident && kernels && Checkpointing.Inference ? ExpertsOnDevice(backend, device) : ExpertForm.None;   // the experts run through the device's operations
         bool expertKernels = form != ExpertForm.None;
         bool onDevice = expertKernels && RoutesOnDevice;
         if (!onDevice && ComputeGraph.IsCapturing)
@@ -285,7 +285,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
                 }
 
                 kernels = StoredExperts() ? backend.RoutesStoredExperts : backend.RoutesExperts;
-                form = kernels && !Autograd.IsEnabled ? ExpertsOnDevice(backend, device) : ExpertForm.None;
+                form = kernels && Checkpointing.Inference ? ExpertsOnDevice(backend, device) : ExpertForm.None;
                 expertKernels = form != ExpertForm.None;
             }
         }

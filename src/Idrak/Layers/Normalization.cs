@@ -357,7 +357,7 @@ public sealed class LayerNorm : Module, INamedWeights, Idrak.Onnx.Abstractions.I
             throw new ArgumentException($"LayerNorm({Features}) expects [..., {Features}], got {Tensor.FormatShape(input.Shape)}.");
         }
 
-        if (!Autograd.IsEnabled)
+        if (Checkpointing.Inference)
         {
             return input.LayerNormFused(Gamma, Beta, Epsilon);   // inference: one kernel instead of three
         }

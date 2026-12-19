@@ -22,6 +22,15 @@ public static class Checkpointing
     internal static bool FirstPass => Autograd.IsFirstPass;
 
     /// <summary>
+    /// Whether a layer may take its inference-only kernels and paths (fused passes that record nothing): nothing records
+    /// gradients on this thread and no first pass runs (<see cref="FirstPass"/>). Each such choice hangs on this alone,
+    /// never on which tensors need gradients: a first pass records nothing, so it cannot tell which of its tensors would,
+    /// and it must take every path its recompute and a stored pass take. Fused and composed kernels may round apart on a
+    /// device (CUDA's do), so a path that differs is a different last bit.
+    /// </summary>
+    internal static bool Inference => !Autograd.IsEnabled && !Autograd.IsFirstPass;
+
+    /// <summary>
     /// <paramref name="forward"/>(<paramref name="input"/>) checkpointed when <see cref="ActivationMemory.CheckpointsBlocks"/>
     /// holds on this thread and gradients are recorded, else run as it is: what a module made of blocks of its own calls for
     /// each block, so a trainer's checkpointing scope reaches it.

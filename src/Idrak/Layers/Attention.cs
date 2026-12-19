@@ -239,7 +239,7 @@ public sealed class MultiHeadAttention : Module, ICachedModule, IAttentionCacheI
         var raw = q.MatMul(k, transposeB: true);                           // [N·H, T, T]
         var bias = _bias?.For(t, t, 0, input.Device);                      // [H, T, T]
         Tensor weights;
-        if (!Autograd.IsEnabled)
+        if (Checkpointing.Inference)
         {
             // Inference: scale, mask (the bias, causal and padding masks added into one) and softmax in one kernel.
             weights = raw.ScaleMaskSoftmax(_scale, InferenceMask(bias, padding, n, t, input.Device));

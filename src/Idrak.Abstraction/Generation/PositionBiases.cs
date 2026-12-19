@@ -199,7 +199,7 @@ public abstract class DistancePositionBias : AttentionPositionBias
             throw new ArgumentException($"The position bias's table is on {Table.Device}; its bias was asked for on {device}.", nameof(device));
         }
 
-        if (queries == 1 && !Autograd.IsEnabled)
+        if (queries == 1 && !Autograd.IsEnabled && !Autograd.IsFirstPass)
         {
             return Step(keys, queryStart, device);
         }

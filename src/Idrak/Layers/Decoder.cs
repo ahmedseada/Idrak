@@ -51,7 +51,7 @@ public sealed partial class RMSNorm : Module, INamedWeights, IStoredWeights, IHa
     // decoder block's last residual addition fused with it), taken as the output where handed (the digits with it are for
     // the products after the norm: the caller's), else the norm of the input.
     HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context) =>
-        handed is { } given && !Autograd.IsEnabled
+        handed is { } given && Checkpointing.Inference
             ? Forwarded(input, given.Normalized, static normalized => new HandedRun(normalized, null, Took: true), static run => run.Output)
             : new HandedRun(Forward(input), null);
 
@@ -63,9 +63,9 @@ public sealed partial class RMSNorm : Module, INamedWeights, IStoredWeights, IHa
             throw new ArgumentException($"RMSNorm({Features}) expects [..., {Features}], got {Tensor.FormatShape(input.Shape)}.");
         }
 
-        if (!Autograd.IsEnabled || !input.RequiresGrad && !Gain.RequiresGrad)
+        if (Checkpointing.Inference)
         {
-            return input.RmsNormAffine(Gain, Epsilon, Offset);                // one kernel when nothing needs gradients
+            return input.RmsNormAffine(Gain, Epsilon, Offset);                // one kernel while nothing records
         }
 
         // A gain kept as its checkpoint stores it (a type of its own, never trained) is read through its type into float32.
@@ -455,7 +455,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         }
 
         Tensor weights;
-        if (!Autograd.IsEnabled)
+        if (Checkpointing.Inference)
         {
             weights = raw.ScaleMaskSoftmax(scale, CausalMask(t, 1));             // mask row = query row % t
         }
@@ -649,7 +649,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 
         var bias = _bias!.For(t, t, 0, input.Device);                           // [heads, t, t]
         Tensor weights;
-        if (!Autograd.IsEnabled)
+        if (Checkpointing.Inference)
         {
             weights = raw.ScaleMaskSoftmax(scale, bias + CausalMask(t, 1));       // mask row = query row % (heads · t)
         }
@@ -677,7 +677,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         int n = input.Shape[0], t = input.Shape[1], d = HeadDim;
         var (cosTable, sinTable) = rotary is { } rows ? (rows.Cos, rows.Sin) : (_cos, _sin);
         var projected = digits is null ? Linear.ForwardMany(input, _projections) : Linear.ForwardOnDigits(input, digits, _projections);
-        if (!Autograd.IsEnabled && !packed && RMSNorm.NormRopeHeads(projected[0], projected[1], projected[2], Heads, KvHeads, d, QueryNorm, KeyNorm,
+        if (Checkpointing.Inference && !packed && RMSNorm.NormRopeHeads(projected[0], projected[1], projected[2], Heads, KvHeads, d, QueryNorm, KeyNorm,
                 Rope is null ? null : cosTable, Rope is null ? null : sinTable, positions, Rope?.Interleaved ?? false,
                 cache is { FusedWriteLayout: not null } ? cache : null, cache is { FusedWriteLayout: not null } ? position : null) is { } heads)
         {
@@ -688,7 +688,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         var k = projected[1].Reshape(n, t, KvHeads, d);
         var v = projected[2].Reshape(n, t, KvHeads, d);
         Tensor? normedQ = null, normedK = null;
-        if (Rope is not null && QueryNorm is not null && KeyNorm is not null && !Autograd.IsEnabled && !packed)
+        if (Rope is not null && QueryNorm is not null && KeyNorm is not null && Checkpointing.Inference && !packed)
         {
             // Inference: each head's normalization and rotation in one pass.
             int half = cosTable.Shape[1];
@@ -888,7 +888,7 @@ public sealed class FeedForward : Module
     /// products and the activation (which reads x as it is); null where neither applies.
     /// </summary>
     internal Linear[]? InputReaders(int rows) =>
-        Gate is not null && !Autograd.IsEnabled && Gate.Stored is { Storage.Description: { } description } gate
+        Gate is not null && Checkpointing.Inference && Gate.Stored is { Storage.Description: { } description } gate
         && gate.Device.Backend.StoredEpilogueFused(0, (int)Activation, description, rows, gate.Shape[0], gate.Shape[1]) == false ? _gateUp : null;
 
     /// <summary>
@@ -918,7 +918,7 @@ public sealed class FeedForward : Module
 
             var projected = inputDigits is null ? Linear.ForwardMany(input, _gateUp) : Linear.ForwardOnDigits(input, inputDigits, _gateUp);
             var (gate, up, kind) = (projected[0], projected[1], Activation);
-            if (!Autograd.IsEnabled)
+            if (Checkpointing.Inference)
             {
                 // Inference: act(gate) · up in one kernel, its digits written for the down projection where the device
                 // writes them in the layout it takes (Linear.GatedFor), handed to it and disposed of after it.
@@ -1203,7 +1203,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
     {
         var qkvDigits = handed?.Digits;
         var normalized = handed is { } given ? given.Normalized : AttentionNorm.Forward(input);
-        bool inference = !Autograd.IsEnabled && !Dropping;
+        bool inference = Checkpointing.Inference && !Dropping;
         Tensor x, fedInput;
         XDigits? fedDigits = null;
         var feeding = FeedForward as Idrak.Layers.FeedForward;
@@ -1275,7 +1275,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
             }
         }
 
-        if (NextNorm is { } next && handOn && !Autograd.IsEnabled && !Dropping)
+        if (NextNorm is { } next && handOn && Checkpointing.Inference && !Dropping)
         {
             var (output, nextInput, nextDigits) = Linear.AddRmsNormFor(x, fed, next, NextReaders);
             return new HandedRun(output, new HandedNorm(nextInput, nextDigits));

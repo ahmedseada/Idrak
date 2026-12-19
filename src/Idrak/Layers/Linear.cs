@@ -166,7 +166,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
         int k = input.Shape[^1], rows = input.Size / Math.Max(1, k);
         var capabilities = input.Backend.Capabilities;
         // The checks are plain loops: no closure or delegate is allocated per call (this runs per block and decoding step).
-        bool fused = !Autograd.IsEnabled && layers.Length is > 1 and <= 3 && rows <= capabilities.FewRows
+        bool fused = Checkpointing.Inference && layers.Length is > 1 and <= 3 && rows <= capabilities.FewRows
             && AllPlainFloat(layers, k);
         if (fused)
         {
@@ -182,7 +182,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
 
         // Weights as stored, of one type (the queries, keys and values; the gate and up): the products in one device pass
         // where the device has one (Backend.StoredMatMulMany), each output as its own product computes it.
-        if (!Autograd.IsEnabled && layers.Length is > 1 and <= 3 && input.Backend.StoredMatMulManyAvailable(rows) && StoredMany(input, layers) is { } stored)
+        if (Checkpointing.Inference && layers.Length is > 1 and <= 3 && input.Backend.StoredMatMulManyAvailable(rows) && StoredMany(input, layers) is { } stored)
         {
             return stored;
         }

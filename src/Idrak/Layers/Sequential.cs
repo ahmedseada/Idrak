@@ -115,7 +115,7 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule, Idr
         // Inference (nothing recorded, no per-layer telemetry, no graph being recorded: the folded weights are freed as soon
         // as the convolution is queued): a convolution and the batch norm (evaluation mode) and activation after it run as
         // one convolution (Conv2d.ForwardFused).
-        if (before is null && !Autograd.IsEnabled && !ComputeGraph.IsCapturing && !Telemetry.IsEnabled(TelemetryLevel.Layers)
+        if (before is null && Checkpointing.Inference && !ComputeGraph.IsCapturing && !Telemetry.IsEnabled(TelemetryLevel.Layers)
             && Conv2d.FusedSteps(_modules, layers) is { } steps)
         {
             Tensor Step(int s, Tensor x)

@@ -450,7 +450,9 @@ public sealed class FineTuningSession : IDisposable
         var batches = all.Where((_, b) => b % parts == part).ToList();
         try
         {
-            using (Autograd.NoGrad())
+            // Nothing recorded, but every layer computes as a step's recording forward does (Autograd.FirstPass: no
+            // inference-only kernels, which may round apart on a device), so the behaviour values are that forward's bits.
+            using (Autograd.FirstPass([]))
             using (adapters ? null : network.DisableAdapters())
             {
                 network.Eval();

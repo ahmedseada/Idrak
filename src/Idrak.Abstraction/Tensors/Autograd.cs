@@ -14,13 +14,17 @@ public static class Autograd
 
     /// <summary>
     /// Turns gradient recording off on this thread until the returned scope is disposed.
-    /// Use it for inference and evaluation: it is faster and allocates less.
+    /// Use it for inference and evaluation: it is faster and allocates less. Inside a first pass (<see cref="FirstPass"/>)
+    /// it suspends the first pass too: the same region runs without gradients in the recompute, so it computes as
+    /// inference does in both.
     /// </summary>
     /// <example><c>using (Autograd.NoGrad()) { var prediction = model.Forward(x); }</c></example>
     public static NoGradScope NoGrad()
     {
         t_disabledDepth++;
-        return new NoGradScope(true);
+        int firstPass = t_firstPassDepth;
+        t_firstPassDepth = 0;
+        return new NoGradScope(true, firstPass);
     }
 
     [ThreadStatic]
@@ -185,7 +189,10 @@ public static class Autograd
     {
         private readonly bool _active;
 
-        internal NoGradScope(bool active) => _active = active;
+        // The first passes open when the scope began (suspended inside it).
+        private readonly int _firstPass;
+
+        internal NoGradScope(bool active, int firstPass) => (_active, _firstPass) = (active, firstPass);
 
         /// <inheritdoc />
         public void Dispose()
@@ -193,6 +200,7 @@ public static class Autograd
             if (_active)
             {
                 t_disabledDepth--;
+                t_firstPassDepth = _firstPass;
             }
         }
     }

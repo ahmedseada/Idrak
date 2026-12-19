@@ -38,7 +38,7 @@ public sealed partial class Linear
     // telemetry off (its own forward then runs).
     private static bool DigitReaders(Device device, int k, ReadOnlySpan<Linear> layers)
     {
-        if (Autograd.IsEnabled || ForwardHooks.Listening || k <= 0 || layers.Length is < 1 or > 3 || layers.Length == 1 && Telemetry.IsEnabled(TelemetryLevel.Layers))
+        if (!Checkpointing.Inference || ForwardHooks.Listening || k <= 0 || layers.Length is < 1 or > 3 || layers.Length == 1 && Telemetry.IsEnabled(TelemetryLevel.Layers))
         {
             return false;
         }

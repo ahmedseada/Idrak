@@ -327,8 +327,9 @@ public sealed partial class Tensor
         int heads = q._shape[0], rowsPerHead = q._shape[1], dim = q._shape[2], capacity = keys._shape[1];
         var y = Empty([heads, rowsPerHead, dim], q.Device);
         bool record = Autograd.IsEnabled && (q.RequiresGrad || keys.RequiresGrad || values.RequiresGrad);
-        // A checkpoint's first pass asks for the log-sum-exp too, so it runs the kernel its recompute runs (Autograd.IsFirstPass).
-        var lse = record || Autograd.IsFirstPass ? Empty([heads, rowsPerHead], q.Device, track: false) : null;
+        // Every recording pass and a checkpoint's first pass ask for the log-sum-exp, whichever tensors need gradients, so a
+        // first pass runs the kernel its recompute runs (Autograd.IsFirstPass: it cannot tell which of its tensors would).
+        var lse = Autograd.IsEnabled || Autograd.IsFirstPass ? Empty([heads, rowsPerHead], q.Device, track: false) : null;
         bool strided = StridedAttention(q, keys, values, dim);
         if (strided)
         {
@@ -421,8 +422,9 @@ public sealed partial class Tensor
         int headsPerTable = heads / tables;
         var y = Empty([heads, rows, dim], q.Device);
         bool record = Autograd.IsEnabled && (q.RequiresGrad || keys.RequiresGrad || values.RequiresGrad);
-        // A checkpoint's first pass asks for the log-sum-exp too, so it runs the kernel its recompute runs (Autograd.IsFirstPass).
-        var lse = record || Autograd.IsFirstPass ? Empty([heads, rows], q.Device, track: false) : null;
+        // Every recording pass and a checkpoint's first pass ask for the log-sum-exp, whichever tensors need gradients, so a
+        // first pass runs the kernel its recompute runs (Autograd.IsFirstPass: it cannot tell which of its tensors would).
+        var lse = Autograd.IsEnabled || Autograd.IsFirstPass ? Empty([heads, rows], q.Device, track: false) : null;
         q.Backend.AttentionSpans(q.Storage, keys.Storage, values.Storage, starts.Storage, ends.Storage, y.Storage, lse?.Storage, heads, kvHeads, headsPerTable,
             rows, keyRows, dim, scale, variant);
         if (!record)
