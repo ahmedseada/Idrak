@@ -27,6 +27,7 @@ internal abstract partial class Tests
         ("generation: the repetition stop finds an answer ending in one run of tokens repeated N times (runs from the minimum to 64 tokens; shorter runs such as a row of dots are text); a read says why it ended", RepetitionStop),
         ("image reader: telemetry: a read publishes its stages at the Inference level (the page decoded and transformed, the encoder, each cache allocated, the prompt's pass, the decoding chunks) with their sizes; the console line and the JSON Lines record", ImageReaderTelemetry),
         ("image reader: a stopped read ends before its first token (the prompt's pass checks between layers; the step is withdrawn, the context's length unchanged) and the next read is unaffected", ImageReaderStops),
+        ("image reader: a key/value cache layout (ImageReaderOptions.CacheLayout, KeyValueLayouts.Of(\"int8\")) allocates int8 rows with their scale, well under float32's bytes, and reads the page greedily the same twice; the CacheFormat enum still reads; no float16 suggestion over a chosen layout", ImageReaderCacheLayout),
     ];
 
     internal static JsonNode? Repaired(string text, bool expectRepaired = true)
@@ -146,6 +147,49 @@ internal abstract partial class Tests
                 Stages.Add(e);
             }
         }
+    }
+
+    // A key/value cache layout through the reader (ImageReaderOptions.CacheLayout over the CacheFormat enum): int8 rows with
+    // their float32 scale allocated (well under float32's bytes), the page read greedily the same twice; the enum path
+    // reads as before; a reader with a chosen layout gets no float16 suggestion.
+    internal static void ImageReaderCacheLayout(Device device)
+    {
+        using var model = PretrainedModel.Load(TestData("vlm/tiny-gemma3"), VlmOptions(device));
+        var pixels = new float[3 * 12 * 20];
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            pixels[i] = (i % 89) / 88f;
+        }
+
+        var page = ChatImage.FromBytes(new PngEncoder().Encode(new ImageData(pixels, 3, 12, 20)), "image/png");
+        var request = new ImageReadRequest(page, "Extract details to JSON.") { MaxTokens = 6 };
+
+        (string Text, long CacheBytes) Read(ImageReader reader)
+        {
+            var hook = new StageHook();
+            ImageReading result;
+            using (Telemetry.Subscribe(hook))
+            {
+                result = reader.Read(request);
+            }
+
+            return (result.Text, hook.Stages.Where(s => s.Stage == InferenceStageKind.CacheAllocation).Sum(s => s.Bytes));
+        }
+
+        using var floats = new ImageReader(model, new ImageReaderOptions { ContextLength = 256 });
+        var (plain, plainBytes) = Read(floats);
+        var int8 = KeyValueLayouts.Of("int8");
+        using var rows = new ImageReader(model, new ImageReaderOptions { ContextLength = 256, CacheLayout = int8 });
+        var (first, rowBytes) = Read(rows);
+        var (second, _) = Read(rows);
+        Check(plainBytes > 0 && rowBytes > 0 && rowBytes * 2 < plainBytes, $"the int8 rows' cache: {rowBytes} bytes against float32's {plainBytes}");
+        Check(first.Length > 0 && first == second, $"read greedily the same twice through the int8 cache: '{first}', '{second}' (float32's '{plain}')");
+        Check(rows.Options.CacheLayout == int8 && floats.Options.CacheLayout is null, "the layout kept in the options");
+
+        using var half = new ImageReader(model, new ImageReaderOptions { ContextLength = 256, CacheFormat = KeyValueFormat.Float16 });
+        var (halfText, halfBytes) = Read(half);
+        Check(halfText.Length > 0 && halfBytes > 0, $"the enum path reads: '{halfText}', {halfBytes} bytes");
+        Check(rows.Suggestions().All(s => s.Setting != nameof(ImageReaderOptions.CacheFormat)), "no float16 suggestion over a chosen layout");
     }
 
     internal static void ImageReaderTelemetry(Device device)
@@ -448,12 +492,15 @@ internal abstract partial class Tests
             }
         }
 
-        // What one page and four together take above what the model holds (the encoder loaded by a first read).
+        // What one page and four together take above what the model holds (the encoder loaded by a first read), both warm:
+        // a first batch's one-time work (a device measuring its kernels for the batched shapes, its workspaces) is not
+        // what the batch itself holds.
         List<ImageReading> alone;
         long one, four;
         using (var measured = Reader(BatchFit.Split))
         {
             alone = [.. pages.Select(p => measured.Read(p))];
+            _ = measured.ReadBatch(pages);
             one = Above(() => measured.Read(pages[0]));
             four = Above(() => measured.ReadBatch(pages));
         }
@@ -465,8 +512,10 @@ internal abstract partial class Tests
             using (var failing = Reader(BatchFit.Fail))
             {
                 failing.Read(pages[0]);
-                Limit(InUse() + (one + four) / 2);
-                Expect<ResourceLimitExceededException>(() => failing.ReadBatch(pages), "limit", "BatchFit.Fail: four pages without room");
+                long inUse = InUse(), limit = inUse + (one + four) / 2;
+                Limit(limit);
+                Expect<ResourceLimitExceededException>(() => failing.ReadBatch(pages), "limit",
+                    $"BatchFit.Fail: four pages without room (one page {one:N0} and four {four:N0} bytes above the model, in use {inUse:N0}, the limit {limit:N0})");
                 Limit(null);
             }
 

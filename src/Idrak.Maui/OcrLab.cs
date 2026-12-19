@@ -42,8 +42,11 @@ public sealed class OcrLabOptions
     /// <summary>Ends an answer that repeats one run of tokens this many times in a row (<see cref="ImageReadRequest.RepeatStop"/>, 0 off); null: the library's.</summary>
     public int? RepeatStop { get; set; }
 
-    /// <summary>The attention cache's format (<see cref="ImageReaderOptions.CacheFormat"/>); null: the library's.</summary>
-    public KeyValueFormat? CacheFormat { get; set; }
+    /// <summary>
+    /// The attention cache's layout, one of the library's by name (<see cref="KeyValueLayouts.Of"/>: float32, float16, int8,
+    /// bfloat16, auto; <see cref="ImageReaderOptions.CacheLayout"/>); null: the reader's (float32).
+    /// </summary>
+    public string? CacheFormat { get; set; }
 
     /// <summary>The longest prompt and answer in tokens, the page's image tokens included (<see cref="ImageReaderOptions.ContextLength"/>); null: the library's generation context (<see cref="GenerationOptions.NumCtx"/>).</summary>
     public int? Context { get; set; }
@@ -75,7 +78,7 @@ public sealed class OcrLabOptions
 
     /// <summary>What a model at <paramref name="path"/> is loaded as with these settings on <paramref name="device"/>.</summary>
     public VisionLoadRequest ToLoad(string model, string path, string device) =>
-        new(model, path, device, CacheFormat ?? new ImageReaderOptions().CacheFormat, Context ?? new GenerationOptions().NumCtx);
+        new(model, path, device, CacheFormat ?? new ImageReaderOptions().CacheFormat.ToString().ToLowerInvariant(), Context ?? new GenerationOptions().NumCtx);
 }
 
 /// <summary>
@@ -124,7 +127,7 @@ public static class OcrSettings
     {
         var request = new ImageReadRequest(ChatImage.FromBytes([0]), LibraryPrompt);
         var reader = new ImageReaderOptions();
-        string[] caches = [.. Enum.GetNames<KeyValueFormat>().Select(n => n.ToLowerInvariant())];
+        string[] caches = [.. KeyValueLayouts.BuiltIns.Select(l => l.Name)];
         return
         [
             new("prompt", "Instruction", "Sent after the page in the user turn (ImageReadRequest.Prompt): what to read and how to answer.",
@@ -137,9 +140,9 @@ public static class OcrSettings
                 LabSettingKind.Number, LabSettings.Show(request.MaxTokens), o => LabSettings.Show(o.MaxTokens), (o, t) => o.MaxTokens = LabSettings.Whole(t, 1)),
             new("repeat_stop", "Repetition stop", "Ends an answer that repeats one run of tokens this many times in a row; 0: off (ImageReadRequest.RepeatStop).",
                 LabSettingKind.Number, LabSettings.Show(request.RepeatStop), o => LabSettings.Show(o.RepeatStop), (o, t) => o.RepeatStop = LabSettings.Whole(t, 0)),
-            new("cache_format", "Attention cache", "The attention cache's format (ImageReaderOptions.CacheFormat). Taken at the next load.", LabSettingKind.Choice,
-                $"default ({reader.CacheFormat.ToString().ToLowerInvariant()})", o => o.CacheFormat?.ToString().ToLowerInvariant() ?? "",
-                (o, t) => o.CacheFormat = LabSettings.Listed(t, caches, "a cache format") is { } c ? Enum.Parse<KeyValueFormat>(c, ignoreCase: true) : null, () => ["default", .. caches]),
+            new("cache_format", "Attention cache", "The attention cache's layout (ImageReaderOptions.CacheLayout, KeyValueLayouts): float16, int8 or bfloat16 take less memory than float32. Taken at the next load.",
+                LabSettingKind.Choice, $"default ({reader.CacheFormat.ToString().ToLowerInvariant()})", o => o.CacheFormat ?? "",
+                (o, t) => o.CacheFormat = LabSettings.Listed(t, caches, "a cache format"), () => ["default", .. caches]),
             new("context", "Context (tokens)", "The longest prompt and answer, the page's image tokens included; it sizes the attention cache the model is measured with. Taken at the next load.",
                 LabSettingKind.Number, LabSettings.Show(new GenerationOptions().NumCtx), o => LabSettings.Show(o.Context), (o, t) => o.Context = LabSettings.Whole(t, 16)),
             new("preview_px", "Picture size on the page (px)", "The longest side the page's picture is shrunk to on the screen only (the model reads the page itself); empty: the screen's, measured.",

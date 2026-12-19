@@ -18,8 +18,15 @@ public sealed record ImageReaderOptions
     /// <summary>The vision family's options for every image (null: the family's defaults).</summary>
     public VisionOptions? VisionOptions { get; init; }
 
-    /// <summary>The attention cache's format.</summary>
+    /// <summary>The attention cache's format, when no <see cref="CacheLayout"/> is given.</summary>
     public KeyValueFormat CacheFormat { get; init; } = KeyValueFormat.Float32;
+
+    /// <summary>
+    /// The attention cache's layout, over <see cref="CacheFormat"/>: one of the library's by name
+    /// (<see cref="KeyValueLayouts.Of"/>: float32, float16, int8 rows with a float32 scale each, bfloat16, auto) or rows of
+    /// a stored type (<see cref="KeyValueLayouts.Stored"/>); null: <see cref="CacheFormat"/>'s.
+    /// </summary>
+    public IKeyValueLayout? CacheLayout { get; init; }
 
     /// <summary>The longest prompt and answer in tokens, the image's included (the model's maximum when null).</summary>
     public int? ContextLength { get; init; }
@@ -206,7 +213,7 @@ public sealed class ImageReader : IDisposable
         try
         {
             _contextLength = Math.Min(options.ContextLength ?? model.MaxPositions, model.MaxPositions);
-            var chat = model.CreateChat(options.CacheFormat, _contextLength);
+            var chat = options.CacheLayout is { } layout ? model.CreateChat(layout, _contextLength) : model.CreateChat(options.CacheFormat, _contextLength);
             chat.Generator.KeepCache = options.KeepCache;
             chat.Generator.ReuseDecoding = options.ReuseDecoding;
             var images = _images.Images;

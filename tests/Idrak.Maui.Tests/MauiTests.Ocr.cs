@@ -145,7 +145,7 @@ internal static partial class MauiTests
               && request.MaxTokens == library.MaxTokens && request.RepeatStop == library.RepeatStop && request.Transforms is { IsEmpty: true } && request.Image == page,
             $"request: '{request.Prompt}', {request.MaxTokens}, {request.RepeatStop}");
         var load = empty.ToLoad("lab/vlm", "/models/vlm", "cpu");
-        Check(load is { Device: "cpu", Model: "lab/vlm" } && load.Context == new GenerationOptions().NumCtx && load.CacheFormat == new ImageReaderOptions().CacheFormat,
+        Check(load is { Device: "cpu", Model: "lab/vlm" } && load.Context == new GenerationOptions().NumCtx && load.CacheFormat == "float32",
             $"load {load}");
         Check(OcrSettings.Definitions.Single(s => s.Key == "max_tokens").Placeholder == "2048" && OcrSettings.Definitions.Single(s => s.Key == "prompt").Placeholder == OcrSettings.LibraryPrompt,
             "the library's defaults shown");
@@ -154,7 +154,7 @@ internal static partial class MauiTests
         var texts = new Dictionary<string, string>
         {
             ["prompt"] = "Extract details to JSON.", ["system"] = "You read Arabic.", ["pipeline"] = "grayscale, max_width=1024, contrast=1.5", ["max_tokens"] = "512",
-            ["repeat_stop"] = "4", ["cache_format"] = "Float16", ["context"] = "4096", ["preview_px"] = "600",
+            ["repeat_stop"] = "4", ["cache_format"] = "INT8", ["context"] = "4096", ["preview_px"] = "600",
         };
         Check(texts.Keys.Order().SequenceEqual(OcrSettings.Definitions.Select(s => s.Key).Order()), "a value for every setting");
         var set = new OcrLabOptions { Model = "lab/vlm@abc" };
@@ -166,7 +166,9 @@ internal static partial class MauiTests
         var mapped = set.ToRequest(page);
         Check(mapped is { Prompt: "Extract details to JSON.", System: "You read Arabic.", MaxTokens: 512, RepeatStop: 4 } && mapped.Transforms!.ToString() == "grayscale,max_width=1024,contrast=1.5",
             $"mapped {mapped.Prompt}, {mapped.Transforms}");
-        Check(set.ToLoad("m", "p", "cpu") is { CacheFormat: KeyValueFormat.Float16, Context: 4096 } && set.PreviewPixels == 600, $"load {set.ToLoad("m", "p", "cpu")}");
+        Check(set.ToLoad("m", "p", "cpu") is { CacheFormat: "int8", Context: 4096 } && set.PreviewPixels == 600, $"load {set.ToLoad("m", "p", "cpu")}");
+        Check(OcrSettings.Definitions.Single(s => s.Key == "cache_format").Choices.SequenceEqual(["default", "float32", "float16", "int8", "bfloat16", "auto"]),
+            "the library's five layouts offered");
 
         // Kept and read back; the app's defaults under the saved values; a bad saved value skipped by name.
         var store = new MemorySettingsStore();
@@ -321,13 +323,15 @@ internal static partial class MauiTests
                 }
             }
 
-            var request = new VisionLoadRequest("lab/tiny-gemma3", folder, "cpu", KeyValueFormat.Float32, 128);
+            var request = new VisionLoadRequest("lab/tiny-gemma3", folder, "cpu", "float32", 128);
             var estimate = service.Estimate(request);
             Check(total > spec.ParameterCount && estimate.WeightBytes == total * sizeof(float)
                   && estimate.CacheBytes == ModelMemory.KeyValueCacheBytes(spec, 128, KeyValueLayouts.For(KeyValueFormat.Float32)) && estimate.Fits,
                 $"estimate {estimate}: {estimate.WeightBytes} bytes for {total} values ({spec.ParameterCount} the decoder's)");
-            var half = service.Estimate(request with { CacheFormat = KeyValueFormat.Float16 });
-            Check(half.WeightBytes == estimate.WeightBytes && half.CacheBytes < estimate.CacheBytes, $"float16 cache: {half}");
+            var half = service.Estimate(request with { CacheFormat = "float16" });
+            var rows = service.Estimate(request with { CacheFormat = "int8" });
+            Check(half.WeightBytes == estimate.WeightBytes && half.CacheBytes < estimate.CacheBytes && rows.CacheBytes < half.CacheBytes
+                  && rows.CacheBytes == ModelMemory.KeyValueCacheBytes(spec, 128, KeyValueLayouts.Of("int8")), $"float16 cache: {half}; int8 rows: {rows}");
 
             // A limit below the need refuses before loading, naming it; the page shows the refusal.
             ComputeResources.CpuMemoryLimit = 4096;
