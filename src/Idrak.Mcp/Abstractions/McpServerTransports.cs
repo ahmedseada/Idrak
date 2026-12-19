@@ -105,11 +105,27 @@ public interface IMcpServerTransport
 }
 
 /// <summary>
-/// The names of the MCP server transports that come with Idrak.Mcp: <see cref="Stdio"/> and <see cref="Http"/>. A
-/// transport is no longer looked up by its name (not on the new design yet).
+/// The MCP server transports that come with Idrak.Mcp, <see cref="Stdio"/> and <see cref="Http"/>, chosen by their name
+/// where one comes in (an option, <see cref="EnvironmentVariable"/>): <see cref="Of"/>, a switch over the two.
 /// </summary>
 public static class McpServerTransports
 {
+    private static readonly IMcpServerTransport StdioTransport = new Idrak.Mcp.Transports.StdioServerTransportKind();
+    private static readonly IMcpServerTransport HttpTransport = new Idrak.Mcp.Transports.HttpServerTransportKind();
+
+    /// <summary>The library's names, in order: stdio, http.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly([Stdio, Http]);
+
+    /// <summary>The library's transport <paramref name="name"/> (stdio or http, case ignored).</summary>
+    /// <exception cref="ArgumentException">Another name: not registered, the message naming the library's.</exception>
+    public static IMcpServerTransport Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return string.Equals(name, Stdio, StringComparison.OrdinalIgnoreCase) ? StdioTransport
+            : string.Equals(name, Http, StringComparison.OrdinalIgnoreCase) ? HttpTransport
+            : throw new ArgumentException($"The MCP transport '{name}' is not registered (the library's: {Stdio}, {Http}).", nameof(name));
+    }
+
     /// <summary>The process's standard input and output (or the request's streams): one client, the one that started the process.</summary>
     public const string Stdio = "stdio";
 

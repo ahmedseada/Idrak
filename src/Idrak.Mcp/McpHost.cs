@@ -162,7 +162,7 @@ public sealed class McpHost : IAsyncDisposable
     /// Serves <paramref name="registry"/>'s tools (its validation, rules and timeout apply) over the transport
     /// <paramref name="transport"/>; returns once clients can connect.
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now: a transport by name is not on the new design yet.</exception>
+    /// <exception cref="ArgumentException">A transport that is not one of the library's (<see cref="McpServerTransports.Of"/>), or an option it does not take.</exception>
     public static Task<McpHost> StartAsync(string transport, IToolRegistry registry, McpHostOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(registry);
@@ -173,7 +173,7 @@ public sealed class McpHost : IAsyncDisposable
     /// Serves the tools of <paramref name="registry"/> and the models of <paramref name="models"/> (the tools generate, chat
     /// and embed, <see cref="McpTools.ServerTools(IModelCatalog)"/>), either may be null, over <paramref name="transport"/>.
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now: a transport by name is not on the new design yet.</exception>
+    /// <exception cref="ArgumentException">A transport that is not one of the library's (<see cref="McpServerTransports.Of"/>), or an option it does not take.</exception>
     public static Task<McpHost> StartAsync(string transport, IToolRegistry? registry, IModelCatalog? models, McpHostOptions? options = null,
         CancellationToken cancellationToken = default)
     {
@@ -206,19 +206,24 @@ public sealed class McpHost : IAsyncDisposable
     /// Serves <paramref name="server"/> (the SDK's options: tools, prompts, resources, handlers) over <paramref name="transport"/>;
     /// the name and version in <paramref name="options"/> are not applied (the server's own are).
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now: a transport by name is not on the new design yet.</exception>
+    /// <exception cref="ArgumentException">A transport that is not one of the library's (<see cref="McpServerTransports.Of"/>), or an option it does not take.</exception>
     public static Task<McpHost> StartAsync(string transport, McpServerOptions server, McpHostOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(transport);
         ArgumentNullException.ThrowIfNull(server);
-        // The transport was looked up by its name (McpServerTransports.Get): not on the new design yet. The method below
-        // serves once a transport is given.
-        throw new NotSupportedException($"The MCP transport '{transport}': a transport by name is not on the new design yet.");
+        return StartAsync(McpServerTransports.Of(transport), server, options ?? new McpHostOptions(), cancellationToken);
     }
 
-    // Serves server over kind with options.
-    private static async Task<McpHost> StartAsync(IMcpServerTransport kind, McpServerOptions server, McpHostOptions options, CancellationToken cancellationToken)
+    /// <summary>
+    /// Serves <paramref name="server"/> over <paramref name="kind"/>, a transport the caller hands over (an app's own, or
+    /// one of <see cref="McpServerTransports"/>'), with <paramref name="options"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">An option the transport does not take, a bad address, or a host off this machine without <see cref="McpHostOptions.AllowRemote"/>.</exception>
+    public static async Task<McpHost> StartAsync(IMcpServerTransport kind, McpServerOptions server, McpHostOptions? options = null, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(server);
+        options ??= new McpHostOptions();
         McpTelemetry.Attach(server);                                     // tool calls reported on any transport
         var listener = await kind.StartAsync(new McpTransportRequest
         {

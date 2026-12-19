@@ -13,7 +13,7 @@ contracts) and the MCP SDK only.
 
 - **Server, hosted:** `McpHost.StartAsync(transport, registry, options)` runs the server in any process (a console
   tool, a GUI app that is already running) over a transport (`Idrak.Mcp.Abstractions`'
-  `IMcpServerTransport`; picking one by its name is not on the new design yet):
+  `IMcpServerTransport`, chosen by its name: `McpServerTransports.Of`):
   - `stdio`: the process's standard input and output (or `McpHostOptions.Input`/`Output`): the one client that
     started the process.
   - `http`: MCP streamable HTTP on its own socket (no web framework): `127.0.0.1` on a port the system picks unless
