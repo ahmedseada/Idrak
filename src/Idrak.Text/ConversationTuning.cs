@@ -382,8 +382,8 @@ public sealed class ConversationTuning : IDisposable
         _cache?.Dispose();
     }
 
-    // Picking the answer texts by name is not on the new design yet.
-    private static IAnswerText AnswerTextNamed(string name) => throw new NotSupportedException($"The answer text '{name}' by name is not on the new design yet.");
+    // The answer text of a name: the library's raw or values (AnswerTexts.Of).
+    private static IAnswerText AnswerTextNamed(string name) => AnswerTexts.Of(name);
 
     // The conversations read, the held-out share taken, the sequences tokenized, the scorer made.
     private void Load(IReadOnlyList<string> data, FineTuningOptions tuning, IProgress<TuningStage>? progress, Action<string>? log, CancellationToken cancellationToken)

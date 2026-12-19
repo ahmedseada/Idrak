@@ -21,7 +21,7 @@ public sealed record KeywordIndexOptions
 /// <summary>
 /// Keyword search over a fixed list of texts: the best texts for a query by the words they share, a text's id its
 /// position in the list. The library's is BM25 (<see cref="Bm25Index"/>); another (a database's full-text ranking,
-/// BM25 variants) is an app's. Picking one by its name is not on the new design yet.
+/// BM25 variants) is an app's, handed over as itself; <see cref="KeywordIndexes.Of"/> gives the library's by name.
 /// </summary>
 public interface IKeywordIndex
 {
@@ -49,4 +49,29 @@ public static class KeywordIndexes
 {
     /// <summary>Okapi BM25, the library's keyword index.</summary>
     public const string Bm25 = "bm25";
+
+    /// <summary>
+    /// The library's keyword index named <paramref name="name"/> (case ignored) over <paramref name="texts"/>: "bm25" with
+    /// <see cref="KeywordIndexOptions.K1"/> and <see cref="KeywordIndexOptions.B"/>. An app's own index is handed over as
+    /// itself.
+    /// </summary>
+    /// <exception cref="NotSupportedException">No library index of that name: the message names it.</exception>
+    /// <exception cref="ArgumentException">Parameters BM25 does not take, named.</exception>
+    public static IKeywordIndex Of(string name, IEnumerable<string> texts, KeywordIndexOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(texts);
+        options ??= new KeywordIndexOptions();
+        if (!name.Trim().Equals(Bm25, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException($"The keyword index '{name}' is not registered (the library's: {Bm25}; an app's own index is handed over as itself).");
+        }
+
+        if (options.Parameters.Count > 0)
+        {
+            throw new ArgumentException($"BM25 takes k1 and b, not '{string.Join("', '", options.Parameters.Keys)}'.", nameof(options));
+        }
+
+        return new Bm25Index(texts, options.K1, options.B);
+    }
 }

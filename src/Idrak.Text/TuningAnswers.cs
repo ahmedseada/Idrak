@@ -140,8 +140,8 @@ public sealed class TuningAnswerScorer
     /// <summary>Whether training scores after optimizer step <paramref name="step"/> (<see cref="Every"/>; the last step of an epoch when it is 0).</summary>
     public bool IsDue(int step, bool lastOfEpoch) => Count > 0 && (Every > 0 ? step % Every == 0 : lastOfEpoch);
 
-    // Picking the answer texts by name is not on the new design yet.
-    private static IAnswerText AnswerTextNamed(string name) => throw new NotSupportedException($"The answer text '{name}' by name is not on the new design yet.");
+    // The answer text of a name: the library's raw or values (AnswerTexts.Of).
+    private static IAnswerText AnswerTextNamed(string name) => AnswerTexts.Of(name);
 
     /// <summary>
     /// Generates an answer to every prompt with <paramref name="model"/> (greedy, its adapters as they are now) and scores

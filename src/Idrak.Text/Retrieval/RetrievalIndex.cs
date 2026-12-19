@@ -21,8 +21,8 @@ public sealed class RetrievalIndex : ISearchableRetriever
 
     private readonly KeywordChoice? _keywords;                     // the keyword index asked for, as saved
 
-    // Picking the keyword indexes by name is not on the new design yet.
-    internal static IKeywordIndex KeywordIndexNamed(string name, IEnumerable<string> texts, KeywordIndexOptions options) => throw new NotSupportedException($"The keyword index '{name}' by name is not on the new design yet.");
+    // The keyword index of a saved or asked name: the library's BM25 (KeywordIndexes.Of).
+    internal static IKeywordIndex KeywordIndexNamed(string name, IEnumerable<string> texts, KeywordIndexOptions options) => KeywordIndexes.Of(name, texts, options);
 
     internal RetrievalIndex(IReadOnlyList<Chunk> chunks, KeywordChoice? keywords, TextEncoder? encoder, VectorIndex? vectors, (int K, int Depth)? fusion,
         IEmbedder? embedder = null, IVectorStore? store = null)
@@ -159,7 +159,7 @@ public sealed class RetrievalIndex : ISearchableRetriever
         var settings = new JsonObject
         {
             ["format"] = Format,
-            // BM25 as before ("bm25": {k1, b}); another keyword index by name in "keywords" (read back by name: not on the new design yet).
+            // BM25 as before ("bm25": {k1, b}); another keyword index by name in "keywords" (read back by name: KeywordIndexes.Of).
             ["bm25"] = _keywords is { } bm25 && IsPlainBm25(bm25) ? new JsonObject { ["k1"] = bm25.Options.K1, ["b"] = bm25.Options.B } : null,
             ["vectors"] = Vectors is not null,
             ["store"] = Store is not null,

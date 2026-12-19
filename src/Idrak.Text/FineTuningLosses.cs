@@ -265,7 +265,7 @@ public sealed class FineTuningLossInput
     /// <param name="temperature">Softens both distributions (1: as they are).</param>
     /// <param name="divergence">The kind, by name.</param>
     /// <param name="beta">The kind's weight when it takes one (<see cref="ITeacherDivergence.UsesBeta"/>), in (0, 1).</param>
-    /// <exception cref="NotSupportedException">Picking the divergence by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">No divergence of that name (<see cref="TeacherDivergences.Of"/>): the message names them.</exception>
     public Tensor TeacherDivergence(float temperature, string divergence, float beta = 0.5f)
     {
         var kind = FineTuningLosses.DivergenceNamed(divergence);
@@ -516,7 +516,7 @@ public static class FineTuningLosses
     /// <param name="divergence">The kind (<see cref="TeacherDivergences"/>): "reverse" KL(p ‖ q) by default (mode-seeking, the usual on-policy choice), "forward", "jsd".</param>
     /// <param name="temperature">Softens both distributions (1: as they are).</param>
     /// <param name="beta">The generalized Jensen-Shannon weight, for a kind that takes one, in (0, 1).</param>
-    /// <exception cref="NotSupportedException">Picking the divergence by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">No divergence of that name (<see cref="TeacherDivergences.Of"/>): the message names them.</exception>
     public static IFineTuningLoss OnPolicyDistillation(string divergence = TeacherDivergences.Reverse, float temperature = 1f, float beta = 0.5f)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(divergence);
@@ -641,18 +641,74 @@ public static class FineTuningLosses
     }
 
     /// <summary>
-    /// The preference loss named <paramref name="name"/> in <see cref="PreferenceLosses"/> ("dpo", "orpo",
-    /// "simpo", or an app's) with <paramref name="options"/>: the factories above, chosen by name.
+    /// The preference loss named <paramref name="name"/> in <see cref="PreferenceLosses"/> (case ignored) with
+    /// <paramref name="options"/>: the factories above, chosen by a switch over the library's names. "dpo" takes "beta" (a
+    /// positive number, 0.1) and "label-smoothing" (0 up to 0.5, 0); "orpo" "lambda" (at least 0, 0.1); "simpo" "beta" (a
+    /// positive number, 2) and "gamma" (a number, 1). An app's own loss is handed over as itself (an
+    /// <see cref="IFineTuningLoss"/>), not by name.
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now: picking the preference losses by name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">No library loss of that name: the message names them.</exception>
+    /// <exception cref="ArgumentException">An option the loss does not take, or a value it does not take, named.</exception>
     public static IFineTuningLoss Preference(string name, IReadOnlyDictionary<string, string>? options = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        throw new NotSupportedException($"The preference loss '{name}' by name is not on the new design yet.");
+        string key = name.Trim();
+        if (key.Equals(PreferenceLosses.Dpo, StringComparison.OrdinalIgnoreCase))
+        {
+            Keys(PreferenceLosses.Dpo, options, "beta", "label-smoothing");
+            return Dpo(Number(PreferenceLosses.Dpo, options, "beta", 0.1f, v => v > 0f, "a positive number"),
+                Number(PreferenceLosses.Dpo, options, "label-smoothing", 0f, v => v is >= 0f and < 0.5f, "a number from 0 up to (not including) 0.5"));
+        }
+
+        if (key.Equals(PreferenceLosses.Orpo, StringComparison.OrdinalIgnoreCase))
+        {
+            Keys(PreferenceLosses.Orpo, options, "lambda");
+            return Orpo(Number(PreferenceLosses.Orpo, options, "lambda", 0.1f, v => v >= 0f, "a number of at least 0"));
+        }
+
+        if (key.Equals(PreferenceLosses.SimPo, StringComparison.OrdinalIgnoreCase))
+        {
+            Keys(PreferenceLosses.SimPo, options, "beta", "gamma");
+            return SimPo(Number(PreferenceLosses.SimPo, options, "beta", 2f, v => v > 0f, "a positive number"),
+                Number(PreferenceLosses.SimPo, options, "gamma", 1f, float.IsFinite, "a number"));
+        }
+
+        throw new NotSupportedException($"The preference loss '{name}' is not registered (the library's: {PreferenceLosses.Dpo}, {PreferenceLosses.Orpo}, "
+            + $"{PreferenceLosses.SimPo}; an app's own loss is handed over as itself).");
     }
 
-    // Picking the divergences by name is not on the new design yet.
-    internal static ITeacherDivergence DivergenceNamed(string name) => throw new NotSupportedException($"The teacher divergence '{name}' by name is not on the new design yet.");
+    // Refuses an option `loss` does not take, naming the ones it does.
+    private static void Keys(string loss, IReadOnlyDictionary<string, string>? options, params string[] taken)
+    {
+        if (options is null)
+        {
+            return;
+        }
+
+        foreach (var option in options)
+        {
+            if (Array.IndexOf(taken, option.Key) < 0)
+            {
+                throw new ArgumentException($"The preference loss {loss} takes no option '{option.Key}' (it takes {string.Join(", ", taken)}).", nameof(options));
+            }
+        }
+    }
+
+    // The option `key` of `loss` as a number (invariant), or `otherwise` where it is not given; refused where `valid` does
+    // not hold, naming what it takes.
+    private static float Number(string loss, IReadOnlyDictionary<string, string>? options, string key, float otherwise, Func<float, bool> valid, string takes)
+    {
+        if (options is null || !options.TryGetValue(key, out string? text))
+        {
+            return otherwise;
+        }
+
+        return float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value) && valid(value)
+            ? value : throw new ArgumentException($"The preference loss {loss}'s {key} takes {takes}, not '{text}'.", nameof(options));
+    }
+
+    // The divergence of a name: the library's forward, reverse or jsd (TeacherDivergences.Of).
+    internal static ITeacherDivergence DivergenceNamed(string name) => TeacherDivergences.Of(name);
 
     private static void Require(FineTuningLossInput input, string name)
     {

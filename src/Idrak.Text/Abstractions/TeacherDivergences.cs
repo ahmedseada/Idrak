@@ -57,6 +57,31 @@ public static class TeacherDivergences
     public const string JensenShannon = "jsd";
 
     private static readonly ITeacherDivergence LibraryForward = new ForwardDivergence();
+    private static readonly ITeacherDivergence LibraryReverse = new ReverseDivergence();
+    private static readonly ITeacherDivergence LibraryJensenShannon = new JensenShannonDivergence();
+
+    /// <summary>The library's divergences, in the order <see cref="Of"/> names them: forward, reverse, jsd.</summary>
+    public static IReadOnlyList<ITeacherDivergence> Library { get; } = [LibraryForward, LibraryReverse, LibraryJensenShannon];
+
+    /// <summary>
+    /// The divergence named <paramref name="name"/> (case ignored): the first of <paramref name="divergences"/> (handed over:
+    /// an app's) with it, else the library's.
+    /// </summary>
+    /// <exception cref="NotSupportedException">No divergence of that name: the message names them.</exception>
+    public static ITeacherDivergence Of(string name, IReadOnlyList<ITeacherDivergence>? divergences = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        foreach (var kind in (divergences ?? []).Concat(Library))
+        {
+            if (kind.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return kind;
+            }
+        }
+
+        throw new NotSupportedException($"The teacher divergence '{name}' is not registered (the library's: {string.Join(", ", Library.Select(k => k.Name))}"
+            + $"{((divergences ?? []).Count > 0 ? $"; handed over: {string.Join(", ", divergences!.Select(k => k.Name))}" : "")}).");
+    }
 
     // Whether `kind` is the library's forward KL itself (not an app's over it): the chunked pass's own path, as the
     // distillation computed it.

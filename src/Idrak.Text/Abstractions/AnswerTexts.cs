@@ -32,6 +32,29 @@ public static class AnswerTexts
     /// <summary>The values of the answer's JSON in document order, one a line (an answer without JSON as it is).</summary>
     public const string Values = "values";
 
+    /// <summary>The library's answer texts: raw and values.</summary>
+    public static IReadOnlyList<IAnswerText> Library { get; } = [new RawAnswerText(), new JsonValuesAnswerText()];
+
+    /// <summary>
+    /// The answer text named <paramref name="name"/> (case ignored): the first of <paramref name="texts"/> (handed over: an
+    /// app's reading) with it, else the library's.
+    /// </summary>
+    /// <exception cref="NotSupportedException">No answer text of that name: the message names them.</exception>
+    public static IAnswerText Of(string name, IReadOnlyList<IAnswerText>? texts = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        foreach (var text in (texts ?? []).Concat(Library))
+        {
+            if (text.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return text;
+            }
+        }
+
+        throw new NotSupportedException($"The answer text '{name}' is not registered (the library's: {Raw}, {Values}"
+            + $"{((texts ?? []).Count > 0 ? $"; handed over: {string.Join(", ", texts!.Select(t => t.Name))}" : "")}).");
+    }
+
     /// <summary>
     /// Text as metrics compare it: Unicode composed (NFC), byte-order marks dropped, every whitespace run one space,
     /// trimmed (so line breaks and spacing do not count as errors).

@@ -104,11 +104,12 @@ public static class TuningMetrics
     /// <summary>
     /// The library's metric <paramref name="name"/> (case ignored), made with <paramref name="options"/>: the error rates
     /// take <see cref="StripDiacritics"/> and <see cref="IgnoreCase"/> (true or false, also 1/0, yes/no, on/off); the answer
-    /// metrics take none.
+    /// metrics take none. <paramref name="skip"/>: a key of the caller's own among the options (a reward's "metric"), passed
+    /// over.
     /// </summary>
     /// <exception cref="ArgumentException">The name is not one of the library's (the message names them), or an option is
     /// not the metric's or not true or false.</exception>
-    public static ITuningMetric Of(string name, IReadOnlyDictionary<string, string>? options = null)
+    public static ITuningMetric Of(string name, IReadOnlyDictionary<string, string>? options = null, string? skip = null)
     {
         ArgumentNullException.ThrowIfNull(name);
         foreach (string known in Names)
@@ -125,6 +126,11 @@ public static class TuningMetrics
                 {
                     foreach (var (key, value) in options)
                     {
+                        if (key == skip)
+                        {
+                            continue;
+                        }
+
                         switch (key)
                         {
                             case StripDiacritics: strip = Flag(key, value); break;
@@ -137,9 +143,9 @@ public static class TuningMetrics
                 return new ErrorRateMetric(known == WordErrorRate, strip, fold);
             }
 
-            if (options is { Count: > 0 })
+            if (options is not null && options.Keys.Any(k => k != skip))
             {
-                throw new ArgumentException($"The tuning metric {known} takes no options; given: {string.Join(", ", options.Keys)}.", nameof(options));
+                throw new ArgumentException($"The tuning metric {known} takes no options; given: {string.Join(", ", options.Keys.Where(k => k != skip))}.", nameof(options));
             }
 
             return new AnswerMatchMetric(known);

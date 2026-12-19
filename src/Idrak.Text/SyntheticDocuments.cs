@@ -27,17 +27,18 @@ internal sealed class SyntheticDocuments : IDisposable
     private string _name = "";
     private int _pages;
 
-    // Picking the document writers by name is not on the new design yet. The default, "pdf" (Idrak.Data's PdfWriter), is
-    // reached directly; another name stops.
+    // The document writer of a name, by a switch over the library's: "pdf" (Idrak.Data's PdfWriter, the default); another
+    // name is not registered.
     private static readonly Idrak.Data.Pdf.PdfWriter Pdf = new();
 
     internal static IDocumentWriter WriterNamed(string name) =>
-        name.Equals(Pdf.Name, StringComparison.OrdinalIgnoreCase) ? Pdf : throw new NotSupportedException($"The document writer '{name}' by name is not on the new design yet.");
+        name.Trim().Equals(Pdf.Name, StringComparison.OrdinalIgnoreCase) ? Pdf
+            : throw new NotSupportedException($"The document writer '{name}' is not registered (the library's: {Pdf.Name}).");
 
     /// <param name="options">The pages' options: the output, the writer and its options, the pages a document, the resolution.</param>
     /// <param name="folder">The folder the documents' names are relative to (the records').</param>
     /// <param name="zip">The zip the documents go into instead, or null.</param>
-    /// <exception cref="NotSupportedException">The options' writer is not "pdf": a document writer by name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">The options' writer is not the library's "pdf": not registered.</exception>
     public SyntheticDocuments(SyntheticPageOptions options, string folder, ZipArchive? zip)
     {
         ArgumentNullException.ThrowIfNull(options);

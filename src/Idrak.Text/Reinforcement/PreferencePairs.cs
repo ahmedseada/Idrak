@@ -51,8 +51,8 @@ public static class PreferencePairs
         return added;
     }
 
-    // Picking the pair sources by name, made with their options, is not on the new design yet.
-    private static IPreferencePairSource PairSourceNamed(string name, IReadOnlyDictionary<string, string>? options) => throw new NotSupportedException($"The preference pair source '{name}' by name is not on the new design yet.");
+    // The pair source of a name, made with its options: the library's group or verdict (PreferencePairSources.Of).
+    private static IPreferencePairSource PairSourceNamed(string name, IReadOnlyDictionary<string, string>? options) => PreferencePairSources.Of(name, options);
 
     /// <summary>
     /// The preference pairs of recorded or played <paramref name="episodes"/> by the source <paramref name="source"/> of
@@ -64,7 +64,7 @@ public static class PreferencePairs
     /// <param name="source">The pair source's name.</param>
     /// <param name="encoder">Tokenizes kept texts; null when no choice holds one.</param>
     /// <param name="options">The source's options; null for its defaults.</param>
-    /// <exception cref="NotSupportedException">Picking the source by its name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">No pair source of that name (<see cref="PreferencePairSources.Of"/>).</exception>
     public static List<PreferencePair> Build(IReadOnlyList<Trajectory<ChatObservation, ChatMessage>> episodes, string source, ChatTranscriptEncoder? encoder = null,
         IReadOnlyDictionary<string, string>? options = null)
     {

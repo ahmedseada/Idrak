@@ -54,7 +54,7 @@ public static class TextRewards
     /// Scores <paramref name="inputs"/> with a reward expression: one reward or metric name ("exact"), or terms with
     /// weights ("exact:1,length:0.1"), each term's options as "term.key" in <paramref name="options"/>.
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now: a term's reward or metric is picked by its name, which is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A term names no reward or tuning metric: the message names them.</exception>
     public static ValueTask<float[]> ScoreAsync(string expression, IReadOnlyList<RewardInput> inputs, IReadOnlyDictionary<string, string>? options = null,
         CancellationToken cancellationToken = default) =>
         RewardExpression.Parse(expression, options).ScoreAsync(inputs, cancellationToken);
@@ -226,7 +226,7 @@ internal sealed class SumReward(string terms, IReadOnlyDictionary<string, string
         ArgumentNullException.ThrowIfNull(inputs);
         TextRewards.NoOptions(Name, options);
         ArgumentException.ThrowIfNullOrWhiteSpace(terms);
-        return RewardExpression.Parse(terms, termOptions).ScoreAsync(inputs, cancellationToken);
+        return RewardExpression.Parse(terms, termOptions, skip: "terms").ScoreAsync(inputs, cancellationToken);
     }
 }
 
@@ -369,11 +369,104 @@ internal sealed class RewardExpression
 {
     private readonly List<(IRewardFunction Reward, float Weight)> _terms = [];
 
-    // Picking a term's reward or metric by its name, made with the term's own options, is not on the new design yet.
-    private static IRewardFunction RewardNamed(string name, IReadOnlyDictionary<string, string> options) =>
-        throw new NotSupportedException($"The reward or metric '{name}' by name is not on the new design yet.");
+    // A term's reward of a name, made with the term's own options (a switch over the library's rewards, case ignored):
+    // metric (metric: a tuning metric's name, exact unless given; the rest its options), regex (pattern; whole, ignore_case),
+    // json (repaired: a number, 0.5; repair: lenient), length (budget, 256; unit: tokens, words or characters; penalty),
+    // judge (model, question, yes, no; device, cpu; max_length, 2048), sum (terms; the rest its terms' options); any
+    // other name a tuning metric's, scored by the metric reward. Neither: "not registered", naming both.
+    private static IRewardFunction RewardNamed(string name, IReadOnlyDictionary<string, string> options)
+    {
+        string key = name.Trim();
+        bool Is(string reward) => key.Equals(reward, StringComparison.OrdinalIgnoreCase);
+        if (Is(TextRewards.Metric))
+        {
+            string metric = Text(options, "metric") ?? TuningMetrics.ExactMatch;
+            return new MetricReward(TuningMetrics.Of(metric, options, skip: "metric"), metric);
+        }
 
-    public static RewardExpression Parse(string expression, IReadOnlyDictionary<string, string>? options)
+        if (Is(TextRewards.Pattern))
+        {
+            Only(key, options, "pattern", "whole", "ignore_case");
+            return new RegexReward(Text(options, "pattern") ?? throw new ArgumentException($"The reward {key} needs its pattern (regex.pattern)."),
+                Flag(key, options, "whole"), Flag(key, options, "ignore_case"));
+        }
+
+        if (Is(TextRewards.Json))
+        {
+            Only(key, options, "repaired", "repair");
+            if (Text(options, "repair") is { } repair && !repair.Equals(JsonRepairs.Lenient, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new NotSupportedException($"The JSON repair '{repair}' is not registered (the library's: {JsonRepairs.Lenient}).");
+            }
+
+            return new JsonReward(Number(key, options, "repaired", 0.5f));
+        }
+
+        if (Is(TextRewards.Length))
+        {
+            Only(key, options, "budget", "unit", "penalty");
+            string unit = Text(options, "unit") ?? "tokens";
+            if (unit is not ("tokens" or "words" or "characters"))
+            {
+                throw new ArgumentException($"The reward {key}'s unit takes tokens, words or characters, not '{unit}'.");
+            }
+
+            return new LengthReward(Number(key, options, "budget", 256f), unit, options.ContainsKey("penalty") ? Number(key, options, "penalty", 0f) : null);
+        }
+
+        if (Is(TextRewards.Judge))
+        {
+            Only(key, options, "model", "question", "yes", "no", "device", "max_length");
+            string Needed(string option) => Text(options, option) ?? throw new ArgumentException($"The reward {key} needs its {option} ({key}.{option}).");
+            return new JudgeReward(Needed("model"), Needed("question"), Needed("yes"), Needed("no"), Text(options, "device") ?? "cpu",
+                (int)Number(key, options, "max_length", 2048f));
+        }
+
+        if (Is(TextRewards.Sum))
+        {
+            return new SumReward(Text(options, "terms") ?? throw new ArgumentException($"The reward {key} needs its terms (sum.terms)."), options);
+        }
+
+        if (TuningMetrics.Names.Any(n => n.Equals(key, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new MetricReward(TuningMetrics.Of(key, options), key);
+        }
+
+        throw new NotSupportedException($"The reward or metric '{name}' is not registered (the rewards: {TextRewards.Metric}, {TextRewards.Pattern}, {TextRewards.Json}, "
+            + $"{TextRewards.Length}, {TextRewards.Judge}, {TextRewards.Sum}; the tuning metrics: {string.Join(", ", TuningMetrics.Names)}).");
+    }
+
+    // A term's text option, or null where it is not given.
+    private static string? Text(IReadOnlyDictionary<string, string> options, string key) => options.TryGetValue(key, out string? value) ? value : null;
+
+    // A term's number option (invariant), or `otherwise` where it is not given.
+    private static float Number(string reward, IReadOnlyDictionary<string, string> options, string key, float otherwise) =>
+        !options.TryGetValue(key, out string? text) ? otherwise
+            : float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) && float.IsFinite(value) ? value
+            : throw new ArgumentException($"The reward {reward}'s {key} takes a number, not '{text}'.");
+
+    // A term's flag option: true or false (case ignored), false where it is not given.
+    private static bool Flag(string reward, IReadOnlyDictionary<string, string> options, string key) =>
+        options.TryGetValue(key, out string? text)
+            ? bool.TryParse(text, out bool value) ? value : throw new ArgumentException($"The reward {reward}'s {key} takes true or false, not '{text}'.")
+            : false;
+
+    // Refuses an option the reward does not take, naming the ones it does.
+    private static void Only(string reward, IReadOnlyDictionary<string, string> options, params string[] taken)
+    {
+        foreach (var option in options)
+        {
+            if (Array.IndexOf(taken, option.Key) < 0)
+            {
+                throw new ArgumentException($"The reward {reward} takes no option '{option.Key}' (it takes {string.Join(", ", taken)}).");
+            }
+        }
+    }
+
+
+
+    // `skip`: a key of the caller's own among the options (a sum's "terms"), passed over.
+    public static RewardExpression Parse(string expression, IReadOnlyDictionary<string, string>? options, string? skip = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expression);
         var result = new RewardExpression();
@@ -411,6 +504,11 @@ internal sealed class RewardExpression
 
         foreach (var key in options?.Keys ?? [])
         {
+            if (key == skip)
+            {
+                continue;
+            }
+
             int dot = key.IndexOf('.');
             if (dot <= 0 || !names.Contains(key[..dot], StringComparer.OrdinalIgnoreCase))
             {

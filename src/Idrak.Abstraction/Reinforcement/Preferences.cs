@@ -108,6 +108,57 @@ public static class PreferencePairSources
 
     /// <summary>An episode's answer the user rejected against the text it records as kept: "verdict".</summary>
     public const string Verdict = "verdict";
+
+    /// <summary>
+    /// The library's pair source named <paramref name="name"/> (case ignored) with <paramref name="options"/>, chosen by a
+    /// switch over its names: "group" takes "margin" (a number of at least 0; 0), the least return the best of a group must
+    /// beat its worst by; "verdict" takes "verdicts" (verdicts separated by commas; rejected, edited, undone), those whose
+    /// kept text is preferred to the answer. An app's own source is handed over as itself.
+    /// </summary>
+    /// <exception cref="NotSupportedException">No library source of that name: the message names them.</exception>
+    /// <exception cref="ArgumentException">An option the source does not take, or a value it does not take, named.</exception>
+    public static IPreferencePairSource Of(string name, IReadOnlyDictionary<string, string>? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        string key = name.Trim();
+        if (key.Equals(Group, StringComparison.OrdinalIgnoreCase))
+        {
+            Only(Group, options, "margin");
+            float margin = 0f;
+            if (options is not null && options.TryGetValue("margin", out string? text)
+                && !(float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out margin) && margin >= 0f))
+            {
+                throw new ArgumentException($"The pair source {Group}'s margin takes a number of at least 0, not '{text}'.", nameof(options));
+            }
+
+            return new GroupSource(margin);
+        }
+
+        if (key.Equals(Verdict, StringComparison.OrdinalIgnoreCase))
+        {
+            Only(Verdict, options, "verdicts");
+            return options is not null && options.TryGetValue("verdicts", out string? verdicts) ? new VerdictSource(verdicts) : new VerdictSource();
+        }
+
+        throw new NotSupportedException($"The preference pair source '{name}' is not registered (the library's: {Group}, {Verdict}; an app's own source is handed over as itself).");
+    }
+
+    // Refuses an option `source` does not take, naming the one it does.
+    private static void Only(string source, IReadOnlyDictionary<string, string>? options, string taken)
+    {
+        if (options is null)
+        {
+            return;
+        }
+
+        foreach (var option in options)
+        {
+            if (option.Key != taken)
+            {
+                throw new ArgumentException($"The pair source {source} takes no option '{option.Key}' (it takes {taken}).", nameof(options));
+            }
+        }
+    }
 }
 
 // "group": in each group of two or more episodes, the one of the highest return chosen over the one of the lowest (the

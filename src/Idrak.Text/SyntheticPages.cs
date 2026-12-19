@@ -408,11 +408,25 @@ public sealed record SyntheticPagesResult(int Records, int Pages, IReadOnlyList<
 /// </summary>
 public static class SyntheticPages
 {
-    // Picking these by the page settings' names is not on the new design yet. The defaults are reached directly: the layouts SyntheticPageOptions.Layouts names by default
-    // ("letter": LetterLayout, "plain": PlainLayout), the shape profile "none" (no shapes), and the layouts' own defaults
-    // through the layouts (the "ideal" pen, the "sequence" binding, the "none" pose; a letter's ornaments as
-    // LetterOrnaments reads them). Another name stops.
-    internal static IPagePartFiller FillerNamed(string name) => throw new NotSupportedException($"The page part slot {{{name}}} by name is not on the new design yet.");
+    // The page settings' names, each by a switch or a walk over the library's own: the slots of page parts (the library's
+    // fillers), the layouts ("letter": LetterLayout, "plain": PlainLayout), the habits (the rule sets shipped as data, or a
+    // rules file), the record formats (sharegpt, messages, text; by name, or the first that recognizes the input), the
+    // shape profile "none" (no shapes), and the layouts' own defaults through the layouts (the "ideal" pen, the "sequence"
+    // binding, the "none" pose; a letter's ornaments as LetterOrnaments reads them). Another name is not registered.
+    private static readonly IPagePartFiller[] Fillers = LibraryPagePartFillers.All;
+
+    internal static IPagePartFiller FillerNamed(string name)
+    {
+        foreach (var filler in Fillers)
+        {
+            if (filler.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return filler;
+            }
+        }
+
+        throw new NotSupportedException($"The page part slot {{{name}}} is not registered (the library's: {string.Join(", ", Fillers.Select(f => f.Name))}).");
+    }
 
     private static readonly LetterLayout Letter = new();
 
@@ -421,7 +435,7 @@ public static class SyntheticPages
     internal static IPageLayout LayoutNamed(string name) =>
         name.Equals(Letter.Name, StringComparison.OrdinalIgnoreCase) ? Letter
         : name.Equals(Plain.Name, StringComparison.OrdinalIgnoreCase) ? Plain
-        : throw new NotSupportedException($"The page layout '{name}' by name is not on the new design yet.");
+        : throw new NotSupportedException($"The page layout '{name}' is not registered (the library's: {Letter.Name}, {Plain.Name}).");
 
     internal static bool ShapeProfilesNamed(string text) =>
         text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? true : throw new NotSupportedException($"The shape profiles '{text}' by name are not on the new design yet.");
@@ -434,10 +448,74 @@ public static class SyntheticPages
 
     internal static IGlyphPose PoseNamed(string name) => GlyphPainter.PoseNamed(name);
 
-    internal static Idrak.Abstraction.Text.ITextHabits HabitsNamed(string name) => throw new NotSupportedException($"The text habits '{name}' by name are not on the new design yet.");
+    // The rule sets of text habits shipped as data (every Resources/habits/*.json, in name order), read the first time a
+    // set is named.
+    private static Idrak.Abstraction.Text.RuleTextHabits[]? s_habits;
 
-    internal static ISyntheticRecordFormat RecordFormatFor(string? name, string input) =>
-        throw new NotSupportedException($"The synthetic record format of {input} ({name ?? "detected"}) by name or detection is not on the new design yet.");
+    private static Idrak.Abstraction.Text.RuleTextHabits[] ShippedHabits()
+    {
+        if (Volatile.Read(ref s_habits) is { } read)
+        {
+            return read;
+        }
+
+        const string Prefix = "Idrak.Text.habits.";
+        var assembly = typeof(SyntheticPages).Assembly;
+        string[] resources = [.. assembly.GetManifestResourceNames().Where(n => n.StartsWith(Prefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+        var made = new Idrak.Abstraction.Text.RuleTextHabits[resources.Length];
+        for (int i = 0; i < resources.Length; i++)
+        {
+            using var stream = assembly.GetManifestResourceStream(resources[i])!;
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            made[i] = Idrak.Abstraction.Text.RuleTextHabits.Parse(bytes, "Idrak.Text/" + resources[i][Prefix.Length..]);
+        }
+
+        return Interlocked.CompareExchange(ref s_habits, made, null) ?? made;
+    }
+
+    internal static Idrak.Abstraction.Text.ITextHabits HabitsNamed(string name)
+    {
+        var sets = ShippedHabits();
+        foreach (var set in sets)
+        {
+            if (set.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return set;
+            }
+        }
+
+        throw new NotSupportedException($"The text habits '{name}' are not registered (the library's: {string.Join(", ", sets.Select(h => h.Name))}; or a rules file's path).");
+    }
+
+    // The library's record formats, in the order their recognizers are asked.
+    private static readonly ISyntheticRecordFormat[] RecordFormats = [new ShareGptSyntheticRecords(), new MessagesSyntheticRecords(), new TextSyntheticRecords()];
+
+    internal static ISyntheticRecordFormat RecordFormatFor(string? name, string input)
+    {
+        if (name is not null && !name.Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var format in RecordFormats)
+            {
+                if (format.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return format;
+                }
+            }
+
+            throw new NotSupportedException($"The synthetic record format '{name}' is not registered (the library's: {string.Join(", ", RecordFormats.Select(f => f.Name))}).");
+        }
+
+        foreach (var format in RecordFormats)
+        {
+            if (format.Recognizes(input))
+            {
+                return format;
+            }
+        }
+
+        throw new InvalidDataException($"{input}: no synthetic record format recognizes it ({string.Join(", ", RecordFormats.Select(f => f.Name))}); name the format.");
+    }
     /// <summary>Checks the scan profile <paramref name="nameOrText"/>: "none" (no look) is the only one for now.</summary>
     /// <exception cref="NotSupportedException">Another: a scan profile's looks are image transforms by name, which is not on the new design yet.</exception>
     public static void CheckProfile(string nameOrText)
@@ -641,7 +719,7 @@ public static class SyntheticPages
         _ = PoseNamed(options.TryGetValue("pose", out var poseName) ? poseName : GlyphPoses.None);
     }
 
-    // The habits a page setting names: none, or a rules file (a set by name is not on the new design yet).
+    // The habits a page setting names: none, a rules file, or a set shipped as data by its name.
     private static Idrak.Abstraction.Text.ITextHabits? Habits(string value) =>
         value.Equals("none", StringComparison.OrdinalIgnoreCase) ? null
         : File.Exists(value) ? Idrak.Abstraction.Text.RuleTextHabits.Read(value) : HabitsNamed(value);
