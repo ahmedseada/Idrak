@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using Idrak.Abstraction.Types;
 
 namespace Idrak.Models;
 
@@ -15,8 +16,10 @@ namespace Idrak.Models;
 /// call, only those that rebuild a tensor or a dictionary (<c>collections.OrderedDict</c>,
 /// <c>torch._utils._rebuild_tensor_v2</c>, <c>_rebuild_parameter</c>, the <c>torch.*Storage</c> types). Any other
 /// name or opcode is refused, naming it: a pickle that would run code is never run. The values are read from the zip's
-/// storage entries when a tensor is read, one tensor at a time: float32 storages; a tensor of any other storage is refused
-/// when read (its type is not on the new design yet).
+/// storage entries when a tensor is read, one tensor at a time, as the type its storage class names (the format's own
+/// table, <see cref="TypeOfStorage"/>): its stored bytes as they lie (<see cref="ReadStored"/>, never widened), or its
+/// values read through its type as float32 (<see cref="Read"/>). A storage class the table does not hold is refused when
+/// its tensor is read, naming it.
 /// </summary>
 /// <remarks>
 /// Names are the dictionary keys joined by '.'. A checkpoint that wraps its weights (<c>{"model": state_dict, ...}</c>
@@ -138,28 +141,92 @@ public sealed class PyTorchCheckpointReader : ITensorStore
     /// <inheritdoc />
     public int[] ShapeOf(string name) => (int[])Entry(name).Shape.Clone();
 
+    /// <summary>
+    /// The element type of a torch storage class (the format's own names): FloatStorage, HalfStorage, BFloat16Storage,
+    /// DoubleStorage, the float8 storages, LongStorage, IntStorage, ShortStorage, CharStorage, ByteStorage and
+    /// BoolStorage; null for another.
+    /// </summary>
+    public static IElementType? TypeOfStorage(string storage) => storage switch
+    {
+        "FloatStorage" => F32.Type,
+        "HalfStorage" => F16.Type,
+        "BFloat16Storage" => BF16.Type,
+        "DoubleStorage" => F64.Type,
+        "Float8_e4m3fnStorage" => F8E4M3.Type,
+        "Float8_e5m2Storage" => F8E5M2.Type,
+        "LongStorage" => I64.Type,
+        "IntStorage" => I32.Type,
+        "ShortStorage" => I16.Type,
+        "CharStorage" => I8.Type,
+        "ByteStorage" => U8.Type,
+        "BoolStorage" => Bool.Type,
+        _ => null,
+    };
+
+    /// <inheritdoc cref="ITensorStore.TypeOf"/>
+    /// <exception cref="NotSupportedException">The tensor's storage class has no element type: the message names it.</exception>
+    public IElementType TypeOf(string name) => EntryType(name, Entry(name));
+
     /// <inheritdoc />
+    /// <remarks>Read through the tensor's type (<see cref="TypeOf"/>) from its stored bytes.</remarks>
     public float[] Read(string name)
     {
         var entry = Entry(name);
-        if (entry.Storage.Type != FloatStorage)
+        var type = EntryType(name, entry);
+        var values = new float[Count(entry)];
+        if (values.Length == 0)
         {
-            throw new NotSupportedException($"{Path}: tensor '{name}' is stored as torch.{entry.Storage.Type}: type not on the new design yet.");
+            return values;
         }
 
+        var stored = StoredBytes(name, entry, type);
+        if (type.Native == NativeKind.Float32 && BitConverter.IsLittleEndian)
+        {
+            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored).CopyTo(values);
+        }
+        else
+        {
+            type.Read(stored, values);
+        }
+
+        return values;
+    }
+
+    /// <inheritdoc cref="ITensorStore.ReadStored"/>
+    /// <remarks>The tensor's values in C order as its storage holds them (a strided view's elements gathered), never widened.</remarks>
+    public byte[] ReadStored(string name)
+    {
+        var entry = Entry(name);
+        return StoredBytes(name, entry, EntryType(name, entry));
+    }
+
+    private IElementType EntryType(string name, TensorEntry entry) => TypeOfStorage(entry.Storage.Type)
+        ?? throw new NotSupportedException($"{Path}: tensor '{name}' is stored as torch.{entry.Storage.Type}, which has no element type here "
+            + "(the storages read: FloatStorage, HalfStorage, BFloat16Storage, DoubleStorage, Float8_e4m3fnStorage, Float8_e5m2Storage, LongStorage, "
+            + "IntStorage, ShortStorage, CharStorage, ByteStorage, BoolStorage).");
+
+    private static long Count(TensorEntry entry)
+    {
         long count = 1;
         foreach (int d in entry.Shape)
         {
             count *= d;
         }
 
-        var values = new float[count];
+        return count;
+    }
+
+    // The tensor's elements in C order, each `size` bytes of its storage as stored: the span of the storage the view
+    // touches read once, then a contiguous view's bytes as they lie, a strided view's gathered element by element.
+    private byte[] StoredBytes(string name, TensorEntry entry, IElementType type)
+    {
+        long count = Count(entry);
+        int size = checked((int)type.ByteCount(1));
         if (count == 0)
         {
-            return values;
+            return [];
         }
 
-        const int size = sizeof(float);
         long first = entry.Offset, last = entry.Offset;                         // the span of storage elements the view touches
         for (int d = 0; d < entry.Shape.Length; d++)
         {
@@ -179,7 +246,7 @@ public sealed class PyTorchCheckpointReader : ITensorStore
             throw new InvalidDataException($"{Path}: tensor '{name}' reaches elements {first} to {last} of a storage of {entry.Storage.Elements}.");
         }
 
-        var raw = new byte[(last - first + 1) * size];
+        var raw = new byte[checked((last - first + 1) * size)];
         lock (_gate)
         {
             var zipEntry = _zip.GetEntry(_prefix + "data/" + entry.Storage.Key)
@@ -191,11 +258,11 @@ public sealed class PyTorchCheckpointReader : ITensorStore
 
         if (IsContiguous(entry.Shape, entry.Stride))
         {
-            Convert(raw, 0, values, 0, values.Length);
-            return values;
+            return raw.Length == count * size ? raw : raw.AsSpan(0, checked((int)(count * size))).ToArray();
         }
 
         // A strided view: each element gathered by its index's offset.
+        var gathered = new byte[checked(count * size)];
         var index = new int[entry.Shape.Length];
         for (long i = 0; i < count; i++)
         {
@@ -205,14 +272,14 @@ public sealed class PyTorchCheckpointReader : ITensorStore
                 at += index[d] * entry.Stride[d];
             }
 
-            Convert(raw, at * size, values, i, 1);
+            raw.AsSpan(checked((int)(at * size)), size).CopyTo(gathered.AsSpan(checked((int)(i * size)), size));
             for (int d = index.Length - 1; d >= 0 && ++index[d] == entry.Shape[d]; d--)
             {
                 index[d] = 0;
             }
         }
 
-        return values;
+        return gathered;
     }
 
     /// <inheritdoc />
@@ -255,23 +322,6 @@ public sealed class PyTorchCheckpointReader : ITensorStore
             }
 
             bytes -= n;
-        }
-    }
-
-    // `count` float32 values (little-endian) from raw[byteOffset..] into target[at..].
-    private static void Convert(byte[] raw, long byteOffset, float[] target, long at, long count)
-    {
-        var source = raw.AsSpan((int)byteOffset);
-        var destination = target.AsSpan((int)at, (int)count);
-        if (BitConverter.IsLittleEndian)
-        {
-            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(source[..(destination.Length * 4)]).CopyTo(destination);
-            return;
-        }
-
-        for (int i = 0; i < destination.Length; i++)
-        {
-            destination[i] = BinaryPrimitives.ReadSingleLittleEndian(source[(4 * i)..]);
         }
     }
 
@@ -351,8 +401,6 @@ public sealed class PyTorchCheckpointReader : ITensorStore
         }
     }
 
-    // The storage class of float32 values, the one read.
-    private const string FloatStorage = "FloatStorage";
 
     // A storage: its torch class name (FloatStorage, HalfStorage, ...), its key in the zip and its element count.
     internal sealed record StorageRef(string Type, string Key, long Elements);
