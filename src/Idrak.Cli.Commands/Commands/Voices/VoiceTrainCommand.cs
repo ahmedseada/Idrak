@@ -76,8 +76,8 @@ internal sealed class VoiceTrainCommand : Command
                                   every recording cleaned before its features: stages, comma-separated, in order:
                                   highpass (DC and rumble out), denoise (the noise floor gated off), trim (silence at the
                                   ends cut), normalize (speech levelled); or an audio pipeline with values and options
-                                  ("highpass=80, dehum=50, denoise=1.5, normalize=-20"; a JSON array or @FILE; default
-                                  none)
+                                  ("highpass=80, dehum=50, denoise=1.5, normalize=-20"; a JSON array or @FILE; idrak
+                                  audio processors lists them; default none)
               --clean-settings F  the stages' settings as JSON, a file or inline (default the library's; not with a
                                   pipeline, which carries its own)
               --schedule NAME     the rate's schedule: constant, cosine, linear, wsd (default constant)
@@ -231,7 +231,7 @@ internal sealed class VoiceTrainCommand : Command
                 return new SpeechTrainingResult(state.Step, state.Losses, state.Evaluations, checkpoint, TimeSpan.Zero, 0, 0, state.MicroBatchSeconds, 0, 0, []);
             }
 
-            return AdversarialSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace);
+            return AdversarialSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis);
         });
     }
 

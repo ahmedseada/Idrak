@@ -29,7 +29,8 @@ internal sealed class AudioProcessCommand : Command
         extension (.wav or .mp3), to hear what the pipeline does. Prints each step that ran, the sound's length before
         and after, the time taken and the real-time factor; -v runs it again warm and prints both (the first call
         compiles the code). P names processors in order, comma-separated, each with its value and KEY=VALUE options
-        after a space ("highpass=80, dehum=50, denoise=1.5 quantile=0.2, normalize=-20 peak=0.9").
+        after a space ("highpass=80, dehum=50, denoise=1.5 quantile=0.2, normalize=-20 peak=0.9"); idrak audio
+        processors lists them with their options.
 
         Arguments:
           IN                     the sound file, or - for standard input
@@ -67,7 +68,7 @@ internal sealed class AudioProcessCommand : Command
 
         string output = context.Option("--out") ?? throw new UsageException("Missing -o, --out FILE (the sound to write).");
         var pipeline = AudioFiles.Pipeline("--pipeline", context.Option("--pipeline")
-            ?? throw new UsageException("Missing --pipeline P (such as \"highpass=80, denoise=1.5, normalize=-20\")."));
+            ?? throw new UsageException("Missing --pipeline P (such as \"highpass=80, denoise=1.5, normalize=-20\"; idrak audio processors lists them)."));
         double blockSeconds = AudioFiles.Number(context, "--block-seconds", 0, 0);
         var encoder = AudioFiles.EncoderFor(output);                               // checked before any work is done
         var bits = AudioFiles.Bits(context.Option("--bits"));

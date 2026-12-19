@@ -104,7 +104,8 @@ internal static class HelpTopics
             Sound files are decoded and written in C#, with no outside program: WAV, FLAC and MP3 (MP2 read too) are
             built in. Speech models are families, never the library's: Idrak.Audio.Plugins has Whisper, VITS with uroman's
             Arabic romanizer, OpenVoice, IdrakAudio, and the espeak-ng phonemizer, which runs the espeak-ng program the
-            user installs. Finding a model's family by its name is not on the new design yet.
+            user installs. A model is read by the family that states its config.json's architecture; a model whose family
+            is not there is refused with "not registered" (an audio-language family of an outside package comes with -P).
 
               idrak transcribe MODEL AUDIO...       speech to text: text, JSON, SRT or WebVTT
               idrak speak MODEL TEXT -o OUT         text to speech, in a speaker or an installed voice (--voice)
@@ -112,6 +113,7 @@ internal static class HelpTopics
               idrak data audio FILES -o DIR         convert, resample and split into a folder with manifest.jsonl
               idrak data mel FILES -o DIR           a model's log-mel input features as .npy
               idrak audio process IN -o OUT --pipeline P   sound through an audio pipeline, to hear what it does
+              idrak audio processors                the processors a pipeline names, live or whole recording, options
 
             An audio pipeline names processors in order: "highpass=80, dehum=50, denoise=1.5 quantile=0.2, normalize=-20".
             transcribe --audio-clean (IDRAK_AUDIO_CLEAN) and speak --audio-clean run one; --clean on pretrain, voice train

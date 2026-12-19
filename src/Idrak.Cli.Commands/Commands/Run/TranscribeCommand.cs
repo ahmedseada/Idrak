@@ -45,9 +45,10 @@ internal sealed partial class TranscribeCommand : Command
 
         --audio-clean PIPELINE runs the sound through an audio pipeline before the model hears it (IDRAK_AUDIO_CLEAN
         gives one when the option is not given; none turns it off): steps comma-separated, each a processor, its value
-        and KEY=VALUE options after a space ("highpass=80, dehum=50, presence=3, agc"; a JSON array or @FILE too). A
-        file is cleaned whole before it is read; --live cleans the sound as it comes, so a step that needs the whole
-        recording (normalize, trim, denoise, loudness) is refused, naming its live alternative (agc, loudness-live).
+        and KEY=VALUE options after a space ("highpass=80, dehum=50, presence=3, agc"; a JSON array or @FILE too;
+        idrak audio processors lists them). A file is cleaned whole before it is read; --live cleans the sound as it
+        comes, so a step that needs the whole recording (normalize, trim, denoise, loudness) is refused, naming its live
+        alternative (agc, loudness-live).
 
         Arguments:
           MODEL                  a model folder (config.json, weights, tokenizer, preprocessor_config.json), a hub id

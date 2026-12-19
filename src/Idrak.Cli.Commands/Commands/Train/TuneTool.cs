@@ -1437,7 +1437,7 @@ internal sealed class TuneTool(ToolConsole console)
                 : moeExperts?.Trim() is not { } experts ? null                       // the library's list walked here, each placement's own name compared
                 : Idrak.Models.Abstractions.ExpertPlacements.All.FirstOrDefault(p => p.Name.Equals(experts, StringComparison.OrdinalIgnoreCase))
                     ?? throw new ArgumentException($"--moe-experts {moeExperts}: no expert placement has that name ({string.Join(", ", Idrak.Models.Abstractions.ExpertPlacements.All.Select(p => p.Name))})."),
-            Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All,
+            Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All),
             ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
         });
         _out.WriteLine($"loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}");

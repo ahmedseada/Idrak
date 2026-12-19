@@ -149,7 +149,7 @@ internal sealed class CreateCommand : Command
             model = PretrainedModel.Create(output, spec, architecture, files, new CreateOptions
             {
                 Device = Idrak.Abstraction.Device.Cpu, Seed = seed, InitStd = initStd > 0 ? initStd : null, Overwrite = context.Flag("--overwrite"),
-                Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
+                Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
                 ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart],
                 Vision = (JsonObject?)vision?.DeepClone(),
                 Parts = audio is null ? null : new Dictionary<string, JsonObject> { [Idrak.Abstraction.Generation.ChatParts.Audio] = (JsonObject)audio.DeepClone() },

@@ -41,7 +41,7 @@ internal sealed class PretrainCommand : Command
         --batch-seconds S (audio seconds a step; auto, the default, as many as the device holds), --metric cer|wer (the held-out score), --decoder greedy|beam and
         --beam N (how a CTC model reads the held-out sounds), --augment speed,noise,spec-mask, --clean
         highpass,denoise,trim,normalize (every recording cleaned before its features; --clean-settings F its JSON) or an
-        audio pipeline, --clean "highpass=80, dehum=50, denoise=1.5, normalize=-20",
+        audio pipeline, --clean "highpass=80, dehum=50, denoise=1.5, normalize=-20" (idrak audio processors lists them),
         --min-seconds and --max-seconds S (utterances left out), --skip-missing (rows whose sound is missing), --source KIND (the speech
         source kind; told from the paths), --feature-cache memory|disk|none (disk); a synthesizer reads --durations
         alignments.jsonl (idrak data audio --align MODEL writes it) and --duration-weight W (1); a CTC recognizer learns
@@ -235,7 +235,7 @@ internal sealed class PretrainCommand : Command
         PretrainedModel model;
         // A rank holding part of the model (a pipeline stage, a parameters shard) reads only its own tensors (plan 23, C8b).
         bool part = rank?.Context.Options is { OwnTensorsOnly: true } cluster && (cluster.Pipelined || cluster.Shard == ShardMode.Parameters);
-        model = PretrainedModel.Load(modelFolder, new PretrainedOptions { Device = device, Deferred = part, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader });
+        model = PretrainedModel.Load(modelFolder, new PretrainedOptions { Device = device, Deferred = part, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader });
 
         using (model)
         {
@@ -247,7 +247,7 @@ internal sealed class PretrainCommand : Command
 
             // A teacher (not kept in checkpoints: given again on resume).
             using var teacherModel = context.Option("--teacher") is { } teacherPath
-                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = context.Option("--teacher-device") is { } td ? Health.Machine.Named(td) : device, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = Idrak.Vision.Plugins.BuiltInVisionFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader })
+                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = context.Option("--teacher-device") is { } td ? Health.Machine.Named(td) : device, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader })
                 : null;
             using var teacher = teacherModel is null ? null : DistillationTeachers.FromModel(teacherModel, context.IntOption("--top-k", 0), options.BatchTokens, options.Images);
             if (teacher is not null)

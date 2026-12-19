@@ -55,7 +55,7 @@ internal sealed class SpeakCommand : Command
                                  samples are the same; 0: one pass; default: the model's)
               --bits B           the samples written: 16 (default), 24, 32, 8 or float
               --audio-clean P    the speech through the audio pipeline P before it is written ("highpass=60,
-                                 presence=2, loudness=-16"; a JSON array or @FILE)
+                                 presence=2, loudness=-16"; a JSON array or @FILE; idrak audio processors lists them)
               --voices DIR      the installed voices' folder (default IDRAK_VOICES, else voices/ under the cache)
               --list-voices      list the checkpoint's speakers and the installed voices, then exit
               --no-warm          with -v, report the cold call only (no second, warm call)
@@ -109,7 +109,7 @@ internal sealed class SpeakCommand : Command
                 loading.Clear();
             }
 
-            using var voiced = new VoicedSynthesizer(synthesizer, store);
+            using var voiced = new VoicedSynthesizer(synthesizer, store) { ConverterFamilies = Idrak.Audio.Plugins.BuiltInAudioFamilies.VoiceConverters, SynthesisFamilies = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis };
             if (list)
             {
                 return ListVoices(context, choice.Model, synthesizer, store);

@@ -622,16 +622,18 @@ public static class SpeechTrainer
 
     /// <summary>
     /// Goes on with the run a checkpoint folder holds: its model read back (<c>SpeechModels.Load</c>, a family whose model
-    /// is an <see cref="ITrainableSpeechModel"/>), its optimizer's state, its sources and position, and its options (or
-    /// <paramref name="overrides"/>, for more steps say), writing later checkpoints beside it.
+    /// is an <see cref="ITrainableSpeechModel"/>, among <paramref name="families"/>: for example Idrak.Audio.Plugins'
+    /// <c>BuiltInAudioFamilies.Speech</c>; none, and the model is refused as not registered), its optimizer's state, its
+    /// sources and position, and its options (or <paramref name="overrides"/>, for more steps say), writing later
+    /// checkpoints beside it.
     /// </summary>
     /// <exception cref="FileNotFoundException">The folder holds no training state.</exception>
     /// <exception cref="InvalidDataException">The folder's model is not one the speech trainer trains.</exception>
     public static SpeechTrainingResult Resume(string checkpointFolder, SpeechTrainingOptions? overrides = null, Device? device = null, IProgress<SpeechTrainingProgress>? progress = null,
-        CancellationToken cancellationToken = default, Action<string>? trace = null)
+        CancellationToken cancellationToken = default, Action<string>? trace = null, IReadOnlyList<ISpeechFamily>? families = null)
     {
         var state = ReadCheckpoint(checkpointFolder);
-        using var recognizer = SpeechModels.Load(checkpointFolder, new SpeechModelOptions { Device = device });
+        using var recognizer = SpeechModels.Load(checkpointFolder, new SpeechModelOptions { Device = device, Families = families ?? [] });
         var model = recognizer as ITrainableSpeechModel
             ?? throw new InvalidDataException($"{checkpointFolder} holds a {recognizer.GetType().Name}, not a model the speech trainer trains (an ITrainableSpeechModel).");
         string output = Path.GetDirectoryName(Path.GetFullPath(checkpointFolder))!;

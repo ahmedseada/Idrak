@@ -26,6 +26,7 @@ public sealed class CompletionsApiOptions
     internal Dictionary<string, IEmbedder> Embedders { get; } = new(StringComparer.Ordinal);
     internal ImageInputOptions ImageSettings { get; } = new();
     internal Dictionary<string, GenerationOptions> TextDefaultOptions { get; } = new(StringComparer.Ordinal);
+    internal IReadOnlyList<IBinaryPartKind> BinaryKinds { get; private set; } = [];
 
     /// <summary>
     /// How <c>/chat/completions</c> and <c>/chat/upload</c> take images (<see cref="ImageInputOptions"/>: the most per
@@ -35,6 +36,18 @@ public sealed class CompletionsApiOptions
     {
         ArgumentNullException.ThrowIfNull(configure);
         configure(ImageSettings);
+        return this;
+    }
+
+    /// <summary>
+    /// The binary part kinds whose input parts <c>/chat/completions</c> takes (for example Idrak.Audio's <c>AudioPartKind</c>,
+    /// whose <c>input_audio</c> parts become sounds): walked in order, each asked whether its
+    /// <see cref="BinaryPartRecordKeys.InputPart"/> is a part's type. None by default: such a part is refused as not registered.
+    /// </summary>
+    public CompletionsApiOptions BinaryParts(params IBinaryPartKind[] kinds)
+    {
+        ArgumentNullException.ThrowIfNull(kinds);
+        BinaryKinds = [.. kinds];
         return this;
     }
 
@@ -120,7 +133,7 @@ public static class CompletionsApiEndpoints
         {
             body = await ReadBody(http, token);
             await ImageRequests.ResolveUrls(body, settings.ImageSettings, token);
-            request = CompletionsTranslation.Chat(body);
+            request = CompletionsTranslation.Chat(body, settings.BinaryKinds);
             request = ImageRequests.WithVisionOptions(ImageRequests.Check(request, settings.ImageSettings, (bool?)body["grayscale"] == true), body["vision_options"]);
             request = ImageRequests.WithImageTransforms(request, body["image_transforms"]);
         }
@@ -670,8 +683,15 @@ public static class CompletionsTranslation
     /// arguments as a JSON string; tool results tied to their call by <c>tool_call_id</c>), tools, the reasoning effort
     /// and the generation options (<see cref="Options(JsonObject)"/>). Throws <see cref="ArgumentException"/> on bad input.
     /// </summary>
-    public static ChatRequest Chat(JsonObject body)
+    public static ChatRequest Chat(JsonObject body) => Chat(body, []);
+
+    /// <summary>
+    /// <see cref="Chat(JsonObject)"/>, with the input parts of <paramref name="binaryKinds"/> taken too (a part whose type
+    /// is a kind's <see cref="BinaryPartRecordKeys.InputPart"/>, <c>input_audio</c> for the audio kind), walked in order.
+    /// </summary>
+    public static ChatRequest Chat(JsonObject body, IReadOnlyList<IBinaryPartKind> binaryKinds)
     {
+        ArgumentNullException.ThrowIfNull(binaryKinds);
         if (body["messages"] is not JsonArray messages || messages.Count == 0)
         {
             throw new ArgumentException("messages is required: a non-empty array.");
@@ -687,7 +707,7 @@ public static class CompletionsTranslation
             }
 
             role = role == "developer" ? "system" : role;
-            var content = Parts(m["content"]);
+            var content = Parts(m["content"], binaryKinds);
             List<ToolCall>? calls = null;
             if (m["tool_calls"] is JsonArray toolCalls && toolCalls.Count > 0)
             {
@@ -882,7 +902,7 @@ public static class CompletionsTranslation
     // with a data URL (http(s) URLs are downloaded by the endpoint first, when its options allow), a binary kind's input
     // part ({"type": "input_audio", "input_audio": {"data", "format"}}, its IBinaryPartKind.RecordKeys.InputPart) and a
     // kind's own part ({"type": "audio", ...}). Other parts are refused, never dropped.
-    private static List<ChatPart> Parts(JsonNode? content)
+    private static List<ChatPart> Parts(JsonNode? content, IReadOnlyList<IBinaryPartKind> binaryKinds)
     {
         switch (content)
         {
@@ -902,11 +922,12 @@ public static class CompletionsTranslation
                         case "image_url":
                             list.Add(Image(p!.AsObject()));
                             break;
-                        case { } type when InputKind(type) is { } binary:
+                        case { } type when InputKind(type, binaryKinds) is { } binary:
                             list.Add(Input(binary, type, p!.AsObject()));
                             break;
                         case var type:
-                            throw new ArgumentException($"Content parts of type '{type}' are not supported; send text, image_url and input_audio parts.");
+                            throw new ArgumentException($"Content parts of type '{type}' are not registered; send text and image_url parts"
+                                + string.Concat(binaryKinds.Select(k => k.RecordKeys.InputPart is { } input ? $", {input}" : "")) + ".");
                     }
                 }
 
@@ -916,10 +937,20 @@ public static class CompletionsTranslation
         }
     }
 
-    // The binary kind whose requests' content parts have the type `type` (its RecordKeys.InputPart: "input_audio" for the
-    // audio kind): finding the binary kinds by their part's type is not on the new design yet.
-    private static IBinaryPartKind? InputKind(string type) =>
-        throw new NotSupportedException($"Finding the binary part kind of '{type}' parts is not on the new design yet.");
+    // The binary kind among those handed over whose requests' content parts have the type `type` (its
+    // RecordKeys.InputPart: "input_audio" for the audio kind), or null.
+    private static IBinaryPartKind? InputKind(string type, IReadOnlyList<IBinaryPartKind> kinds)
+    {
+        foreach (var kind in kinds)
+        {
+            if (string.Equals(kind.RecordKeys.InputPart, type, StringComparison.Ordinal))
+            {
+                return kind;
+            }
+        }
+
+        return null;
+    }
 
     // An input part of a binary kind, {"input_audio": {"data": "<base64>", "format": "wav"}}: a part of that kind made
     // from the bytes, a 400 when the data is bad.

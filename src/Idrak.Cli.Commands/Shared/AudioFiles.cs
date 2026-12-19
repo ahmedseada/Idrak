@@ -99,7 +99,7 @@ internal static class AudioFiles
         }
         catch (ArgumentException e)
         {
-            throw new UsageException($"{option}: {e.Message}");
+            throw new UsageException($"{option}: {e.Message} ('idrak audio processors' lists them with their options.)");
         }
     }
 

@@ -60,16 +60,17 @@ public static class SpeechSynthesisTrainer
 
     /// <summary>
     /// Goes on with the run a checkpoint folder holds: its model read back (<see cref="SpeechSynthesisModels.Load"/>, a
-    /// family whose model is an <see cref="ITrainableSpeechSynthesizer"/>), its optimizer's state, sources, position and
-    /// options (or <paramref name="overrides"/>), writing later checkpoints beside it.
+    /// family whose model is an <see cref="ITrainableSpeechSynthesizer"/>, among <paramref name="families"/>: for example
+    /// Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.Synthesis</c>; none, and the model is refused as not registered), its
+    /// optimizer's state, sources, position and options (or <paramref name="overrides"/>), writing later checkpoints beside it.
     /// </summary>
     /// <exception cref="FileNotFoundException">The folder holds no training state.</exception>
     /// <exception cref="InvalidDataException">The folder's model is not one the trainer trains.</exception>
     public static SpeechTrainingResult Resume(string checkpointFolder, SpeechTrainingOptions? overrides = null, Device? device = null, IProgress<SpeechTrainingProgress>? progress = null,
-        CancellationToken cancellationToken = default, Action<string>? trace = null)
+        CancellationToken cancellationToken = default, Action<string>? trace = null, IReadOnlyList<ISpeechSynthesisFamily>? families = null)
     {
         var state = SpeechTrainer.ReadCheckpoint(checkpointFolder);
-        using var synthesizer = SpeechSynthesisModels.Load(checkpointFolder, new SpeechSynthesisLoadOptions { Device = device });
+        using var synthesizer = SpeechSynthesisModels.Load(checkpointFolder, new SpeechSynthesisLoadOptions { Device = device, Families = families ?? [] });
         var model = synthesizer as ITrainableSpeechSynthesizer
             ?? throw new InvalidDataException($"{checkpointFolder} holds a {synthesizer.GetType().Name}, not a model the synthesis trainer trains (an ITrainableSpeechSynthesizer).");
         string output = Path.GetDirectoryName(Path.GetFullPath(checkpointFolder))!;

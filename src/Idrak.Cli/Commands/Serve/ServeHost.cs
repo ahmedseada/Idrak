@@ -241,6 +241,7 @@ internal sealed class ServeHost
         app.MapCompletionsApi("/v1", o =>
         {
             o.Images(Limits);
+            o.BinaryParts(new Idrak.Audio.Abstractions.AudioPartKind());             // input_audio parts: sounds for the audio-language models
             foreach (var model in Served.Where(m => m.EncoderDecoder is not null))
             {
                 o.TextDefaults(model.Name, TextDefaults());                 // --beams and --length-penalty, under a request's own fields
@@ -409,7 +410,7 @@ internal sealed class ServeHost
     private ISoftPartSource Audio(ServedModel model, TextGenerator generator)
     {
         var pretrained = _loaded.TryGetValue(generator, out var p) ? p : throw new InvalidOperationException($"{model.Name}: the loaded model is unknown.");
-        return AudioInputs.For(pretrained, out string? reason) ?? throw new InvalidOperationException($"{model.Name} reads no sounds{(reason is null ? "" : $": {reason}")}.");
+        return AudioInputs.For(pretrained, _context.Plugins, out string? reason) ?? throw new InvalidOperationException($"{model.Name} reads no sounds{(reason is null ? "" : $": {reason}")}.");
     }
 
     // The served model a request names; with anyName (client requests), any name selects the only model.

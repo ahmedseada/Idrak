@@ -13,8 +13,8 @@ namespace Idrak.Audio.Plugins.Vits;
 /// (<c>normalize</c>), whether a blank is put between symbols (<c>add_blank</c>, the pad token's id), whether the
 /// checkpoint expects phonemes (<c>phonemize</c>: the text phonemized first by a phonemizer) or romanised text
 /// (<c>is_uroman</c>: non-Latin text is romanised first by the romanizer that covers its script; a script none covers is
-/// refused), each among this package's (<see cref="VitsPlugin.Phonemizers"/>, <see cref="VitsPlugin.Romanizers"/>). Each
-/// flag can be changed after loading.
+/// refused), each among <see cref="Phonemizers"/> and <see cref="Romanizers"/> (this package's, unless the caller sets its
+/// own). Each flag can be changed after loading.
 /// </summary>
 public sealed class VitsTokenizer
 {
@@ -56,13 +56,19 @@ public sealed class VitsTokenizer
 
     /// <summary>
     /// The checkpoint expects phonemes (transformers' <c>phonemize</c>): the text is phonemized first by
-    /// <see cref="Phonemizer"/> (in <see cref="TextPhonemizers"/>; the espeak-ng phonemizer the family registers, running the program the user installs), its
+    /// <see cref="Phonemizer"/> (among <see cref="Phonemizers"/>; by default the espeak-ng phonemizer, running the program the user installs), its
     /// white space collapsed, and the phonemes tokenized as characters.
     /// </summary>
     public bool Phonemize { get; set; }
 
-    /// <summary>The phonemizer for <see cref="Phonemize"/> checkpoints, by name among <see cref="VitsPlugin.Phonemizers"/>, or null (the first, espeak-ng).</summary>
+    /// <summary>The phonemizer for <see cref="Phonemize"/> checkpoints, by name among <see cref="Phonemizers"/>, or null (the first, espeak-ng by default).</summary>
     public string? Phonemizer { get; set; }
+
+    /// <summary>The phonemizers <see cref="Phonemizer"/> names one of: this package's (<see cref="VitsPlugin.Phonemizers"/>), or the caller's.</summary>
+    public IReadOnlyList<ITextPhonemizer> Phonemizers { get; set; } = VitsPlugin.Phonemizers;
+
+    /// <summary>The romanizers <see cref="Romanizer"/> names one of, else asked in order whether they cover a script: this package's (<see cref="VitsPlugin.Romanizers"/>), or the caller's.</summary>
+    public IReadOnlyList<ITextRomanizer> Romanizers { get; set; } = VitsPlugin.Romanizers;
 
     /// <summary>The language the phonemizer reads the text in: tokenizer_config.json's <c>language</c>, else "en-us" (what transformers asks espeak for).</summary>
     public string PhonemeLanguage { get; set; } = "en-us";
@@ -71,7 +77,7 @@ public sealed class VitsTokenizer
     public bool IsUroman { get; set; }
 
     /// <summary>
-    /// The romanizer for <see cref="IsUroman"/> checkpoints: a name among <see cref="VitsPlugin.Romanizers"/>, or null (the
+    /// The romanizer for <see cref="IsUroman"/> checkpoints: a name among <see cref="Romanizers"/>, or null (the
     /// default) for the one that covers the text's script.
     /// </summary>
     public string? Romanizer { get; set; }
@@ -163,15 +169,15 @@ public sealed class VitsTokenizer
         return ids;
     }
 
-    // The phonemizer named among this package's, or its first (espeak-ng) when none is named.
-    private static ITextPhonemizer PhonemizerNamed(string? name)
+    // The phonemizer named among Phonemizers, or the first when none is named.
+    private ITextPhonemizer PhonemizerNamed(string? name)
     {
-        if (name is null)
+        if (name is null && Phonemizers.Count > 0)
         {
-            return VitsPlugin.Phonemizers[0];
+            return Phonemizers[0];
         }
 
-        foreach (var phonemizer in VitsPlugin.Phonemizers)
+        foreach (var phonemizer in Phonemizers)
         {
             if (string.Equals(phonemizer.Name, name, StringComparison.Ordinal))
             {
@@ -179,14 +185,14 @@ public sealed class VitsTokenizer
             }
         }
 
-        throw new NotSupportedException($"The phonemizer '{name}' is not registered (this package's: {string.Join(", ", VitsPlugin.Phonemizers.Select(p => p.Name))}).");
+        throw new NotSupportedException($"The phonemizer {(name is null ? "this checkpoint reads" : $"'{name}'")} is not registered (here: {(Phonemizers.Count == 0 ? "none" : string.Join(", ", Phonemizers.Select(p => p.Name)))}).");
     }
 
     /// <summary>
     /// <paramref name="text"/> as a <see cref="Phonemize"/> checkpoint reads it: lower-cased (transformers' normalisation),
     /// phonemized by <see cref="Phonemizer"/> in <see cref="PhonemeLanguage"/>, white space collapsed.
     /// </summary>
-    /// <exception cref="NotSupportedException">The phonemizer named is not this package's (not registered).</exception>
+    /// <exception cref="NotSupportedException">The phonemizer named is not among <see cref="Phonemizers"/> (not registered).</exception>
     public string Phonemes(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -216,15 +222,15 @@ public sealed class VitsTokenizer
         symbols.RemoveRange(0, start);
     }
 
-    // The romanizer named among this package's, or the one of them that covers the text's script when none is named.
-    private static ITextRomanizer? RomanizerFor(string? name, string text)
+    // The romanizer named among Romanizers, or the one of them that covers the text's script when none is named.
+    private ITextRomanizer? RomanizerFor(string? name, string text)
     {
         if (name is null)
         {
-            return TextRomanizers.For(text, VitsPlugin.Romanizers);
+            return TextRomanizers.For(text, Romanizers);
         }
 
-        foreach (var romanizer in VitsPlugin.Romanizers)
+        foreach (var romanizer in Romanizers)
         {
             if (string.Equals(romanizer.Name, name, StringComparison.Ordinal))
             {
@@ -232,14 +238,14 @@ public sealed class VitsTokenizer
             }
         }
 
-        throw new NotSupportedException($"The romanizer '{name}' is not registered (this package's: {string.Join(", ", VitsPlugin.Romanizers.Select(r => r.Name))}).");
+        throw new NotSupportedException($"The romanizer '{name}' is not registered (here: {(Romanizers.Count == 0 ? "none" : string.Join(", ", Romanizers.Select(r => r.Name)))}).");
     }
 
     /// <summary>
     /// <paramref name="text"/> as an <see cref="IsUroman"/> checkpoint reads it: romanised by <see cref="Romanizer"/> (or
     /// the romanizer that covers its script) when it holds non-Latin letters, else as it is.
     /// </summary>
-    /// <exception cref="NotSupportedException">The romanizer named is not this package's (not registered), or none of them covers the text's script.</exception>
+    /// <exception cref="NotSupportedException">The romanizer named is not among <see cref="Romanizers"/> (not registered), or none of them covers the text's script.</exception>
     public string Romanize(string text)
     {
         ArgumentNullException.ThrowIfNull(text);

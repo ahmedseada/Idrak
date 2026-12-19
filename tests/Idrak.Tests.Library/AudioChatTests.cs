@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.IO.Compression;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Testing;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 using Idrak.Generation;
@@ -12,8 +14,8 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 
-// Plan 21, phase S3: the "audio" chat part and the soft-part contract in generation and tuning. The files come from
-// tools/audio/make_tiny_audio.py (wav/).
+// Plan 21, phase S3: the "audio" chat part, the soft-part contract in generation and tuning, audio in the tuning data
+// formats, and the audio-language contracts. The files come from tools/audio/make_tiny_audio.py (wav/, transcripts/).
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] AudioChatGroup =
@@ -22,6 +24,8 @@ internal abstract partial class Tests
         ("audio chat: text-only models and templates refuse an audio part naming 'audio'; a Jinja template that writes a marker for audio parts takes them", AudioChatJsonAndRefusal),
         ("audio chat: the transcript encoder with a fake soft-part source (two tokens per sound) expands each marker to its soft tokens, records the parts' blocks, trains the answer alone, keeps whole blocks when cut, and refuses a sound in an assistant turn or without a source; the training step reads the parts through FineTuningOptions.Parts and refuses them without it", AudioChatTranscriptEncoder),
         ("audio chat: ChatGenerator with the same source on the tiny Llama renders the soft tokens in place, encodes each sound once per request, answers, and the features land at the soft tokens' positions; ChatBatch refuses soft parts and StreamBatch answers them one by one", AudioChatGenerator),
+        ("audio chat: sharegpt reads <audio> markers with the record's \"audios\" list (from the file's folder, an audios root and a zip) and messages reads audio parts by path, bare with the list, and <audio> markers, each part carrying the fixture's WAV bytes; a count that disagrees or a missing file names the record", d => { CpuOnly(d); AudioChatTuningData(); }),
+        ("audio chat: AudioLanguage.Attach is null for a model without audio_config, is refused as not registered without the family handed over (or with another), and reads the part through the family handed over from the test; ChatAudioParts caches features by the sound's hash", AudioChatAttach),
     ];
 
     internal static readonly int[] TinyLlamaAudioMarker = [5, 6, 7];   // the fixture's <start_of_image>, <image>, <end_of_image>: reused as the fake family's audio marker, soft token and end
@@ -120,6 +124,7 @@ internal abstract partial class Tests
         Throws<FormatException>(() => ChatAudio.FromDataUrl("data:audio/wav;base64,***"), "bad base64");
         Throws<ArgumentException>(() => ChatAudio.FromBytes([]), "empty bytes");
         Throws<FileNotFoundException>(() => ChatAudio.FromFile(AudioData("wav/none.wav")), "a missing file");
+        Check(fromFile.Decode().Length == AudioCodecs.Decode(AudioData("wav/pcm16.wav")).Length, "Decode goes through the codecs");
 
         // The audio kind: a part to its JSON (the "type" given first, as a writer finds it) and back.
         var kind = new AudioPartKind();
@@ -286,5 +291,222 @@ internal abstract partial class Tests
         var streamed = chat.StreamBatch([request, new ChatRequest([new ChatMessage("user", "hi")], Options: request.Options)]).Where(c => c.Chunk.Done).ToList();
         Check(streamed.Count == 2 && streamed.Select(s => s.Index).Order().SequenceEqual([0, 1]), "StreamBatch answers both");
         ThrowsNaming<ArgumentException>(() => new ChatGenerator(chat.Generator, template) { Parts = [source, source] }, "a kind twice", "given twice");
+    }
+
+    internal static void AudioChatTuningData()
+    {
+        string file = AudioData("transcripts/train-sharegpt.jsonl");
+        var expected = File.ReadAllLines(file).Select(l => JsonNode.Parse(l)!.AsObject()).Select(r => ((string)r["audios"]![0]!, (string)r["conversations"]![1]!["value"]!)).ToList();
+        void CheckRead(IEnumerable<ChatTranscript> transcripts, string what)
+        {
+            var read = transcripts.ToList();
+            Check(read.Count == expected.Count, $"{what}: {read.Count} records");
+            for (int i = 0; i < read.Count; i++)
+            {
+                var (path, answer) = expected[i];
+                var messages = read[i].Messages;
+                Check(messages is [{ Role: "user", Parts: [ChatAudio audio, ChatText { Text: "Transcribe." }] }, { Role: "assistant" }] && messages[1].Content == answer
+                      && audio.Data.Span.SequenceEqual(File.ReadAllBytes(AudioData(path))) && audio.MediaType == "audio/wav",
+                    $"{what}: record {i + 1}: {string.Join(" | ", messages.Select(m => $"{m.Role}: {string.Join(", ", m.Parts.Select(p => p.ToString()))}"))}");
+            }
+        }
+
+        var format = new ShareGptDataFormat();
+        Check(format.Recognizes(JsonNode.Parse(File.ReadLines(file).First())!.AsObject()), "the sharegpt format recognises the records");
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-audio-chat-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            // The fixture's paths are relative to the audio folder: a copy with its sounds beside it reads from its own folder.
+            string beside = Path.Combine(folder, "beside", "train.jsonl");
+            foreach (var (path, _) in expected.DistinctBy(e => e.Item1))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, "beside", path))!);
+                File.Copy(AudioData(path), Path.Combine(folder, "beside", path));
+            }
+
+            File.Copy(file, beside);
+            CheckRead(format.Read(beside), "from the file's folder");
+            using (var pending = format.ReadPending(beside))
+            {
+                Check(pending.Count == expected.Count && pending.Images == 0, "pending: counted");
+                CheckRead(Enumerable.Range(0, pending.Count).Select(pending.Read), "pending");
+            }
+
+            // The same records with no sounds beside them: the audios root a folder, then a zip; the images root alone serves audio too.
+            CheckRead(format.Read(file, new TuningDataOptions { Audios = AudioData("") }), "the fixture with its audios root");
+            string copy = Path.Combine(folder, "train.jsonl");
+            File.Copy(file, copy);
+            CheckRead(format.Read(copy, new TuningDataOptions { Audios = AudioData("") }), "an audios root");
+            CheckRead(format.Read(copy, new TuningDataOptions { Images = AudioData("") }), "the images root serves sounds");
+            string zip = Path.Combine(folder, "audios.zip");
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                foreach (var (path, _) in expected.DistinctBy(e => e.Item1))
+                {
+                    archive.CreateEntryFromFile(AudioData(path), "sounds/" + path);
+                }
+            }
+
+            CheckRead(format.Read(copy, new TuningDataOptions { Audios = zip }), "a zip");
+            ThrowsNaming<DirectoryNotFoundException>(() => format.Read(copy, new TuningDataOptions { Audios = Path.Combine(folder, "none") }).ToList(), "a root that is not there", "audios root", "neither a folder nor a .zip");
+
+            // The messages format: a path, a bare part with the list, a marker in a text part, and a data URL.
+            string wav = AudioData("wav/pcm16.wav");
+            string messages = Path.Combine(folder, "messages.jsonl");
+            File.WriteAllLines(messages,
+            [
+                $$"""{"messages": [{"role": "user", "content": [{"type": "audio", "path": "{{wav.Replace("\\", "/")}}"}, {"type": "text", "text": "Transcribe."}]}, {"role": "assistant", "content": "a"}]}""",
+                """{"messages": [{"role": "user", "content": [{"type": "audio"}, {"type": "text", "text": "Transcribe."}]}, {"role": "assistant", "content": "b"}], "audios": ["wav/pcm16.wav"]}""",
+                """{"messages": [{"role": "user", "content": "<audio>Transcribe."}, {"role": "assistant", "content": "c"}], "audios": ["wav/pcm16.wav"]}""",
+                $$"""{"messages": [{"role": "user", "content": [{"type": "audio", "audio": "{{ChatAudio.FromFile(wav).ToDataUrl()}}"}, {"type": "text", "text": "Transcribe."}]}, {"role": "assistant", "content": "d"}]}""",
+                """{"messages": [{"role": "user", "content": "<audio> is kept as text without an audios list"}, {"role": "assistant", "content": "e"}]}""",
+            ]);
+            var read = new MessagesDataFormat().Read(messages, new TuningDataOptions { Audios = AudioData("") }).ToList();
+            Check(read.Count == 5 && read.Take(4).All(t => t.Messages[0].Parts is [ChatAudio a, ChatText { Text: "Transcribe." }] && a.Data.Span.SequenceEqual(File.ReadAllBytes(wav)))
+                  && read[4].Messages[0].Parts is [ChatText { Text: "<audio> is kept as text without an audios list" }],
+                $"messages: {string.Join(" | ", read.Select(t => string.Join(", ", t.Messages[0].Parts.Select(p => p.ToString()))))}");
+
+            // Refusals name the record.
+            string bad = Path.Combine(folder, "bad.jsonl");
+            File.WriteAllText(bad, """{"conversations": [{"from": "human", "value": "<audio><audio>Transcribe."}, {"from": "gpt", "value": "x"}], "audios": ["wav/pcm16.wav"]}""" + "\n");
+            ThrowsNaming<InvalidDataException>(() => format.Read(bad, new TuningDataOptions { Audios = AudioData("") }).ToList(), "two markers for one entry", "2 audio placeholders", "bad.jsonl");
+            File.WriteAllText(bad, """{"conversations": [{"from": "human", "value": "<audio>Transcribe."}, {"from": "gpt", "value": "x"}], "audios": ["wav/none.wav"]}""" + "\n");
+            ThrowsNaming<FileNotFoundException>(() => format.Read(bad, new TuningDataOptions { Audios = AudioData("") }).ToList(), "a missing sound", "none.wav", "bad.jsonl");
+            File.WriteAllText(bad, """{"conversations": [{"from": "human", "value": "<audio>Transcribe."}, {"from": "gpt", "value": "x"}], "audios": ["wav/bad-no-fmt.wav"]}""" + "\n");
+            Check(format.Read(bad, new TuningDataOptions { Audios = AudioData("") }).Single().Messages[0].Parts[0] is ChatAudio, "a damaged file is read as bytes (decoding is the model's)");
+
+            // The kit's data-format suite on the sharegpt file.
+            Conformance.CheckTuningDataFormat(path => format.Read(path, new TuningDataOptions { Audios = AudioData("") }).Select(t => t.Messages), [new TuningDataSample(copy)]).ThrowIfFailed();
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    internal static void AudioChatAttach(Device device)
+    {
+        using (var text = PretrainedModel.Load(PretrainData("tiny-llama"), new PretrainedOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All }))
+        {
+            Check(AudioLanguage.Attach(text) is null, "no audio_config: null");
+        }
+
+        // The same checkpoint with an audio_config: refused until its family is registered, then read through it.
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-audio-attach-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            foreach (string file in Directory.GetFiles(PretrainData("tiny-llama")))
+            {
+                File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+            }
+
+            var config = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "config.json")))!.AsObject();
+            config["audio_config"] = new JsonObject { ["mels"] = 80 };
+            File.WriteAllText(Path.Combine(folder, "config.json"), config.ToJsonString());
+            using var model = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+            Check(AudioFamilies.HasAudio(model.Config) && !AudioFamilies.HasAudio(JsonNode.Parse("{}")!.AsObject()), "HasAudio");
+            ThrowsNaming<NotSupportedException>(() => AudioLanguage.Attach(model), "no family", "is not registered", "no family was handed over", "'LlamaForCausalLM'");
+            ThrowsNaming<NotSupportedException>(() => AudioLanguage.Attach(model, families: [new FakeAudioFamily("OtherForCausalLM", model.Spec.Dim)]), "none of the families", "'LlamaForCausalLM' is not registered", "OtherForCausalLM");
+
+            IReadOnlyList<IAudioFamily> families = [new FakeAudioFamily("LlamaForCausalLM", model.Spec.Dim)];      // the test's family, handed over
+            try
+            {
+                var audio = AudioLanguage.Attach(model, families: families) as FakePretrainedAudio;
+                Check(audio is not null && audio.Family == "LlamaForCausalLM" && audio.Checkpoint.Folder == folder && audio.Checkpoint.Architecture == "LlamaForCausalLM"
+                      && audio.Checkpoint.Config["audio_config"] is JsonObject && audio.Describe().Contains("log-mel", StringComparison.Ordinal), $"attached: {audio}");
+                using (var opened = audio!.Checkpoint.Open())
+                {
+                    Check(opened.Names.Contains("model.embed_tokens.weight"), "Open reads the checkpoint again");
+                }
+
+                // ChatAudioParts over it: blocks and features through the encoder, the second call a cache hit with the same values.
+                var encoder = new FakeAudioEncoder(model.Spec.Dim, device);
+                using var parts = new ChatAudioParts(audio, encoder);
+                var sound = ChatAudio.FromFile(AudioData("wav/pcm16.wav"));
+                Check(parts.Kind == "audio" && parts.Width == model.Spec.Dim && parts.Blocks(sound) is [{ Tokens: 2 }] && ReferenceEquals(parts.Format, audio.PromptFormat), "blocks through the encoder");
+                var first = parts.Encode([sound, ChatAudio.FromFile(AudioData("wav/rate8k.wav"))]);
+                var again = parts.Encode([sound]);
+                try
+                {
+                    Check(first.Count == 2 && again.Count == 1 && encoder.Encoded == 2 && parts.CacheHits == 1 && parts.Encoded == 2
+                          && first[0].Features.ToArray().SequenceEqual(again[0].Features.ToArray()) && again[0].Layout.Tokens == 2, $"cached: encoded {encoder.Encoded}, hits {parts.CacheHits}");
+                    ThrowsNaming<ArgumentException>(() => parts.Blocks(new ChatText("x")), "a text part", "ChatAudio");
+                }
+                finally
+                {
+                    foreach (var f in first.Concat(again))
+                    {
+                        f.Dispose();
+                    }
+                }
+            }
+            finally
+            {
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    internal sealed class FakeAudioFamily(string name, int width) : IAudioFamily
+    {
+        public string Name => name;
+
+        public IPretrainedAudio? Read(AudioCheckpoint checkpoint) => new FakePretrainedAudio(name, width, checkpoint);
+    }
+
+    internal sealed class FakePretrainedAudio(string family, int width, AudioCheckpoint checkpoint) : PretrainedAudio
+    {
+        public AudioCheckpoint Checkpoint => checkpoint;
+
+        public override string Family => family;
+
+        public override int Width => width;
+
+        public override IReadOnlySet<string> StoredTensors => new HashSet<string>();
+
+        public override IAudioFeatureExtractor Features { get; } = AudioFeatureExtractors.Of("log-mel", new AudioFeatureOptions { PadSeconds = null });
+
+        public override IImagePromptFormat PromptFormat { get; } = new ImageTokenFormat("fake-audio", TinyLlamaAudioMarker[0], TinyLlamaAudioMarker[1], end: TinyLlamaAudioMarker[2]);
+
+        public override IImageAttentionRule Attention => ImageAttentionRules.Of(ImageAttentionRules.Causal);
+
+        public override IAudioLanguageEncoder CreateEncoder(AudioEncoderOptions? options = null) => new FakeAudioEncoder(width, options?.Device ?? Device.Default);
+    }
+
+    // Two soft tokens per sound, the features its first samples' mean repeated (so a cache hit is checked value for value).
+    internal sealed class FakeAudioEncoder(int width, Device device) : IAudioLanguageEncoder
+    {
+        public int Encoded { get; private set; }
+
+        public int Width => width;
+
+        public Device Device => device;
+
+        public IReadOnlyList<ImageTokenLayout> Blocks(AudioData audio) => [new ImageTokenLayout(2)];
+
+        public IReadOnlyList<ImageFeatures> Encode(IReadOnlyList<AudioData> audios)
+        {
+            Encoded += audios.Count;
+            return [.. audios.Select(a =>
+            {
+                float mean = a.Samples.Take(1000).Average();
+                var values = new float[2 * width];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    values[i] = mean + i * 1e-3f;
+                }
+
+                return new ImageFeatures(Tensor.From(values, [2, width], device), new ImageTokenLayout(2));
+            })];
+        }
+
+        public void Dispose()
+        {
+        }
     }
 }

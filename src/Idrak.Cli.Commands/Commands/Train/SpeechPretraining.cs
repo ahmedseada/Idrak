@@ -136,8 +136,8 @@ internal static class SpeechPretraining
         try
         {
             return Execute(context, run, options.Steps, (int?)settings["log_every"] ?? 10, !synthesizer, (progress, token, trace) => synthesizer
-                ? SpeechSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace)
-                : SpeechTrainer.Resume(checkpoint, options, context.Device, progress, token, trace));
+                ? SpeechSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis)
+                : SpeechTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech));
         }
         finally
         {

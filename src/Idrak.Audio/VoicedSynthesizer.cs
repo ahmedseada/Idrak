@@ -45,6 +45,19 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
     /// <summary>The synthesizer it speaks with.</summary>
     public ISpeechSynthesizer Synthesizer => _synthesizer;
 
+    /// <summary>
+    /// The converter families a voice's converter is read by, when none was passed (<see cref="VoiceConverterLoadOptions.Families"/>:
+    /// the one its voice.json names; for example Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.VoiceConverters</c>); none:
+    /// an embedding voice without a converter passed is refused as not registered.
+    /// </summary>
+    public IReadOnlyList<IVoiceConverterFamily> ConverterFamilies { get; init; } = [];
+
+    /// <summary>
+    /// The synthesis families a voice's own checkpoint (a trained voice's) is read by (<see cref="SpeechSynthesisLoadOptions.Families"/>;
+    /// for example Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.Synthesis</c>); none: such a voice is refused as not registered.
+    /// </summary>
+    public IReadOnlyList<ISpeechSynthesisFamily> SynthesisFamilies { get; init; } = [];
+
     /// <inheritdoc />
     public Device Device => _synthesizer.Device;
 
@@ -198,7 +211,7 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
                         + "load the converter (VoiceConverters.Load) and pass it to VoicedSynthesizer.");
                 }
 
-                converter = VoiceConverters.Load(folder, new VoiceConverterLoadOptions { Device = Device, Family = family });
+                converter = VoiceConverters.Load(folder, new VoiceConverterLoadOptions { Device = Device, Family = family, Families = ConverterFamilies });
                 _converters[key] = converter;
             }
 
@@ -228,7 +241,7 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         {
             if (!_checkpoints.TryGetValue(folder, out var model))
             {
-                model = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = Device });
+                model = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = Device, Families = SynthesisFamilies });
                 _checkpoints[folder] = model;
             }
 

@@ -71,17 +71,18 @@ public static class AdversarialSynthesisTrainer
 
     /// <summary>
     /// Goes on with the run a checkpoint folder holds: its model read back to be trained
-    /// (<see cref="SpeechSynthesisModels.LoadForTraining"/>, by a family that trains, <see cref="ITrainableSpeechSynthesisFamily"/>;
-    /// its discriminators from the folder), both optimizers' state, the sources, position and options (or
-    /// <paramref name="overrides"/>), writing later checkpoints beside it.
+    /// (<see cref="SpeechSynthesisModels.LoadForTraining"/>, by a family that trains, <see cref="ITrainableSpeechSynthesisFamily"/>,
+    /// among <paramref name="families"/>: for example Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.Synthesis</c>; none, and
+    /// the model is refused as not registered; its discriminators from the folder), both optimizers' state, the sources,
+    /// position and options (or <paramref name="overrides"/>), writing later checkpoints beside it.
     /// </summary>
     /// <exception cref="FileNotFoundException">The folder holds no training state.</exception>
     /// <exception cref="NotSupportedException">The folder's model is not one this trainer trains (its family does not train).</exception>
     public static SpeechTrainingResult Resume(string checkpointFolder, SpeechTrainingOptions? overrides = null, Device? device = null, IProgress<SpeechTrainingProgress>? progress = null,
-        CancellationToken cancellationToken = default, Action<string>? trace = null)
+        CancellationToken cancellationToken = default, Action<string>? trace = null, IReadOnlyList<ISpeechSynthesisFamily>? families = null)
     {
         var state = SpeechTrainer.ReadCheckpoint(checkpointFolder);
-        using var model = SpeechSynthesisModels.LoadForTraining(checkpointFolder, new SpeechSynthesisLoadOptions { Device = device });
+        using var model = SpeechSynthesisModels.LoadForTraining(checkpointFolder, new SpeechSynthesisLoadOptions { Device = device, Families = families ?? [] });
         string output = Path.GetDirectoryName(Path.GetFullPath(checkpointFolder))!;
         var options = overrides ?? state.Options;
         return Train(model, state.Train, state.Evaluation, options, output, state with { Options = options }, progress, cancellationToken, trace);

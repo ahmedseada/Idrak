@@ -13,7 +13,7 @@ namespace Idrak.Cli.Shared;
 /// <see cref="ImageInputs"/>: the files as chat audio parts (<see cref="ChatAudio"/>, the bytes as they are: the model's
 /// audio family decodes them), and how a chat generator reads them: the model's audio part
 /// (<see cref="PretrainedModel.OpenPart"/>, with the trained tensors an adapter or a fine-tune brought), or, for a model
-/// that loaded without it, <see cref="ChatAudioParts"/> over <see cref="AudioLanguage.Attach"/>.
+/// that loaded without it, <see cref="ChatAudioParts"/> over <see cref="AudioLanguage.Attach"/> (a plug-in given with <c>-P</c>, or the tool's own).
 /// </summary>
 internal static class AudioInputs
 {
@@ -32,12 +32,13 @@ internal static class AudioInputs
     /// <summary>
     /// How a chat generator reads <paramref name="model"/>'s sounds (a source for <c>ChatGenerator.Parts</c>, disposed by
     /// the caller), or null with the reason when it reads none: a model without <c>audio_config</c> (no reason), or one
-    /// whose audio family is not among the tool's (Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.AudioLanguage</c>; its message
-    /// names them).
+    /// whose audio family is neither a plug-in's (<paramref name="plugins"/>: what the <c>-P</c> assemblies provide, asked
+    /// first) nor the tool's (Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.AudioLanguage</c>; its message names them).
     /// </summary>
-    public static ISoftPartSource? For(PretrainedModel model, out string? reason)
+    public static ISoftPartSource? For(PretrainedModel model, IReadOnlyList<object> plugins, out string? reason)
     {
         ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(plugins);
         reason = null;
         try
         {
@@ -46,11 +47,12 @@ internal static class AudioInputs
                 return model.OpenPart(ChatParts.Audio, model.Device);
             }
 
-            return AudioLanguage.Attach(model, families: Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage) is { } audio ? new ChatAudioParts(audio) : null;
+            IReadOnlyList<IAudioFamily> families = [.. plugins.OfType<IAudioFamily>(), .. Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage];
+            return AudioLanguage.Attach(model, families: families) is { } audio ? new ChatAudioParts(audio) : null;
         }
         catch (NotSupportedException e)
         {
-            reason = e.Message;
+            reason = Messages.T("{0} Load its plug-in with -P (--plugin).", e.Message);
             return null;
         }
     }

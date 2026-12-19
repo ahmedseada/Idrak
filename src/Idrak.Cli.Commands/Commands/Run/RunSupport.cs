@@ -101,7 +101,7 @@ internal sealed class LoadedChat(PretrainedModel model, ModelChoices.ModelChoice
                 settings.TakeRecommended(context, model.RecommendedSampling, choice.Model);     // the values not given: the model's own
                 var chat = ModelChoices.CreateChat(model, choice);
                 var images = ImageInputs.For(model, choice.Grayscale, choice.VisionOptions, out string? reason);
-                var audio = AudioInputs.For(model, out string? noAudio);             // null for a model without audio_config
+                var audio = AudioInputs.For(model, context.Plugins, out string? noAudio);             // null for a model without audio_config
                 if (images is not null || audio is not null)
                 {
                     chat = new ChatGenerator(chat.Generator, chat.Template) { Images = images?.Images, Parts = audio is null ? [] : [audio] };

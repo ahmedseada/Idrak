@@ -212,7 +212,7 @@ public sealed class IdrakAudioLanguageFamily : ICreatableAudioFamily
     private static int? Index(JsonObject config, string key) => config[key] is JsonValue value ? (int)value : null;
 
     // The text side: Llama's spec from text_config, its tensors under language_model., a spec written as text_config.
-    internal static IPretrainedArchitecture TextDecoder() => new TextDecoderArchitecture(PretrainedFamilies.CommonArchitecture((_, spec, _) => spec, "llama"));
+    internal static IPretrainedArchitecture TextDecoder() => new TextDecoderArchitecture(PretrainedFamilies.CommonArchitecture((_, spec, _) => spec, "llama")) { Names = [Architecture] };
 
     private sealed class TextDecoderArchitecture(IConfigWritingArchitecture llama) : PretrainedArchitecture, IConfigWritingArchitecture
     {

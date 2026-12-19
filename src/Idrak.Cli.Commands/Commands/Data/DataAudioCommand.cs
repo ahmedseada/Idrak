@@ -63,8 +63,8 @@ internal sealed class DataAudioCommand : Command
                                  every piece cleaned before it is written: stages, comma-separated, in order: highpass
                                  (DC and rumble out), denoise (the noise floor gated off), trim (silence at the ends
                                  cut), normalize (speech levelled); or an audio pipeline with values and options
-                                 ("highpass=80, dehum=50, denoise=1.5, normalize=-20"; a JSON array or @FILE; default
-                                 none)
+                                 ("highpass=80, dehum=50, denoise=1.5, normalize=-20"; a JSON array or @FILE; idrak
+                                 audio processors lists them; default none)
               --clean-settings F the stages' settings as JSON, a file or inline (default the library's; not with a
                                  pipeline, which carries its own)
               --transcripts FILE the texts: JSON Lines rows with "file" (or "audio", "path", "name", "id") and "text"
