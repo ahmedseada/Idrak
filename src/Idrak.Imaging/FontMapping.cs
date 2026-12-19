@@ -321,6 +321,7 @@ internal sealed class MappedFontFace : IMappedFontFace
     private readonly List<(int From, List<int> To)> _alternates;            // glyphs' other fills (the map's alternates), by glyph
     private readonly Lazy<byte[]> _gsub, _gdef, _gpos;
     private readonly Lazy<ShortBases?> _shortBases;
+    private readonly Lazy<InkStats?[]> _inks;                                 // the ink of each glyph the layout tables read, by glyph id (MeasureInks)
 
     public MappedFontFace(IFontFace inner, FontMap map, GlyphResolver resolver, Dictionary<int, int[]> forms, FontMapDrawing drawing)
     {
@@ -602,6 +603,7 @@ internal sealed class MappedFontFace : IMappedFontFace
         _bases = [.. bases];
 
         _drawnGlyphs = new(DrawGlyphs);
+        _inks = new(MeasureInks);
         _shortBases = new(MeasureShortBases);
         _gsub = new(() => FontMapTables.Substitutions(_map.Scripts, _singles, _ligatures,
             _shortBases.Value is { } shortBases ? (_short, shortBases.Glyphs, [.. Enumerable.Range(1, _classes.Length - 1).Where(g => _classes[g] == 3)]) : null, _alternates));
@@ -679,7 +681,7 @@ internal sealed class MappedFontFace : IMappedFontFace
         var digits = Size(_map.Measure.Select(c => _cmap.TryGetValue(c, out int g) ? g : _inner.Glyph(c)).Where(g => g != 0 && g < _inner.GlyphCount))
             ?? Size(_letters) ?? new DrawnSize(upem * 0.33, upem * 0.6, upem * 0.07, upem * 0.03);
         var letters = Size(_letters) ?? digits;
-        var ownMarks = _ownMarks.Select(g => InkMeasure.Of(_inner.Outline(g), upem, _map.AnchorWindow)).OfType<InkStats>().ToList();
+        var ownMarks = InnerInks([.. _ownMarks]).OfType<InkStats>().ToList();
         DrawnSize MarkSize(string measure)
         {
             var basis = measure == "letters" ? letters : digits;
@@ -794,9 +796,9 @@ internal sealed class MappedFontFace : IMappedFontFace
     // and side bearing; the median stroke thickness of them all. Null when none has ink.
     private DrawnSize? Size(IEnumerable<int> glyphs)
     {
-        int upem = _inner.Metrics.UnitsPerEm;
-        var measured = glyphs.Distinct().Select(g => (Glyph: g, Ink: InkMeasure.Of(_inner.Outline(g), upem, _map.AnchorWindow))).Where(m => m.Ink is not null)
-            .Select(m => (m.Glyph, Ink: m.Ink!.Value)).ToList();
+        int[] distinct = [.. glyphs.Distinct()];
+        var inks = InnerInks(distinct);
+        var measured = distinct.Select((g, i) => (Glyph: g, Ink: inks[i])).Where(m => m.Ink is not null).Select(m => (m.Glyph, Ink: m.Ink!.Value)).ToList();
         if (measured.Count == 0)
         {
             return null;
@@ -809,6 +811,62 @@ internal sealed class MappedFontFace : IMappedFontFace
             InkMeasure.Median([.. tall.Select(m => m.Ink.Height)]),
             InkMeasure.Median([.. tall.Select(m => m.Ink.Thickness)]),
             Math.Max(0, InkMeasure.Median([.. tall.Select(m => (m.Ink.MinX + _inner.Advance(m.Glyph) - m.Ink.MaxX) / 2)])));
+    }
+
+    // The ink of every glyph the layout tables read (the bases, the placed marks and the short marks' alternates), by glyph
+    // id, null for the others: each measured once (InkMeasure: the glyph drawn and read), however many tables read it,
+    // the glyphs spread over the cores, each its own (any order gives the same). The drawn glyphs are made first.
+    private InkStats?[] MeasureInks()
+    {
+        var wanted = new bool[GlyphCount];
+        foreach (int glyph in _bases)
+        {
+            wanted[glyph] = true;
+        }
+
+        foreach (int glyph in _places.Keys)
+        {
+            wanted[glyph] = true;
+        }
+
+        foreach (var (_, to) in _short)
+        {
+            wanted[to] = true;
+        }
+
+        int[] glyphs = [.. Enumerable.Range(1, GlyphCount - 1).Where(g => wanted[g])];
+        if (glyphs.Length > 0 && glyphs[^1] >= _inner.GlyphCount)
+        {
+            _ = _drawnGlyphs.Value;
+        }
+
+        var inks = new InkStats?[GlyphCount];
+        int upem = _inner.Metrics.UnitsPerEm;
+        double window = _map.AnchorWindow;
+        Idrak.Abstraction.Devices.HostParallel.For(glyphs.Length, 4, (first, last) =>
+        {
+            for (int i = first; i < last; i++)
+            {
+                inks[glyphs[i]] = InkMeasure.Of(Outline(glyphs[i]), upem, window);
+            }
+        });
+        return inks;
+    }
+
+    // The ink of each of the font's own `glyphs`, in their order (null where one has none), spread over the cores.
+    private InkStats?[] InnerInks(int[] glyphs)
+    {
+        var inks = new InkStats?[glyphs.Length];
+        int upem = _inner.Metrics.UnitsPerEm;
+        double window = _map.AnchorWindow;
+        Idrak.Abstraction.Devices.HostParallel.For(glyphs.Length, 4, (first, last) =>
+        {
+            for (int i = first; i < last; i++)
+            {
+                inks[i] = InkMeasure.Of(_inner.Outline(glyphs[i]), upem, window);
+            }
+        });
+        return inks;
     }
 
     /// <summary>The bases marks take their short alternates on and the height they are measured against (null: no alternates used).</summary>
@@ -825,11 +883,11 @@ internal sealed class MappedFontFace : IMappedFontFace
             return null;
         }
 
-        int upem = _inner.Metrics.UnitsPerEm;
+        var inks = _inks.Value;
         var tops = new List<(int Glyph, double Top)>(_bases.Count);
         foreach (int glyph in _bases)
         {
-            if (InkMeasure.Of(Outline(glyph), upem, _map.AnchorWindow) is { } ink)
+            if (inks[glyph] is { } ink)
             {
                 tops.Add((glyph, ink.Top));
             }
@@ -851,7 +909,7 @@ internal sealed class MappedFontFace : IMappedFontFace
             var bottoms = new List<double>(_short.Count);
             foreach (var (_, to) in _short)
             {
-                if (InkMeasure.Of(_inner.Outline(to), upem, _map.AnchorWindow) is { } ink)
+                if (inks[to] is { } ink)
                 {
                     bottoms.Add(ink.MinY);
                 }
@@ -875,8 +933,8 @@ internal sealed class MappedFontFace : IMappedFontFace
     // stacks on it the same way.
     private byte[] Positions()
     {
-        int upem = _inner.Metrics.UnitsPerEm;
-        InkStats? Ink(int glyph) => InkMeasure.Of(Outline(glyph), upem, _map.AnchorWindow);
+        var inks = _inks.Value;
+        InkStats? Ink(int glyph) => inks[glyph];
         int gap = _map.AnchorGap;
         var classes = new List<FontMarkPlace>();
         if (_places.ContainsValue(FontMarkPlace.Above))
