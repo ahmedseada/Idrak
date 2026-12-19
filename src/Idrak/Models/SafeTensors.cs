@@ -118,6 +118,36 @@ public sealed class SafeTensorsReader : IDisposable, ITensorStore
         _ => null,
     };
 
+    /// <summary>
+    /// The dtype safetensors names <paramref name="type"/> by (the inverse of <see cref="TypeOfDtype"/>: the type of that
+    /// name whose layout is the table's), or null for a type the format does not hold (a type of blocks, a scaled type).
+    /// </summary>
+    public static string? DtypeOf(IElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        string? dtype = type.Name switch
+        {
+            "float64" => "F64",
+            "float32" => "F32",
+            "float16" => "F16",
+            "bfloat16" => "BF16",
+            "float8_e4m3" => "F8_E4M3",
+            "float8_e5m2" => "F8_E5M2",
+            "float8_e8m0" => "F8_E8M0",
+            "int64" => "I64",
+            "int32" => "I32",
+            "int16" => "I16",
+            "int8" => "I8",
+            "uint64" => "U64",
+            "uint32" => "U32",
+            "uint16" => "U16",
+            "uint8" => "U8",
+            "bool" => "BOOL",
+            _ => null,
+        };
+        return dtype is not null && TypeOfDtype(dtype) is { } table && Equals(table.Description, type.Description) ? dtype : null;
+    }
+
     /// <inheritdoc cref="ITensorStore.TypeOf"/>
     public IElementType TypeOf(string name) => (_tensors.TryGetValue(name, out var t) ? t : throw Missing(name)).Type;
 
@@ -450,7 +480,27 @@ public sealed class SafeTensorsReader : IDisposable, ITensorStore
     }
 }
 
-/// <summary>Writes safetensors files of float32 tensors (for example fine-tuned weights, for other tools).</summary>
+/// <summary>
+/// One tensor a safetensors file is written with (<see cref="SafeTensorsWriter.Write(string, IReadOnlyList{SafeTensorsEntry}, IReadOnlyDictionary{string, string}?)"/>):
+/// its name, its shape and the type it is written in (one of the format's dtypes, <see cref="SafeTensorsReader.DtypeOf"/>),
+/// and its contents, produced as it is written: <paramref name="Stored"/>, its bytes as the type stores them, else
+/// <paramref name="Values"/>, float32 values written in the type (rounded as the type rounds; as they are in float32).
+/// </summary>
+/// <param name="Name">The tensor's name.</param>
+/// <param name="Shape">Its shape.</param>
+/// <param name="Type">The type it is written in.</param>
+/// <param name="Values">Its values, asked for as it is written.</param>
+/// <param name="Stored">Its bytes as <paramref name="Type"/> stores them, asked for as it is written.</param>
+public readonly record struct SafeTensorsEntry(string Name, int[] Shape, IElementType Type, Func<float[]>? Values = null, Func<byte[]>? Stored = null)
+{
+    /// <summary>A tensor of float32 values written as float32.</summary>
+    public static SafeTensorsEntry Float32(string name, int[] shape, Func<float[]> values) => new(name, shape, F32.Type, values);
+}
+
+/// <summary>
+/// Writes safetensors files: tensors of float32 values (for example fine-tuned weights, for other tools), or each tensor in
+/// a type of the format's own (<see cref="SafeTensorsEntry"/>: a checkpoint's bfloat16 or float16 weights kept as stored).
+/// </summary>
 public static class SafeTensorsWriter
 {
     /// <summary>Writes <paramref name="tensors"/> (name, shape, values) to <paramref name="path"/>.</summary>
@@ -470,8 +520,18 @@ public static class SafeTensorsWriter
     /// the shapes, so only one tensor's values (and one chunk of its bytes) exist at once (a model's weights are never all
     /// on the host together).
     /// </summary>
-    public static void Write(string path, IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> tensors, IReadOnlyDictionary<string, string>? metadata = null)
+    public static void Write(string path, IReadOnlyList<(string Name, int[] Shape, Func<float[]> Values)> tensors, IReadOnlyDictionary<string, string>? metadata = null) =>
+        Write(path, [.. tensors.Select(t => SafeTensorsEntry.Float32(t.Name, t.Shape, t.Values))], metadata);
+
+    /// <summary>
+    /// Writes <paramref name="tensors"/>, each in its own type, its contents produced as it is written (one tensor's, and
+    /// one chunk of its bytes, at once): stored bytes as they are, float32 values in chunks, written in the tensor's type.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A tensor's type is not one of the format's dtypes.</exception>
+    /// <exception cref="ArgumentException">A tensor has neither contents, or they do not fill its shape.</exception>
+    public static void Write(string path, IReadOnlyList<SafeTensorsEntry> tensors, IReadOnlyDictionary<string, string>? metadata = null)
     {
+        ArgumentNullException.ThrowIfNull(tensors);
         var header = new JsonObject();
         if (metadata is not null)
         {
@@ -485,16 +545,23 @@ public static class SafeTensorsWriter
         }
 
         long offset = 0;
-        foreach (var (name, shape, _) in tensors)
+        foreach (var entry in tensors)
         {
-            long count = shape.Aggregate(1L, (a, b) => a * b);
-            header[name] = new JsonObject
+            string dtype = SafeTensorsReader.DtypeOf(entry.Type)
+                ?? throw new NotSupportedException($"'{entry.Name}' is {entry.Type.Name}, which safetensors does not hold (its dtypes: float64, float32, float16, bfloat16, float8, integers and bool).");
+            if (entry.Values is null && entry.Stored is null)
             {
-                ["dtype"] = "F32",
-                ["shape"] = new JsonArray([.. shape.Select(d => (JsonNode)d)]),
-                ["data_offsets"] = new JsonArray(offset, offset + count * sizeof(float)),
+                throw new ArgumentException($"'{entry.Name}' has neither values nor stored bytes to write.", nameof(tensors));
+            }
+
+            long bytes = entry.Type.ByteCount(entry.Shape.Aggregate(1L, (a, b) => a * b));
+            header[entry.Name] = new JsonObject
+            {
+                ["dtype"] = dtype,
+                ["shape"] = new JsonArray([.. entry.Shape.Select(d => (JsonNode)d)]),
+                ["data_offsets"] = new JsonArray(offset, offset + bytes),
             };
-            offset += count * sizeof(float);
+            offset += bytes;
         }
 
         var headerJson = new System.Buffers.ArrayBufferWriter<byte>();
@@ -513,30 +580,52 @@ public static class SafeTensorsWriter
         length.Fill((byte)' ');
         stream.Write(length[..padding]);
         const int ChunkValues = 1 << 22;
-        byte[] bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(ChunkValues * sizeof(float));
+        byte[] bytesBuffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ChunkValues * sizeof(double));
         try
         {
-            foreach (var (name, shape, produce) in tensors)
+            foreach (var entry in tensors)
             {
-                var values = produce();
-                Check(name, shape, values);
+                long count = entry.Shape.Aggregate(1L, (a, b) => a * b);
+                if (entry.Stored is { } produceStored)
+                {
+                    var stored = produceStored();
+                    if (stored.LongLength != entry.Type.ByteCount(count))
+                    {
+                        throw new ArgumentException($"'{entry.Name}': {stored.LongLength} bytes of {entry.Type.Name} do not fill [{string.Join(", ", entry.Shape)}] ({entry.Type.ByteCount(count)} bytes).", nameof(tensors));
+                    }
+
+                    stream.Write(stored);
+                    continue;
+                }
+
+                var values = entry.Values!();
+                Check(entry.Name, entry.Shape, values);
+                bool float32 = entry.Type.Native == NativeKind.Float32;
                 for (int first = 0; first < values.Length; first += ChunkValues)
                 {
                     int n = Math.Min(ChunkValues, values.Length - first), start = first;
-                    Idrak.Abstraction.Devices.HostParallel.For(n, 1 << 16, (lo, hi) =>
+                    if (float32)
                     {
-                        for (int i = lo; i < hi; i++)
+                        Idrak.Abstraction.Devices.HostParallel.For(n, 1 << 16, (lo, hi) =>
                         {
-                            BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i * sizeof(float)), values[start + i]);
-                        }
-                    });
-                    stream.Write(bytes, 0, n * sizeof(float));
+                            for (int i = lo; i < hi; i++)
+                            {
+                                BinaryPrimitives.WriteSingleLittleEndian(bytesBuffer.AsSpan(i * sizeof(float)), values[start + i]);
+                            }
+                        });
+                        stream.Write(bytesBuffer, 0, n * sizeof(float));
+                        continue;
+                    }
+
+                    int chunkBytes = checked((int)entry.Type.ByteCount(n));             // one value a unit: a chunk is whole units
+                    entry.Type.Write(values.AsSpan(start, n), bytesBuffer.AsSpan(0, chunkBytes));
+                    stream.Write(bytesBuffer, 0, chunkBytes);
                 }
             }
         }
         finally
         {
-            System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+            System.Buffers.ArrayPool<byte>.Shared.Return(bytesBuffer);
         }
     }
 

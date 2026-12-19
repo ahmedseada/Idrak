@@ -63,12 +63,13 @@ internal static class ModelWork
     }
 
     /// <summary>
-    /// Writes a model as a Hugging Face folder; a model read from GGUF loses the marker of its prepared folder, so
-    /// the copy reads as an ordinary safetensors model.
+    /// Writes a model as a Hugging Face folder, each weight in the type the model stores it in (every one as float32 with
+    /// <paramref name="float32"/>: --float32); a model read from GGUF loses the marker of its prepared folder, so the copy
+    /// reads as an ordinary safetensors model.
     /// </summary>
-    public static void SaveHuggingFace(PretrainedModel model, string folder)
+    public static void SaveHuggingFace(PretrainedModel model, string folder, bool float32 = false)
     {
-        model.SaveHuggingFace(folder);
+        model.SaveHuggingFace(folder, new PretrainedSaveOptions { Types = float32 ? SavedTypes.Float32 : SavedTypes.AsStored });
         string marker = Path.Combine(folder, "gguf.json");
         if (File.Exists(marker))
         {

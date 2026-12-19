@@ -332,6 +332,10 @@ public static partial class Pretrainer
     private const string StateFile = "pretrain-state.json";
     private const string OptimizerFile = "optimizer.safetensors";
 
+    // A run's checkpoints keep each weight as the model holds it: the masters whole as float32 (a resumed run continues from
+    // these very values), the weights kept as stored as they are (never widened).
+    private static readonly PretrainedSaveOptions CheckpointTypes = new() { Types = SavedTypes.AsHeld };
+
     // The stop agreement of the collectives: the one the run's providers give for them (ClusterOptions.Providers: "shared"
     // for an in-process simulated cluster's ranks when handed over, else "all-reduce").
     private static IStopAgreement StopAgreementFor(ICollectives collectives, ClusterOptions? options)
@@ -1094,7 +1098,7 @@ public static partial class Pretrainer
                 }
             }
 
-            model.SaveHuggingFace(folder, exported);
+            model.SaveHuggingFace(folder, exported, null, CheckpointTypes);   // the masters whole: the run resumes from these very values
         }
         finally
         {
@@ -1138,7 +1142,7 @@ public static partial class Pretrainer
                 model.SaveHuggingFace(folder, null, stored =>
                     index.TryGetValue(stored.Tensor, out int i) && sync.Owner(stored.Tensor) is { } owner && owner != 0
                         ? StreamedCheckpoint.AskWeight(transport, owner, i)
-                        : stored.Tensor.ToArray());
+                        : stored.Tensor.ToArray(), CheckpointTypes);
                 var own = sync.SaveOwnOptimizerState() ?? optimizer.RequireState().SaveState();
                 var tensors = own.Select(e => (e.Key, e.Value.Shape, (Func<float[]>)(() => e.Value.Values))).ToList();
                 for (int r = 0; r < ranks.Count; r++)

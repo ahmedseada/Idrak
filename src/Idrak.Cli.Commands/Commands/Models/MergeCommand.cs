@@ -18,7 +18,7 @@ internal sealed class MergeCommand : Command
     public override string Summary => "Merge a LoRA or DoRA adapter into the base weights";
 
     public override string Usage => """
-        MODEL ADAPTER -o DIR [-f] [--dry-run]
+        MODEL ADAPTER -o DIR [-f] [--float32] [--dry-run]
 
         Arguments:
           MODEL    the base model: a cached Hugging Face id, a folder, a .gguf file or an alias
@@ -27,6 +27,8 @@ internal sealed class MergeCommand : Command
         Options:
           -o, --out DIR  the merged model, in the Hugging Face layout (model.safetensors, config, tokenizer)
           -f, --force    write into a folder that is not empty
+              --float32  write every weight as float32 (default: each in the type the model stores it in; a type
+                         safetensors does not hold, such as a GGUF file's blocks, needs it)
               --dry-run  check the adapter and say what would be written
 
         The merge runs on the chosen device (-d); the merged model loads like any other (idrak chat DIR).
@@ -38,7 +40,7 @@ internal sealed class MergeCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions => ["--out"];
 
-    public override IReadOnlyCollection<string> Flags => ["--force", "--dry-run"];
+    public override IReadOnlyCollection<string> Flags => ["--force", "--float32", "--dry-run"];
 
     public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
 
@@ -64,7 +66,7 @@ internal sealed class MergeCommand : Command
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
         using var model = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, null, null, adapter));
-        ModelWork.SaveHuggingFace(model, output);
+        ModelWork.SaveHuggingFace(model, output, context.Flag("--float32"));
         string? merged = model.Notes.FirstOrDefault(n => n.StartsWith("adapter ", StringComparison.Ordinal));
         long bytes = ModelCache.FolderBytes(output);
         context.Write($"Merged the {kind} adapter into {name}: {merged ?? "done"}");

@@ -18,7 +18,7 @@ internal sealed class ConvertCommand : Command
     public override string Summary => "Convert between GGUF and Hugging Face folders";
 
     public override string Usage => """
-        IN OUT [-f] [--dry-run]
+        IN OUT [-f] [--float32] [--dry-run]
 
         Arguments:
           IN   a .gguf file, a model folder, a cached Hugging Face id or an alias
@@ -27,6 +27,8 @@ internal sealed class ConvertCommand : Command
         Options:
           -o, --out DIR  OUT as an option
           -f, --force    write into a folder that is not empty
+              --float32  write every weight as float32 (default: each in the type the model stores it in; a type
+                         safetensors does not hold, such as a GGUF file's q8_0 or q4_k blocks, needs it)
               --dry-run  say what would be written
 
         Examples:
@@ -38,7 +40,7 @@ internal sealed class ConvertCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions => ["--out"];
 
-    public override IReadOnlyCollection<string> Flags => ["--force", "--dry-run"];
+    public override IReadOnlyCollection<string> Flags => ["--force", "--float32", "--dry-run"];
 
     public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
 
@@ -69,7 +71,7 @@ internal sealed class ConvertCommand : Command
         var clock = System.Diagnostics.Stopwatch.StartNew();
         using (var model = Shared.ModelChoices.Load(context, new Shared.ModelChoices.ModelChoice(local.Folder, null, null, null)))
         {
-            ModelWork.SaveHuggingFace(model, output);
+            ModelWork.SaveHuggingFace(model, output, context.Flag("--float32"));
         }
 
         long bytes = ModelCache.FolderBytes(output);

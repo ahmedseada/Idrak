@@ -36,6 +36,7 @@ internal abstract partial class Tests
         ("types: safetensors tensors read as their dtypes' types, their bytes as stored", TypesSafetensors),
         ("types: a Qwen3 checkpoint in bfloat16 loads its projections and table as stored, or written as any type", TypesLoadTyped),
         ("types: norm gains and biases load as their checkpoint stores them (bfloat16 kept, never written as the weights' type), the logits and greedy text a float32 twin's", TypesStoredVectors),
+        ("types: a bfloat16 Qwen3 checkpoint saved keeps every tensor's type and bytes, kept as stored or as float32 masters rounded back (SavedTypes.AsStored, the default), and loads back to the same logits bit for bit; AsHeld writes the masters whole as float32 and Float32 every tensor; weights written as q8_0 at load are refused naming q8_0 and SavedTypes.Float32 (no file left), and written as float32 values with it", TypesSaveKeepsTypes),
         ("types: the precision gate follows from each description: the weights' error from the codes' step at their extremes, x's digits and terms from it", TypesPrecisionGate),
     ];
 
@@ -1432,6 +1433,103 @@ internal abstract partial class Tests
             }
         }
     }
+    private static void TypesSaveKeepsTypes(Device device)
+    {
+        var spec = TinyChatSpec();
+        string folder = WriteChatModel(spec), saved = TempFolder();
+        try
+        {
+            string file = Path.Combine(folder, "model.safetensors");
+            RewriteSafetensors(file, "BF16", BF16.Type);
+            PretrainedModel Load(string from, IElementType? weights = null) =>
+                PretrainedModel.Load(from, new PretrainedOptions { Device = device, Family = QwenArchitectures.Qwen3(), Weights = weights });
+            int[] ids = [1, 5, 9, 200, 7, 33];
+            float[] Logits(PretrainedModel model)
+            {
+                using var input = Tensor.From([.. ids.Select(i => (float)i)], [1, ids.Length], device);
+                using var output = model.Network.Predict(input);
+                return output.ToArray();
+            }
+
+            using var originalFile = SafeTensorsReader.Open(file);
+            ITensorStore original = originalFile;
+            List<string> names = [];                                        // the tensors the model holds (the checkpoint's inv_freq is not one)
+
+            // Every tensor of `written` of `type` (null: the original's own) with the original's values; its bytes the original's when of its type.
+            void Compare(string path, IElementType? type, string what)
+            {
+                using var writtenFile = SafeTensorsReader.Open(path);
+                ITensorStore written = writtenFile;
+                Check(written.Names.Order(StringComparer.Ordinal).SequenceEqual(names),
+                    $"{what}: the tensors are the model's, under the checkpoint's names: {string.Join(", ", written.Names.Except(names))} written beyond them, {string.Join(", ", names.Except(written.Names))} missing");
+                foreach (string name in names)
+                {
+                    var expected = type ?? original.TypeOf(name);
+                    Check(written.TypeOf(name).Name == expected.Name && written.ShapeOf(name).SequenceEqual(original.ShapeOf(name)),
+                        $"{what}: '{name}' is {written.TypeOf(name).Name} {Tensor.FormatShape(written.ShapeOf(name))}, {expected.Name} {Tensor.FormatShape(original.ShapeOf(name))} expected");
+                    Check(written.TypeOf(name).Name == original.TypeOf(name).Name ? written.ReadStored(name).AsSpan().SequenceEqual(original.ReadStored(name))
+                        : written.Read(name).AsSpan().SequenceEqual(original.Read(name)), $"{what}: '{name}' holds the checkpoint's {(type is null ? "bytes" : "values")}");
+                }
+            }
+
+            // As stored: the model's bfloat16 tensors written as their bytes; the folder loads back to the same model.
+            float[] logits;
+            using (var model = Load(folder))
+            {
+                names = [.. model.StoredTensors().Select(t => t.Name).Order(StringComparer.Ordinal)];
+                Check(names.Count > 0 && names.All(original.Contains) && original.Names.Except(names).All(n => n.EndsWith(".inv_freq", StringComparison.Ordinal)),
+                    $"the model holds the checkpoint's tensors but its rotary inv_freq: {string.Join(", ", original.Names.Except(names))} left out");
+                logits = Logits(model);
+                model.SaveHuggingFace(Path.Combine(saved, "as-stored"));
+            }
+
+            Compare(Path.Combine(saved, "as-stored", "model.safetensors"), null, "saved as stored");
+            Check(new FileInfo(Path.Combine(saved, "as-stored", "model.safetensors")).Length <= new FileInfo(file).Length + 4096,
+                $"the saved file is the bfloat16 checkpoint's size: {new FileInfo(Path.Combine(saved, "as-stored", "model.safetensors")).Length} bytes, {new FileInfo(file).Length}");
+            using (var again = Load(Path.Combine(saved, "as-stored")))
+            {
+                Check(SameBits(Logits(again), logits), "the saved folder loads back to the same logits, bit for bit");
+            }
+
+            // Float32 masters (a model made to train): rounded back to bfloat16 by default, whole with AsHeld, every tensor float32 with Float32.
+            using (var model = Load(folder))
+            {
+                model.Network.TrainStoredWeights();
+                Check(!StoredWeights.HoldsStored(model.Network), "every weight is a float32 master");
+                model.SaveHuggingFace(Path.Combine(saved, "masters"));
+                model.SaveHuggingFace(Path.Combine(saved, "held"), new PretrainedSaveOptions { Types = SavedTypes.AsHeld });
+                model.SaveHuggingFace(Path.Combine(saved, "float32"), new PretrainedSaveOptions { Types = SavedTypes.Float32 });
+            }
+
+            Compare(Path.Combine(saved, "masters", "model.safetensors"), null, "float32 masters saved as stored");
+            Compare(Path.Combine(saved, "held", "model.safetensors"), F32.Type, "float32 masters saved as held");
+            Compare(Path.Combine(saved, "float32", "model.safetensors"), F32.Type, "saved as float32");
+
+            // Weights written as q8_0 at load: a type safetensors does not hold, refused unless asked for float32.
+            using (var model = Load(folder, Idrak.Types.Q8_0.Type))
+            {
+                string refused = Path.Combine(saved, "q8_0");
+                ThrowsNaming<NotSupportedException>(() => model.SaveHuggingFace(refused), "a q8_0 weight saved as stored", "q8_0", "safetensors does not hold", "SavedTypes.Float32");
+                Check(!Directory.Exists(refused) || Directory.GetFiles(refused, "*.safetensors*").Length == 0, "the refused save leaves no weights file");
+                string wide = Path.Combine(saved, "q8_0-float32");
+                model.SaveHuggingFace(wide, new PretrainedSaveOptions { Types = SavedTypes.Float32 });
+                using var writtenFile = SafeTensorsReader.Open(Path.Combine(wide, "model.safetensors"));
+                ITensorStore written = writtenFile;
+                var q = Linears(model.Network).First(l => l.TiedTo is null);     // layer 0's query projection, as stored
+                Check(names.All(n => written.TypeOf(n).Name == F32.Type.Name)
+                      && written.Read("model.layers.0.self_attn.q_proj.weight").AsSpan().SequenceEqual(q.Stored!.ToArray()),
+                    "with SavedTypes.Float32 every tensor is float32, a q8_0 projection's values read through its type");
+            }
+
+            Console.WriteLine($"  {names.Count} tensors saved: as stored (bfloat16, their bytes), the masters rounded back, held and float32; q8_0 refused unless float32");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+            Directory.Delete(saved, recursive: true);
+        }
+    }
+
     // Every linear layer of a network, depth first.
     private static IEnumerable<Linear> Linears(Module module) =>
         module is Linear linear ? [linear] : module.Children().SelectMany(Linears);

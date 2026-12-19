@@ -479,7 +479,7 @@ public static partial class Pretrainer
                     }
                 }
 
-                model.SaveHuggingFace(folder);
+                model.SaveHuggingFace(folder, CheckpointTypes);
                 SafeTensorsWriter.Write(Path.Combine(folder, OptimizerFile), state.Select(p => (p.Key, p.Value.Shape, p.Value.Values)),
                     new Dictionary<string, string> { ["format"] = "idrak-optimizer", ["optimizer"] = optimizer.GetType().Name, ["pipeline"] = pipe.Layout.Stages.ToString(CultureInfo.InvariantCulture) });
                 WritePipelineState(pipe, options, folder, outputFolder, stage, stageStep, step, positions, losses, evaluations);
@@ -523,7 +523,7 @@ public static partial class Pretrainer
                 int index = global[stored.Tensor];
                 int holder = pipe.HolderOf(index);
                 return holder == 0 ? stored.Tensor.ToArray() : StreamedCheckpoint.AskWeight(transport, pipe.Layout.RankOf(holder, 0), index);
-            });
+            }, CheckpointTypes);
 
             var own = optimizer.RequireState().SaveState();
             var tensors = own.Select(e => ($"{PipelineKey}.0.{e.Key}", e.Value.Shape, (Func<float[]>)(() => e.Value.Values))).ToList();

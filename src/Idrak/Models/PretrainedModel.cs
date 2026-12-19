@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Formats;
+using Idrak.Abstraction.Types;
 using Idrak.Layers;
 using Idrak.Layers.Abstractions;
 using Idrak.Models.Abstractions;
@@ -298,6 +299,41 @@ public sealed record PretrainedOptions
 /// its layer applying the rest of its offset at use): taken off when the checkpoint is written. 0 for none.
 /// </param>
 public sealed record StoredTensor(string Name, int[] Shape, Tensor Tensor, bool Transposed, float Added = 0f);
+
+/// <summary>The types a saved checkpoint writes the weights in (<see cref="PretrainedSaveOptions.Types"/>).</summary>
+public enum SavedTypes
+{
+    /// <summary>
+    /// Each weight in the type its checkpoint stores it in: a weight kept as stored written as its bytes, a float32 one
+    /// (values that trained: the float32 masters of a stored checkpoint) written in the type the checkpoint it was read
+    /// from stores that tensor in, rounded as the type rounds; float32 where that checkpoint stores float32 or has no such
+    /// tensor. A type the written format does not hold is refused, naming the tensor.
+    /// </summary>
+    AsStored,
+
+    /// <summary>
+    /// Each weight in the type the model holds it in now: one kept as stored written as its bytes, a float32 one (the
+    /// masters a run trains) as float32. A training checkpoint a run resumes from exactly: its masters whole, its frozen
+    /// stored weights unchanged.
+    /// </summary>
+    AsHeld,
+
+    /// <summary>Every weight as float32 values: one kept as stored read through its type, the masters as they trained.</summary>
+    Float32,
+}
+
+/// <summary>How <see cref="PretrainedModel.SaveHuggingFace(string, PretrainedSaveOptions)"/> writes the checkpoint.</summary>
+public sealed record PretrainedSaveOptions
+{
+    /// <summary>
+    /// The types the weights are written in: <see cref="SavedTypes.AsStored"/> (the default; a bfloat16 checkpoint saved
+    /// stays bfloat16, its size, its trained masters rounded back to bfloat16), <see cref="SavedTypes.AsHeld"/> (the
+    /// masters whole as float32, the weights kept as stored as they are: what a run's checkpoints write) or
+    /// <see cref="SavedTypes.Float32"/> (every weight as float32: a checkpoint of a type safetensors does not hold, such as
+    /// a GGUF file's blocks, written at all).
+    /// </summary>
+    public SavedTypes Types { get; init; } = SavedTypes.AsStored;
+}
 
 /// <summary>
 /// Where the time of <see cref="PretrainedModel.Load"/> went, by stage: wall time on the loading thread (work spread over
@@ -804,7 +840,7 @@ public sealed class PretrainedModel : IDisposable
         using (var drawn = new PretrainedModel(folder, config, spec, network, tokenizer, null, [], spec.MaxPositions, family, cpu, null))
         {
             var extra = (vision?.Tensors ?? []).Concat(parts.SelectMany(p => p.Tensors));
-            drawn.WriteTensors(folder, extra.Select(t => (t.Name, t.Shape, (Func<float[]>)(() => t.Values))));
+            drawn.WriteTensors(folder, extra.Select(t => SafeTensorsEntry.Float32(t.Name, t.Shape, () => t.Values)));
         }
 
         foreach (var (name, text) in (vision?.Files ?? new Dictionary<string, string>()).Concat(parts.SelectMany(p => p.Files)))
@@ -1390,10 +1426,16 @@ public sealed class PretrainedModel : IDisposable
     }
 
     /// <summary>
-    /// Writes the model as a Hugging Face checkpoint (model.safetensors of float32 tensors, with config.json, the tokenizer
-    /// and chat template files copied from the original folder): LoRA adapters are merged into the weights first.
+    /// Writes the model as a Hugging Face checkpoint (model.safetensors, each weight in the type its checkpoint stores it in,
+    /// <see cref="SavedTypes.AsStored"/>; with config.json, the tokenizer and chat template files copied from the original
+    /// folder): LoRA adapters are merged into the weights first.
     /// </summary>
-    public void SaveHuggingFace(string folder) => SaveHuggingFace(folder, null);
+    /// <exception cref="NotSupportedException">A weight's type is one safetensors does not hold (save as <see cref="SavedTypes.Float32"/>).</exception>
+    public void SaveHuggingFace(string folder) => SaveHuggingFace(folder, null, null, null);
+
+    /// <summary><see cref="SaveHuggingFace(string)"/> writing the weights in the types <paramref name="options"/> chooses.</summary>
+    /// <exception cref="NotSupportedException">A weight's type is one safetensors does not hold, and the options keep types as stored.</exception>
+    public void SaveHuggingFace(string folder, PretrainedSaveOptions options) => SaveHuggingFace(folder, null, null, options);
 
     /// <summary>
     /// <see cref="SaveHuggingFace(string)"/> with the vision part's tensors: each of
@@ -1409,18 +1451,31 @@ public sealed class PretrainedModel : IDisposable
     /// of <see cref="StoredTensors"/>), or from the tensor itself when null: a checkpoint streamed from the ranks holding a
     /// model's parts (plan 23, C8b) writes the file one process writes, holding one tensor at a time.
     /// </summary>
-    public void SaveHuggingFace(string folder, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values)
+    public void SaveHuggingFace(string folder, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values) =>
+        SaveHuggingFace(folder, vision, values, null);
+
+    /// <summary>
+    /// <see cref="SaveHuggingFace(string, IReadOnlyDictionary{string, Tensor}, Func{StoredTensor, float[]})"/> writing the
+    /// weights in the types <paramref name="options"/> chooses (null: <see cref="SavedTypes.AsStored"/>).
+    /// </summary>
+    /// <exception cref="NotSupportedException">A weight's type is one safetensors does not hold, and the options keep types as stored.</exception>
+    public void SaveHuggingFace(string folder, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values, PretrainedSaveOptions? options)
     {
+        var types = (options ?? new PretrainedSaveOptions()).Types;
         using var source = Vision is null && _partTensors.Count == 0 ? null : Format.Open(Folder);
+        // A trained tensor's float32 values in the type the checkpoint stores it in; an untrained one from the checkpoint as stored.
+        SafeTensorsEntry Trained(string name, int[] shape, Func<float[]> read) => new(name, shape, WrittenType(source, name, types), read);
+        SafeTensorsEntry FromCheckpoint(string name) => types == SavedTypes.Float32 || source!.AddedOffset(name) != 0
+            ? new(name, source!.ShapeOf(name), WrittenType(source, name, types), () => source!.Read(name))
+            : new(name, source!.ShapeOf(name), Holdable(name, source!.TypeOf(name)), Stored: () => source!.ReadStored(name));
         var visionTensors = Vision is null ? [] : Vision.StoredTensors.Order(StringComparer.Ordinal).Select(name =>
-            vision is not null && vision.TryGetValue(name, out var trained) ? (name, [.. trained.Shape], (Func<float[]>)trained.ToArray)
-            : _vision.TryGetValue(name, out var kept) ? (name, kept.Shape, () => kept.Values)
-            : (name, source!.ShapeOf(name), (Func<float[]>)(() => source!.Read(name)))).ToList();
+            vision is not null && vision.TryGetValue(name, out var trained) ? Trained(name, [.. trained.Shape], trained.ToArray)
+            : _vision.TryGetValue(name, out var kept) ? Trained(name, kept.Shape, () => kept.Values)
+            : FromCheckpoint(name)).ToList();
         // The parts' tensors: the kept trained ones (KeepTrainedParts), else the checkpoint's, as stored.
         var partTensors = _partTensors.Values.SelectMany(owned => owned).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name =>
-            _parts.TryGetValue(name, out var kept) ? (name, kept.Shape, (Func<float[]>)(() => kept.Values))
-            : (name, source!.ShapeOf(name), (Func<float[]>)(() => source!.Read(name)))).ToList();
-        WriteTensors(folder, [.. visionTensors, .. partTensors], values);
+            _parts.TryGetValue(name, out var kept) ? Trained(name, kept.Shape, () => kept.Values) : FromCheckpoint(name)).ToList();
+        WriteTensors(folder, [.. visionTensors, .. partTensors], values, types);
         string target = Path.GetFullPath(folder);
         foreach (string file in Directory.GetFiles(Folder))
         {
@@ -1437,18 +1492,30 @@ public sealed class PretrainedModel : IDisposable
         }
     }
 
-    // model.safetensors of the network (LoRA merged first), each weight under its checkpoint name and layout.
-    private void WriteTensors(string folder, IEnumerable<(string Name, int[] Shape, Func<float[]> Values)>? extra = null,
-        Func<StoredTensor, float[]>? values = null)
+    // model.safetensors of the network (LoRA merged first), each weight under its checkpoint name and layout, in the type
+    // `types` chooses: a weight kept as stored as its bytes (or read through its type for float32), a float32 one in the
+    // type the checkpoint it was read from stores it in (or float32).
+    private void WriteTensors(string folder, IEnumerable<SafeTensorsEntry>? extra = null, Func<StoredTensor, float[]>? values = null,
+        SavedTypes types = SavedTypes.AsStored)
     {
         Network.MergeLora();
         Directory.CreateDirectory(folder);
+        var weights = StoredTensors();
+        var written = WrittenTypes(weights, types);
         // The header is written from the shapes; each tensor is copied to the host (and transposed) only when it is written.
-        var tensors = new List<(string, int[], Func<float[]>)>();
-        foreach (var stored in StoredTensors())
+        var tensors = new List<SafeTensorsEntry>(weights.Count);
+        for (int w = 0; w < weights.Count; w++)
         {
+            var stored = weights[w];
             var tensor = stored.Tensor;
-            tensors.Add((stored.Name, stored.Shape, () =>
+            var type = written[w];
+            if (values is null && stored.Added == 0 && !stored.Transposed && tensor.Type.Native != NativeKind.Float32 && Equals(type.Description, tensor.Type.Description))
+            {
+                tensors.Add(new SafeTensorsEntry(stored.Name, stored.Shape, type, Stored: tensor.ToBytes));    // as stored: its bytes as they lie
+                continue;
+            }
+
+            tensors.Add(new SafeTensorsEntry(stored.Name, stored.Shape, type, () =>
             {
                 var read = values?.Invoke(stored) ?? tensor.ToArray();
                 if (stored.Added != 0)
@@ -1470,8 +1537,97 @@ public sealed class PretrainedModel : IDisposable
 
         string path2 = Path.Combine(folder, "model.safetensors");
         string temporary = path2 + ".writing";
-        SafeTensorsWriter.Write(temporary, tensors, new Dictionary<string, string> { ["format"] = "pt" });
+        try
+        {
+            SafeTensorsWriter.Write(temporary, tensors, new Dictionary<string, string> { ["format"] = "pt" });
+        }
+        catch
+        {
+            File.Delete(temporary);                                         // a refused type leaves no partial file
+            throw;
+        }
+
         File.Move(temporary, path2, overwrite: true);                 // a model saved over its own file reads it to the end first
+    }
+
+    // The type each weight is written in: a weight kept as stored keeps its type, a float32 one takes the type its checkpoint
+    // stores it in (the folder it was read from, opened for the names' types and closed before writing: a model saved over
+    // its own folder replaces its file), each refused when safetensors does not hold it; every one float32 when asked.
+    private IElementType[] WrittenTypes(IReadOnlyList<StoredTensor> weights, SavedTypes types)
+    {
+        var written = new IElementType[weights.Count];
+        if (types == SavedTypes.Float32)
+        {
+            Array.Fill(written, F32.Type);
+            return written;
+        }
+
+        ITensorStore? source = null;
+        bool opened = false;
+        try
+        {
+            for (int w = 0; w < weights.Count; w++)
+            {
+                var tensor = weights[w].Tensor;
+                if (tensor.Type.Native != NativeKind.Float32)
+                {
+                    written[w] = Holdable(weights[w].Name, tensor.Type);
+                    continue;
+                }
+
+                if (types == SavedTypes.AsHeld)
+                {
+                    written[w] = F32.Type;                                  // held as float32
+                    continue;
+                }
+
+                if (!opened)
+                {
+                    opened = true;
+                    source = OpenSource();
+                }
+
+                written[w] = WrittenType(source, weights[w].Name, types);
+            }
+        }
+        finally
+        {
+            source?.Dispose();
+        }
+
+        return written;
+    }
+
+    // The type a float32 tensor `name` is written in: the checkpoint's own (`source`) where it stores the tensor in a type
+    // of its own and `types` keeps them, else float32.
+    private static IElementType WrittenType(ITensorStore? source, string name, SavedTypes types)
+    {
+        if (types != SavedTypes.AsStored || source is null || !source.Contains(name))
+        {
+            return F32.Type;
+        }
+
+        var type = source.TypeOf(name);
+        return type.Native == NativeKind.Float32 ? F32.Type : Holdable(name, type);
+    }
+
+    // `type` when safetensors holds it; refused otherwise, naming the tensor and the way to write it anyway.
+    private static IElementType Holdable(string name, IElementType type) => SafeTensorsReader.DtypeOf(type) is not null ? type
+        : throw new NotSupportedException($"'{name}' is stored as {type.Name}, which safetensors does not hold (float64, float32, float16, bfloat16, float8, "
+            + "integers and bool), and a stored value is never widened unasked: save with PretrainedSaveOptions.Types = SavedTypes.Float32 to write every weight as float32 values.");
+
+    // The checkpoint the model was read from, opened again for its tensors' types; null where the folder holds none yet (a
+    // model being made).
+    private ITensorStore? OpenSource()
+    {
+        try
+        {
+            return Format.Open(Folder);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or InvalidDataException)
+        {
+            return null;
+        }
     }
 
     /// <inheritdoc />
