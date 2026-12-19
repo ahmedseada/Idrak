@@ -12,12 +12,14 @@ namespace Idrak.Onnx.Runtime;
 /// <summary>
 /// An ONNX model run by ONNX Runtime, as a Idrak <see cref="Module"/>: it plugs into <c>Predictor.For</c>, the
 /// inference engine, <see cref="Sequential"/> and the ASP.NET Core endpoints like any other model. It is for inference
-/// only (no gradients, no parameters). The model must have one input and one output; its input is float32 (any
-/// other type is refused: not on the new design yet).
+/// only (no gradients, no parameters). The model must have one input and one output; a float32 input is passed as it
+/// is, an int64 or int32 input (token ids) is given Idrak's values as whole numbers; another input type is refused,
+/// naming the three it takes.
 /// </summary>
 public sealed class OnnxModule : Module
 {
     private readonly InferenceSession _session;
+    private readonly Type _inputType;
 
     private OnnxModule(InferenceSession session)
     {
@@ -34,10 +36,11 @@ public sealed class OnnxModule : Module
         OutputName = outputName;
         InputShape = input.Dimensions;
         OutputShape = output.Dimensions;
-        if (input.ElementType != typeof(float))
+        _inputType = input.ElementType;
+        if (_inputType != typeof(float) && _inputType != typeof(long) && _inputType != typeof(int))
         {
             session.Dispose();
-            throw new NotSupportedException($"The model's input is {input.ElementType.Name}: type not on the new design yet.");
+            throw new NotSupportedException($"The model's input is {_inputType.Name}; OnnxModule takes float32, int64 and int32 inputs.");
         }
 
         Name = "onnx";
@@ -85,13 +88,40 @@ public sealed class OnnxModule : Module
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
     {
-        // The input is read into a pooled buffer (returned in finally) and handed to ONNX Runtime as a view of it.
+        // The input is read into pooled buffers (returned in finally) and handed to ONNX Runtime as views of them.
         int size = input.Size;
         float[] values = ArrayPool<float>.Shared.Rent(size);
+        long[]? longs = null;
+        int[]? ints = null;
         try
         {
             input.CopyTo(values.AsSpan(0, size));
-            var value = NamedOnnxValue.CreateFromTensor(InputName, new DenseTensor<float>(values.AsMemory(0, size), input.Shape));
+            NamedOnnxValue value;
+            if (_inputType == typeof(float))
+            {
+                value = NamedOnnxValue.CreateFromTensor(InputName, new DenseTensor<float>(values.AsMemory(0, size), input.Shape));
+            }
+            else if (_inputType == typeof(long))
+            {
+                // Token ids as the model's integer type, cast in one pass.
+                longs = ArrayPool<long>.Shared.Rent(size);
+                for (int i = 0; i < size; i++)
+                {
+                    longs[i] = (long)values[i];
+                }
+
+                value = NamedOnnxValue.CreateFromTensor(InputName, new DenseTensor<long>(longs.AsMemory(0, size), input.Shape));
+            }
+            else
+            {
+                ints = ArrayPool<int>.Shared.Rent(size);
+                for (int i = 0; i < size; i++)
+                {
+                    ints[i] = (int)values[i];
+                }
+
+                value = NamedOnnxValue.CreateFromTensor(InputName, new DenseTensor<int>(ints.AsMemory(0, size), input.Shape));
+            }
 
             using var results = _session.Run([value], [OutputName]);
             var output = results[0].AsTensor<float>();
@@ -105,6 +135,15 @@ public sealed class OnnxModule : Module
         finally
         {
             ArrayPool<float>.Shared.Return(values);
+            if (longs is not null)
+            {
+                ArrayPool<long>.Shared.Return(longs);
+            }
+
+            if (ints is not null)
+            {
+                ArrayPool<int>.Shared.Return(ints);
+            }
         }
     }
 

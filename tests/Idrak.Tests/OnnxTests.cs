@@ -19,6 +19,7 @@ internal abstract partial class DesktopTests : Tests
         ("onnx: transformer classifier and causal GPT (Embedding, PositionalEncoding, attention) match", OnnxTransformer),
         ("onnx: a TransformerEncoderLayer with its own activation (ExactGELU, QuickGELU, ReLU; pre- and post-norm) matches; one without a translator is refused naming it, and exports with the exporter's", OnnxEncoderActivation),
         ("onnx: LoRA merged on export, custom lambda translator, metadata, names, errors, predictor", OnnxExtras),
+        ("onnx: a model whose input is int64 or int32 (token ids) runs in OnnxModule, Idrak's values given as whole numbers (ids past 2^16 too, on batch shapes); another input type (double) is refused naming the three it takes", OnnxIntegerInputs),
         ("onnx import: MLP, CNN, LSTM/GRU, transformer, GPT round-trip into Idrak layers on the device", OnnxImportRoundTrip),
         ("onnx import: an operator the importer has no layer for is refused naming it and how to hand a translator over; handed over (OnnxImport.Load's operators), the chain takes it, its step written as the network's own", OnnxImportOperators),
         ("onnx: weights kept as stored (float16, bfloat16, float64) export as their ONNX types and import kept as stored, never widened: a MatMul's weight and bias, a LayerNorm's gain and shift, a Conv's filters and bias, a Gather's table; the imported model's outputs are the original's bit for bit; float16 given in int32_data reads the same", OnnxStoredTypes),
@@ -672,5 +673,32 @@ internal abstract partial class DesktopTests : Tests
         {
             File.Delete(path);
         }
+    }
+
+    private static void OnnxIntegerInputs(Device device)
+    {
+        CpuOnly(device);
+        float[] ids = [0f, 1f, 7f, 255f, 1000f, 70000f];
+        foreach (var (type, name) in ((int, string)[])[(7, "int64"), (6, "int32")])
+        {
+            using var onnx = OnnxModule.Load(CastModel(type));
+            using var input = Tensor.From(ids, [2, 3], device);
+            using var output = onnx.Predict(input);
+            Check(onnx.InputName == "ids" && onnx.Session.InputMetadata["ids"].ElementType == (type == 7 ? typeof(long) : typeof(int)),
+                $"{name}: the model's input {onnx.InputName} of {onnx.Session.InputMetadata["ids"].ElementType.Name}");
+            Check(output.Shape.SequenceEqual([2, 3]) && output.ToArray().SequenceEqual(ids), $"{name}: the ids cast back {string.Join(", ", output.ToArray())}");
+        }
+
+        ThrowsNaming<NotSupportedException>(() => OnnxModule.Load(CastModel(11)), "a double input", "Double", "float32, int64 and int32");
+    }
+
+    // An ONNX model of one Cast node: input "ids" of the ONNX element type given, shape [2, 3], cast to float32 as "out".
+    private static byte[] CastModel(int inputType)
+    {
+        var dims = new ProtoWriter().Message(1, new ProtoWriter().Int(1, 2)).Message(1, new ProtoWriter().Int(1, 3));
+        ProtoWriter Info(string name, int type) => new ProtoWriter().String(1, name).Message(2, new ProtoWriter().Message(1, new ProtoWriter().Int(1, type).Message(2, dims)));
+        var node = new ProtoWriter().String(1, "ids").String(2, "out").String(4, "Cast").Message(5, new ProtoWriter().String(1, "to").Int(3, 1).Int(20, 2));
+        var graph = new ProtoWriter().Message(1, node).String(2, "cast").Message(11, Info("ids", inputType)).Message(12, Info("out", 1));
+        return new ProtoWriter().Int(1, 8).Message(7, graph).Message(8, new ProtoWriter().String(1, "").Int(2, 13)).ToArray();
     }
 }
