@@ -363,6 +363,12 @@ public static class SpeechTrainer
             throw new ArgumentException($"The '{objective.Name}' objective does not train a {model.GetType().Name} ({model.Architecture}).", nameof(model));
         }
 
+        if (StoredWeights.HoldsStored(model.Network))
+        {
+            throw new ArgumentException($"The {model.Architecture} model holds values as its checkpoint stores them (a type of their own, which takes no gradient): "
+                + "load it for training (SpeechModelOptions.Trainable) so every tensor is a float32 master copy that trains.", nameof(model));
+        }
+
         if (options.Teacher is { } teacher)
         {
             CtcDistillation.Check(model as ICtcSpeechModel ?? throw new ArgumentException(
@@ -633,7 +639,7 @@ public static class SpeechTrainer
         CancellationToken cancellationToken = default, Action<string>? trace = null, IReadOnlyList<ISpeechFamily>? families = null)
     {
         var state = ReadCheckpoint(checkpointFolder);
-        using var recognizer = SpeechModels.Load(checkpointFolder, new SpeechModelOptions { Device = device, Families = families ?? [] });
+        using var recognizer = SpeechModels.Load(checkpointFolder, new SpeechModelOptions { Device = device, Families = families ?? [], Trainable = true });
         var model = recognizer as ITrainableSpeechModel
             ?? throw new InvalidDataException($"{checkpointFolder} holds a {recognizer.GetType().Name}, not a model the speech trainer trains (an ITrainableSpeechModel).");
         string output = Path.GetDirectoryName(Path.GetFullPath(checkpointFolder))!;

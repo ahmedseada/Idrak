@@ -174,6 +174,14 @@ public sealed record SpeechModelOptions
     /// the checkpoint's own (generation_config.json's "task"), else "transcribe".
     /// </summary>
     public string? Task { get; init; }
+
+    /// <summary>
+    /// Whether the model is read to be trained: every tensor as its float32 master copy (the values an optimizer updates,
+    /// <c>StoredWeights.ForTraining</c>), as <c>SpeechTrainer</c> needs. False (the default): read to transcribe, a tensor
+    /// stored in a type of its own (a bfloat16 or float16 checkpoint's) kept as stored, never widened, where the family's
+    /// layers hold it (a teacher held frozen reads so too).
+    /// </summary>
+    public bool Trainable { get; init; }
 }
 
 /// <summary>What a speech family reads a checkpoint from (<see cref="ISpeechFamily.Read"/>).</summary>

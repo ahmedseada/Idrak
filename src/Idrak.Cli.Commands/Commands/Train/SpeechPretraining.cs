@@ -311,6 +311,7 @@ internal static class SpeechPretraining
                 var recognizer = SpeechModels.Load(folder, new SpeechModelOptions
                 {
                     Device = context.Device, Language = context.Option("--language"), Task = context.Option("--task"), Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech,
+                    Trainable = true,                                        // float32 master copies: a bfloat16 checkpoint trains too
                 });
                 if (recognizer is ITrainableSpeechModel trainable)
                 {

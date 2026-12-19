@@ -6,10 +6,15 @@ using Idrak.Models;
 
 namespace Idrak.Audio.Plugins.Whisper;
 
-/// <summary>The layers of a Whisper-style checkpoint read from its tensors (transformers' names), one tensor at a time.</summary>
+/// <summary>
+/// The layers of a Whisper-style checkpoint read from its tensors (transformers' names), one tensor at a time: a tensor of a
+/// type of its own (a bfloat16 or float16 checkpoint's) kept as stored, never widened (StoredWeights: projections by
+/// Linear.FromStored, vectors and tables as stored tensors, which take no gradient); float32 ones (a store read for
+/// training, StoredWeights.ForTraining) as values that train.
+/// </summary>
 internal static class WhisperWeights
 {
-    /// <summary>A 1-D tensor as a parameter on <paramref name="device"/>.</summary>
+    /// <summary>A 1-D tensor on <paramref name="device"/>: kept as stored, or float32 values that train.</summary>
     public static Tensor Vector(ITensorStore store, string name, int length, Device device)
     {
         var shape = Shape(store, name);
@@ -18,10 +23,13 @@ internal static class WhisperWeights
             throw new InvalidDataException($"The checkpoint's '{name}' is {Tensor.FormatShape(shape)}; [{length}] was expected.");
         }
 
-        return Tensor.Persistent(store.Read(name), [length], device, requiresGrad: true);
+        return StoredWeights.Parameter(store, name, [length], device);
     }
 
-    /// <summary>A 2-D tensor [rows, columns] as a parameter (an embedding table, a position table), or a fixed table without gradient.</summary>
+    /// <summary>
+    /// A 2-D tensor [rows, columns] (an embedding table, a position table): kept as stored, or float32 values that train
+    /// (a fixed table, <paramref name="trained"/> false, without gradient).
+    /// </summary>
     public static Tensor Table(ITensorStore store, string name, int rows, int columns, Device device, bool trained = true)
     {
         var shape = Shape(store, name);
@@ -30,7 +38,8 @@ internal static class WhisperWeights
             throw new InvalidDataException($"The checkpoint's '{name}' is {Tensor.FormatShape(shape)}; [{rows}, {columns}] was expected.");
         }
 
-        return Tensor.Persistent(store.Read(name), [rows, columns], device, requiresGrad: trained);
+        return trained || StoredWeights.KeptAsStored(store, name) ? StoredWeights.Parameter(store, name, [rows, columns], device)
+            : Tensor.Persistent(store.Read(name), [rows, columns], device, requiresGrad: false);
     }
 
     /// <summary>A layer normalization from <c>{name}.weight</c> and <c>{name}.bias</c> (recorded in <paramref name="layout"/>).</summary>
@@ -50,25 +59,22 @@ internal static class WhisperWeights
             throw new InvalidDataException($"The checkpoint's '{name}.weight' is {Tensor.FormatShape(shape)}; [{outputs}, {inputs}] was expected.");
         }
 
-        // Read as float32 values, as every other Whisper tensor is here (StoredWeights.Linear keeps a narrower stored type as
-        // stored; Whisper's layers, their layout record and its training take float32 values).
-        var linear = StoredWeights.Linear(StoredWeights.ForTraining(store), name, device);
+        var linear = StoredWeights.Linear(store, name, device);              // a weight of a type of its own kept as stored
         layout?.Add(name, linear);
         return linear;
     }
 
     /// <summary>
     /// The query, key and value projections of <paramref name="prefix"/> (<c>q_proj</c>, <c>k_proj</c>, <c>v_proj</c>) side
-    /// by side as one [dim, 3 · dim] layer for <see cref="MultiHeadAttention.FromWeights"/> (a key projection without a bias
-    /// gets zeros).
+    /// by side as one layer [dim → 3 · dim] for <see cref="MultiHeadAttention.FromWeights"/>
+    /// (<see cref="StoredWeights.FusedProjection"/>: weights of a type of their own kept as stored, their rows one after
+    /// another; a key projection without a bias gets zeros).
     /// </summary>
     public static Linear PackedQkv(ITensorStore store, string prefix, int dim, Device device, WhisperLayout? layout = null)
     {
-        var packed = new float[dim * 3 * dim];
-        var bias = new float[3 * dim];
-        bool anyBias = false;
         Span<bool> stored = stackalloc bool[3];
         string[] parts = ["q_proj", "k_proj", "v_proj"];
+        bool anyBias = false;
         for (int p = 0; p < 3; p++)
         {
             string name = prefix + parts[p] + ".weight";
@@ -78,21 +84,10 @@ internal static class WhisperWeights
                 throw new InvalidDataException($"The checkpoint's '{name}' is {Tensor.FormatShape(shape)}; [{dim}, {dim}] was expected.");
             }
 
-            var values = store.ReadTransposed(name);                          // [in, out]
-            for (int i = 0; i < dim; i++)
-            {
-                values.AsSpan(i * dim, dim).CopyTo(packed.AsSpan(i * 3 * dim + p * dim, dim));
-            }
-
-            string biasName = prefix + parts[p] + ".bias";
-            if (store.Contains(biasName))
-            {
-                store.Read(biasName).AsSpan(0, dim).CopyTo(bias.AsSpan(p * dim, dim));
-                anyBias = stored[p] = true;
-            }
+            anyBias |= stored[p] = store.Contains(prefix + parts[p] + ".bias");
         }
 
-        var linear = StoredWeights.Linear(packed, dim, 3 * dim, anyBias ? Tensor.Persistent(bias, [3 * dim], device, requiresGrad: true) : null, device);
+        var linear = StoredWeights.FusedProjection(store, [.. parts.Select(p => prefix + p)], dim, dim, anyBias, device, zeroMissingBiases: true);
         layout?.AddPacked(prefix, linear, dim, stored);
         return linear;
     }

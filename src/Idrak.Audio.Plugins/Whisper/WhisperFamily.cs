@@ -49,10 +49,12 @@ public sealed class WhisperFamily : ISpeechFamily
         var features = new LogMelFeatures(featureOptions);
         var device = checkpoint.Options.Device ?? Device.Default;
         var layout = new WhisperLayout();                                     // where each tensor went, for Save
-        var encoder = WhisperEncoder.Read(checkpoint.Tensors, config, device, "model.encoder.", layout);
+        // Each tensor in the checkpoint's own type (a bfloat16 one never widened), or float32 masters when read for training.
+        var store = checkpoint.Options.Trainable ? StoredWeights.ForTraining(checkpoint.Tensors) : checkpoint.Tensors;
+        var encoder = WhisperEncoder.Read(store, config, device, "model.encoder.", layout);
         try
         {
-            var decoder = WhisperDecoder.Read(checkpoint.Tensors, config, device, "model.decoder.", layout);
+            var decoder = WhisperDecoder.Read(store, config, device, "model.decoder.", layout);
             var source = new WhisperSource(folder, checkpoint.Config, generation, layout);
             return new WhisperRecognizer(config, tokenizer, features, encoder, decoder, device, checkpoint.Options.Cache, [.. checkpoint.Notes], source,
                 checkpoint.Options.Language, checkpoint.Options.Task);

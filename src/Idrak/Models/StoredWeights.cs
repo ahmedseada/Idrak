@@ -102,10 +102,13 @@ public static class StoredWeights
     /// <paramref name="bias"/>), side by side in order (q, k and v as attention reads them): weights of a type of their own
     /// kept as stored, their rows one after another ([parts · outputs, inputs], the same type for all); float32 ones read
     /// into the layer's values that train. Biases likewise: float32 values, or stored ones of a type holding one value a unit.
+    /// With <paramref name="zeroMissingBiases"/>, a part whose checkpoint stores no bias (Whisper's key projection) gives
+    /// zeros in its place, written in the type the other parts' biases are stored in; without it (the default) every part
+    /// needs its bias.
     /// </summary>
     /// <exception cref="InvalidDataException">A tensor is missing or of another shape.</exception>
     /// <exception cref="NotSupportedException">The projections mix float32 and stored weights or stored types, or a stored bias's type packs values in blocks.</exception>
-    public static Linear FusedProjection(ITensorStore store, IReadOnlyList<string> names, int inputs, int outputs, bool bias, Device? device = null)
+    public static Linear FusedProjection(ITensorStore store, IReadOnlyList<string> names, int inputs, int outputs, bool bias, Device? device = null, bool zeroMissingBiases = false)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(names);
@@ -114,13 +117,15 @@ public static class StoredWeights
         foreach (string name in names)
         {
             var shape = store.Contains(name + ".weight") ? store.ShapeOf(name + ".weight") : throw new InvalidDataException($"The checkpoint has no tensor '{name}.weight'.");
-            if (!shape.AsSpan().SequenceEqual([outputs, inputs]) || bias && !(store.Contains(name + ".bias") && store.ShapeOf(name + ".bias").AsSpan().SequenceEqual([outputs])))
+            bool hasBias = store.Contains(name + ".bias");
+            if (!shape.AsSpan().SequenceEqual([outputs, inputs])
+                || bias && (hasBias ? !store.ShapeOf(name + ".bias").AsSpan().SequenceEqual([outputs]) : !zeroMissingBiases))
             {
                 throw new InvalidDataException($"'{name}': the weight is {Tensor.FormatShape(shape)}{(bias ? " with a bias" : "")}; [{outputs}, {inputs}]{(bias ? $" and [{outputs}]" : "")} were expected.");
             }
         }
 
-        Tensor? fusedBias = bias ? Fused(store, names, ".bias", outputs, [parts * outputs], device) : null;
+        Tensor? fusedBias = bias ? Fused(store, names, ".bias", outputs, [parts * outputs], device, zeroMissingBiases) : null;
         try
         {
             if (Kept(store, names, ".weight") is { } type)
@@ -157,13 +162,20 @@ public static class StoredWeights
         }
     }
 
-    // The one stored type the tensors `names` + `suffix` share, null when every one is float32; refused when they mix.
-    private static IElementType? Kept(ITensorStore store, IReadOnlyList<string> names, string suffix)
+    // The one stored type the tensors `names` + `suffix` share, null when every one is float32; refused when they mix. With
+    // `skipMissing`, names the store lacks are left out (zeros take their place).
+    private static IElementType? Kept(ITensorStore store, IReadOnlyList<string> names, string suffix, bool skipMissing = false)
     {
         IElementType? kept = null;
-        int stored = 0;
+        int stored = 0, present = 0;
         foreach (string name in names)
         {
+            if (skipMissing && !store.Contains(name + suffix))
+            {
+                continue;
+            }
+
+            present++;
             if (KeptAsStored(store, name + suffix))
             {
                 var type = store.TypeOf(name + suffix);
@@ -177,17 +189,19 @@ public static class StoredWeights
             }
         }
 
-        return stored == 0 ? null : stored == names.Count ? kept
+        return stored == 0 ? null : stored == present ? kept
             : throw new NotSupportedException($"Of {string.Join(", ", names.Select(n => $"'{n}{suffix}'"))}, some are stored as {kept!.Name} and some as float32: one layer holds one type.");
     }
 
     // The 1-D tensors `names` + `suffix` ([count] each) one after another: float32 values that train, or stored bytes of a
-    // type holding one value a unit (whose bytes simply follow each other).
-    private static Tensor Fused(ITensorStore store, IReadOnlyList<string> names, string suffix, int count, int[] shape, Device device)
+    // type holding one value a unit (whose bytes simply follow each other). With `zeroMissing`, a name the store lacks gives
+    // `count` zeros, written in the stored type.
+    private static Tensor Fused(ITensorStore store, IReadOnlyList<string> names, string suffix, int count, int[] shape, Device device, bool zeroMissing = false)
     {
-        if (Kept(store, names, suffix) is { } type)
+        if (Kept(store, names, suffix, zeroMissing) is { } type)
         {
-            if (type.Description.UnitValues != 1 || type.ByteCount((long)count * names.Count) != names.Count * type.ByteCount(count))
+            long partBytes = type.ByteCount(count);
+            if (type.Description.UnitValues != 1 || type.ByteCount((long)count * names.Count) != names.Count * partBytes)
             {
                 throw new NotSupportedException($"'{names[0]}{suffix}' is stored as {type.Name}, whose values come in blocks: the parts' values cannot follow each other in one tensor.");
             }
@@ -196,6 +210,14 @@ public static class StoredWeights
             long at = 0;
             foreach (string name in names)
             {
+                if (zeroMissing && !store.Contains(name + suffix))
+                {
+                    var zeros = new float[count];
+                    type.Write(zeros, bytes.AsSpan(checked((int)at), checked((int)partBytes)));
+                    at += partBytes;
+                    continue;
+                }
+
                 var stored = store.ReadStored(name + suffix);
                 stored.CopyTo(bytes, at);
                 at += stored.Length;
@@ -204,10 +226,13 @@ public static class StoredWeights
             return Tensor.Stored(type, bytes, shape, device);
         }
 
-        var values = new float[count * names.Count];
+        var values = new float[count * names.Count];                         // a missing part's values stay zeros
         for (int part = 0; part < names.Count; part++)
         {
-            store.Read(names[part] + suffix).CopyTo(values, part * count);
+            if (!zeroMissing || store.Contains(names[part] + suffix))
+            {
+                store.Read(names[part] + suffix).CopyTo(values, part * count);
+            }
         }
 
         return Tensor.Persistent(values, shape, device, requiresGrad: true);

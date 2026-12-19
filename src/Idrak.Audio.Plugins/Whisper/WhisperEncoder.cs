@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Layers;
+using Idrak.Models;
 
 namespace Idrak.Audio.Plugins.Whisper;
 
@@ -106,7 +107,7 @@ public sealed class WhisperEncoder : Module
         }
 
         int kernel = shape[2];
-        var weight = Tensor.Persistent(store.Read(weightName), [outputs, inputs * kernel], device, requiresGrad: true);
+        var weight = StoredWeights.Parameter(store, weightName, [outputs, inputs * kernel], device);   // filters of a type of their own kept as stored
         Tensor? bias = store.Contains(name + ".bias") ? WhisperWeights.Vector(store, name + ".bias", outputs, device) : null;
         var conv = Conv2d.FromWeights(weight, bias, (1, kernel), (1, stride), (0, kernel / 2));
         layout?.Add(weightName, () => conv.Weight, [outputs, inputs, kernel]);           // [out, in · k] is [out, in, k] in memory

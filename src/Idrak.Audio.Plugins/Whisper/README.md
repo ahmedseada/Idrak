@@ -20,6 +20,9 @@ it states.
   checkpoint's `suppress_tokens` and `begin_suppress_tokens`; with timestamps, the family's timestamp rules (a timestamp
   opens and closes each phrase, never back in time) and segments read from the timestamp tokens.
 - **Language**: given (`TranscriptionOptions.Language`) or detected (one decoder step over the language tokens).
+- **Weights**: each tensor in the checkpoint's own type. A bfloat16 or float16 checkpoint is kept as stored, never
+  widened: the projections through `Linear.FromStored`, the packed query, key and value as one stored layer (the key's
+  missing bias written as zeros of the type), the tables, norms and convolution filters as stored tensors.
 
 ## Fine-tuning (plan 29)
 
@@ -27,6 +30,9 @@ it states.
 (and `idrak pretrain WHISPER --data transcripts.jsonl --audio clips --language ar` does from the command line), as
 transformers trains `WhisperForConditionalGeneration`:
 
+- **Loading for training**: `SpeechModelOptions.Trainable` reads every tensor as its float32 master copy, the values the
+  optimizer updates (a bfloat16 checkpoint fine-tunes from its own values). `SpeechTrainer` refuses a model that keeps
+  values as stored, which take no gradient; `idrak pretrain` and `SpeechTrainer.Resume` load for training.
 - **Labels**: the prompt after `<|startoftranscript|>` (`<|lang|><|task|><|notimestamps|>`), then the text's tokens; the
   decoder reads the start token and the labels and is taught each label and then the end token. The language and task
   come from `SpeechModelOptions.Language` and `.Task`, else from `generation_config.json`'s `language` and `task`; a
@@ -42,7 +48,7 @@ transformers trains `WhisperForConditionalGeneration`:
 
 ```csharp
 using var model = (WhisperRecognizer)SpeechModels.Load("models/whisper-small",
-    new SpeechModelOptions { Device = device, Language = "ar" });
+    new SpeechModelOptions { Device = device, Language = "ar", Trainable = true });
 var result = SpeechTrainer.Train(model, new SpeechSource(SpeechSources.Transcripts, ["train.jsonl"]),
     new SpeechSource(SpeechSources.Transcripts, ["dev.jsonl"]), new SpeechTrainingOptions { Steps = 500, LearningRate = 1e-5f }, "runs/whisper-ar");
 ```

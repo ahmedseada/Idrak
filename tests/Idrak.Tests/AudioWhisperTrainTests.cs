@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins.Whisper;
+using Idrak.Layers;
 using Idrak.Models;
 
 // Plan 29: fine-tuning Whisper. The plug-in's recognizer as an ISequenceSpeechModel on the fixture
@@ -18,6 +19,7 @@ internal abstract partial class DesktopTests : Tests
         ("audio whisper train: Save writes every stored tensor under its name bit for bit (float32), config.json, generation_config.json with the language and task, the tokenizer and preprocessor; the folder loads back with its language and the same encoder output", WhisperTrainSave),
         ("audio whisper train: a short SpeechTrainer run on tone speech lowers the loss, a clip longer than the 30 s segment is left out with a note, the checkpoint loads as Whisper in its language and transcribes", WhisperTrainRun),
         ("audio whisper train: idrak pretrain on a Whisper folder refuses without --language naming it; with --language ar two steps write a checkpoint under transformers' names", WhisperTrainCli),
+        ("audio whisper train: a bfloat16 copy of tiny-whisper loads kept as stored (every projection, table, norm and filter in bfloat16, none widened, the missing key bias as zeros), holds less device memory than the same values in float32, and transcribes as they do (encoder output and first-step logits within rounding, the same tokens); read for training (SpeechModelOptions.Trainable) it is float32 masters of the stored values that SpeechTrainer trains, and the kept copy is refused by the trainer naming the option", WhisperKeptAsStored),
     ];
 
     private static WhisperRecognizer TrainableWhisper(Device device, string? language = "ar", string? task = null, string? folder = null)
@@ -153,6 +155,102 @@ internal abstract partial class DesktopTests : Tests
             Check(trained is WhisperRecognizer { Language: "ar" }, $"the checkpoint loads as {trained.GetType().Name} in {(trained as WhisperRecognizer)?.Language}");
             var text = trained.Transcribe(AudioCodecs.Decode(Path.Combine(root, "data", "u000.wav")), new TranscriptionOptions { MaxTokens = 8 }).Text;
             Console.WriteLine($"    u000 '{texts[0]}' reads as '{text}'");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // A copy of tiny-whisper whose model.safetensors holds bfloat16 (`asValues`: the same bfloat16 values written as float32).
+    private static string BFloat16Whisper(string root, string name, bool asValues)
+    {
+        string folder = Path.Combine(root, name);
+        Directory.CreateDirectory(folder);
+        foreach (string file in Directory.EnumerateFiles(AudioData("tiny-whisper")))
+        {
+            File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+        }
+
+        RewriteSafetensors(Path.Combine(folder, "model.safetensors"), "BF16", Idrak.Abstraction.Types.BF16.Type, asValues ? (_, _) => true : null);
+        return folder;
+    }
+
+    private static void WhisperKeptAsStored(Device device)
+    {
+        string root = TempFolder("whisper-bf16");
+        try
+        {
+            string kept = BFloat16Whisper(root, "bf16", asValues: false), values = BFloat16Whisper(root, "values", asValues: true);
+            var bf16 = Idrak.Abstraction.Types.BF16.Type;
+
+            // Each load measured alone: the device bytes it holds once loaded and the peak while it loads.
+            (WhisperRecognizer Model, long Held, long Peak) Load(string folder, bool training = false)
+            {
+                device.Backend.ResetPeakMemoryUsage();
+                long before = device.Backend.GetMemoryUsage().InUse;
+                var model = (WhisperRecognizer)SpeechModels.Load(folder, new SpeechModelOptions
+                {
+                    Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech, Device = device, Language = "ar", Trainable = training,
+                });
+                var usage = device.Backend.GetMemoryUsage();
+                return (model, usage.InUse - before, usage.Peak - before);
+            }
+
+            var audio = AudioCodecs.Decode(AudioData("wav/pcm16.wav"));
+            var (prompt, greedy) = WhisperReference("greedy-ids");
+            float[] encoderValues, logitsValues;
+            int[] tokensValues;
+            long heldValues, peakValues;
+            {
+                var (reference, held, peak) = Load(values);
+                using var model = reference;
+                (heldValues, peakValues) = (held, peak);
+                using var mel = FixtureMel(device);
+                using var encoded = model.Encode(mel);
+                encoderValues = encoded.ToArray();
+                logitsValues = model.Logits(encoded, prompt);
+                tokensValues = [.. model.Transcribe(audio, new TranscriptionOptions { MaxTokens = greedy.Length }).Segments.SelectMany(s => s.Tokens)];
+            }
+
+            var (stored, heldKept, peakKept) = Load(kept);
+            using (stored)
+            {
+                // Nothing widened: every linear layer's weight, and every tensor the layers hold, in bfloat16.
+                var linears = stored.Network.Descendants().OfType<Linear>().ToList();
+                var notKept = linears.Where(l => l.TiedTo is null && l.Stored?.Type.Name != bf16.Name).Select(l => l.ToString()).ToList();
+                var widened = stored.Network.Parameters().Concat(stored.Network.Buffers()).Where(t => t.Type.Name != bf16.Name).Select(t => Tensor.FormatShape(t.Shape)).ToList();
+                Check(linears.Count > 0 && notKept.Count == 0 && widened.Count == 0,
+                    $"kept as stored: {linears.Count} linear layers, not bfloat16: {string.Join(", ", notKept)}; tensors not bfloat16: {string.Join(", ", widened)}");
+                Console.WriteLine($"    device bytes held once loaded: {heldKept} kept as bfloat16, {heldValues} as float32 ({(double)heldKept / heldValues:P0}); peak while loading {peakKept} and {peakValues}");
+                Check(heldKept < heldValues, $"the bfloat16 copy holds {heldKept} device bytes, the float32 one {heldValues}");
+
+                using var mel = FixtureMel(device);
+                using var encoded = stored.Encode(mel);
+                AssertClose(encoderValues, encoded.ToArray(), 1e-4f * Largest(encoderValues), $"the encoder output kept as bfloat16 on {device} against the same values in float32");
+                AssertClose(logitsValues, stored.Logits(encoded, prompt), 1e-4f * Largest(logitsValues), $"the first step's logits kept as bfloat16 on {device} against the same values in float32");
+                int[] tokens = [.. stored.Transcribe(audio, new TranscriptionOptions { MaxTokens = greedy.Length }).Segments.SelectMany(s => s.Tokens)];
+                Check(tokens.SequenceEqual(tokensValues), $"the transcription kept as bfloat16 [{string.Join(" ", tokens)}], in float32 [{string.Join(" ", tokensValues)}]");
+
+                var (transcripts, _) = ToneSpeech(Path.Combine(root, "data"), 4, 71);
+                var train = new SpeechSource(SpeechSources.Transcripts, [transcripts]);
+                var options = new SpeechTrainingOptions { Steps = 2, BatchSeconds = 4, LearningRate = 1e-3f, WarmupFraction = 0f, Seed = 3, FeatureCache = FeatureCaches.Memory };
+                ThrowsNaming<ArgumentException>(() => SpeechTrainer.Train(stored, train, null, options, Path.Combine(root, "refused")),
+                    "the kept copy trained", "as its checkpoint stores them", "SpeechModelOptions.Trainable");
+
+                // Read for training: float32 masters of the stored values (the float32 copy's output bit for bit), which train.
+                var (trainable, _, _) = Load(kept, training: true);
+                using (trainable)
+                {
+                    Check(!StoredWeights.HoldsStored(trainable.Network) && trainable.Network.Parameters().All(t => t.Type.Name == Idrak.Abstraction.Types.F32.Type.Name),
+                        "read for training, a tensor is still kept as stored");
+                    using var mel2 = FixtureMel(device);
+                    using var again = trainable.Encode(mel2);
+                    AssertClose(encoderValues, again.ToArray(), 0f, "the encoder output of the float32 masters against the float32 copy's");
+                    var result = SpeechTrainer.Train(trainable, train, null, options, Path.Combine(root, "run"));
+                    Check(result.Steps == 2 && result.Losses.All(float.IsFinite), $"the run from the bfloat16 copy: {result.Steps} steps, losses {string.Join(", ", result.Losses)}");
+                }
+            }
         }
         finally
         {
