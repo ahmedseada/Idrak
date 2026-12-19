@@ -65,16 +65,11 @@ public sealed class WoffWriter : IFontWriter
         }
     }
 
-    // Picking the font writers by name is not on the new design yet. The default, the library's "truetype"
-    // (TrueTypeWriter), is reached directly; another name stops.
-    private static readonly TrueTypeWriter TrueType = new();
-
-    private static IFontWriter WriterNamed(string name) =>
-        name.Equals(TrueTypeWriter.WriterName, StringComparison.OrdinalIgnoreCase) ? TrueType
-        : throw new NotSupportedException($"The font writer '{name}' by name is not on the new design yet.");
+    /// <summary>Font writers of the caller's own, asked by their names before the library's (<see cref="FontFiles.Writer"/>) when <see cref="SfntWriter"/> names one.</summary>
+    public IReadOnlyList<IFontWriter> Writers { get; init; } = [];
 
     /// <inheritdoc/>
-    /// <exception cref="NotSupportedException"><see cref="SfntWriter"/> names a writer other than the default, "truetype": a font writer by name is not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException"><see cref="SfntWriter"/> names a writer that is not registered (the library's "truetype", or one of <see cref="Writers"/>).</exception>
     /// <exception cref="NotSupportedException">The sfnt writer refuses the face (its message says what it cannot hold).</exception>
     /// <exception cref="InvalidDataException">The sfnt writer wrote no sfnt font.</exception>
     public void Write(IFontFace face, Stream destination, FontWriteOptions options)
@@ -83,7 +78,7 @@ public sealed class WoffWriter : IFontWriter
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(options);
         using var sfnt = new MemoryStream();
-        WriterNamed(SfntWriter).Write(face, sfnt, options);
+        FontFiles.Writer(SfntWriter, Writers).Write(face, sfnt, options);
         if (!sfnt.TryGetBuffer(out ArraySegment<byte> written))
         {
             written = sfnt.ToArray();

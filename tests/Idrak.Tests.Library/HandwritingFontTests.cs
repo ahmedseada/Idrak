@@ -9,7 +9,7 @@ using Idrak.Imaging;
 using Idrak.Imaging.Shaping;
 using Idrak.PluginTests;
 
-// Plan 38, phase F0: the handwriting contracts (outline tracers' and glyph sources' values, the glyph source suite),
+// Plan 38, phase F0: the handwriting contracts (outline tracers by name, outline tracers' and glyph sources' values, their suites),
 // checked on the outside toys (tests/Idrak.PluginTests) and on broken ones of the test's own; and the face made from
 // glyphs (MadeFontFace), read back, shaped and read from several threads. Its export to .ttf waits for plan 28's
 // TrueType writer (F3 tests it).
@@ -17,9 +17,12 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] OutlineTracerGroup =
     [
+        ("outline tracers: a tracer of the test's own handed over is found by its name in any case before the library's; contour is the library's; a name neither has is refused naming the library's and the handed-over ones", OutlineTracerChooser),
         ("outline tracers: coverage is checked on the way in (its size, every value from 0 to 1, naming the pixel), finds its ink's box in the same pass and crops a part; a placement maps pixels and font units both ways", GlyphCoverageValues),
+        ("outline tracers: the suite passes on the outside toy tracer (its defaults, another level, DejaVu's glyphs) and fails a tracer that fills holes, one that traces every run twice, one that inks empty coverage, one that leaves y down and one that takes any option", OutlineTracerSuiteCatches),
         ("outline tracers: contour's time and managed allocation per glyph at a sheet cell's size (96 px per em, the first trace apart from warm ones) and its points per outline before and after simplification, measured; a warm trace allocates its outline and little else", ContourTracerMeasured),
-        ("outline tracers: contour's options are read in any case and refused naming the key or the range (a key it does not take, a level neither auto nor from 0.01 to 0.99, a tolerance, corner or smoothing out of range); its promised tolerance is its simplification plus the most its level's edge strays; no placement is refused, no ink is no outline", ContourTracerOptions),
+        ("outline tracers: contour is the library's tracer (by its name in any case); its options are read in any case and refused naming the key or the range (a key it does not take, a level neither auto nor from 0.01 to 0.99, a tolerance, corner or smoothing out of range); its promised tolerance is its simplification plus the most its level's edge strays; no placement is refused, no ink is no outline", ContourTracerOptions),
+        ("outline tracers: contour passes the tracer suite with its defaults and three other settings, on the suite's shapes and on glyphs of DejaVu, Amiri, Reem Kufi and Cairo (holes, sharp and smooth turns)", ContourTracerSuite),
         ("outline tracers: contour's glyphs of the four fonts at 24, 48 and 96 px per em, drawn again: every pixel centre is inside the outline exactly when its coverage reaches the level, with one winding; the coverage differs by at most the promised tolerance along the outline's length; holes kept turning the other way; fewer points than the traced boundary", ContourTracerRoundTrip),
         ("outline tracers: Otsu's threshold, moved to ImageThresholds for every package, gives Foreground.Otsu's results unchanged: bit for bit the method written out as loops, on no values, blank, uniform, 8-bit grey, two-level and noisy values and the vision canvases, and a page's foreground threshold", OtsuMovedUnchanged),
     ];
@@ -40,6 +43,21 @@ internal abstract partial class Tests
     ];
 
     private const string LetterText = "Thank you for your letter of 12 May.";
+
+    internal static void OutlineTracerChooser(Device device)
+    {
+        CpuOnly(device);
+        var mine = new ToyOutlineTracer("test-runs");
+        var contour = new ToyOutlineTracer(OutlineTracers.Contour);
+        Check(ReferenceEquals(LibraryOutlineTracers.Of("TEST-RUNS", [mine]), mine) && ReferenceEquals(LibraryOutlineTracers.Find(" test-runs ", [mine]), mine)
+              && LibraryOutlineTracers.Find("test-runs") is null && LibraryOutlineTracers.Names.SequenceEqual([OutlineTracers.Contour]),
+            "handed over, found by its name in any case");
+        Check(ReferenceEquals(LibraryOutlineTracers.Of("Contour"), LibraryOutlineTracers.Contour) && LibraryOutlineTracers.Contour.Name == OutlineTracers.Contour
+              && ReferenceEquals(LibraryOutlineTracers.Of(OutlineTracers.Contour, [contour]), contour),
+            "contour is the library's; a handed-over one of its name is asked first");
+        ThrowsNaming<NotSupportedException>(() => LibraryOutlineTracers.Of("a-tracer-nobody-has", [mine]), "a name neither has",
+            "'a-tracer-nobody-has' is not registered", "the library's: contour", "handed over: test-runs");
+    }
 
     internal static void GlyphCoverageValues(Device device)
     {
@@ -72,6 +90,28 @@ internal abstract partial class Tests
             $"pixels to units and back: ({ux}, {uy}), ({px}, {py})");
         Check(!new OutlinePlacement(0f, 0f, 0f).IsValid && !new OutlinePlacement(1f, float.NaN, 0f).IsValid && !new OutlinePlacement(float.PositiveInfinity, 0f, 0f).IsValid,
             "a placement with no scale, or not finite, is not valid");
+    }
+
+    internal static void OutlineTracerSuiteCatches(Device device)
+    {
+        CpuOnly(device);
+        var toy = new ToyOutlineTracer();
+        var face = SubsetFace();
+        var outlines = "aegB8%&".Select(c => face.Outline(face.Glyph(c))).ToList();
+        var rasterizer = new CoverageRasterizer();
+        Conformance.CheckOutlineTracer(toy, rasterizer, outlines, face.Metrics.UnitsPerEm, [PageOptionsOf((ToyOutlineTracer.LevelKey, "0.3"))]).ThrowIfFailed();
+
+        void Fails(IOutlineTracer broken, string property)
+        {
+            var report = Conformance.CheckOutlineTracer(broken, rasterizer);
+            Check(!report.Passed && report.Failures.Any(f => f.Check == property), $"{property} is not caught:\n{report}");
+        }
+
+        Fails(new BrokenTracer(toy, "fills holes"), "holes kept");
+        Fails(new BrokenTracer(toy, "twice"), "one winding");
+        Fails(new BrokenTracer(toy, "inks blank"), "coverage with no ink gives an empty outline");
+        Fails(new BrokenTracer(toy, "y down"), "drawn and traced back within the promised tolerance");
+        Fails(new BrokenTracer(toy, "greedy"), "an option it does not take is refused");
     }
 
     internal static void LabelledGlyphValues(Device device)
@@ -330,6 +370,65 @@ internal abstract partial class Tests
         }
 
         return builder.Build();
+    }
+
+    // The outside toy tracer broken one way, to prove the suite catches it.
+    private sealed class BrokenTracer(ToyOutlineTracer toy, string how) : IOutlineTracer
+    {
+        public string Name => $"broken ({how})";
+
+        public OutlineTracerSettings Read(IReadOnlyDictionary<string, string> options) =>
+            how == "greedy" ? toy.Read(PageOptions.None) : toy.Read(options);
+
+        public float Tolerance(OutlineTracerSettings settings) => toy.Tolerance(settings);
+
+        public GlyphOutline Trace(GlyphCoverage coverage, OutlinePlacement placement, OutlineTracerSettings settings)
+        {
+            switch (how)
+            {
+                case "fills holes":
+                {
+                    // Each row inked from its first ink to its last.
+                    var values = coverage.Values.ToArray();
+                    for (int y = 0; y < coverage.Height; y++)
+                    {
+                        var row = values.AsSpan(y * coverage.Width, coverage.Width);
+                        int first = row.IndexOfAnyExcept(0f), last = row.LastIndexOfAnyExcept(0f);
+                        if (first >= 0)
+                        {
+                            row[first..(last + 1)].Fill(1f);
+                        }
+                    }
+
+                    return toy.Trace(new GlyphCoverage(values, coverage.Width, coverage.Height), placement, settings);
+                }
+
+                case "twice":
+                {
+                    var once = toy.Trace(coverage, placement, settings);
+                    return once.IsEmpty ? once : new GlyphOutline([.. once.Verbs.Span, .. once.Verbs.Span], [.. once.Points.Span, .. once.Points.Span]);
+                }
+
+                case "inks blank":
+                    return coverage.IsBlank
+                        ? new GlyphOutline([OutlineVerb.Move, OutlineVerb.Line, OutlineVerb.Line, OutlineVerb.Close], [0f, 0f, 100f, 0f, 50f, 100f])
+                        : toy.Trace(coverage, placement, settings);
+                case "y down":
+                {
+                    var traced = toy.Trace(coverage, placement, settings);
+                    float[] points = traced.Points.ToArray();
+                    for (int i = 1; i < points.Length; i += 2)
+                    {
+                        points[i] = -points[i];
+                    }
+
+                    return traced.IsEmpty ? traced : new GlyphOutline(traced.Verbs.ToArray(), points);
+                }
+
+                default:
+                    return toy.Trace(coverage, placement, settings);
+            }
+        }
     }
 
     // The outside toy source broken one way, to prove the suite catches it.

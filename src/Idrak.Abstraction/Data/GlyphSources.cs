@@ -173,7 +173,8 @@ public interface IGlyphSource
 }
 
 /// <summary>
-/// The glyph sources. Picking one by its name is not on the new design yet.
+/// The glyph sources. The library holds none: a caller makes its own (<see cref="IGlyphSource"/>) and asks it directly;
+/// nothing picks one by its name.
 /// </summary>
 public static class GlyphSources
 {

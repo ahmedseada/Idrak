@@ -97,24 +97,9 @@ internal sealed class TracedFontMaker : IFontMaker
         return options.Count == 0 ? Defaults : new Settings(options);
     }
 
-    // Picking the outline tracer by name, and the mapper the font maps name, is not on the new design yet. The defaults are reached directly: the
-    // "contour" tracer (FontMakerRequest.Tracer's default) and the "opentype" mapper (FontMaps.Mapper's default); another
-    // name stops.
-    private static readonly ContourTracer Contour = new();
-
-    private static readonly OpenTypeFontMapper OpenType = new();
-
-    private static IOutlineTracer TracerNamed(string name) =>
-        name.Equals(OutlineTracers.Contour, StringComparison.OrdinalIgnoreCase) ? Contour
-        : throw new NotSupportedException($"The outline tracer '{name}' by name is not on the new design yet.");
-
-    // The face the map makes of the made face, given for it (no detection), as FontMaps applied a map: the glyphs it lacks
-    // drawn as FontMaps.Drawing says.
-    private static IFontFace Apply(IFontFace face, FontMap map) =>
-        !FontMaps.Mapper.Equals(FontMappers.OpenType, StringComparison.OrdinalIgnoreCase)
-            ? throw new NotSupportedException($"{map.Source}: applying a font map through the font mapper '{FontMaps.Mapper}' by name is not on the new design yet.")
-            : OpenType.Map(face, map, detect: false, FontMaps.Drawing)
-              ?? throw new InvalidDataException($"{map.Source}: none of the map's {map.Letters.Count} letters is in the font {face.Family} {face.Style}.");
+    // The face the map makes of the made face, given for it (no detection), as FontMaps applied a map: through the mapper
+    // FontMaps.Mapper names (FontFiles.Mapper's fixed switch), the glyphs it lacks drawn as FontMaps.Drawing says.
+    private static IFontFace Apply(IFontFace face, FontMap map) => FontFiles.Map(face, map);
 
     /// <inheritdoc/>
     public MadeFont Make(FontMakerRequest request)
@@ -129,7 +114,7 @@ internal sealed class TracedFontMaker : IFontMaker
 
         int upem = own.UnitsPerEm;
         double window = own.MarkWindow * upem;
-        var tracer = TracerNamed(request.Tracer);
+        var tracer = LibraryOutlineTracers.Of(request.Tracer, request.Tracers);   // the caller's of that name first, then the library's
         var tracerSettings = tracer.Read(request.TracerOptions ?? PageOptions.None);
 
         // Every glyph traced and its ink measured, independent of the others: on several threads (rule 79).

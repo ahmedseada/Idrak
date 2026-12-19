@@ -132,7 +132,8 @@ public interface IFontWriter
 
 /// <summary>
 /// The font file writers. The library's (Idrak.Imaging): "truetype" (.ttf, whole fonts and subsets, the format Idrak
-/// works from). Picking one by its name is not on the new design yet.
+/// works from). Idrak.Imaging's <c>FontFiles.Writer</c> gives one by its name and <c>FontFiles.WriterFor</c> by a file's
+/// extension, a caller's own (handed over in a list) asked first; another is not registered.
 /// </summary>
 public static class FontWriters
 {

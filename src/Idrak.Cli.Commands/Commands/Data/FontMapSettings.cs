@@ -43,9 +43,23 @@ internal sealed class FontMapSettings : IDisposable
     /// <summary>The value options this adds to a command.</summary>
     public static IReadOnlyCollection<string> Options => ["--font-map", "--font-maps"];
 
-    /// <summary>What the font commands' help and messages name: the extensions of Idrak.Imaging's font formats (FontFiles.Formats).</summary>
+    // The tool's own imaging package's font formats (Idrak.Imaging.Plugins, which the tool references): WOFF. Made when
+    // asked, so its settings (IDRAK_WOFF_MAX_BYTES) are read then, a bad value refused naming the variable.
+    private static IFontFormat[] ToolFormats() => [new Idrak.Imaging.Plugins.Fonts.WoffFormat()];
+
+    // The extensions the tool's imaging package's formats read (for help, which makes no format).
+    private static readonly string[] ToolExtensions = [".woff"];
+
+    /// <summary>
+    /// The font formats the font commands read with, in the order a file is offered to them: the plug-ins' (<c>-P</c>),
+    /// Idrak.Imaging's (FontFiles.Formats), then the tool's imaging package's (WOFF).
+    /// </summary>
+    public static IReadOnlyList<IFontFormat> Formats(CommandContext context) =>
+        [.. context.Plugins.OfType<IFontFormat>(), .. Idrak.Imaging.FontFiles.Formats, .. ToolFormats()];
+
+    /// <summary>What the font commands' help and messages name: the extensions of Idrak.Imaging's font formats and the tool's imaging package's.</summary>
     public static string FontFiles() =>
-        string.Join(", ", Idrak.Imaging.FontFiles.Formats.SelectMany(f => f.Extensions).Select(e => e.ToLowerInvariant()).Distinct());
+        string.Join(", ", Idrak.Imaging.FontFiles.Formats.SelectMany(f => f.Extensions).Concat(ToolExtensions).Select(e => e.ToLowerInvariant()).Distinct());
 
     /// <summary>Applies the command's font map options; dispose the result to put the settings back.</summary>
     /// <exception cref="UsageException">A map file that is not valid, or a setting that is not known or not valid.</exception>

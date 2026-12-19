@@ -48,8 +48,14 @@ public sealed record FontMakerRequest(FoundGlyphs Glyphs, string Family, FontMak
     /// <summary>More name strings the caller gives (a designer, a licence), or null.</summary>
     public IReadOnlyDictionary<FontNameKind, string>? Names { get; init; }
 
-    /// <summary>The outline tracer each glyph's ink is traced with, by name (<see cref="OutlineTracers"/>; <see cref="OutlineTracers.Contour"/> unless set).</summary>
+    /// <summary>
+    /// The outline tracer each glyph's ink is traced with, by name (names ignore case): the first of <see cref="Tracers"/>
+    /// of that name, else the library's (<see cref="OutlineTracers"/>; <see cref="OutlineTracers.Contour"/> unless set).
+    /// </summary>
     public string Tracer { get; init; } = OutlineTracers.Contour;
+
+    /// <summary>Outline tracers of the caller's own, asked by their <see cref="IOutlineTracer.Name"/> before the library's (none unless set).</summary>
+    public IReadOnlyList<IOutlineTracer> Tracers { get; init; } = [];
 
     /// <summary>The tracer's options (its own keys), or null for its defaults.</summary>
     public IReadOnlyDictionary<string, string>? TracerOptions { get; init; }
@@ -125,6 +131,9 @@ public sealed record MadeFont(IFontFace Face, FontMap Map, MadeFontMetrics Metri
 /// </summary>
 public interface IFontMaker
 {
+    /// <summary>The maker's name (names ignore case).</summary>
+    string Name { get; }
+
     /// <summary>The maker's settings from <paramref name="options"/> (its own keys, <c>Keys</c>; defaults for those not given).</summary>
     /// <exception cref="ArgumentException">A key it does not take (the message names its keys), or a bad
     /// value.</exception>
@@ -138,8 +147,8 @@ public interface IFontMaker
 /// <summary>
 /// The name of the library's font maker (Idrak.Imaging): "traced" (<see cref="Traced"/>: each glyph
 /// traced, the metrics and advances measured from the ink, the forms, ligatures, marks and alternates made into a font
-/// map's layout tables, the digits and marks the glyphs lack drawn). Picking one by its name is not on the new design
-/// yet.
+/// map's layout tables, the digits and marks the glyphs lack drawn). Idrak.Imaging's <c>LibraryFontMakers.Of</c> gives
+/// one by its name, a caller's own (handed over in a list) asked first; another name is not registered.
 /// </summary>
 public static class FontMakers
 {

@@ -24,18 +24,11 @@ internal sealed class PdfWriterFont
     /// <summary>The font writer the programs are written with.</summary>
     public const string ProgramWriter = "truetype";
 
-    // Looking up the reading orders and the font writers by name is not on the new design yet. The ones the writer uses
-    // are reached directly: the "bidi" order (Idrak.Imaging's BidiReadingOrder) and the "truetype" font writer
-    // (Idrak.Imaging's TrueTypeWriter); another name stops.
-    private static readonly Idrak.Imaging.Shaping.BidiReadingOrder Bidi = new();
+    // The reading order a run's direction is asked of: the library's "bidi" (Idrak.Imaging's LibraryReadingOrders).
+    private static readonly IReadingOrder Bidi = Idrak.Imaging.Shaping.LibraryReadingOrders.Of(ReadingOrders.Bidi);
 
-    private static readonly Idrak.Imaging.TrueTypeWriter TrueType = new();
-
-    private static IReadingOrder OrderNamed(string name) =>
-        name.Equals(ReadingOrders.Bidi, StringComparison.OrdinalIgnoreCase) ? Bidi : throw new NotSupportedException($"The reading order '{name}' by name is not on the new design yet.");
-
-    private static IFontWriter WriterNamed(string name) =>
-        name.Equals(ProgramWriter, StringComparison.OrdinalIgnoreCase) ? TrueType : throw new NotSupportedException($"The font writer '{name}' by name is not on the new design yet.");
+    // The writer the programs are written with: the library's ProgramWriter (Idrak.Imaging's FontFiles.Writer).
+    private static readonly IFontWriter ProgramFontWriter = Idrak.Imaging.FontFiles.Writer(ProgramWriter);
 
     // How far ahead a glyph looks for its character when aligning a run.
     private const int Window = 8;
@@ -150,7 +143,7 @@ internal sealed class PdfWriterFont
 
         int forward = Anchors(glyphs, characters, reversed: false, null), backward = Anchors(glyphs, characters, reversed: true, null);
         bool reversed = backward > forward
-                        || (backward == forward && forward == 0 && OrderNamed(ReadingOrders.Bidi).RightToLeft(text) == true);
+                        || (backward == forward && forward == 0 && Bidi.RightToLeft(text) == true);
         var anchors = new List<(int Glyph, int Character)>();
         Anchors(glyphs, characters, reversed, anchors);
 
@@ -265,7 +258,7 @@ internal sealed class PdfWriterFont
                 : new FontWriteOptions { Glyphs = used, KeepLayout = false };
             using (var sink = new PdfBufferStream(bytes.Buffer))
             {
-                WriterNamed(ProgramWriter).Write(Face, sink, options);
+                ProgramFontWriter.Write(Face, sink, options);
             }
 
             file.BeginStream(program).Raw("/Length1 "u8).Integer(bytes.Length);

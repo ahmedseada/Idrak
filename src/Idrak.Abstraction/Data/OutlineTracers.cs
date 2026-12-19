@@ -177,6 +177,9 @@ public class OutlineTracerSettings
 /// </summary>
 public interface IOutlineTracer
 {
+    /// <summary>The tracer's name (names ignore case): what a font maker's request names it by (<see cref="FontMakerRequest.Tracer"/>).</summary>
+    string Name { get; }
+
     /// <summary>The tracer's settings from <paramref name="options"/> (its own keys, <c>Keys</c>; defaults for those not given).</summary>
     /// <exception cref="ArgumentException">A key it does not take (the message names its keys), or a bad
     /// value.</exception>
@@ -199,7 +202,8 @@ public interface IOutlineTracer
 /// <summary>
 /// The name of the library's outline tracer (Idrak.Imaging): "contour" (<see cref="Contour"/>: the ink's edge at a
 /// level, Otsu's unless set, traced in one pass, simplified into lines and quadratic curves with its corners kept).
-/// Picking one by its name is not on the new design yet.
+/// Idrak.Imaging's <c>LibraryOutlineTracers.Of</c> gives one by its name, a caller's own (handed over in a list) asked
+/// first; another name is not registered.
 /// </summary>
 public static class OutlineTracers
 {

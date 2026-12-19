@@ -90,7 +90,11 @@ internal abstract partial class Tests
     internal static void ContourTracerOptions(Device device)
     {
         CpuOnly(device);
-        var tracer = new ContourTracer();
+        var tracer = (ContourTracer)LibraryOutlineTracers.Of("CONTOUR");
+        Check(ReferenceEquals(tracer, LibraryOutlineTracers.Contour) && tracer.Name == OutlineTracers.Contour && LibraryOutlineTracers.Names.Contains(OutlineTracers.Contour)
+              && tracer.Summary.StartsWith("the ink's edge at a level", StringComparison.Ordinal),
+            $"the library's tracer: {tracer.Name}: {tracer.Summary}");
+
         ThrowsNaming<ArgumentException>(() => tracer.Read(PageOptionsOf(("trace-speed", "1"))), "a key it does not take", "'trace-speed'",
             "trace-threshold, trace-simplify, trace-corner, trace-smoothing");
         ThrowsNaming<ArgumentException>(() => tracer.Read(PageOptionsOf((ContourTracer.ThresholdKey, "1.5"))), "a level past 0.99",
@@ -127,6 +131,23 @@ internal abstract partial class Tests
         var (minX, minY, maxX, maxY) = dot.Bounds();
         Check(!dot.IsEmpty && dot.Verbs.Span[0] == OutlineVerb.Move && dot.Verbs.Span[^1] == OutlineVerb.Close && minX >= 1f && maxX <= 5f && minY >= 1f && maxY <= 5f,
             string.Create(CultureInfo.InvariantCulture, $"one inked pixel at (1, 1), two units a pixel: a contour round it within half a pixel, ({minX}, {minY}) to ({maxX}, {maxY})"));
+    }
+
+    internal static void ContourTracerSuite(Device device)
+    {
+        CpuOnly(device);
+        var tracer = LibraryOutlineTracers.Contour;
+        IReadOnlyList<IReadOnlyDictionary<string, string>> settings =
+        [
+            PageOptionsOf((ContourTracer.ThresholdKey, "0.5"), (ContourTracer.SimplifyKey, "0.25")),
+            PageOptionsOf((ContourTracer.SimplifyKey, "1.5"), (ContourTracer.CornerKey, "45"), (ContourTracer.SmoothingKey, "3")),
+            PageOptionsOf((ContourTracer.ThresholdKey, "0.3"), (ContourTracer.SimplifyKey, "0")),
+        ];
+        foreach (var (font, unitsPerEm, glyphs) in TracerFonts())
+        {
+            var report = Conformance.CheckOutlineTracer(tracer, new CoverageRasterizer(), [.. glyphs.Select(g => g.Outline)], unitsPerEm, settings);
+            Check(report.Passed, $"{font}'s glyphs:\n{report}");
+        }
     }
 
     internal static void ContourTracerRoundTrip(Device device)

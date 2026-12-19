@@ -766,11 +766,13 @@ public static class SyntheticPages
         : File.Exists(value) ? Idrak.Abstraction.Text.RuleTextHabits.Read(value) : HabitsNamed(value);
 
     /// <summary>
-    /// The fonts in <paramref name="folder"/> and its subfolders (.ttf, .otf, .ttc; every face of a collection), read through
-    /// Idrak.Imaging's font formats and mapped (FontFiles.ReadFolder): <paramref name="maps"/> tried before the library's.
+    /// The fonts in <paramref name="folder"/> and its subfolders whose extension one of <paramref name="formats"/> lists
+    /// (null: Idrak.Imaging's, .ttf, .otf, .ttc; every face of a collection), read through those formats and mapped
+    /// (FontFiles.ReadFolder): <paramref name="maps"/> tried before the library's.
     /// </summary>
     /// <exception cref="InvalidDataException">A font file none of the formats takes, a damaged one, or a map beside one that is not valid.</exception>
-    public static IReadOnlyList<IFontFace> Fonts(string folder, IReadOnlyList<FontMap>? maps = null) => Idrak.Imaging.FontFiles.ReadFolder(folder, null, maps);
+    public static IReadOnlyList<IFontFace> Fonts(string folder, IReadOnlyList<FontMap>? maps = null, IReadOnlyList<IFontFormat>? formats = null) =>
+        Idrak.Imaging.FontFiles.ReadFolder(folder, formats, maps);
 
     /// <summary>The page a record's answer makes as variant <paramref name="variant"/> of record <paramref name="record"/>.</summary>
     /// <exception cref="InvalidDataException">The answer has no page text, or no font has its characters.</exception>

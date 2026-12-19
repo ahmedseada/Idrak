@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Testing;
 using Idrak.Imaging;
 using Idrak.Imaging.Shaping;
 
@@ -343,6 +344,9 @@ internal abstract partial class DesktopTests
             Directory.Delete(folder, recursive: true);
         }
 
+        static IFontFace Apply(IFontFace face) => FontFiles.Map(face);
+        Conformance.CheckFontMapper(new OpenTypeFontMapper(), RawFace("MCS-HAND"), LibraryMap(PuaMap), FontFiles.Read(FontData("arabic/amiri.ttf")).Single(), Apply).ThrowIfFailed();
+        Conformance.CheckFontMapper(new OpenTypeFontMapper(), RawFace("FS_Hand_Style"), LibraryMap(NamesMap), FontFiles.Read(FontData("arabic/cairo.ttf")).Single(), Apply).ThrowIfFailed();
     }
 
     // The exception the call throws (a failed check when it throws none).
@@ -827,5 +831,48 @@ internal abstract partial class DesktopTests
 
         double angle = 0.5 * Math.Atan2(2 * cxy, cxx - cyy) * 180 / Math.PI;
         return angle > 90 ? angle - 180 : angle < -90 ? angle + 180 : angle;
+    }
+
+    private static void LegacyFontsSynth(Device device)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-legacy-synth-{Guid.NewGuid():N}");
+        try
+        {
+            string legacy = Path.Combine(folder, "legacy"), all = Path.Combine(folder, "all");
+            Directory.CreateDirectory(legacy);
+            Directory.CreateDirectory(all);
+            foreach (string name in LegacyFonts)
+            {
+                File.Copy(FontData($"arabic/{name}.ttf"), Path.Combine(legacy, $"{name}.ttf"));
+                File.Copy(FontData($"arabic/{name}.ttf"), Path.Combine(all, $"{name}.ttf"));
+            }
+
+            foreach (string name in UnicodeControls)
+            {
+                File.Copy(FontData($"arabic/{name}.ttf"), Path.Combine(all, $"{name}.ttf"));
+            }
+
+            foreach (var (fonts, text) in new[] { (legacy, "١٠ مينا ناجي عطية 6 10 7 23 صفر"), (all, "لا إله إلا الله، مينا ناجي عطية ١٠ ٢٣") })
+            {
+                string input = Path.Combine(folder, "text.txt");
+                File.WriteAllText(input, text + "\n---\n" + text + "\n", new UTF8Encoding(false));
+                string output = Path.Combine(folder, Path.GetFileName(fonts), "pages.jsonl");
+                var (code, stdout, stderr) = SynthCli(["data", "synth", input, "-o", output, "--fonts", fonts, "--layout", "plain", "--scan", "none", "--page", "crop=1", "-n", "1", "-j"]);
+                Check(code == 0, $"{Path.GetFileName(fonts)}: exit {code}: {stderr}");
+                var json = JsonNode.Parse(stdout)!;
+                Check((int)json["pages"]! == 2 && json["skipped"]!.AsArray().Count == 0, $"{Path.GetFileName(fonts)}: {json["pages"]} pages, left out: {json["skipped"]!.ToJsonString()}");
+                Check(!stderr.Contains("no font has", StringComparison.Ordinal) && !stdout.Contains("no font has", StringComparison.Ordinal), $"{Path.GetFileName(fonts)}: {stdout}");
+            }
+
+            var off = SynthCli(["data", "synth", Path.Combine(folder, "text.txt"), "-o", Path.Combine(folder, "off", "pages.jsonl"), "--fonts", legacy, "--font-maps", "builtin=off", "-n", "1", "-j"]);
+            Check(off.Code != 0 || JsonNode.Parse(off.Out)!["skipped"]!.AsArray().Count > 0, $"the library's maps off: the legacy fonts draw nothing: exit {off.Code}");
+            var bad = SynthCli(["data", "synth", Path.Combine(folder, "text.txt"), "-o", Path.Combine(folder, "bad", "pages.jsonl"), "--fonts", legacy, "--font-maps", "colour=red"]);
+            Check(bad.Code == 2 && bad.Err.Contains("colour", StringComparison.Ordinal), $"an unknown setting: exit {bad.Code} {bad.Err}");
+            Check(FontMaps.Builtin && FontMaps.Drawing == new FontMapDrawing(), "the command puts the settings back");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }

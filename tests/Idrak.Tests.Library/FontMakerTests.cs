@@ -16,11 +16,13 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] FontMakerGroup =
     [
         ("made fonts: making a face from a sheet's worth of glyphs, measured: the first make apart from warm ones, time per glyph on every core and on one thread (the same face both ways), and managed allocation", MadeFontMeasured),
+        ("font makers: a maker of the test's own handed over is found by its name in any case before the library's; traced is the library's; a name neither has is refused naming the library's and the handed-over ones; a request's tracer is the caller's of its name before the library's, another refused naming both", FontMakerChooser),
         ("font makers: traced's options are read in any case and refused naming the key or the range (a key it does not take, units per em, a side bearing, an ink share, a script or feature tag, a character to measure, threads); a request needs glyphs and a family; no glyphs is refused", FontMakerOptions),
+        ("font makers: the suite passes on traced (DejaVu's sheet with its defaults and with other settings, Cairo's joined sheet) and fails a maker that drops a character, one that leaves y down, one whose advances are narrower than the ink, one that answers differently each time, one that drops a fill unreported and one that takes any option", FontMakerSuiteCatches),
         ("made fonts: a sheet filled with DejaVu's glyphs (letters, punctuation, the fi, fl and ffi ligatures, second fills of a and e), traced with contour, makes a face whose generic lines shape like DejaVu's glyph for glyph by role; its ascender, descender and x-height within 0.02 em of the same measures on DejaVu's own outlines, its x-height within 0.03 em of DejaVu's x; every advance its ink and a side bearing of half the pen either side", MadeFontFromLatinSheet),
         ("made fonts: a sheet filled with Cairo's letters in the forms the test's data gives, lam-alef in two forms and two marks makes a face whose generic lines shape like Cairo's glyph for glyph by role (forms and ligatures); its joined forms take no side bearing; its marks sit their gap above or below their bases' ink; the digits and marks the sheet lacks are drawn, the written marks are not", MadeFontFromJoinedSheet),
         ("made fonts: second fills are alternates: the GSUB lists them under aalt, salt and ALTS; +salt takes the second fill; ALTS=random picks per glyph from the run's seed (the same seed the same picks, other seeds others, both fills seen), none without it; a page drawn in the made font picks them from its seed and says so (the same seed, the same page; off when the chance is 0); a font with no alternates asks for none", MadeFontAlternates),
-        ("made fonts: the made faces written as TrueType read back as OpenType with the same outlines (every point), advances, characters, GSUB, GDEF and GPOS, and shape the sample lines the same (with alternates picked too); written to test-output/fonts/made for check_font.py", MadeFontExport),
+        ("made fonts: the made faces written as TrueType through FontFiles read back through FontFiles with the same outlines (every point), advances, characters, GSUB, GDEF and GPOS, and shape the sample lines the same (with alternates picked too); a fonts folder holding one reads it as any font; written to test-output/fonts/made for check_font.py", MadeFontExport),
     ];
 
     private const char Zwj = '\u200D';
@@ -119,6 +121,30 @@ internal abstract partial class Tests
         _ = face.Outline(face.GlyphCount - 1);
     }
 
+    internal static void FontMakerChooser(Device device)
+    {
+        CpuOnly(device);
+        var library = LibraryFontMakers.Of("TRACED");
+        Check(library is TracedFontMaker traced && ReferenceEquals(library, LibraryFontMakers.Traced) && library.Name == FontMakers.Traced
+              && LibraryFontMakers.Names.SequenceEqual([FontMakers.Traced]) && traced.Summary.StartsWith("each glyph traced", StringComparison.Ordinal),
+            $"the library's maker: {library.Name}");
+
+        var mine = new BrokenMaker(library, "none", "test-hand");
+        Check(ReferenceEquals(LibraryFontMakers.Of("TEST-HAND", [mine]), mine) && ReferenceEquals(LibraryFontMakers.Find(" test-hand ", [mine]), mine)
+              && LibraryFontMakers.Find("test-hand") is null, "handed over, found by its name in any case");
+        ThrowsNaming<NotSupportedException>(() => LibraryFontMakers.Of("a-maker-nobody-has", [mine]), "a name neither has",
+            "'a-maker-nobody-has' is not registered", "the library's: traced", "handed over: test-hand");
+
+        // The request's tracer: the caller's of its name first, then the library's; another refused naming both.
+        var found = LatinMade.Value.Found;
+        var settings = library.Read(PageOptions.None);
+        var own = new CountingTracer(LibraryOutlineTracers.Contour, "test-contour");
+        var made = library.Make(new FontMakerRequest(found, "Test Hand", settings) { Tracer = "Test-Contour", Tracers = [own] });
+        Check(own.Calls == found.Glyphs.Count && made.Face.GlyphCount > 0, $"the handed-over tracer traced {own.Calls} of {found.Glyphs.Count} glyphs");
+        ThrowsNaming<NotSupportedException>(() => library.Make(new FontMakerRequest(found, "Test Hand", settings) { Tracer = "a-tracer-nobody-has", Tracers = [own] }),
+            "a tracer neither has", "'a-tracer-nobody-has' is not registered", "the library's: contour", "handed over: test-contour");
+    }
+
     internal static void FontMakerOptions(Device device)
     {
         CpuOnly(device);
@@ -146,6 +172,36 @@ internal abstract partial class Tests
         ThrowsNaming<ArgumentException>(() => maker.Make(new FontMakerRequest(FoundGlyphs.None, "A Hand", FontMakerSettings.None)), "no glyphs", "has none");
         var request = new FontMakerRequest(found, "A Hand", FontMakerSettings.None);
         Check(request.Tracer == OutlineTracers.Contour && request.TracerOptions is null && request.Style is null, "a request traces with contour's defaults unless told");
+    }
+
+    internal static void FontMakerSuiteCatches(Device device)
+    {
+        CpuOnly(device);
+        var maker = LibraryFontMakers.Traced;
+        var latin = new FontMakerSample(LatinMade.Value.Found, LibraryOutlineTracers.Contour) { Name = "DejaVu's sheet" };
+        var joined = new FontMakerSample(JoinedMade.Value.Found, LibraryOutlineTracers.Contour) { Name = "Cairo's joined sheet" };
+        var other = latin with
+        {
+            Name = "DejaVu's sheet, other settings",
+            Options = PageOptionsOf((TracedFontMaker.UnitsKey, "2048"), (TracedFontMaker.SideBearingKey, "0.05"), (TracedFontMaker.AlternatesKey, "off")),
+            TracerOptions = PageOptionsOf((ContourTracer.ThresholdKey, "0.5")),
+        };
+        static void Write(IFontFace face, Stream stream) => FontFiles.Write(face, stream, TrueTypeWriter.WriterName);
+        static IFontFace? Read(ReadOnlyMemory<byte> bytes) => FontFiles.Read(bytes, FontMakerSuite.Family).FirstOrDefault();
+        Conformance.CheckFontMaker(maker, [latin, joined, other], Write, Read, new ContractCheckOptions { RandomCases = 2 }).ThrowIfFailed();
+
+        void Fails(string how, string property)
+        {
+            var report = Conformance.CheckFontMaker(new BrokenMaker(maker, how), [latin], Write, Read, new ContractCheckOptions { RandomCases = 0 });
+            Check(!report.Passed && report.Failures.Any(f => f.Check == property), $"{property} is not caught:\n{report}");
+        }
+
+        Fails("drops", "every character given answers with its first fill, with ink");
+        Fails("y down", "each made glyph sits where its ink sat");
+        Fails("narrow", "each glyph not a mark has an advance that holds its ink");
+        Fails("unstable", "the same face again and from several threads");
+        Fails("silent", "every glyph given made or reported");
+        Fails("greedy", "an option it does not take is refused");
     }
 
     internal static void MadeFontFromLatinSheet(Device device)
@@ -278,9 +334,9 @@ internal abstract partial class Tests
         {
             var face = made.Face;
             using var stream = new MemoryStream();
-            new TrueTypeWriter().Write(face, stream, new FontWriteOptions());
+            FontFiles.Write(face, stream, TrueTypeWriter.WriterName);
             byte[] bytes = stream.ToArray();
-            var back = new OpenTypeFormat().Read(bytes, name).Single();
+            var back = FontFiles.Read(bytes, name).Single();
             Check(back.GlyphCount == face.GlyphCount && back.Family == face.Family && back.Metrics == face.Metrics && back.Format == "opentype",
                 $"{name}: {back.GlyphCount} glyphs read back of {face.GlyphCount}, {back.Family} {back.Metrics}");
             for (int g = 0; g < face.GlyphCount; g++)
@@ -313,7 +369,20 @@ internal abstract partial class Tests
                 }
             }
 
-            // A copy kept for check_font.py.
+            // A fonts folder holding the made font reads it as any font; and a copy kept for check_font.py.
+            string folder = Path.Combine(Path.GetTempPath(), $"idrak-made-{Environment.ProcessId}-{name}");
+            Directory.CreateDirectory(folder);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(folder, name + ".ttf"), bytes);
+                var read = FontFiles.ReadFolder(folder);
+                Check(read.Count == 1 && read[0].Family == face.Family && read[0].GlyphCount == face.GlyphCount, $"{name}: the fonts folder read {read.Count} faces");
+            }
+            finally
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+
             if (TestPaths.Root is { } root)
             {
                 string kept = Path.Combine(root, "test-output", "fonts", "made");
@@ -519,5 +588,95 @@ internal abstract partial class Tests
         }
 
         return text.ToString();
+    }
+
+    // The library's maker broken one way (or not at all, "none"), to prove the suite catches it.
+    private sealed class BrokenMaker(IFontMaker maker, string how, string? name = null) : IFontMaker
+    {
+        private int _calls;
+
+        public string Name => name ?? $"broken ({how})";
+
+        public FontMakerSettings Read(IReadOnlyDictionary<string, string> options) => how == "greedy" ? maker.Read(PageOptions.None) : maker.Read(options);
+
+        public MadeFont Make(FontMakerRequest request)
+        {
+            var made = maker.Make(request);
+            int first = made.Glyphs.Where(g => g.Fill == 0 && g.Form is null && g.Text.Length == 1).Select(g => (int)g.Text[0]).FirstOrDefault();
+            return how switch
+            {
+                "drops" => made with { Face = new ChangedFace(made.Face) { Drop = first } },
+                "y down" => made with { Face = new ChangedFace(made.Face) { Flip = true } },
+                "narrow" => made with { Face = new ChangedFace(made.Face) { Halve = true } },
+                "unstable" => Interlocked.Increment(ref _calls) % 2 == 0 ? made with { Face = new ChangedFace(made.Face) { Widen = 1 } } : made,
+                "silent" => made with { Glyphs = [.. made.Glyphs.Where(g => g.Fill == 0)] },
+                _ => made,
+            };
+        }
+    }
+
+    // A face changed one way: a character dropped, outlines upside down, advances halved or one glyph widened.
+    private sealed class ChangedFace(IFontFace face) : IFontFace
+    {
+        public int Drop { get; init; } = -1;
+
+        public bool Flip { get; init; }
+
+        public bool Halve { get; init; }
+
+        public int Widen { get; init; }
+
+        public string Family => face.Family;
+
+        public string Style => face.Style;
+
+        public string Format => face.Format;
+
+        public FontMetrics Metrics => face.Metrics;
+
+        public int GlyphCount => face.GlyphCount;
+
+        public int Glyph(int codePoint) => codePoint == Drop ? 0 : face.Glyph(codePoint);
+
+        public int Advance(int glyph) => Halve ? face.Advance(glyph) / 2 : face.Advance(glyph) + (glyph == 1 ? Widen : 0);
+
+        public GlyphOutline Outline(int glyph)
+        {
+            var outline = face.Outline(glyph);
+            if (!Flip || outline.IsEmpty)
+            {
+                return outline;
+            }
+
+            float[] points = outline.Points.ToArray();
+            for (int i = 1; i < points.Length; i += 2)
+            {
+                points[i] = -points[i];
+            }
+
+            return new GlyphOutline(outline.Verbs.ToArray(), points);
+        }
+
+        public ReadOnlyMemory<byte> Table(string tag) => face.Table(tag);
+    }
+
+    // A tracer that counts its traces, tracing as another does.
+    private sealed class CountingTracer(IOutlineTracer tracer, string name) : IOutlineTracer
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public string Name => name;
+
+        public OutlineTracerSettings Read(IReadOnlyDictionary<string, string> options) => tracer.Read(options);
+
+        public float Tolerance(OutlineTracerSettings settings) => tracer.Tolerance(settings);
+
+        public GlyphOutline Trace(GlyphCoverage coverage, OutlinePlacement placement, OutlineTracerSettings settings)
+        {
+            Interlocked.Increment(ref _calls);
+            return tracer.Trace(coverage, placement, settings);
+        }
     }
 }

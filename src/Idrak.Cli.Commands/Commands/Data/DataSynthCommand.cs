@@ -165,7 +165,7 @@ internal sealed class DataSynthCommand : Command
         IReadOnlyList<IFontFace> fonts;
         try
         {
-            fonts = SyntheticPages.Fonts(fontsFolder, fontMaps.Maps);
+            fonts = SyntheticPages.Fonts(fontsFolder, fontMaps.Maps, FontMapSettings.Formats(context));
         }
         catch (InvalidDataException e)
         {

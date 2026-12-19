@@ -102,14 +102,15 @@ internal sealed class DataFontsCommand : Command
 
         var reports = new JsonArray();
         int problems = 0;
-        IReadOnlyCollection<string> extensions = [.. FontFiles.Formats.SelectMany(f => f.Extensions).Select(e => e.ToLowerInvariant())];   // Idrak.Imaging's formats
+        var formats = FontMapSettings.Formats(context);   // the plug-ins', Idrak.Imaging's, then the tool's imaging package's
+        IReadOnlyCollection<string> extensions = [.. formats.SelectMany(f => f.Extensions).Select(e => e.ToLowerInvariant())];
         foreach (var (root, path) in context.Positional.SelectMany(target => Files(target, extensions)))
         {
             string relative = Path.GetRelativePath(root, path).Replace('\\', '/');
             IReadOnlyList<IFontFace> faces;
             try
             {
-                faces = FontFiles.Read(path, null, fontMaps.Maps);
+                faces = FontFiles.Read(path, formats, fontMaps.Maps);
             }
             catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException)
             {

@@ -237,7 +237,7 @@ public interface IOutlineRasterizer
 /// <summary>
 /// The name of the library's outline rasterizer (Idrak.Imaging): "coverage" (exact area coverage per pixel, no hinting;
 /// the glyph rule by default, and the nonzero and even-odd rules for contours that overlap, <see cref="OutlineFill"/>).
-/// Picking one by its name is not on the new design yet.
+/// Idrak.Imaging's drawers take it by a fixed switch over this name; another is not registered.
 /// </summary>
 public static class OutlineRasterizers
 {

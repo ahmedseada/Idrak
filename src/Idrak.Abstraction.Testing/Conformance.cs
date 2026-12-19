@@ -102,6 +102,78 @@ public static class Conformance
     }
 
     /// <summary>
+    /// Checks an outline tracer (<see cref="OutlineTracerSuite"/>) on the suite's shapes and <paramref name="outlines"/>,
+    /// filled into coverage by <paramref name="rasterizer"/> at several sizes and sub-pixel places: the promised tolerance a
+    /// finite number of pixels, no ink traced to an empty outline, the traced outline filled again within the tolerance of
+    /// the coverage both ways, one winding, holes kept, the same outline again and from several threads, an option it does
+    /// not take refused. Twelve random cases unless <paramref name="options"/> says otherwise.
+    /// </summary>
+    /// <param name="tracer">The tracer.</param>
+    /// <param name="rasterizer">What fills outlines into coverage (Idrak.Imaging's "coverage", say).</param>
+    /// <param name="outlines">Outlines of one's own to trace besides the suite's (a font's glyphs); null for none.</param>
+    /// <param name="unitsPerEm">The em of <paramref name="outlines"/>, in font units.</param>
+    /// <param name="settings">Option sets to read the tracer's settings from besides its defaults.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckOutlineTracer(IOutlineTracer tracer, IOutlineRasterizer rasterizer, IReadOnlyList<GlyphOutline>? outlines = null, int unitsPerEm = 1000,
+        IReadOnlyList<IReadOnlyDictionary<string, string>>? settings = null, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tracer);
+        return Check(tracer, new OutlineTracerSuite(rasterizer, outlines, unitsPerEm, settings), options ?? new ContractCheckOptions { RandomCases = 12 });
+    }
+
+    /// <summary>
+    /// Checks a font maker (<see cref="FontMakerSuite"/>) on glyphs of its own, whole and as random parts: every glyph made
+    /// (each fill once) or reported, every character answering with its first fill, each glyph where its ink sat, advances
+    /// holding the ink, the metrics measured, the face written and read back the same (given <paramref name="write"/> and
+    /// <paramref name="read"/>), the same face again and from several threads, no glyphs refused, an option it does not
+    /// take refused. Two random parts unless <paramref name="options"/> says otherwise.
+    /// </summary>
+    /// <param name="maker">The maker.</param>
+    /// <param name="samples">Glyphs in its kind (at least one sample), each with the tracer they are traced with.</param>
+    /// <param name="write">Writes a made face as a TrueType file; null leaves the written-back check out.</param>
+    /// <param name="read">Reads a written file back as its first face; null leaves the written-back check out.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckFontMaker(IFontMaker maker, IReadOnlyList<FontMakerSample> samples, Action<IFontFace, Stream>? write = null,
+        Func<ReadOnlyMemory<byte>, IFontFace?>? read = null, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(maker);
+        return Check(maker, new FontMakerSuite(samples, write, read), options ?? new ContractCheckOptions { RandomCases = 2 });
+    }
+
+    /// <summary>
+    /// Checks a font writer (<see cref="FontWriterSuite"/>) on <paramref name="faces"/>: each written whole and as subsets to
+    /// the same bytes every time, read back through <paramref name="read"/> with the same metrics, advances, outlines (the
+    /// same points when <paramref name="exact"/>), characters and shaping (given <paramref name="shaper"/>); a subset
+    /// keeping its glyphs and their ids. Six random subsets unless <paramref name="options"/> says otherwise.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="faces">The faces written.</param>
+    /// <param name="read">Reads a written file back as a face.</param>
+    /// <param name="exact">Whether outlines read back with the same points.</param>
+    /// <param name="shaper">The text shaper of a script tag; null leaves the shaping check out.</param>
+    /// <param name="options">The cases to run.</param>
+    public static ConformanceReport CheckFontWriter(IFontWriter writer, IReadOnlyList<IFontFace> faces, Func<ReadOnlyMemory<byte>, IFontFace> read, bool exact = true,
+        Func<string, ITextShaper>? shaper = null, ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        return Check(writer, new FontWriterSuite(faces, read, exact, shaper), options ?? new ContractCheckOptions { RandomCases = 6 });
+    }
+
+    /// <summary>
+    /// Checks a font mapper (<see cref="FontMapperSuite"/>) on <paramref name="legacy"/>, a font <paramref name="map"/>
+    /// fits, and <paramref name="unicode"/>, one that answers the map's letters itself: the legacy font fits and answers
+    /// each letter with the font's glyph, each form is reached through the made substitutions, a map of glyph ids answers
+    /// its glyphs, the other font is not mapped (and stays the same face through <paramref name="apply"/>, when given), the
+    /// same answers from several threads, and bad maps are refused naming the key.
+    /// </summary>
+    public static ConformanceReport CheckFontMapper(IFontMapper mapper, IFontFace legacy, FontMap map, IFontFace unicode, Func<IFontFace, IFontFace>? apply = null,
+        ContractCheckOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(mapper);
+        return Check(mapper, new FontMapperSuite(legacy, map, unicode, apply), options);
+    }
+
+    /// <summary>
     /// Checks a network recipe (Idrak's, given as <see cref="NetworkRecipeUnderTest"/>;
     /// <see cref="NetworkRecipeSuite"/>): the same seed gives the same weights and predictions, the predictions are finite
     /// and keep the batch, and, given a <paramref name="reference"/> (the library's recipe of that name), the same

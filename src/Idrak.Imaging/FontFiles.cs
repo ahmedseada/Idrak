@@ -20,6 +20,98 @@ public static class FontFiles
     /// </summary>
     public static IReadOnlyList<IFontFormat> Formats { get; } = Array.AsReadOnly<IFontFormat>([new OpenTypeFormat(), new CffFontFormat(), new Type1FontFormat()]);
 
+    /// <summary>Idrak.Imaging's font writers: "truetype" (<see cref="TrueTypeWriter"/>, .ttf).</summary>
+    public static IReadOnlyList<IFontWriter> Writers { get; } = Array.AsReadOnly<IFontWriter>([new TrueTypeWriter()]);
+
+    /// <summary>
+    /// The font writer <paramref name="name"/> names (case ignored): the first of <paramref name="own"/> (the caller's) of
+    /// that name, else the library's (<see cref="Writers"/>).
+    /// </summary>
+    /// <exception cref="NotSupportedException">Neither has it: the message names both lists.</exception>
+    public static IFontWriter Writer(string name, IReadOnlyList<IFontWriter>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        string asked = name.Trim();
+        return FirstNamed(own, asked) ?? FirstNamed(Writers, asked)
+            ?? throw new NotSupportedException($"The font writer '{name}' is not registered ({WritersListed(own)}).");
+    }
+
+    /// <summary>
+    /// The font writer that writes files named like <paramref name="path"/>: the first of <paramref name="own"/> (the
+    /// caller's), then of <see cref="Writers"/>, whose extensions list the path's (case ignored).
+    /// </summary>
+    /// <exception cref="NotSupportedException">None lists it: the message names the writers and their extensions.</exception>
+    public static IFontWriter WriterFor(string path, IReadOnlyList<IFontWriter>? own = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        string extension = Path.GetExtension(path);
+        return FirstWriting(own, extension) ?? FirstWriting(Writers, extension)
+            ?? throw new NotSupportedException($"No font writer writes '{extension}' files ({WritersListed(own)}).");
+    }
+
+    /// <summary>Writes <paramref name="face"/> to the file <paramref name="path"/> (its folder made) with the writer of its extension (<see cref="WriterFor"/>).</summary>
+    /// <exception cref="NotSupportedException">No writer writes the extension.</exception>
+    public static void Save(IFontFace face, string path, FontWriteOptions? options = null, IReadOnlyList<IFontWriter>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(face);
+        var writer = WriterFor(path, own);
+        string? folder = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (folder is not null)
+        {
+            Directory.CreateDirectory(folder);
+        }
+
+        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        writer.Write(face, stream, options ?? new FontWriteOptions());
+    }
+
+    /// <summary>Writes <paramref name="face"/> to <paramref name="destination"/> with the writer <paramref name="name"/> names (<see cref="Writer"/>; the stream stays the caller's).</summary>
+    /// <exception cref="NotSupportedException">No writer of that name.</exception>
+    public static void Write(IFontFace face, Stream destination, string name, FontWriteOptions? options = null, IReadOnlyList<IFontWriter>? own = null)
+    {
+        ArgumentNullException.ThrowIfNull(face);
+        ArgumentNullException.ThrowIfNull(destination);
+        Writer(name, own).Write(face, destination, options ?? new FontWriteOptions());
+    }
+
+    private static IFontWriter? FirstNamed(IReadOnlyList<IFontWriter>? writers, string name)
+    {
+        foreach (var writer in writers ?? [])
+        {
+            if (writer.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return writer;
+            }
+        }
+
+        return null;
+    }
+
+    private static IFontWriter? FirstWriting(IReadOnlyList<IFontWriter>? writers, string extension)
+    {
+        if (extension.Length == 0)
+        {
+            return null;
+        }
+
+        foreach (var writer in writers ?? [])
+        {
+            foreach (string own in writer.Extensions)
+            {
+                if (string.Equals(own, extension, StringComparison.OrdinalIgnoreCase))
+                {
+                    return writer;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string WritersListed(IReadOnlyList<IFontWriter>? own) =>
+        $"Idrak.Imaging's: {string.Join(", ", Writers.Select(w => $"{w.Name} ({string.Join(" ", w.Extensions)})"))}; handed over: "
+        + (own is null || own.Count == 0 ? "none" : string.Join(", ", own.Select(w => $"{w.Name} ({string.Join(" ", w.Extensions)})")));
+
     private static readonly OpenTypeFontMapper OpenTypeMapper = new();
 
     // Idrak.Imaging's maps: its Resources/font-maps, read the first time they are asked for (they are the package's data).

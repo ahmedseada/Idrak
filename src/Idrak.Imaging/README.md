@@ -20,7 +20,7 @@ dotnet add package Idrak.Imaging
 | Transforms | `PillowImageOps` (resize with Pillow's filters, rank filters, blur, blends, point maps), the named transforms of `ImageTransforms` ("grayscale", "max_width", "contrast", ...), and scan degradations ("rotate", "perspective", "noise", "speckle", "fade", "tint", "stain", "lowres", "bleed"; seeded) mixed by the scan profiles of `ScanProfiles` ("clean", "office", "old", "fax", or one written as text) |
 | Preprocessing | `ImagePreprocessor`: a model family's resize, crop, rescale and normalization from its preprocessor config, on the host or the device |
 | Chat images | `ChatImageDecoder`: the images of a chat request (data URLs, files, bytes) decoded once |
-| Fonts | `OpenTypeFormat` ("opentype": .ttf, .otf and .ttc with TrueType or CFF outlines, in C#), "cff" (a bare CFF program) and "type1" (PFB, PFA, and a PDF's embedded Type 1 program: eexec, subroutines, flex, accents), read by their first bytes with their glyph names and built-in encodings, `TrueTypeWriter` ("truetype" in `FontWriters`: any face as a .ttf, whole or a subset that keeps its glyph ids, with its layout tables and their closure or without them; a legacy font's mapped face written as one TrueType font like any other; WOFF, read and written, comes from the `Idrak.Imaging.Plugins` package), `CoverageRasterizer` ("coverage": exact area coverage, unhinted; in `OutlineRasterizers`); text shaping in `TextShapers` ("general" for every script, "arabic" for the joining scripts: HarfBuzz's OpenType path, every GSUB and GPOS lookup kind) with the Unicode bidirectional algorithm (`Bidi`, UAX #9 complete with embeddings, isolates and paired brackets, checked against the Unicode conformance files) and `ArabicPresentationForms` (shaping to presentation forms for terminals and fonts without layout tables), glyph for glyph as HarfBuzz on real Arabic fonts (Amiri, Cairo, Reem Kufi, IBM Plex Sans Arabic, Tajawal); `OpenTypeFeatures` (a font's layout features for a script); `TextLayout` (lines: wrapping, direction, alignment, justification, fallback fonts) and `TextRenderer` |
+| Fonts | `OpenTypeFormat` ("opentype": .ttf, .otf and .ttc with TrueType or CFF outlines, in C#), "cff" (a bare CFF program) and "type1" (PFB, PFA, and a PDF's embedded Type 1 program: eexec, subroutines, flex, accents), read by their first bytes with their glyph names and built-in encodings, `TrueTypeWriter` ("truetype" in `FontFiles.Writers`: any face as a .ttf, whole or a subset that keeps its glyph ids, with its layout tables and their closure or without them; a legacy font's mapped face written as one TrueType font like any other; WOFF, read and written, comes from the `Idrak.Imaging.Plugins` package), `CoverageRasterizer` ("coverage": exact area coverage, unhinted; in `OutlineRasterizers`); text shaping in `TextShapers` ("general" for every script, "arabic" for the joining scripts: HarfBuzz's OpenType path, every GSUB and GPOS lookup kind) with the Unicode bidirectional algorithm (`Bidi`, UAX #9 complete with embeddings, isolates and paired brackets, checked against the Unicode conformance files) and `ArabicPresentationForms` (shaping to presentation forms for terminals and fonts without layout tables), glyph for glyph as HarfBuzz on real Arabic fonts (Amiri, Cairo, Reem Kufi, IBM Plex Sans Arabic, Tajawal); `OpenTypeFeatures` (a font's layout features for a script); `TextLayout` (lines: wrapping, direction, alignment, justification, fallback fonts) and `TextRenderer` |
 | Pages | the page layouts of `PageLayouts` ("letter": an official letter with a three-place header, emblem, rule, subject, body, signature block with a pen-drawn signature, stamp and footer, the emblem, stamp and signature shape profiles drawn by pens; "plain"): a `PageContent` drawn in a `PageStyle`, every choice from the page's seed, with its text in reading order (plan 18) |
 | Documents | the page drawer "coverage" (`DocumentPageDrawers`: any `DocumentPage`, whatever format read it, drawn to pixels), the text setter "shaped" (`DocumentTextSetters`: text set into lines of placed glyphs in any script, as a form field's appearance needs), `DocumentShapes` and `DocumentShapeStyle` (a page of shapes and laid-out text written through any `IDocumentPageBuilder` as vector paths and real text); see "Documents" below |
 | Training | `ImageFolderSource` (class folders, and the "images" source of `SampleSources`), augmentations for the `DataLoader` (`RandomFlip`, `RandomShift`, `RandomRotation`, `GaussianNoise`; "flip" and "shift" in `Augmentations`) |
@@ -28,21 +28,22 @@ dotnet add package Idrak.Imaging
 ## Your own scan or paper effect
 
 Every effect a synthetic page gets is an `IImageTransform`, the library's own included, so an effect of yours is one
-class. Naming it in a scan profile's text (`ScanProfile`, `--scan "coffee=1..3@0.4"`) or an image pipeline, or adding
-a scan profile of one's own, is not on the new design yet.
+class. Handed over in a list, it is asked by its name before the library's wherever a transform is named: a scan
+profile's text (`LibraryScans.Profile("coffee=1..3@0.4", own: [new CoffeeRing()])`, `SyntheticPageOptions.ScanEffects`)
+or an image pipeline (`LibraryImageTransforms.Parse(text, own)`). A scan profile of one's own (`IScanProfile`) is handed
+over the same way (`SyntheticPageOptions.ScanProfiles`), asked before the library's by its name.
 
 ## Fonts written
 
-`FontWriters` writes any face (`IFontFace`, whatever read it) as a font file; the built-in writer is "truetype"
-(`TrueTypeWriter`, `.ttf`), the format Idrak works from. WOFF, read and written, comes from the `Idrak.Imaging.Plugins`
-package.
+`FontFiles` writes any face (`IFontFace`, whatever read it) as a font file, by the writer's name (`FontFiles.Writer`,
+`Write`) or the file's extension (`WriterFor`, `Save`); the library's writer is "truetype" (`TrueTypeWriter`, `.ttf`),
+the format Idrak works from, and writers of one's own are handed over in a list, asked first. WOFF, read and written,
+comes from the `Idrak.Imaging.Plugins` package.
 
 ```csharp
-IFontFace face = new OpenTypeFormat().Read(File.ReadAllBytes("fonts/sans.otf"), "sans")[0];   // TrueType or CFF outlines
-using (var file = File.Create("out/sans.ttf"))
-    new TrueTypeWriter().Write(face, file, new FontWriteOptions());                         // whole, with its layout tables
-using (var file = File.Create("out/sans-subset.ttf"))
-    new TrueTypeWriter().Write(face, file, new FontWriteOptions { Glyphs = [0, 36, 37, 38, 39] });
+IFontFace face = FontFiles.Read("fonts/sans.otf")[0];                                      // TrueType or CFF outlines
+FontFiles.Save(face, "out/sans.ttf");                                                      // whole, with its layout tables
+FontFiles.Save(face, "out/sans-subset.ttf", new FontWriteOptions { Glyphs = [0, 36, 37, 38, 39] });
 ```
 
 - **Whole or a subset:** `FontWriteOptions.Glyphs` keeps those glyphs and the parts of composite glyphs, with

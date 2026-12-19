@@ -2,14 +2,16 @@
 
 Image and font formats the library does not ship, one namespace each (`Idrak.Imaging.Plugins.<Kind>`), written on the
 library's public API only. It builds on Idrak.Imaging (and through it Idrak), whose OpenType reader and TrueType writer
-it reaches directly. Nothing is registered: a format's reader and writer are made and called directly.
+it reaches directly. Nothing is registered: a format's reader and writer are made and called directly, or handed to
+Idrak.Imaging's font files in a list (asked before the library's). The assembly's plug-in (`ImagingPlugin`,
+`[assembly: IdrakPlugin]`) provides both, for a host that loads it.
 
 ```csharp
 using Idrak.Imaging.Plugins.Fonts;
 
-var faces = new WoffFormat().Read(File.ReadAllBytes("fonts/report.woff"), "report");    // the font inside, by its flavor
-using var file = File.Create("out/report.woff");
-new WoffWriter().Write(faces[0], file, new FontWriteOptions());                         // written as TrueType, then packed
+IFontFormat[] formats = [.. FontFiles.Formats, new WoffFormat()];
+var faces = FontFiles.Read("fonts/report.woff", formats);                                // the font inside, by its flavor
+FontFiles.Save(faces[0], "out/report.woff", own: [new WoffWriter()]);                    // by its extension: written as TrueType, then packed
 ```
 
 ## The formats
@@ -32,7 +34,8 @@ written from outside the library on its public API.
   and a table inflates to exactly the length it declares, never more. A damaged or hostile file is an
   `InvalidDataException` naming the cause.
 - **Write** (`WoffWriter`, "woff"): the face written as an sfnt by the library's TrueType writer (`TrueTypeWriter`,
-  reached directly; an `SfntWriter` naming another writer stops: a font writer by name is not on the new design yet),
+  by default; `SfntWriter` names another, the first of `Writers` (the caller's) of that name, then the library's,
+  through `FontFiles.Writer`),
   with the options given (subsets, layout tables, names, curve tolerance, hinting), then each table zlib-compressed at
   `CompressionLevel` (9 unless `IDRAK_WOFF_COMPRESSION` sets 0 to 9; 0 stores every table) when that is smaller, padded
   to 4 bytes, the directory by tag and the data in the font's own order. The same face and options write the same

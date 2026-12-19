@@ -7,27 +7,36 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Plugins;
 using Idrak.Abstraction.Testing;
 using Idrak.Imaging;
 using Idrak.Imaging.Plugins;
 using Idrak.Imaging.Plugins.Fonts;
 
-// Plan 28, D8 (the plug-in part): WOFF 1.0 read and written by Idrak.Imaging.Plugins (WoffFormat, WoffWriter), against fontTools' WOFF samples
+// Plan 28, D8 (the plug-in part): WOFF 1.0 read and written by Idrak.Imaging.Plugins, a font format handed to
+// Idrak.Imaging's font files from outside the library (decisions 20 and 21), against fontTools' WOFF samples
 // (tools/documents/make_fixtures.py: their dumps and HarfBuzz's shaping) and the truetype writer it packs. The WOFF files
 // written here are kept in test-output/fonts/woff for tools/documents/check_font.py (fontTools and the OpenType Sanitizer).
 internal abstract partial class DesktopTests
 {
     internal static readonly (string Name, Action<Device> Run)[] FontWoffGroup =
     [
-        ("fonts woff: every D8 sample .woff (fontTools' WOFF 1.0 of the four test fonts) reads through WoffFormat: every table byte for byte its source's, the dump's glyph count, table lengths, advances and characters, the source face's outlines and characters exactly", WoffSamples),
-        ("fonts woff: every test font (TrueType, CFF, a collection, variable fonts' default instance, the legacy fonts as read) written as WOFF unpacks to exactly what the truetype writer writes and reads back unchanged (tables, glyphs, advances, outlines, every character); the same face, the same bytes; each table compressed only when smaller, 4-byte aligned and zero-padded, the directory by tag, the data in the font's order; kept in test-output/fonts/woff", WoffEveryFont),
-        ("fonts woff: Encode packs a TrueType and a CFF file as they are (every table byte for byte, the flavor the font's version), and WoffFormat reads the font inside back by its flavor (the OpenType reader); the compression level (IDRAK_WOFF_COMPRESSION; 0 stores every table) and the limit (IDRAK_WOFF_MAX_BYTES) are settings, bad values refused naming the variable", WoffContract),
+        ("fonts woff: every D8 sample .woff (fontTools' WOFF 1.0 of the four test fonts) reads through FontFiles with the plug-in's format handed over: every table byte for byte its source's, the dump's glyph count, table lengths, advances and characters, the source face's outlines and characters exactly, and the sample lines shaped as from the source (and as HarfBuzz shapes them wherever it shapes the source the same)", WoffSamples),
+        ("fonts woff: every test font (TrueType, CFF, a collection, variable fonts' default instance, the legacy fonts as mapped) written as WOFF unpacks to exactly what the truetype writer writes and reads back unchanged (tables, glyphs, advances, outlines, every character, shaping); the same face, the same bytes; each table compressed only when smaller, 4-byte aligned and zero-padded, the directory by tag, the data in the font's order; kept in test-output/fonts/woff", WoffEveryFont),
+        ("fonts woff: woff passes the font writer contract (FontWriterSuite, read back through FontFiles) on TrueType, CFF and mapped faces; FontFiles.Save and FontFiles.Read find it by extension and first bytes when handed over, ReadFolder reads .woff beside .ttf; Encode packs a TrueType and a CFF file as they are; the compression level (IDRAK_WOFF_COMPRESSION; 0 stores every table) and the limit (IDRAK_WOFF_MAX_BYTES) are settings, bad values refused naming the variable", WoffContract),
+        ("fonts woff: the plug-in's format and writer come from outside the library (Idrak.Imaging.Plugins, never in the library's lists; a WOFF without them refused naming the formats asked), are found by name, extension and first bytes when handed over, and are what its assembly's plug-in provides (--plugin); the truetype writer it packs is the caller's of that name first (used, its failure reaching the caller), else the library's", WoffPlugin),
         ("fonts woff: damaged and hostile WOFF files fail fast with an InvalidDataException naming the file and the cause, unpacked or read: cut short, a table past the end, longer or shorter than declared, a damaged zlib stream, a decompression bomb past the limit refused before inflating, one lying about its length stopped at what it declares, a length zlib cannot give, unsorted, repeated, overlapping or misaligned tables, a wrong font size, extra bytes, no tables, a WOFF inside a WOFF", WoffHostile),
+        ("fonts woff: idrak data fonts reads .woff files (named or in a folder) and data synth's fonts too, through the tool's imaging package; their help lists .woff", WoffCommands),
     ];
 
     // The D8 WOFF samples: each one's stem and its source under the test fonts.
     private static readonly (string Stem, string Source)[] WoffSampleFonts =
         [("dejavu-sans-subset", "dejavu-sans-subset.ttf"), ("dejavu-sans-cff", "dejavu-sans-cff.otf"), ("features", "features.ttf"), ("amiri", "arabic/amiri.ttf")];
+
+    // The plug-in's format and writer, handed to Idrak.Imaging's font files as an app hands them over (after the library's).
+    private static readonly IReadOnlyList<IFontFormat> WoffFonts = [.. FontFiles.Formats, new WoffFormat()];
+
+    private static readonly IReadOnlyList<IFontWriter> WoffWriters = [new WoffWriter()];
 
     // A WOFF file kept in test-output/fonts/woff for tools/documents/check_font.py (where there is a checkout).
     private static void SaveWoff(string name, byte[] bytes)
@@ -147,7 +156,7 @@ internal abstract partial class DesktopTests
     {
         CpuOnly(device);
         string samples = FontWriteSamples();
-        int glyphs = 0, characters = 0;
+        int glyphs = 0, characters = 0, lines = 0, harfBuzz = 0;
         foreach (var (stem, file) in WoffSampleFonts)
         {
             string path = Path.Combine(samples, stem + ".woff");
@@ -158,10 +167,10 @@ internal abstract partial class DesktopTests
                 $"{stem}: the samples were made from another {file}: make them again (tools/documents/make_fixtures.py)");
             var dump = JsonNode.Parse(File.ReadAllText(path + ".dump.json"))!;
 
-            var faces = new WoffFormat().Read(bytes, stem);
-            Check(faces.Count == 1, $"{stem}.woff: {faces.Count} faces");
+            var faces = FontFiles.Read(path, WoffFonts);
+            Check(faces.Count == 1 && FontFiles.Read(bytes, stem, WoffFonts).Count == 1, $"{stem}.woff: {faces.Count} faces read by its extension and first bytes");
             var face = faces[0];
-            var from = new OpenTypeFormat().Read(source, stem).Single();
+            var from = FontFiles.Read(source, stem).Single();
             Check(face.Family == from.Family && face.Style == from.Style && face.Format == from.Format && face.Metrics == from.Metrics
                   && face.Metrics.UnitsPerEm == (int)dump["unitsPerEm"]! && face.GlyphCount == from.GlyphCount && face.GlyphCount == (int)dump["glyphCount"]!,
                 $"{stem}.woff: {face.Family} {face.Style} ({face.Format}), {face.GlyphCount} glyphs, {face.Metrics}; the source {from.Family} {from.Style} ({from.Format}), "
@@ -199,20 +208,46 @@ internal abstract partial class DesktopTests
                 }
             }
 
+            // The sample lines: as shaped from the source; and as HarfBuzz shapes them wherever it shapes the source the same.
+            var shaped = JsonNode.Parse(File.ReadAllText(path + ".shaping.json"))!["lines"]!.AsArray();
+            var sourceShaped = JsonNode.Parse(File.ReadAllText(Path.Combine(samples, $"{stem}.source.shaping.json")))!["lines"]!.AsArray();
+            Check(shaped.Count == sourceShaped.Count && shaped.Count > 0, $"{stem}: {shaped.Count} shaped lines, the source {sourceShaped.Count}");
+            for (int l = 0; l < shaped.Count; l++)
+            {
+                string text = (string)shaped[l]!["text"]!;
+                static ShapedGlyph[] HarfBuzz(JsonNode line) => [.. line["glyphs"]!.AsArray().Select(g => new ShapedGlyph((int)g!["gid"]!, (int)g["cluster"]!, (int)g["xAdvance"]!,
+                    (int)g["yAdvance"]!, (int)g["xOffset"]!, (int)g["yOffset"]!))];
+                var reference = HarfBuzz(shaped[l]!);
+                Check((string)sourceShaped[l]!["text"]! == text && reference.SequenceEqual(HarfBuzz(sourceShaped[l]!)),
+                    $"{stem}: HarfBuzz shapes \"{text}\" otherwise from the WOFF sample and its source: make the samples again");
+                var run = new TextRun(0, text.Length, (string)shaped[l]!["script"]!, (string)shaped[l]!["direction"]! == "rtl");
+                var ours = TextLayout.Shaper(run.Script).Shape(face, text, run);
+                var fromSource = TextLayout.Shaper(run.Script).Shape(from, text, run);
+                Check(ours.SequenceEqual(fromSource), $"{stem}.woff: \"{text}\" shapes otherwise than from the source: {Comparisons.Sequences(fromSource, ours)}");
+                if (fromSource.SequenceEqual(reference))
+                {
+                    Check(ours.SequenceEqual(reference), $"{stem}.woff: \"{text}\" is not shaped as HarfBuzz shapes it: {Comparisons.Sequences(reference, ours)}");
+                    harfBuzz++;
+                }
+
+                lines++;
+            }
+
             glyphs += face.GlyphCount;
             characters += dump["cmap"]!["best"]!.AsObject().Count;
         }
 
-        Console.WriteLine($"    {WoffSampleFonts.Length} WOFF samples read as their sources: {glyphs} glyphs the same outlines and advances, {characters} characters");
+        Console.WriteLine($"    {WoffSampleFonts.Length} WOFF samples read as their sources: {glyphs} glyphs the same outlines and advances, {characters} characters, "
+                          + $"{lines} lines shaped the same ({harfBuzz} of them as HarfBuzz shapes them, glyph for glyph)");
     }
 
     private static void WoffEveryFont(Device device)
     {
         CpuOnly(device);
-        var woff = new WoffWriter();
-        var truetype = new TrueTypeWriter();
+        var woff = FontFiles.Writer(WoffWriter.WriterName, WoffWriters);
+        var truetype = FontFiles.Writer(TrueTypeWriter.WriterName);
         var format = new WoffFormat();
-        int written = 0, compressed = 0, stored = 0, glyphs = 0;
+        int written = 0, compressed = 0, stored = 0, lines = 0, glyphs = 0;
         long packed = 0, unpacked = 0;
         var watch = Stopwatch.StartNew();
         foreach (var (name, face) in FontWriteFaces())
@@ -227,7 +262,7 @@ internal abstract partial class DesktopTests
             stored += s;
             SaveWoff($"{name}.woff", bytes);
 
-            var read = format.Read(bytes, "written").Single();
+            var read = FontFiles.Read(bytes, "written", WoffFonts).Single();
             var plain = new OpenTypeFormat().Read(sfnt, "written")[0];
             Check(read.Metrics == face.Metrics && read.GlyphCount == face.GlyphCount && read.Family == face.Family && read.Style == face.Style && FontMaps.MappedBy(read) is null,
                 $"{name}: read back {read.Family} {read.Style}, {read.GlyphCount} glyphs, {read.Metrics}; the face {face.Family} {face.Style}, {face.GlyphCount}, {face.Metrics}");
@@ -252,6 +287,24 @@ internal abstract partial class DesktopTests
                 }
             }
 
+            foreach (var (text, script, rightToLeft) in FontWriteLines)
+            {
+                if (text.EnumerateRunes().Any(r => !Rune.IsWhiteSpace(r) && face.Glyph(r.Value) == 0))
+                {
+                    continue;                                               // a line of characters the font lacks
+                }
+
+                var run = new TextRun(0, text.Length, script, rightToLeft);
+                foreach (var features in (string[]?[])[null, [.. HandTags.Select(t => "+" + t)]])
+                {
+                    var expected = TextLayout.Shaper(run.Script).Shape(face, text, run, features);
+                    var actual = TextLayout.Shaper(run.Script).Shape(read, text, run, features);
+                    Check(expected.SequenceEqual(actual), $"{name}: \"{text}\" ({(features is null ? "default features" : "with the hand's")}) shapes otherwise: {Comparisons.Sequences(expected, actual)}");
+                }
+
+                lines++;
+            }
+
             written++;
             glyphs += face.GlyphCount;
             packed += bytes.Length;
@@ -260,13 +313,44 @@ internal abstract partial class DesktopTests
 
         Check(written >= 10 && compressed > stored, $"{written} faces written, {compressed} tables compressed and {stored} stored");
         Console.WriteLine($"    {written} faces ({glyphs} glyphs) written as WOFF and read back unchanged: {packed:N0} bytes for {unpacked:N0} of TrueType "
-                          + $"({100.0 * packed / unpacked:F1}%), {compressed} tables compressed, {stored} stored as they are; {watch.Elapsed.TotalSeconds:F1} s");
+                          + $"({100.0 * packed / unpacked:F1}%), {compressed} tables compressed, {stored} stored as they are; {lines} lines shaped the same; {watch.Elapsed.TotalSeconds:F1} s");
     }
 
     private static void WoffContract(Device device)
     {
         CpuOnly(device);
-        var amiri = new OpenTypeFormat().Read(File.ReadAllBytes(FontData("arabic/amiri.ttf")), "amiri").Single();
+        var writer = FontFiles.Writer(WoffWriter.WriterName, WoffWriters);
+        var subset = SubsetFace();
+        var features = FontFiles.Read(FontData("features.ttf")).Single();
+        var amiri = FontFiles.Read(FontData("arabic/amiri.ttf")).Single();
+        var cff = FontFiles.Read(FontData("dejavu-sans-cff.otf")).Single();
+        var mapped = FontFiles.Map(RawFace("MCS-HAND"));
+        static IFontFace Read(ReadOnlyMemory<byte> bytes) => FontFiles.Read(bytes, "written", WoffFonts)[0];
+        Conformance.CheckFontWriter(writer, [subset, features, amiri], Read, shaper: TextLayout.Shaper).ThrowIfFailed();
+        Conformance.CheckFontWriter(writer, [cff], Read, exact: false, shaper: TextLayout.Shaper).ThrowIfFailed();
+        Conformance.CheckFontWriter(writer, [mapped], Read, shaper: TextLayout.Shaper).ThrowIfFailed();
+
+        // Saved and read by its extension and first bytes; a folder's .woff read beside its .ttf.
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-font-woff-{Guid.NewGuid():N}");
+        try
+        {
+            string path = Path.Combine(folder, "sub", "features.woff");
+            FontFiles.Save(features, path, own: WoffWriters);
+            byte[] saved = File.ReadAllBytes(path);
+            Check(saved.AsSpan().SequenceEqual(WriteFont(writer, features, new FontWriteOptions())) && FontFiles.Read(path, WoffFonts).Single().GlyphCount == features.GlyphCount,
+                "FontFiles.Save wrote other bytes, or FontFiles.Read did not read them back");
+            File.Copy(FontData("dejavu-sans-subset.ttf"), Path.Combine(folder, "sub", "dejavu.ttf"));
+            File.WriteAllText(Path.Combine(folder, "sub", "notes.txt"), "Not a font.");
+            var all = FontFiles.ReadFolder(folder, WoffFonts);
+            Check(all.Count == 2 && all.Any(f => f.Family == features.Family) && all.Any(f => f.Family == subset.Family), $"ReadFolder: {string.Join(", ", all.Select(f => f.Family))}");
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
 
         // Encode packs a font file as it is: TrueType and CFF, every table kept byte for byte, the flavor its version.
         var format = new WoffFormat();
@@ -288,13 +372,13 @@ internal abstract partial class DesktopTests
                     $"{file}: table {table.Tag} unpacks otherwise");
             }
 
-            var read = format.Read(woff, file).Single();
-            var original = new OpenTypeFormat().Read(source, file).Single();
+            var read = FontFiles.Read(woff, file, WoffFonts).Single();
+            var original = FontFiles.Read(source, file).Single();
             Check(read.GlyphCount == original.GlyphCount && read.Format == original.Format && read.Family == original.Family, $"{file}: read back otherwise as WOFF");
         }
 
         // The compression level: 0 stores every table, 1 and 9 compress, each unpacking to the same font.
-        byte[] font = WriteFont(new TrueTypeWriter(), amiri, new FontWriteOptions());
+        byte[] font = WriteFont(FontFiles.Writer(TrueTypeWriter.WriterName), amiri, new FontWriteOptions());
         var sizes = new List<int>();
         foreach (int level in (int[])[0, 1, 9])
         {
@@ -327,8 +411,63 @@ internal abstract partial class DesktopTests
         ThrowsNaming<ArgumentOutOfRangeException>(() => _ = new WoffWriter { CompressionLevel = -1 }, "level -1", "0 to 9", WoffWriter.CompressionLevelVariable);
         ThrowsNaming<ArgumentOutOfRangeException>(() => _ = new WoffFormat { MaxFontBytes = 0 }, "a limit of 0", "more than 0", WoffFormat.MaxFontBytesVariable);
         ThrowsNaming<ArgumentException>(() => _ = new WoffWriter { SfntWriter = "WOFF" }, "woff as its own sfnt writer", "its own sfnt writer");
+        ThrowsNaming<NotSupportedException>(() => new WoffWriter { SfntWriter = "fonts-woff-test-none" }.Write(features, Stream.Null, new FontWriteOptions()), "an sfnt writer neither list has",
+            "'fonts-woff-test-none' is not registered", TrueTypeWriter.WriterName);
         ThrowsNaming<InvalidDataException>(() => new WoffWriter().Encode(File.ReadAllBytes(Path.Combine(FontWriteSamples(), "amiri.woff")), Stream.Null), "a WOFF packed again",
             "one sfnt font", "wOFF");
+    }
+
+    // A truetype writer of the test's own: it counts its calls and writes as the library's does, or fails.
+    private sealed class CountingFontWriter(bool failing = false) : IFontWriter
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public string Name => TrueTypeWriter.WriterName;
+
+        public IReadOnlyCollection<string> Extensions { get; } = [".ttf"];
+
+        public void Write(IFontFace face, Stream destination, FontWriteOptions options)
+        {
+            Interlocked.Increment(ref _calls);
+            if (failing)
+            {
+                throw new InvalidOperationException("fonts woff test: the app's truetype writer failed");
+            }
+
+            new TrueTypeWriter().Write(face, destination, options);
+        }
+    }
+
+    private static void WoffPlugin(Device device)
+    {
+        CpuOnly(device);
+        var features = FontFiles.Read(FontData("features.ttf")).Single();
+        byte[] Woff(IReadOnlyList<IFontWriter> writers) => WriteFont(new WoffWriter { Writers = writers }, features, new FontWriteOptions());
+
+        // From outside the library: the library's lists hold no woff, so a WOFF is read and written only where it is handed over.
+        Check(!FontFiles.Formats.Any(f => f.Name == WoffFormat.FormatName || f.Extensions.Contains(".woff")) && !FontFiles.Writers.Any(w => w.Name == WoffWriter.WriterName),
+            $"the library's lists: {string.Join(", ", FontFiles.Formats.Select(f => f.Name))}; {string.Join(", ", FontFiles.Writers.Select(w => w.Name))}");
+        ThrowsNaming<NotSupportedException>(() => FontFiles.Writer(WoffWriter.WriterName), "the woff writer, not handed over", "'woff' is not registered", TrueTypeWriter.WriterName, "handed over: none");
+        ThrowsNaming<NotSupportedException>(() => FontFiles.WriterFor("report.woff"), "a .woff path, no writer handed over", "'.woff'", ".ttf");
+        byte[] library = Woff([]);
+        ThrowsNaming<InvalidDataException>(() => FontFiles.Read(library, "features"), "a WOFF with no woff format", "features: not a font of the formats asked", "opentype");
+
+        // Handed over: found by name and by extension in any case, read by its first bytes after the library's.
+        Check(FontFiles.Writer("Woff", WoffWriters) is WoffWriter && FontFiles.WriterFor("Report.WOFF", WoffWriters) is WoffWriter
+              && FontFiles.WriterFor("report.ttf", WoffWriters) is TrueTypeWriter && FontFiles.Read(library, "features", WoffFonts).Single().GlyphCount == features.GlyphCount,
+            "the writer and the format handed over, a WOFF written and read back");
+
+        // The assembly's plug-in provides both, for a host that loads it (the idrak tool's --plugin).
+        var provided = IdrakPlugins.Of(typeof(WoffFormat).Assembly);
+        Check(provided.Count == 2 && provided[0] is WoffFormat && provided[1] is WoffWriter, $"the plug-in provides: {string.Join(", ", provided.Select(p => p.GetType().Name))}");
+
+        // The truetype writer it packs, by its name: the caller's of that name first (used; its failure reaches the caller).
+        var counting = new CountingFontWriter();
+        Check(Woff([counting]).AsSpan().SequenceEqual(library) && counting.Calls == 1, $"the woff writer went through the handed-over truetype writer ({counting.Calls} calls)");
+        ThrowsNaming<InvalidOperationException>(() => Woff([new CountingFontWriter(failing: true)]), "the handed-over truetype writer failing", "the app's truetype writer failed");
+        Check(Woff([]).AsSpan().SequenceEqual(library), "with none handed over, the library's truetype writer");
     }
 
     private static void WoffHostile(Device device)
@@ -445,5 +584,48 @@ internal abstract partial class DesktopTests
         ThrowsNaming<InvalidDataException>(() => format.Decode(Bomb(1L << 31), "bomb"), "a bomb claiming 2 GiB", "bomb: ", "more than zlib can give");
         Console.WriteLine($"    {cases.Count} damaged and hostile files refused, {each:F2} ms each; 16 MiB bombs: {honestBytes:N0} bytes allocated refusing one past the limit, "
                           + $"{liarBytes:N0} stopping one that lies ({lie:N0} declared, {zeros.Length:N0} stored)");
+    }
+
+    private static void WoffCommands(Device device)
+    {
+        CpuOnly(device);
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-font-woff-cli-{Guid.NewGuid():N}");
+        try
+        {
+            string fonts = Path.Combine(folder, "fonts");
+            Directory.CreateDirectory(fonts);
+            var amiri = FontFiles.Read(FontData("arabic/amiri.ttf")).Single();
+            string woff = Path.Combine(fonts, "amiri.woff");
+            FontFiles.Save(amiri, woff, own: WoffWriters);
+            string lines = Path.Combine(folder, "lines.txt");
+            // The generic Arabic lines whose characters the repository's Amiri holds (it has no Arabic-Indic digits).
+            var arabic = FontWriteLines.Where(l => l.Script == "Arab" && l.Text.EnumerateRunes().All(r => Rune.IsWhiteSpace(r) || amiri.Glyph(r.Value) != 0)).Select(l => l.Text).ToList();
+            Check(arabic.Count >= 3, $"{arabic.Count} generic Arabic lines Amiri can set");
+            File.WriteAllLines(lines, arabic, new UTF8Encoding(false));
+            foreach (string target in (string[])[fonts, woff])
+            {
+                var (code, output, error) = SynthCli(["data", "fonts", target, "--lines", lines, "-j"]);
+                var read = JsonNode.Parse(output)?["fonts"]?.AsArray();
+                Check(code == 0 && read is { Count: 1 } && (string?)read[0]!["font"] == "amiri.woff" && (string?)read[0]!["family"] == amiri.Family
+                      && read[0]!["missing"]!.AsArray().Count == 0 && read[0]!["lacking"]!.AsArray().Count == 0,
+                    $"data fonts {target}: exit {code}: {output} {error}");
+            }
+
+            var synthFonts = Idrak.Text.SyntheticPages.Fonts(fonts, null, WoffFonts);
+            Check(synthFonts.Count == 1 && synthFonts[0].Family == amiri.Family, $"data synth's fonts: {synthFonts.Count}");
+            Check(Idrak.Text.SyntheticPages.Fonts(fonts).Count == 0, "the library's formats alone read no .woff");
+            foreach (string command in (string[])["fonts", "synth"])
+            {
+                var (code, help, _) = SynthCli(["data", command, "--help"]);
+                Check(code == 0 && help.Contains(".ttf, .otf, .ttc, .woff", StringComparison.Ordinal), $"data {command} --help does not list .woff: {help}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
     }
 }
