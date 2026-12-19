@@ -79,7 +79,7 @@ public partial class AppHostPage : ContentPage
             _keyboard.VisibilityChanged += (_, visible) => Dispatcher.Dispatch(() => ViewModel.IsKeyboardOpen = visible);
         }
 
-        Show(NotOnTheNewDesign.Yet<IAppSection>("The Home section by name"), null);
+        Show(AppSections.Get(AppSections.Home, _options), null);
         _startup = services.GetService<StartupRun>();
         if (_startup is not null && _options.ShowSplash && _options.Splash != SplashLength.Off)
         {
@@ -148,7 +148,7 @@ public partial class AppHostPage : ContentPage
         }
 
         _startupBegun = true;
-        return _startup.RunAsync(new StartupContext(_services, this));
+        return _startup.RunAsync(new StartupContext(_services, this), StartupSteps.All(_options));
     }
 
     /// <summary>The sections' views made so far (shown or kept hidden), by section name.</summary>
@@ -377,7 +377,7 @@ public partial class AppHostPage : ContentPage
 
         if (!string.Equals(ViewModel.Selected, AppSections.Home, StringComparison.OrdinalIgnoreCase))
         {
-            Show(NotOnTheNewDesign.Yet<IAppSection>("The Home section by name"), null);
+            Show(AppSections.Get(AppSections.Home, _options), null);
             return true;
         }
 

@@ -140,7 +140,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         _progress = progress ?? new ProgressCenter(options.ProgressInterval);
         _time = _progress.Time;
         _batcher = new UiBatcher(_progress, Publish);
-        _options = SpeakSettings.Load(settings, out var skipped);
+        _options = SpeakSettings.Load(settings, out var skipped, _app.VoiceConverterFamilies);
         if (skipped.Count > 0)
         {
             _settingsMessage = "A saved setting was not read: " + string.Join("; ", skipped);
@@ -559,7 +559,8 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         IsListing = true;
         try
         {
-            var (found, others) = await Task.Run(() => ListSynthesisModels(_store)).ConfigureAwait(true);
+            var families = _app.SynthesisFamilies;
+            var (found, others) = await Task.Run(() => ListSynthesisModels(_store, families)).ConfigureAwait(true);
             if (Lists.Replace(SynthesisModels, found, static (a, b) => a.Model == b.Model && a.Architecture == b.Architecture && a.Reason == b.Reason))
             {
                 OnPropertyChanged(nameof(HasModels));
@@ -568,13 +569,12 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
             }
 
             var models = SynthesisModels;
-            var families = NotOnTheNewDesign.Names("speech synthesis families");
             int cannot = models.Count(m => !m.CanSpeak);
             ModelsText = models.Count > 0
                 ? $"{models.Count} synthesis model{(models.Count == 1 ? "" : "s")} on this phone{(cannot > 0 ? $", {cannot} of them cannot speak here (their reason below when picked)" : "")}."
-                : families.Count == 0 ? "No speech synthesis family here."
+                : families.Count == 0 ? "No speech synthesis family was handed over: the app hands over the families it shows (IdrakMauiOptions.SynthesisFamilies)."
                 : $"No synthesis model on this phone{(others > 0 ? $" among the {others} other model{(others == 1 ? "" : "s")}" : "")}: pull one in Models, "
-                  + $"of one of these architectures: {string.Join(", ", families)}.";
+                  + $"of an architecture handed over here ({string.Join(", ", families.Select(f => f.Name))}).";
             var keep = models.FirstOrDefault(m => string.Equals(m.Key, _options.Model, StringComparison.OrdinalIgnoreCase))
                 ?? models.FirstOrDefault(m => _selected is { } current && current.Key == m.Key)
                 ?? models.FirstOrDefault(m => m.CanSpeak)
@@ -799,7 +799,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         format ??= _options.SaveFormat ?? "wav";
         try
         {
-            var encoder = NotOnTheNewDesign.Yet<IAudioEncoder>($"The audio encoder '{format}' by name");
+            var encoder = LibraryAudio.Encoder(format);
             var encode = encoder.Name.Equals("wav", StringComparison.OrdinalIgnoreCase) ? _options.ToEncode() : new AudioEncodeOptions();
             string folder = Path.Combine(ComputeResources.CacheFolder, "speech");
             string path = Path.Combine(folder, $"speech-{_time.GetLocalNow():yyyyMMdd-HHmmss}{encoder.Extension}");
@@ -881,14 +881,15 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
     /// needs and why it cannot speak here (none hidden); and how many other models the store holds. Reads files: call it
     /// off the UI thread.
     /// </summary>
-    public static (IReadOnlyList<SynthesisModelEntry> Models, int Others) ListSynthesisModels(IModelStore store)
+    public static (IReadOnlyList<SynthesisModelEntry> Models, int Others) ListSynthesisModels(IModelStore store, IReadOnlyList<ISpeechSynthesisFamily> families)
     {
         ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(families);
         var models = new List<SynthesisModelEntry>();
         int others = 0;
         foreach (var model in store.List())
         {
-            if (!model.Complete || Architecture(model.Folder) is not { } architecture || NotOnTheNewDesign.Yet<object?>($"The speech synthesis family '{architecture}' by name") is null)
+            if (!model.Complete || Architecture(model.Folder) is not { } architecture || !families.Any(f => string.Equals(f.Name, architecture, StringComparison.Ordinal)))
             {
                 others++;
                 continue;
@@ -898,7 +899,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
             string? reason;
             try
             {
-                needs = SpeechSynthesisModels.TextNeeds(model.Folder);
+                needs = SpeechSynthesisModels.TextNeeds(model.Folder, families);
                 reason = needs.Missing();
             }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or NotSupportedException or UnauthorizedAccessException)
@@ -914,10 +915,11 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
 
     /// <summary>
     /// The voices <paramref name="model"/> speaks: its own, its speakers, then (through a <see cref="VoicedSynthesizer"/>)
-    /// the installed voices of the store <paramref name="speech"/> names, each with why it cannot speak here (none hidden).
-    /// Reads files: call it off the UI thread.
+    /// the installed voices of the store <paramref name="speech"/> names, each with why it cannot speak here (none hidden;
+    /// a checkpoint voice's model read through <paramref name="families"/>, the app's synthesis families). Reads files: call
+    /// it off the UI thread.
     /// </summary>
-    public static IReadOnlyList<VoiceEntry> ListVoices(ISpeechSynthesizer model, SpeechSynthesisOptions speech)
+    public static IReadOnlyList<VoiceEntry> ListVoices(ISpeechSynthesizer model, SpeechSynthesisOptions speech, IReadOnlyList<ISpeechSynthesisFamily>? families = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(speech);
@@ -940,7 +942,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         string location;
         try
         {
-            var store = speech.VoiceStore is { } storeName ? NotOnTheNewDesign.Yet<IVoiceStore>($"The voice store '{storeName}' by name") : new FolderVoiceStore(FolderVoiceStore.DefaultRoot, VoiceStores.FolderName);
+            var store = speech.VoiceStore is { } storeName ? VoiceStores.Of(storeName) : new FolderVoiceStore(FolderVoiceStore.DefaultRoot, VoiceStores.FolderName);
             (installed, location) = (store.List(), store.Location);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException or JsonException)
@@ -952,14 +954,15 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
         foreach (var voice in installed)
         {
             voices.Add(new VoiceEntry(voice.Name, voice.Name, $"installed ({voice.Kind}{(voice.Languages.Count > 0 ? ", " + string.Join(", ", voice.Languages) : "")}) in {location}",
-                WhyVoiceCannot(voice, speakers, speech)));
+                WhyVoiceCannot(voice, speakers, speech, ((VoicedSynthesizer)model).ConverterFamilies, families ?? [])));
         }
 
         return voices;
     }
 
     // Why an installed voice cannot speak here with this model, or null.
-    private static string? WhyVoiceCannot(VoiceProfile voice, IReadOnlyList<string> speakers, SpeechSynthesisOptions speech)
+    private static string? WhyVoiceCannot(VoiceProfile voice, IReadOnlyList<string> speakers, SpeechSynthesisOptions speech, IReadOnlyList<IVoiceConverterFamily> converters,
+        IReadOnlyList<ISpeechSynthesisFamily> families)
     {
         switch (voice.Kind)
         {
@@ -975,7 +978,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
                 }
 
                 return voice.Encoder is not { } family ? "its voice.json names no encoder family"
-                    : NotOnTheNewDesign.Yet<object?>($"The voice converter family '{family}' by name") is null ? $"it is converted by the '{family}' voice converter, which is not here (VoiceConverters)"
+                    : !converters.Any(c => string.Equals(c.Name, family, StringComparison.Ordinal)) ? $"it is converted by the '{family}' voice converter, which the app did not hand over (IdrakMauiOptions.VoiceConverterFamilies)"
                     : null;
             case VoiceKinds.Checkpoint:
                 if (voice.CheckpointFolder is not { } folder)
@@ -985,7 +988,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
 
                 try
                 {
-                    return SpeechSynthesisModels.TextNeeds(folder).Missing() is { } missing ? $"its model cannot speak here: {missing}" : null;
+                    return SpeechSynthesisModels.TextNeeds(folder, families).Missing() is { } missing ? $"its model cannot speak here: {missing}" : null;
                 }
                 catch (Exception e) when (e is IOException or InvalidDataException or JsonException or NotSupportedException or UnauthorizedAccessException)
                 {
@@ -1030,11 +1033,12 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
     // The synthesis host: a model is loaded once by its device and folder ("cpu|/path"), wrapped so installed voices speak.
     private ModelHost<ISpeechSynthesizer> Host => _models.Host<ISpeechSynthesizer>(ModelHostName, LoadSynthesizer);
 
-    private static ISpeechSynthesizer LoadSynthesizer(string key)
+    private ISpeechSynthesizer LoadSynthesizer(string key)
     {
         int bar = key.IndexOf('|', StringComparison.Ordinal);
-        var synthesizer = SpeechSynthesisModels.Load(key[(bar + 1)..], new SpeechSynthesisLoadOptions { Device = DeviceInformation.Named(key[..bar]) });
-        return new VoicedSynthesizer(synthesizer);
+        var synthesizer = SpeechSynthesisModels.Load(key[(bar + 1)..],
+            new SpeechSynthesisLoadOptions { Device = DeviceInformation.Named(key[..bar]), Families = _app.SynthesisFamilies });
+        return new VoicedSynthesizer(synthesizer) { ConverterFamilies = _app.VoiceConverterFamilies };
     }
 
     private Device ChosenDevice()
@@ -1071,7 +1075,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
             {
                 string key = $"{ChosenDevice()}|{model.Model.Folder}";
                 using var lease = Host.Acquire(key);
-                return (key, ListVoices(lease.Model, speech), lease.Model.Device.ToString(), lease.Model.SampleRate, lease.LoadDuration);
+                return (key, ListVoices(lease.Model, speech, _app.SynthesisFamilies), lease.Model.Device.ToString(), lease.Model.SampleRate, lease.LoadDuration);
             }).ConfigureAwait(true);
             reporter.Finish($"{model.Title} on {device}");
             _loadedKey = key;
@@ -1103,7 +1107,7 @@ public sealed class SpeakViewModel : ViewModel, IDisposable
             var voices = await Task.Run(() =>
             {
                 using var lease = Host.Acquire(key);
-                return ListVoices(lease.Model, speech);
+                return ListVoices(lease.Model, speech, _app.SynthesisFamilies);
             }).ConfigureAwait(true);
             ShowVoices(voices);
         }

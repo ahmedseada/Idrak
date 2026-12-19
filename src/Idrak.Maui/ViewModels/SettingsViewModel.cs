@@ -599,7 +599,7 @@ public sealed class SettingsViewModel : ViewModel
         }
 
         Features.Clear();
-        foreach (var feature in MobileFeatures.All)
+        foreach (var feature in MobileFeatures.All(options))
         {
             Features.Add(new FeatureToggle(feature, options.IsFeatureEnabled(feature.Name)));
         }
@@ -624,7 +624,26 @@ public sealed class SettingsViewModel : ViewModel
     // "auto", "cpu", then every device of every backend (counted, not started), and the current one if none of these.
     private static IReadOnlyList<string> DeviceChoices(string current)
     {
-        var names = new List<string> { "auto", "cpu" };                       // the device is the CPU (the device providers are gone)
+        var names = new List<string> { "auto", "cpu" };
+        try
+        {
+            foreach (var kind in DeviceInformation.Kinds.Kinds)
+            {
+                if (kind.Type == Idrak.Abstraction.DeviceType.Cpu)
+                {
+                    continue;                                                   // "cpu" is listed already
+                }
+
+                for (int i = 0; i < kind.Devices.Count; i++)
+                {
+                    names.Add($"{kind.Name}:{i}");                              // found by the driver's probe alone, not opened
+                }
+            }
+        }
+        catch (Exception e) when (e is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            // A kind whose driver cannot count its devices lists none.
+        }
 
         if (current.Length > 0 && !names.Contains(current, StringComparer.OrdinalIgnoreCase))
         {

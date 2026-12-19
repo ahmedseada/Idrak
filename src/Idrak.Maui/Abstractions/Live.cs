@@ -28,8 +28,9 @@ public interface IFrameClock
 }
 
 /// <summary>
-/// The frame clocks' names: "display" on Android and Windows, "timer" everywhere. <see cref="Current"/> is the one live
-/// views tick on: the one chosen (<see cref="Use"/>), else the library's timer clock.
+/// The library's frame clocks, a fixed list (<see cref="Library"/>): "display" on Android and Windows, "timer" everywhere.
+/// <see cref="Current"/> is the one live views tick on: the one <see cref="IdrakMauiOptions.FrameClock"/> names
+/// (<see cref="Use"/>, after the clocks an app hands over), else the first of the library's that can tick here.
 /// </summary>
 public static class FrameClocks
 {
@@ -39,16 +40,66 @@ public static class FrameClocks
     /// <summary>A dispatcher timer at the display's refresh rate.</summary>
     public const string Timer = "timer";
 
-    // The library's timer clock, reached directly (picking among display clocks is not on the new design yet).
+    // The library's clocks, the display's own first where the platform has one, then the timer: a fixed list, made once.
     private static readonly IFrameClock TimerClock = new Idrak.Maui.Controls.TimerFrameClock();
+    private static readonly IFrameClock[] Clocks =
+    [
+#if ANDROID
+        new Idrak.Maui.Platforms.Android.ChoreographerFrameClock(),
+#elif WINDOWS
+        new Idrak.Maui.Platforms.Windows.CompositionFrameClock(),
+#endif
+        TimerClock,
+    ];
+
     private static IFrameClock? _current;
 
-    /// <summary>The clock live views tick on unless one is chosen: the library's timer clock.</summary>
-    public static IFrameClock ForThisApp() => TimerClock;
+    /// <summary>The library's clocks, in the order <see cref="ForThisApp"/> asks them.</summary>
+    public static IReadOnlyList<IFrameClock> Library { get; } = Array.AsReadOnly(Clocks);
 
-    // Picking the clocks by name is not on the new design yet.
-    private static IFrameClock ClockNamed(string name) =>
-        throw new NotSupportedException($"The frame clock '{name}' by name is not on the new design yet.");
+    /// <summary>The library's clocks' names, in order.</summary>
+    public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly(Clocks.Select(c => c.Name).ToArray());
+
+    /// <summary>The first of the library's clocks that can tick here (the timer ticks everywhere).</summary>
+    public static IFrameClock ForThisApp()
+    {
+        foreach (var clock in Clocks)
+        {
+            if (clock.IsAvailable(out _))
+            {
+                return clock;
+            }
+        }
+
+        return TimerClock;
+    }
+
+    /// <summary>
+    /// The clock named <paramref name="name"/> (ignoring case): the clocks <paramref name="own"/> hands over, walked in
+    /// order, then the library's.
+    /// </summary>
+    /// <exception cref="NotSupportedException">None states that name (the message names the library's).</exception>
+    public static IFrameClock Of(string name, IReadOnlyList<IFrameClock>? own = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        foreach (var clock in own ?? [])
+        {
+            if (clock.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return clock;
+            }
+        }
+
+        foreach (var clock in Clocks)
+        {
+            if (clock.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return clock;
+            }
+        }
+
+        throw new NotSupportedException($"The frame clock '{name}' is not registered (the library's: {string.Join(", ", Names)}).");
+    }
 
     /// <summary>
     /// The clock live views tick on: the one <see cref="Use"/> chose (<c>UseIdrak</c> chooses the one the options name),
@@ -61,10 +112,11 @@ public static class FrameClocks
 
     /// <summary>
     /// Makes the clock <paramref name="name"/> the one live views tick on ("auto", empty or null: the first that can tick
-    /// here); a clock that cannot tick here is refused with its reason.
+    /// here), found by <see cref="Of"/> among <paramref name="own"/> and the library's; a clock that cannot tick here is
+    /// refused with its reason.
     /// </summary>
-    /// <exception cref="NotSupportedException">It cannot tick here, or a clock is named: picking one by name is not on the new design yet.</exception>
-    public static IFrameClock Use(string? name)
+    /// <exception cref="NotSupportedException">No clock states that name, or it cannot tick here.</exception>
+    public static IFrameClock Use(string? name, IReadOnlyList<IFrameClock>? own = null)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Equals("auto", StringComparison.OrdinalIgnoreCase))
         {
@@ -72,7 +124,7 @@ public static class FrameClocks
             return ForThisApp();
         }
 
-        var clock = ClockNamed(name);
+        var clock = Of(name, own);
         if (!clock.IsAvailable(out string reason))
         {
             throw new NotSupportedException($"The {clock.Name} frame clock cannot tick here: {reason}.");

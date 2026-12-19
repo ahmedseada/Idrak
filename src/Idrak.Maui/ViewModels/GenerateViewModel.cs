@@ -211,7 +211,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
             _chosen.Add(path);
         }
 
-        foreach (string name in NotOnTheNewDesign.Names("scan profiles"))
+        foreach (string name in LibraryScans.Profiles.Select(p => p.Name))
         {
             Effects.Add(new EffectChip(name, Summary(name), new Command(() => ToggleEffect(name))));
         }
@@ -226,7 +226,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
 
         var keptLayouts = Split(settings.Get(GenerateSettings.LayoutsKey), ',').ToHashSet(StringComparer.OrdinalIgnoreCase);
         var defaultLayouts = Library.Layouts.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (string name in NotOnTheNewDesign.Names("page layouts"))
+        foreach (string name in SyntheticPages.Layouts)
         {
             Layouts.Add(new LayoutChip(name, new Command(() => ToggleLayout(name))) { IsSelected = keptLayouts.Count > 0 ? keptLayouts.Contains(name) : defaultLayouts.Contains(name) });
         }
@@ -844,9 +844,9 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
         string format = _options.ImageFormat ?? Library.ImageFormat;
         int quality = _options.Quality ?? Library.Quality;
         bool jpeg = format.Equals("jpeg", StringComparison.OrdinalIgnoreCase);
-        string extension = jpeg ? ".jpg" : NotOnTheNewDesign.Yet<IImageEncoder>($"The image encoder '{format}' by name").Extensions.FirstOrDefault() ?? "." + format;
+        string extension = jpeg ? ".jpg" : ImageFileFormats.EncoderNamed(format).Extensions.FirstOrDefault() ?? "." + format;
         string name = string.Create(CultureInfo.InvariantCulture, $"page-{Seed()}-{variant.Index + 1}{(ShowClean ? "-clean" : "")}{extension}");
-        byte[] bytes = await Task.Run(() => jpeg ? JpegEncoder.Encode(image, quality) : NotOnTheNewDesign.Yet<IImageEncoder>($"The image encoder '{format}' by name").Encode(image)).ConfigureAwait(true);
+        byte[] bytes = await Task.Run(() => jpeg ? JpegEncoder.Encode(image, quality) : ImageFileFormats.EncoderNamed(format).Encode(image)).ConfigureAwait(true);
         return (bytes, name, jpeg ? "image/jpeg" : format.Equals("png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "application/octet-stream");
     }
 
@@ -1015,15 +1015,15 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
             foreach (var (name, bytes) in files)
             {
                 string safe = Path.GetFileName(name);
-                if (!NotOnTheNewDesign.Names("font formats' extensions").Contains(Path.GetExtension(safe).ToLowerInvariant()))
+                if (!FontExtensions.Contains(Path.GetExtension(safe).ToLowerInvariant()))
                 {
-                    bad.Add($"{safe}: not a font file ({string.Join(", ", NotOnTheNewDesign.Names("font formats' extensions"))})");
+                    bad.Add($"{safe}: not a font file ({string.Join(", ", FontExtensions)})");
                     continue;
                 }
 
                 try
                 {
-                    var faces = NotOnTheNewDesign.Yet<IReadOnlyList<IFontFace>>("Reading a font by its format");
+                    var faces = FontFiles.Read(bytes, Path.GetFileNameWithoutExtension(safe));
                     string path = Path.Combine(folder, safe);
                     File.WriteAllBytes(path, bytes);
                     lock (_facesGate)
@@ -1236,7 +1236,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
         IReadOnlyList<IFontFace> faces;
         try
         {
-            faces = NotOnTheNewDesign.Yet<IReadOnlyList<IFontFace>>("Reading a font by its format");
+            faces = FontFiles.Read(path);
         }
         catch (InvalidDataException)
         {
@@ -1253,7 +1253,6 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
 
     private static List<(string Path, long Bytes, bool Added)> FindFonts(string added, IReadOnlyList<string> phone)
     {
-        var extensions = NotOnTheNewDesign.Names("font formats' extensions").ToHashSet(StringComparer.OrdinalIgnoreCase);
         var found = new List<(string, long, bool)>();
         foreach (var (folder, isAdded) in phone.Select(f => (f, false)).Prepend((added, true)))
         {
@@ -1264,7 +1263,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
 
             foreach (string file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
             {
-                if (extensions.Contains(Path.GetExtension(file)))
+                if (FontExtensions.Contains(Path.GetExtension(file).ToLowerInvariant()))
                 {
                     found.Add((file, new FileInfo(file).Length, isAdded));
                 }
@@ -1345,6 +1344,9 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
     // The seed as typed, else the settings' (0).
     private int Seed() => int.TryParse(SeedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seed) ? seed : _options.Seed ?? 0;
 
+    // The extensions the library's font formats read (FontFiles.Formats), lower case with the dot.
+    private static IReadOnlyList<string> FontExtensions { get; } = [.. FontFiles.Formats.SelectMany(f => f.Extensions).Select(e => e.ToLowerInvariant())];
+
     private static IEnumerable<string> Split(string? text, char separator = '+') =>
         (text ?? "").Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
@@ -1352,9 +1354,9 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
     {
         try
         {
-            return NotOnTheNewDesign.Yet<string>($"The scan profile '{name}' by name");
+            return LibraryScans.Profile(name).Summary;
         }
-        catch (NotSupportedException)
+        catch (Exception e) when (e is NotSupportedException or ArgumentException)
         {
             return "";
         }

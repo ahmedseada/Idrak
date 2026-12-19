@@ -80,8 +80,8 @@ public static class IdrakMauiBuilderExtensions
 #endif
         services.TryAddSingleton<IModelService>(sp => new ModelService(sp.GetRequiredService<IMemoryPressureSource>(), options));
         services.TryAddSingleton<IModelStore>(_ => new ModelStore(options));
-        services.TryAddSingleton<IChatModelService>(sp => new ChatModelService(sp.GetRequiredService<IModelService>()));
-        services.TryAddSingleton<IVisionReaderService>(sp => new VisionReaderService(sp.GetRequiredService<IModelService>()));
+        services.TryAddSingleton<IChatModelService>(sp => new ChatModelService(sp.GetRequiredService<IModelService>(), options.ModelFamilies));
+        services.TryAddSingleton<IVisionReaderService>(sp => new VisionReaderService(sp.GetRequiredService<IModelService>(), options.ModelFamilies));
         services.TryAddSingleton<IDeviceInformation, DeviceInformation>();
 #if WINDOWS
         services.TryAddSingleton<IPermissionService, Idrak.Maui.Platforms.Windows.WindowsPermissionService>();

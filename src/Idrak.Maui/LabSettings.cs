@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Idrak.Audio.Abstractions;
+using Idrak.Imaging;
 using Idrak.Maui.Abstractions;
 
 namespace Idrak.Maui;
@@ -226,7 +227,7 @@ public static class LabSettings
             }
         }
 
-        throw new FormatException($"'{text}' is not {what} (choices: {(names.Count == 0 ? "none" : string.Join(", ", names))}).");
+        throw new FormatException($"'{text}' is not {what} (registered: {(names.Count == 0 ? "none" : string.Join(", ", names))}).");
     }
 
     // One of `choices` (any case), or null for the default.
@@ -235,13 +236,9 @@ public static class LabSettings
         : choices.FirstOrDefault(c => c.Equals(text, StringComparison.OrdinalIgnoreCase))
           ?? throw new FormatException($"'{text}' is not one of {string.Join(", ", choices)}.");
 
-    // Finding a pipeline's steps by name is not on the new design yet.
-    private static string PipelineNamed(string text) =>
-        throw new NotSupportedException($"The image pipeline '{text}': image transforms by name are not on the new design yet.");
-
-    // An image transform pipeline's text, checked against the transforms and written as the library writes
-    // it; empty or "none": none.
-    internal static string? Pipeline(string text)
+    // An image transform pipeline's text, checked against `own` (the app's) and the library's transforms
+    // (LibraryImageTransforms) and written as the library writes it; empty or "none": none.
+    internal static string? Pipeline(string text, IReadOnlyList<IImageTransform>? own = null)
     {
         if (text.Length == 0 || text.Equals("none", StringComparison.OrdinalIgnoreCase))
         {
@@ -250,7 +247,7 @@ public static class LabSettings
 
         try
         {
-            return PipelineNamed(text);
+            return LibraryImageTransforms.Parse(text, own).ToString();
         }
         catch (ArgumentException e)
         {

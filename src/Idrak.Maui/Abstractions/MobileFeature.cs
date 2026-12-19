@@ -54,8 +54,8 @@ public enum FeatureGroup
 }
 
 /// <summary>
-/// One feature of the app: a page and its view model, listed in the app's menu by its name
-/// (<see cref="MobileFeatures"/>: listing the features is not on the new design yet). A feature says what it needs from the phone (<see cref="Needs"/>) and from the library
+/// One feature of the app: a page and its view model, listed in the app's menu by its name (<see cref="MobileFeatures"/>:
+/// the library's, and the app's own handed over in <see cref="IdrakMauiOptions.Features"/>). A feature says what it needs from the phone (<see cref="Needs"/>) and from the library
 /// (<see cref="Packages"/>, <see cref="ModelFamilies"/>), so the app asks for a permission or a model before it opens.
 /// </summary>
 public interface IMobileFeature
@@ -125,8 +125,10 @@ public interface IMobileFeature
 /// second; the families are the app's to register), "transcribe" (speech into text, live), "speak" (text read aloud on the
 /// speaker, played as each sentence is made), "audio-process" (a recording through a pipeline of the library's
 /// processors, heard before and after), "ocr" (a photo read by a vision-language model of the store, streamed; the vision
-/// families are the app's) and "image" (transforms and scan profiles on a photo, cold and warm). Listing
-/// the features or finding one by name is not on the new design yet. <see cref="Enabled"/> lists them in menu order without those the settings turn off.
+/// families are the app's) and "image" (transforms and scan profiles on a photo, cold and warm): a fixed list
+/// (<see cref="Library"/>). The app hands its own over in <see cref="IdrakMauiOptions.Features"/>: one under a library name
+/// takes the library's place. A name is found by walking the app's features, then the library's, each one's own name
+/// compared (ignoring case). <see cref="Enabled"/> lists them in menu order without those the settings turn off.
 /// </summary>
 public static class MobileFeatures
 {
@@ -166,12 +168,35 @@ public static class MobileFeatures
     /// <summary>The library's retrieval page (planned).</summary>
     public const string Search = "search";
 
+    // The library's features: the planned ones, then the built ones in menu order. A fixed list, made once.
+    private static readonly IMobileFeature[] LibraryFeatures =
+    [
+        .. Idrak.Maui.Views.PlannedFeatures.Library,
+        new Idrak.Maui.Views.DevicesFeature(),
+        new Idrak.Maui.Views.ModelsFeature(),
+        new Idrak.Maui.Views.ChatFeature(),
+        new Idrak.Maui.Views.TranscribeFeature(),
+        new Idrak.Maui.Views.SpeakFeature(),
+        new Idrak.Maui.Views.AudioProcessFeature(),
+        new Idrak.Maui.Views.OcrFeature(),
+        new Idrak.Maui.Views.ImageFeature(),
+        new Idrak.Maui.Views.GenerateFeature(),
+        new Idrak.Maui.Views.TerminalFeature(),
+    ];
+
+    /// <summary>The library's features, in the order they are listed before sorting.</summary>
+    public static IReadOnlyList<IMobileFeature> Library { get; } = Array.AsReadOnly(LibraryFeatures);
+
     /// <summary>
-    /// Every feature in menu order (<see cref="Place"/>, then the title): the ready and the planned
-    /// (<see cref="IMobileFeature.State"/>) alike.
+    /// Every feature in menu order (<see cref="Place"/>, then the title), the ready and the planned
+    /// (<see cref="IMobileFeature.State"/>) alike: the app's own (<see cref="IdrakMauiOptions.Features"/>), then the
+    /// library's that none of them takes the place of.
     /// </summary>
-    public static IReadOnlyList<IMobileFeature> All =>
-        [.. Listed().OrderBy(Place).ThenBy(f => f.Title, StringComparer.CurrentCultureIgnoreCase)];
+    public static IReadOnlyList<IMobileFeature> All(IdrakMauiOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return [.. Listed(options.Features).OrderBy(Place).ThenBy(f => f.Title, StringComparer.CurrentCultureIgnoreCase)];
+    }
 
     /// <summary>
     /// Where <paramref name="feature"/> stands in the menu: its <see cref="IMobileFeature.Order"/>, or, when it sets none,
@@ -185,26 +210,69 @@ public static class MobileFeatures
         return order == Unordered && LibraryFeature(feature.Name) is { } library ? library.Order : order;
     }
 
-    // Listing the features or finding one by name is not on the new design yet.
-    private static IEnumerable<IMobileFeature> Listed() => throw new NotSupportedException("Listing the app's features is not on the new design yet.");
+    // The app's features, then the library's whose name none of the app's states.
+    private static IEnumerable<IMobileFeature> Listed(IReadOnlyList<IMobileFeature> own)
+    {
+        foreach (var feature in own)
+        {
+            yield return feature;
+        }
 
-    private static IMobileFeature? LibraryFeature(string name) => throw new NotSupportedException($"The library's feature '{name}' by name is not on the new design yet.");
+        foreach (var feature in LibraryFeatures)
+        {
+            if (Named(own, feature.Name) is null)
+            {
+                yield return feature;
+            }
+        }
+    }
 
-    private static IMobileFeature FeatureNamed(string name) => throw new NotSupportedException($"The feature '{name}' by name is not on the new design yet.");
+    // The first of `features` whose own name is `name` (ignoring case), or null.
+    private static IMobileFeature? Named(IReadOnlyList<IMobileFeature> features, string name)
+    {
+        foreach (var feature in features)
+        {
+            if (feature.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return feature;
+            }
+        }
+
+        return null;
+    }
+
+    // The library's feature of that name, or null.
+    private static IMobileFeature? LibraryFeature(string name) => Named(LibraryFeatures, name);
+
+    // The app's options (UseIdrak's), or the library's defaults where none were added.
+    private static IdrakMauiOptions OptionsOf(IServiceProvider services) => services.GetService(typeof(IdrakMauiOptions)) as IdrakMauiOptions ?? new IdrakMauiOptions();
+
+    /// <summary>The feature named <paramref name="name"/>: the app's own (<see cref="IdrakMauiOptions.Features"/>), else the library's; null when none states it.</summary>
+    public static IMobileFeature? Find(string name, IdrakMauiOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(options);
+        return Named(options.Features, name) ?? LibraryFeature(name);
+    }
+
+    /// <summary>The feature named <paramref name="name"/> (see <see cref="Find"/>).</summary>
+    /// <exception cref="NotSupportedException">None states that name (the message names the features there are).</exception>
+    public static IMobileFeature Get(string name, IdrakMauiOptions options) => Find(name, options)
+        ?? throw new NotSupportedException($"The feature '{name}' is not registered (features: {string.Join(", ", Listed(options.Features).Select(f => f.Name))}).");
 
     /// <summary>The features in menu order, without those <paramref name="options"/> turn off.</summary>
     public static IReadOnlyList<IMobileFeature> Enabled(IdrakMauiOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return [.. All.Where(f => options.IsFeatureEnabled(f.Name))];
+        return [.. All(options).Where(f => options.IsFeatureEnabled(f.Name))];
     }
 
-    /// <summary>The page of feature <paramref name="name"/>, bound to a new view model of it.</summary>
-    /// <exception cref="NotSupportedException">Always for now: the feature by its name is not on the new design yet.</exception>
+    /// <summary>The page of feature <paramref name="name"/> (the app's options in <paramref name="services"/> say whose), bound to a new view model of it.</summary>
+    /// <exception cref="NotSupportedException">No feature states that name.</exception>
     public static Page Open(string name, IServiceProvider services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        var feature = FeatureNamed(name);
+        var feature = Get(name, OptionsOf(services));
         object viewModel = feature.CreateViewModel(services);
         var page = feature.CreatePage(services, viewModel);
         page.BindingContext ??= viewModel;

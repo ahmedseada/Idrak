@@ -9,6 +9,7 @@
 //   IDRAK_DEVICES=cpu dotnet run -c Release --project tests/Idrak.Maui.Tests
 //   IDRAK_DEVICES=cpu IDRAK_FILTER="maui progress|maui settings" dotnet run -c Release --project tests/Idrak.Maui.Tests
 //   IDRAK_DEVICES=cpu dotnet run -c Release --no-build --project tests/Idrak.Maui.Tests -- --failures-only --failures-file test-output/maui-fails.txt
+//   IDRAK_FILTER="maui image" dotnet run -c Release --no-build --project tests/Idrak.Maui.Tests -- --list   names the tests a filter keeps, runs none
 
 using System.Diagnostics;
 using Idrak.Maui.Tests;
@@ -30,6 +31,16 @@ using var failuresFile = failuresPath is null ? null : new StreamWriter(failures
 var selected = MauiTests.All.Where(t => filters is null || filters.Any(f => t.Name.Contains(f, StringComparison.OrdinalIgnoreCase))).ToArray();
 string header = $"Idrak.Maui tests on {device}: {selected.Length} of {MauiTests.All.Length}{(filters is null ? "" : $" (IDRAK_FILTER={string.Join('|', filters)})")}";
 Console.WriteLine(header);
+if (args.Contains("--list"))
+{
+    foreach (var (name, _) in selected)
+    {
+        Console.WriteLine($"  {name}");
+    }
+
+    return 0;
+}
+
 failuresFile?.WriteLine(header);
 if (device != "cpu")
 {

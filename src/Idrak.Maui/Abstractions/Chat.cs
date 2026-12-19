@@ -110,14 +110,14 @@ public sealed class ChatLease : IDisposable
 
 /// <summary>
 /// The Chat lab's models: a model from the model store loaded once through the <see cref="IModelService"/> (its "chat"
-/// host: shared, kept for the keep-alive, released on memory pressure) on the device of the settings, its weights in the
-/// format they ask for, after checking that it fits the memory the device has now. The families are the app's: a model
-/// whose family cannot be found (by its name: not on the new design yet) fails as the library does.
+/// host: shared, kept for the keep-alive, released on memory pressure) on the device of the settings, its weights as the
+/// checkpoint stores them, after checking that it fits the memory the device has now. The families are the app's
+/// (<see cref="IdrakMauiOptions.ModelFamilies"/>): a model none of them states is refused as the library refuses it.
 /// </summary>
 public interface IChatModelService
 {
     /// <summary>What <paramref name="request"/>'s model needs against what its device has now (reads its config; loads nothing).</summary>
-    /// <exception cref="NotSupportedException">The model's family cannot be found (by its name: not on the new design yet).</exception>
+    /// <exception cref="NotSupportedException">None of the app's families states the model's architecture.</exception>
     ChatMemoryEstimate Estimate(ChatLoadRequest request);
 
     /// <summary>
@@ -126,7 +126,7 @@ public interface IChatModelService
     /// loaded with its own chat template. Runs on a worker thread.
     /// </summary>
     /// <exception cref="ModelDoesNotFitException">It does not fit the memory measured (nothing was loaded).</exception>
-    /// <exception cref="NotSupportedException">Its family cannot be found (by its name: not on the new design yet).</exception>
+    /// <exception cref="NotSupportedException">None of the app's families states its architecture.</exception>
     /// <exception cref="InvalidOperationException">It has no chat template, or the device cannot start.</exception>
     Task<ChatLease> AcquireAsync(ChatLoadRequest request, CancellationToken cancellationToken = default);
 }

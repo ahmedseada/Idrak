@@ -79,7 +79,7 @@ internal abstract partial class Tests
             using var encoder = vision.CreateEncoder(new VisionEncoderOptions { Device = device });
             var records = TuningRecordFeatures(tuning, encoder);
             int imageToken = vision.PromptFormat.ImageToken;
-            float close = device.Type == DeviceType.Cpu ? 2e-5f : 2e-3f;                   // a GPU sums in its own order (and may round to bfloat16)
+            float close = device.Type == DeviceType.Cpu ? 2e-5f : 2e-3f;                   // CUDA and Vulkan sum in their own order (and may round to bfloat16)
 
             // Each record's loss weights: one per position and vocabulary entry.
             int vocabulary;

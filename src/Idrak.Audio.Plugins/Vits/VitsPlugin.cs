@@ -37,6 +37,14 @@ public sealed class VitsSpeechFamily : ITrainableSpeechSynthesisFamily, ITextFro
     /// <inheritdoc />
     public string Name => Architecture;
 
+    /// <summary>
+    /// The phonemizers its <c>phonemize</c> checkpoints read with, the first the default: this package's
+    /// (<see cref="VitsPlugin.Phonemizers"/>: espeak-ng, which runs the espeak-ng program the user installs) unless the
+    /// caller hands others; none for a caller that runs no outside program (an app), so such a checkpoint is listed with
+    /// that reason (<see cref="SpeechTextNeeds.Missing"/>) before it is loaded.
+    /// </summary>
+    public IReadOnlyList<ITextPhonemizer> Phonemizers { get; init; } = VitsPlugin.Phonemizers;
+
     /// <inheritdoc />
     /// <remarks>
     /// The tokenizer's flags (<see cref="VitsTokenizer.Read"/>): <c>phonemize</c> with its <c>language</c> (phonemes from a
@@ -53,27 +61,28 @@ public sealed class VitsSpeechFamily : ITrainableSpeechSynthesisFamily, ITextFro
             PhonemeLanguage = tokenizer.Phonemize ? tokenizer.PhonemeLanguage : null,
             Phonemizer = tokenizer.Phonemize ? tokenizer.Phonemizer : null,
             Romanized = tokenizer.IsUroman,
-            Phonemizers = VitsPlugin.Phonemizers,
+            Phonemizers = Phonemizers,
             Romanizers = VitsPlugin.Romanizers,
         };
     }
 
     /// <inheritdoc />
-    public ISpeechSynthesizer Read(SpeechSynthesisCheckpoint checkpoint, SpeechSynthesisLoadOptions options) => ReadVits(checkpoint, options);
+    public ISpeechSynthesizer Read(SpeechSynthesisCheckpoint checkpoint, SpeechSynthesisLoadOptions options) => ReadVits(checkpoint, options, Phonemizers);
 
     /// <inheritdoc />
     public IAdversarialSpeechSynthesizer ReadForTraining(SpeechSynthesisCheckpoint checkpoint, SpeechSynthesisLoadOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return ReadVits(checkpoint, options with { Training = true });
+        return ReadVits(checkpoint, options with { Training = true }, Phonemizers);
     }
 
-    private static VitsSynthesizer ReadVits(SpeechSynthesisCheckpoint checkpoint, SpeechSynthesisLoadOptions options)
+    private static VitsSynthesizer ReadVits(SpeechSynthesisCheckpoint checkpoint, SpeechSynthesisLoadOptions options, IReadOnlyList<ITextPhonemizer> phonemizers)
     {
         ArgumentNullException.ThrowIfNull(checkpoint);
         ArgumentNullException.ThrowIfNull(options);
         var config = VitsConfig.FromJson(checkpoint.Config);
         var tokenizer = VitsTokenizer.Read(checkpoint.Folder ?? throw new InvalidDataException("A VITS checkpoint is read from a folder (vocab.json lives beside config.json)."));
+        tokenizer.Phonemizers = phonemizers;
         if (tokenizer.Size > config.VocabSize)
         {
             throw new InvalidDataException($"vocab.json has ids up to {tokenizer.Size - 1}, config.json's vocab_size is {config.VocabSize}.");

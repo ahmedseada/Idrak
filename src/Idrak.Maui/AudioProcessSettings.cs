@@ -18,6 +18,12 @@ public sealed class AudioProcessLabOptions
     /// <summary>The pipeline (<see cref="AudioPipeline"/> text) the page holds; null: none yet.</summary>
     public string? Pipeline { get; set; }
 
+    /// <summary>
+    /// The app's own processors a pipeline may name, asked before the library's (<see cref="IdrakMauiOptions.AudioProcessors"/>,
+    /// set by the lab); not kept in the settings.
+    /// </summary>
+    public IReadOnlyList<IAudioProcessor> Processors { get; set; } = [];
+
     /// <summary>The seconds of a block the sound goes through the pipeline in (as live sound goes; the same samples); null or 0: the whole recording at once (<see cref="AudioPipeline.Apply"/>).</summary>
     public double? ProcessBlockSeconds { get; set; }
 
@@ -69,9 +75,9 @@ public sealed class AudioProcessLabOptions
     /// <summary>A copy.</summary>
     public AudioProcessLabOptions Clone() => (AudioProcessLabOptions)MemberwiseClone();
 
-    /// <summary>The pipeline, checked against the processors (empty when none).</summary>
+    /// <summary>The pipeline, checked against <see cref="Processors"/> and the library's (empty when none).</summary>
     /// <exception cref="ArgumentException">An unknown processor or option, or a value out of range (the message names what is taken).</exception>
-    public AudioPipeline ToPipeline() => AudioPipeline.Parse(Pipeline);
+    public AudioPipeline ToPipeline() => AudioPipeline.Parse(Pipeline, Processors);
 
     /// <summary>How the microphone is opened to record: the device, rate, channels and block over the library's defaults.</summary>
     public AudioCaptureOptions ToCapture()
@@ -180,7 +186,7 @@ public static class AudioProcessSettings
             new("warm_run", "Time it warm too", "Run each apply a second time, timed apart from the first (cold) call, which compiles the code.",
                 LabSettingKind.Choice, "on", o => LabSettings.Show(o.WarmRun), (o, t) => o.WarmRun = LabSettings.Switch(t), () => ["default", "on", "off"]),
             new("capture", "Capture", "The system's sound input (AudioCaptures); default: the first that can record here (aaudio on Android).", LabSettingKind.Choice, "default",
-                o => o.Capture ?? "", (o, t) => o.Capture = LabSettings.IsDefault(t) ? null : LabSettings.Listed(t, NotOnTheNewDesign.Names("audio captures"), "an audio capture"), () => ["default"]),
+                o => o.Capture ?? "", (o, t) => o.Capture = LabSettings.IsDefault(t) ? null : LabSettings.Listed(t, LibraryAudio.CaptureNames, "an audio capture"), () => ["default", .. LibraryAudio.CaptureNames]),
             new("input_device", "Input device", "The input device's id as the capture lists it; empty: the system's default.",
                 LabSettingKind.Text, "the system's default", o => o.InputDevice ?? "", (o, t) => o.InputDevice = t.Length == 0 ? null : t),
             new("sample_rate", "Sample rate (Hz)", "The rate the microphone is asked for (AudioCaptureOptions.SampleRate).",
@@ -192,7 +198,7 @@ public static class AudioProcessSettings
             new("max_record_s", "Longest recording (s)", "A recording stops itself after this many seconds (it is kept in memory).",
                 LabSettingKind.Number, LabSettings.Show(DefaultMaxRecordSeconds), o => LabSettings.Show(o.MaxRecordSeconds), (o, t) => o.MaxRecordSeconds = LabSettings.Real(t, above: 0)),
             new("playback", "Playback", "The system's sound output (AudioPlaybacks); default: the first that can play here (aaudio on Android).", LabSettingKind.Choice, "default",
-                o => o.Playback ?? "", (o, t) => o.Playback = LabSettings.IsDefault(t) ? null : LabSettings.Listed(t, NotOnTheNewDesign.Names("audio playbacks"), "an audio playback"), () => ["default"]),
+                o => o.Playback ?? "", (o, t) => o.Playback = LabSettings.IsDefault(t) ? null : LabSettings.Listed(t, LibraryAudio.PlaybackNames, "an audio playback"), () => ["default", .. LibraryAudio.PlaybackNames]),
             new("output_device", "Output device", "The output device's id as the playback lists it; empty: the system's default.",
                 LabSettingKind.Text, "the system's default", o => o.OutputDevice ?? "", (o, t) => o.OutputDevice = t.Length == 0 ? null : t),
             new("buffer_s", "Playback buffer (s)", "The seconds of sound held ahead of the speaker when a recording plays (AudioPlaybackOptions.BufferSeconds).",
@@ -205,7 +211,7 @@ public static class AudioProcessSettings
                 $"default ({AudioPerformance.LowLatency})", o => o.MonitorPerformance?.ToString() ?? "", (o, t) => o.MonitorPerformance = LabSettings.Performance(t),
                 () => ["default", .. Enum.GetNames<AudioPerformance>()]),
             new("format", "Save as", "The encoder the processed sound is saved with (AudioEncoders: wav, mp3).", LabSettingKind.Choice, "wav",
-                o => o.SaveFormat ?? "", (o, t) => o.SaveFormat = LabSettings.IsDefault(t) ? null : LabSettings.Listed(t, NotOnTheNewDesign.Names("audio encoders"), "an audio encoder"), () => ["wav"]),
+                o => o.SaveFormat ?? "", (o, t) => o.SaveFormat = LabSettings.IsDefault(t) ? null : LabSettings.Listed(t, LibraryAudio.EncoderNames, "an audio encoder"), () => ["wav", .. LibraryAudio.EncoderNames.Where(n => n != "wav")]),
             new("bits", "WAV samples", "The samples a saved WAV holds: 16-bit (the default), 24, 32, 8 or 32-bit float.", LabSettingKind.Choice, "16",
                 o => o.Bits ?? "", (o, t) => o.Bits = LabSettings.OneOf(t, LabSettings.SampleFormats) is { } bits && bits != "16" ? bits : null, () => LabSettings.SampleFormats),
         ];

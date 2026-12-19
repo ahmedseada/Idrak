@@ -7,6 +7,8 @@ using Idrak.Maui.Abstractions;
 using Idrak.Maui.ViewModels;
 using Idrak.Maui.Views;
 using Idrak.Models;
+using Idrak.Text.Plugins;
+using Idrak.Text.Plugins.Qwen;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Dispatching;
 
@@ -15,7 +17,8 @@ using Device = Idrak.Abstraction.Device;
 namespace Idrak.Maui.Tests;
 
 // The Chat lab: its view model streaming from a model behind the library's chat contract (IChatModel), the batching of
-// its UI updates, Stop, the speeds and the settings as generation options.
+// its UI updates, Stop, the speeds, the settings as generation options, and the chat model service over a tiny generated
+// Qwen3 decoder (the test registers the family, as the app does).
 internal static partial class MauiTests
 {
     // A model store holding the given models.
@@ -83,7 +86,8 @@ internal static partial class MauiTests
             Requests.Add(request);
             bool load = Unloaded;
             Unloaded = false;
-            var info = new ChatModelInfo(request.Model, "cpu", request.KeyValueFormat ?? "float32", request.Context, TimeSpan.FromSeconds(1.5), thinking, Estimate(request));
+            var info = new ChatModelInfo(request.Model, "cpu", request.KeyValueFormat ?? "float32", request.Context,
+                TimeSpan.FromSeconds(1.5), thinking, Estimate(request));
             return Task.FromResult(new ChatLease(chat, info, load ? TimeSpan.FromSeconds(1.5) : TimeSpan.Zero));
         }
     }
@@ -134,7 +138,7 @@ internal static partial class MauiTests
         Check(page.Models.Count == 1 && page.Models[0].Title == "lab/chat" && page.Models[0].Path == folder, $"the finished models: {string.Join(", ", page.Models)}");
         page.SelectedModel = page.Models[0];
         Check(page.Loading!.GetAwaiter().GetResult() && page.ModelText.Contains("lab/chat on cpu", StringComparison.Ordinal)
-              && page.ModelText.Contains("loaded in 1.5 s", StringComparison.Ordinal), page.ModelText);
+              && page.ModelText.Contains("loaded in 1.5 s", StringComparison.Ordinal) && page.ModelText.Contains("cache float32", StringComparison.Ordinal), page.ModelText);
         Check(page.HasThinkingSwitch && !page.Thinking, "the setting's thinking over the model's default");
 
         // A thousand pieces at one time make one showing and the final one; the bubble gets them all when the UI thread runs.
@@ -222,13 +226,179 @@ internal static partial class MauiTests
             "what came is kept as the answer");
     }
 
+    private static void ChatSettings()
+    {
+        var library = new GenerationOptions();
+        Check(ChatViewModel.Options(new IdrakMauiOptions()) == library, "no setting: the library's options");
+        var options = new IdrakMauiOptions { ChatTemperature = 0, ChatTopP = 0.5, ChatTopK = 7, ChatMaxNewTokens = 33, ChatContext = 512, ChatSeed = 9 };
+        var mapped = ChatViewModel.Options(options);
+        Check(mapped == library with { Temperature = 0, TopP = 0.5f, TopK = 7, NumPredict = 33, NumCtx = 512, Seed = 9 }, $"mapped {mapped}");
+
+        IdrakSetting Find(string key) => IdrakMauiSettings.Definitions.Single(s => s.Key == key);
+        foreach (var (key, text) in new[] { ("chat_temperature", "-1"), ("chat_top_p", "1.5"), ("chat_top_k", "-2"), ("chat_max_new_tokens", "0"), ("chat_context", "8"),
+                     ("chat_thinking", "maybe"), ("chat_kv", "int3") })
+        {
+            bool refused = false;
+            try
+            {
+                Find(key).Set(options, text);
+            }
+            catch (FormatException e)
+            {
+                refused = e.Message.Contains(text, StringComparison.Ordinal);
+            }
+
+            Check(refused, $"{key}={text} was taken, or refused without naming the value");
+        }
+
+        Find("chat_kv").Set(options, "bf16");
+        Find("chat_thinking").Set(options, "on");
+        Find("chat_system_prompt").Set(options, "  Answer in French.  ");
+        Check(options.ChatKeyValueFormat == "bfloat16" && options.ChatThinking == true && options.ChatSystemPrompt == "Answer in French.",
+            $"{options.ChatKeyValueFormat}, {options.ChatThinking}, '{options.ChatSystemPrompt}'");
+        Find("chat_kv").Set(options, "INT8");
+        Check(options.ChatKeyValueFormat == "int8" && Find("chat_kv").Choices.SequenceEqual(["default", .. KeyValueLayouts.BuiltIns.Select(l => l.Name)]),
+            $"{options.ChatKeyValueFormat}; choices {string.Join(", ", Find("chat_kv").Choices)}");
+        Find("chat_kv").Set(options, "default");
+        Find("chat_temperature").Set(options, "");
+        Check(options.ChatKeyValueFormat is null && options.ChatTemperature is null, "default and empty: the library's");
+        Check(Find("chat_temperature").Placeholder == library.Temperature.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+              && Find("chat_context").Placeholder == "2048", $"placeholders {Find("chat_temperature").Placeholder}, {Find("chat_context").Placeholder}");
+
+        var choice = ChatModelChoice.From([Stored(ChatFolder("chat-request"))]).Single();
+        var request = ChatViewModel.LoadRequest(choice, new IdrakMauiOptions { Device = "cpu", ChatKeyValueFormat = "int8", ChatContext = 1024 });
+        Check(request is { Device: "cpu", KeyValueFormat: "int8", Context: 1024, Model: "lab/chat" } && request.Path == choice.Path, $"{request}");
+        Check(ChatViewModel.LoadRequest(choice, new IdrakMauiOptions()).Context == library.NumCtx, "the library's context");
+    }
+
+    // A tiny Qwen3 decoder made from a spec (random weights from a seed), with a byte-level tokenizer holding ChatML's
+    // tokens and the ChatML template: what the library makes with PretrainedModel.Create.
+    private static string TinyChatModel(string name)
+    {
+        string folder = Temp(name), tokenizerFolder = Temp(name + "-tokenizer");
+        var printable = Enumerable.Range('!', '~' - '!' + 1).Concat(Enumerable.Range('¡', '¬' - '¡' + 1)).Concat(Enumerable.Range('®', 'ÿ' - '®' + 1)).ToHashSet();
+        var vocab = new JsonObject();
+        for (int b = 0, n = 0; b < 256; b++)
+        {
+            vocab[((char)(printable.Contains(b) ? b : 256 + n++)).ToString()] = b;
+        }
+
+        File.WriteAllText(Path.Combine(tokenizerFolder, "tokenizer.json"), new JsonObject
+        {
+            ["added_tokens"] = new JsonArray(
+                new JsonObject { ["id"] = 256, ["content"] = "<|im_start|>", ["special"] = true },
+                new JsonObject { ["id"] = 257, ["content"] = "<|im_end|>", ["special"] = true },
+                new JsonObject { ["id"] = 258, ["content"] = "<|endoftext|>", ["special"] = true }),
+            ["model"] = new JsonObject { ["type"] = "BPE", ["vocab"] = vocab, ["merges"] = new JsonArray() },
+            ["pre_tokenizer"] = new JsonObject { ["type"] = "ByteLevel", ["add_prefix_space"] = false, ["use_regex"] = true },
+            ["decoder"] = new JsonObject { ["type"] = "ByteLevel" },
+        }.ToJsonString());
+        var spec = new DecoderSpec
+        {
+            Vocabulary = 260, Dim = 32, Layers = 2, Heads = 2, KvHeads = 1, HeadDim = 16, FfDim = 64, MaxPositions = 256,
+            Rope = new RopeSettings(10000f), NormEpsilon = 1e-6f, QkNorm = true, TieEmbeddings = true,
+        };
+        var files = new ModelFiles { Tokenizer = PretrainedTokenizers.Load(tokenizerFolder), EosToken = "<|im_end|>", StopTokens = ["<|endoftext|>"] };
+        using var _ = PretrainedModel.Create(folder, spec, QwenPlugin.Qwen3ForCausalLM, files,
+            new CreateOptions { Device = Device.Cpu, Seed = 7, Overwrite = true, Families = BuiltInFamilies.All });
+        return folder;
+    }
+
+    private static void ChatRefused()
+    {
+        string folder = TinyChatModel("chat-refused");
+        long? limit = ComputeResources.CpuMemoryLimit;
+        var pressure = new ManualMemoryPressure();
+        using var models = new ModelService(pressure, new IdrakMauiOptions());
+        var service = new ChatModelService(models, BuiltInFamilies.All);         // the app's families, as MauiProgram hands them over
+        try
+        {
+            // The measured need: the weights in float32; the cache by the context, less in int8.
+            var request = new ChatLoadRequest("lab/tiny", folder, "cpu", null, 128);
+            var estimate = service.Estimate(request);
+            var spec = new DecoderSpec
+            {
+                Vocabulary = 260, Dim = 32, Layers = 2, Heads = 2, KvHeads = 1, HeadDim = 16, FfDim = 64, MaxPositions = 256,
+                Rope = new RopeSettings(10000f), NormEpsilon = 1e-6f, QkNorm = true, TieEmbeddings = true,
+            };
+            Check(estimate.WeightBytes == spec.ParameterCount * 4 && estimate.CacheBytes == 2L * 2 * 1 * 128 * 16 * 4 && estimate.AvailableBytes > 0 && estimate.Fits,
+                $"estimate {estimate}: weights {estimate.WeightBytes} of {spec.ParameterCount} parameters, cache {estimate.CacheBytes}");
+            var packed = service.Estimate(request with { KeyValueFormat = "int8" });
+            Check(packed.WeightBytes == estimate.WeightBytes && packed.CacheBytes < estimate.CacheBytes, $"int8: {packed}");
+
+            // A limit below the need refuses before loading, naming it; the page shows the refusal.
+            ComputeResources.CpuMemoryLimit = 4096;
+            var refused = Throws<ModelDoesNotFitException>(() => service.AcquireAsync(request), "a model above the limit");
+            Check(refused.Message.Contains("does not fit", StringComparison.Ordinal) && refused.Message.Contains("CPU memory limit of 4 KB", StringComparison.Ordinal)
+                  && refused.Estimate.AvailableBytes <= 4096 && models.Loaded.Count == 0, refused.Message);
+            var page = new ChatViewModel(new ListedStore(Stored(folder, "lab/tiny")), service, new IdrakMauiOptions { Device = "cpu", ModelFamilies = BuiltInFamilies.All });
+            page.RefreshAsync().GetAwaiter().GetResult();
+            Check(!page.LoadAsync(page.Models[0]).GetAwaiter().GetResult() && page.Error.Contains("does not fit", StringComparison.Ordinal)
+                  && page.Error.Contains("CPU memory limit", StringComparison.Ordinal) && page.Model is null, page.Error);
+            ComputeResources.CpuMemoryLimit = limit;
+
+            // A family none of the app's states fails loudly, named, with the names they state.
+            string unknown = Temp("chat-unregistered");
+            File.WriteAllText(Path.Combine(unknown, "config.json"), """{"architectures": ["NoSuchFamilyForCausalLM"]}""");
+            Throws<NotSupportedException>(() => service.AcquireAsync(request with { Path = unknown }), "an unregistered family");
+            var other = new ChatViewModel(new ListedStore(Stored(unknown, "lab/unknown")), service, new IdrakMauiOptions { Device = "cpu" });
+            other.RefreshAsync().GetAwaiter().GetResult();
+            Check(!other.LoadAsync(other.Models[0]).GetAwaiter().GetResult()
+                  && other.Error.Contains("'NoSuchFamilyForCausalLM'; none of the families handed over states that name", StringComparison.Ordinal)
+                  && other.Error.Contains(QwenPlugin.Qwen3ForCausalLM, StringComparison.Ordinal), other.Error);
+
+            // An app that hands over no family: the model is refused naming that.
+            var none = new ChatModelService(models);
+            var bare = Throws<NotSupportedException>(() => none.AcquireAsync(request), "no family handed over");
+            Check(bare.Message.Contains("no family was handed over", StringComparison.Ordinal), bare.Message);
+        }
+        finally
+        {
+            ComputeResources.CpuMemoryLimit = limit;
+        }
+    }
+
+    private static void ChatEndToEnd()
+    {
+        string folder = TinyChatModel("chat-end-to-end");
+        var pressure = new ManualMemoryPressure();
+        var options = new IdrakMauiOptions { Device = "cpu", ChatMaxNewTokens = 6, ChatTemperature = 0, ChatContext = 128, ModelKeepAlive = null, ModelFamilies = BuiltInFamilies.All };
+        using var models = new ModelService(pressure, options);
+        var page = new ChatViewModel(new ListedStore(Stored(folder, "lab/tiny")), new ChatModelService(models, options.ModelFamilies), options);
+        page.RefreshAsync().GetAwaiter().GetResult();
+        page.SelectedModel = page.Models.Single();
+        Check(page.Loading!.GetAwaiter().GetResult(), $"not loaded: {page.Error}");
+        Check(page.Model is { Device: "cpu", KeyValueFormat: "float32", Context: 128, ThinkingDefault: null } && page.ModelText.Contains("loaded in", StringComparison.Ordinal)
+              && models.Loaded.Single().Host == ChatModelService.HostName, $"{page.Model}; {page.ModelText}");
+
+        string Answer(string question)
+        {
+            page.Draft = question;
+            Check(page.SendAsync().GetAwaiter().GetResult(), $"no answer: {page.Error}");
+            return page.Messages[^1].Footer;
+        }
+
+        // At most the 6 tokens asked for (fewer when the random weights sample the end of the turn), counted as they came.
+        static int Tokens(string footer) => int.Parse(footer.Split(' ')[0], System.Globalization.NumberStyles.AllowThousands, System.Globalization.CultureInfo.InvariantCulture);
+        string first = Answer("hello");
+        Check(Tokens(first) is >= 1 and <= 6 && first.EndsWith("cold", StringComparison.Ordinal) && page.History.Count == 2 && page.HasCold
+              && page.LiveText.StartsWith(first.Split(' ')[0] + " token", StringComparison.Ordinal), $"first answer: '{first}', '{page.ColdText}', '{page.LiveText}'");
+        string second = Answer("and then?");
+        Check(Tokens(second) is >= 1 and <= 6 && second.EndsWith("warm", StringComparison.Ordinal) && page.HasWarm, $"second answer: '{second}', '{page.WarmText}'");
+
+        // Memory pressure takes the model between answers: the next one loads it again and is cold again.
+        pressure.Raise(MemoryPressureLevel.Critical, "onLowMemory");
+        Check(models.Loaded.Count == 0, "the idle model stayed loaded under pressure");
+        string third = Answer("still there?");
+        Check(third.EndsWith("cold", StringComparison.Ordinal) && models.Loaded.Count == 1 && page.History.Count == 6, $"after the pressure: '{third}'");
+    }
+
     private static void ChatPageOpens()
     {
         using var services = new ServiceCollection().BuildServiceProvider();
-        var feature = new ChatFeature();
-        var page = feature.CreatePage(services, feature.CreateViewModel(services));
+        var page = MobileFeatures.Open("chat", services);
         Check(page is ChatPage { BindingContext: ChatViewModel { Copy: not null, OpenModels: not null } } && page.Title == "Chat", $"page {page.GetType().Name}, title {page.Title}");
-        Check(feature is { Name: MobileFeatures.Chat, Order: 20, Needs: PhoneNeeds.Model }, "the library's chat feature");
+        Check(MobileFeatures.Library.Any(f => f is ChatFeature) && MobileFeatures.Get("chat", new IdrakMauiOptions()) is ChatFeature { Order: 20, Needs: PhoneNeeds.Model }, "the library's chat feature");
     }
 
     // A dictation that hears its words at once, then waits for Stop; or one with no speech model.

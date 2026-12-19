@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 using System.Windows.Input;
+using Idrak.Imaging;
 using Idrak.Maui.Abstractions;
 using Idrak.Models.Abstractions;
 using Idrak.Text.Generation;
@@ -464,7 +465,8 @@ public sealed class OcrViewModel : ViewModel
         _listing = true;
         try
         {
-            var (found, others) = await Task.Run(() => ListVisionModels(_store)).ConfigureAwait(true);
+            var families = _app.ModelFamilies;
+            var (found, others) = await Task.Run(() => ListVisionModels(_store, families)).ConfigureAwait(true);
             if (Lists.Replace(VisionModels, found, static (a, b) => a.Model == b.Model && a.Architecture == b.Architecture))
             {
                 OnPropertyChanged(nameof(HasVisionModels));
@@ -472,11 +474,11 @@ public sealed class OcrViewModel : ViewModel
             }
 
             var vision = VisionModels;
-            var families = NotOnTheNewDesign.Names("vision families");
+            string[] names = [.. (families?.VisionFamilies ?? []).SelectMany(f => f.Names)];
             ModelsText = vision.Count > 0 ? $"{vision.Count} vision-language model{(vision.Count == 1 ? "" : "s")} on this phone."
-                : families.Count == 0 ? "No vision family here."
+                : names.Length == 0 ? "No vision family was handed over: the app hands over the families it shows (IdrakMauiOptions.ModelFamilies)."
                 : $"No vision-language model on this phone{(others > 0 ? $" among the {others} other model{(others == 1 ? "" : "s")}" : "")}: pull one in Models, "
-                  + $"of one of these architectures: {string.Join(", ", families)}.";
+                  + $"of an architecture handed over here ({string.Join(", ", names)}).";
             var keep = vision.FirstOrDefault(m => string.Equals(m.Key, _options.Model, StringComparison.OrdinalIgnoreCase))
                 ?? vision.FirstOrDefault(m => _selected is { } current && current.Key == m.Key)
                 ?? vision.FirstOrDefault();
@@ -599,14 +601,18 @@ public sealed class OcrViewModel : ViewModel
             return false;
         }
 
-        // The preprocessing's steps as image transforms by name are not on the new design yet: a pipeline given stops; with none, the page is the photo as decoded.
-        if (Pipeline.Trim() is { Length: > 0 } given && !given.Equals("none", StringComparison.OrdinalIgnoreCase))
+        ImageTransformPipeline pipeline;
+        try
         {
-            Error = "The preprocessing stopped: image transforms by name are not on the new design yet.";
+            pipeline = LibraryImageTransforms.Parse(Pipeline, _options.Transforms);
+        }
+        catch (ArgumentException e)
+        {
+            Error = e.Message;
             return false;
         }
 
-        string key = "";
+        string key = pipeline.ToString();
         if (_prepared is not null && _preparedFor == key)
         {
             return true;                                                        // done once already
@@ -620,18 +626,18 @@ public sealed class OcrViewModel : ViewModel
             long start = _time.GetTimestamp();
             var (page, preview) = await Task.Run(() =>
             {
-                var prepared = photo.Pixels;
+                var prepared = pipeline.IsEmpty ? photo.Pixels : pipeline.Apply(photo.Pixels);
                 return (prepared, Photos.Preview(prepared, side));
             }).ConfigureAwait(true);
             var took = _time.GetElapsedTime(start);
             _prepared = page;
             _preparedFor = key;
-            _options.Pipeline = null;
+            _options.Pipeline = pipeline.IsEmpty ? null : key;
             Keep();
             Settings.FirstOrDefault(e => e.Key == "pipeline")?.Text = _options.Pipeline ?? "";
             PageSource = preview.Source();
             PageText = string.Create(CultureInfo.InvariantCulture, $"The page as the model sees it: {page.Width:N0} x {page.Height:N0}, {(page.Channels == 1 ? "grey" : "colour")}")
-                + $", as decoded ({Photos.Milliseconds(took)})";
+                + (pipeline.IsEmpty ? ", as decoded" : $", after {key} ({Photos.Milliseconds(took)})");
             Status = $"{photo.Name} is ready to read.";
             return true;
         }
@@ -678,7 +684,7 @@ public sealed class OcrViewModel : ViewModel
         ImageReadRequest request;
         try
         {
-            request = _options.ToRequest(photo.File);
+            request = _options.ToRequest(photo.File) with { Transforms = LibraryImageTransforms.Parse(_preparedFor, _options.Transforms) };
         }
         catch (ArgumentException e)
         {
@@ -800,14 +806,14 @@ public sealed class OcrViewModel : ViewModel
         return true;
     }
 
-    // The store's complete models a vision family reads, and how many others there are.
-    internal static (List<VisionModelEntry> Vision, int Others) ListVisionModels(IModelStore store)
+    // The store's complete models a vision family of `families` reads, and how many others there are.
+    internal static (List<VisionModelEntry> Vision, int Others) ListVisionModels(IModelStore store, IFamilyProvider? families)
     {
         var vision = new List<VisionModelEntry>();
         int others = 0;
         foreach (var model in store.List())
         {
-            if (model.Complete && Directory.Exists(model.Folder) && VisionReaderService.VisionArchitecture(model.Folder) is { } architecture)
+            if (model.Complete && Directory.Exists(model.Folder) && VisionReaderService.VisionArchitecture(model.Folder, families) is { } architecture)
             {
                 vision.Add(new VisionModelEntry(model, architecture));
             }

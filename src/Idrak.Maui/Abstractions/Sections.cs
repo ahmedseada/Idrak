@@ -17,7 +17,7 @@ public enum SectionPlacement
 /// One section of the app's navigation (no Shell): a tab of the bottom bar on a narrow window, an entry of the side rail on
 /// a wide one. It shows a view the host keeps while the app runs (made on first use), and names the features it hosts, so
 /// opening one of them (from All labs, a tile, a link) switches to it. The library's are Home, Chat, Voice, Vision,
-/// All labs and Settings (<see cref="AppSections"/>: listing them is not on the new design yet).
+/// All labs and Settings (<see cref="AppSections"/>).
 /// </summary>
 public interface IAppSection
 {
@@ -94,8 +94,9 @@ public interface IAppNavigator
 
 /// <summary>
 /// The sections of the app's navigation: "home", "chat", "voice" (Transcribe, Speak and Studio),
-/// "vision" (Read text and Image), "labs" (All labs) and "settings" are the library's. Listing them or
-/// finding one by name is not on the new design yet.
+/// "vision" (Read text and Image), "labs" (All labs) and "settings" are the library's, a fixed list (<see cref="Library"/>).
+/// The app hands its own over in <see cref="IdrakMauiOptions.Sections"/>: one under a library name takes the library's
+/// place. A name is found by walking the app's sections, then the library's, each one's own name compared (ignoring case).
 /// <see cref="Visible"/> lists them in order without those whose features the settings all turn off.
 /// </summary>
 public static class AppSections
@@ -118,22 +119,73 @@ public static class AppSections
     /// <summary>The settings.</summary>
     public const string Settings = "settings";
 
-    /// <summary>Every section in order (<see cref="IAppSection.Order"/>, then the title).</summary>
-    public static IReadOnlyList<IAppSection> All =>
-        [.. Listed().OrderBy(s => s.Order).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)];
+    // The library's sections, made once.
+    private static readonly IAppSection[] LibrarySections = [.. Idrak.Maui.Navigation.LibrarySections.All()];
 
-    // Listing the sections and features or finding one by name is not on the new design yet.
-    private static IEnumerable<IAppSection> Listed() => throw new NotSupportedException("Listing the app's sections is not on the new design yet.");
-
-    private static bool HasFeature(string name) => throw new NotSupportedException($"The feature '{name}' by name is not on the new design yet.");
+    /// <summary>The library's sections.</summary>
+    public static IReadOnlyList<IAppSection> Library { get; } = Array.AsReadOnly(LibrarySections);
 
     /// <summary>
-    /// The sections in order, without those that host features and whose every feature <paramref name="options"/> turn off.
+    /// Every section in order (<see cref="IAppSection.Order"/>, then the title): the app's own
+    /// (<see cref="IdrakMauiOptions.Sections"/>), then the library's that none of them takes the place of.
+    /// </summary>
+    public static IReadOnlyList<IAppSection> All(IdrakMauiOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return [.. Listed(options.Sections).OrderBy(s => s.Order).ThenBy(s => s.Title, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    // The app's sections, then the library's whose name none of the app's states.
+    private static IEnumerable<IAppSection> Listed(IReadOnlyList<IAppSection> own)
+    {
+        foreach (var section in own)
+        {
+            yield return section;
+        }
+
+        foreach (var section in LibrarySections)
+        {
+            if (Named(own, section.Name) is null)
+            {
+                yield return section;
+            }
+        }
+    }
+
+    private static IAppSection? Named(IReadOnlyList<IAppSection> sections, string name)
+    {
+        foreach (var section in sections)
+        {
+            if (section.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return section;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The section named <paramref name="name"/>: the app's own, else the library's; null when none states it.</summary>
+    public static IAppSection? Find(string name, IdrakMauiOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(options);
+        return Named(options.Sections, name) ?? Named(LibrarySections, name);
+    }
+
+    /// <summary>The section named <paramref name="name"/> (see <see cref="Find"/>).</summary>
+    /// <exception cref="NotSupportedException">None states that name (the message names the sections there are).</exception>
+    public static IAppSection Get(string name, IdrakMauiOptions options) => Find(name, options)
+        ?? throw new NotSupportedException($"The section '{name}' is not registered (sections: {string.Join(", ", Listed(options.Sections).Select(s => s.Name))}).");
+
+    /// <summary>
+    /// The sections in order, without those that host features and whose every feature <paramref name="options"/> turn off
+    /// or neither the app nor the library has.
     /// </summary>
     public static IReadOnlyList<IAppSection> Visible(IdrakMauiOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return [.. All.Where(s => s.Features.Count == 0 || s.Features.Any(f => options.IsFeatureEnabled(f) && HasFeature(f)))];
+        return [.. All(options).Where(s => s.Features.Count == 0 || s.Features.Any(f => options.IsFeatureEnabled(f) && MobileFeatures.Find(f, options) is not null))];
     }
 
     /// <summary>The visible section hosting the feature <paramref name="feature"/>, or null when none does.</summary>

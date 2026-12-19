@@ -447,6 +447,9 @@ public static class SyntheticPages
 
     private static readonly ShapesLayout ShapesPages = new();
 
+    /// <summary>The library's page layouts' names, in order: what <see cref="SyntheticPageOptions.Layouts"/> may name (letter, plain, shapes).</summary>
+    public static IReadOnlyList<string> Layouts { get; } = Array.AsReadOnly<string>([Letter.Name, Plain.Name, ShapesPages.Name]);
+
     internal static IPageLayout LayoutNamed(string name) =>
         name.Trim().Equals(Letter.Name, StringComparison.OrdinalIgnoreCase) ? Letter
         : name.Trim().Equals(Plain.Name, StringComparison.OrdinalIgnoreCase) ? Plain

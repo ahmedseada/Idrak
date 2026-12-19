@@ -55,11 +55,10 @@ public sealed class DeviceInformation : IDeviceInformation
     {
         var device = Named(info.Device);
         MemoryUsage? memory = null;
-        int choices = 0;
+        int choices = 0;                                                        // no backend hands its measured choices over: the page shows no row for 0
         try
         {
             memory = ComputeResources.GetMemoryUsage(device);
-            choices = NotOnTheNewDesign.Yet<int>("Counting the device's measured choices");
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
         {

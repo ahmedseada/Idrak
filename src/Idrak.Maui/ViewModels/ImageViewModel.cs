@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows.Input;
+using Idrak.Imaging;
 using Idrak.Maui.Abstractions;
 using Microsoft.Maui.Media;
 
@@ -13,13 +14,13 @@ namespace Idrak.Maui.ViewModels;
 /// <summary>An image transform as a chip on the Image page: tapping it adds a step of it to the pipeline.</summary>
 public sealed class TransformChip
 {
-    internal TransformChip(string name, string label, string summary, IImageTransform transform, Action<TransformChip> add)
+    internal TransformChip(IImageTransform transform, Action<TransformChip> add)
     {
-        Name = name;
-        Label = label;
-        Summary = summary;
+        Name = transform.Name;
+        Label = transform.Label;
+        Summary = transform.Summary;
         Parameters = Describe(transform.Parameters);
-        Step = StepOf(name, transform);
+        Step = StepOf(transform);
         AddCommand = new Command(() => add(this));
     }
 
@@ -61,14 +62,11 @@ public sealed class TransformChip
         return $"{name}{(p.Optional ? "?" : "")}: {what}";
     }));
 
-    // Checking a step of the image transforms' pipeline by parsing it is not on the new design yet.
-    private static object PipelineNamed(string text) =>
-        throw new NotSupportedException($"The image pipeline '{text}': image transforms by name are not on the new design yet.");
-
     // The step a tap adds: the transform's name, with a value when it needs one (the first choice, or the middle of its range
     // on its increments), checked as a pipeline checks it; the name alone when that value is refused.
-    internal static string StepOf(string name, IImageTransform transform)
+    internal static string StepOf(IImageTransform transform)
     {
+        string name = transform.Name;
         var value = transform.Parameters.FirstOrDefault(p => p.Key.Length == 0);
         if (value is null || value.Optional)
         {
@@ -90,7 +88,7 @@ public sealed class TransformChip
         string step = $"{name}={text}";
         try
         {
-            _ = PipelineNamed(step);
+            _ = LibraryImageTransforms.Parse(step, [transform]);
             return step;
         }
         catch (ArgumentException)
@@ -142,6 +140,7 @@ public sealed class ImageViewModel : ViewModel
     private readonly IMediaPicker? _picker;
     private readonly TimeProvider _time;
     private readonly List<double> _warm = [];
+    private string? _warmFor;
     private ImageLabOptions _options;
     private Photo? _photo;
     private ImageData? _result;
@@ -170,7 +169,19 @@ public sealed class ImageViewModel : ViewModel
             _settingsMessage = "A saved setting was not read: " + string.Join("; ", skipped);
         }
 
-        // Listing the transforms' chips and the profiles is not on the new design yet: none is listed.
+        // The transforms as chips: the app's own (ImageLabOptions.Transforms), then the library's (its Pillow operations, its
+        // scan degradations and paper effects) of a name none of the app's has; and the library's scan profiles by name.
+        var own = _options.Transforms;
+        foreach (var transform in own.Concat(LibraryImageTransforms.All.Concat(LibraryScans.Effects).Where(t => !own.Any(o => o.Name.Equals(t.Name, StringComparison.OrdinalIgnoreCase)))))
+        {
+            Transforms.Add(new TransformChip(transform, chip => AddStep(chip.Step)));
+        }
+
+        foreach (string name in LibraryScans.Profiles.Select(p => p.Name).Order(StringComparer.OrdinalIgnoreCase))
+        {
+            Profiles.Add(name);
+        }
+
         foreach (var setting in ImageSettings.Definitions)
         {
             Settings.Add(new LabSettingEntry(setting, setting.Get(_options)));
@@ -195,10 +206,10 @@ public sealed class ImageViewModel : ViewModel
     /// <summary>The settings in effect.</summary>
     public ImageLabOptions Options => _options;
 
-    /// <summary>The image transforms, as chips.</summary>
+    /// <summary>The image transforms (the app's own, then the library's), as chips.</summary>
     public ObservableCollection<TransformChip> Transforms { get; } = [];
 
-    /// <summary>The scan profiles.</summary>
+    /// <summary>The library's scan profiles' names.</summary>
     public ObservableCollection<string> Profiles { get; } = [];
 
     /// <summary>The scan profile picked (kept in the settings), or null.</summary>
@@ -568,8 +579,10 @@ public sealed class ImageViewModel : ViewModel
         try
         {
             int seed = _options.Seed ?? Random.Shared.Next();
-            Pipeline = ProfileDrawn(name, seed);
-            Status = $"{name} drew its steps from seed {seed}.";
+            var steps = LibraryScans.Profile(name).Sample(seed);
+            Pipeline = steps.ToString();
+            Status = steps.IsEmpty ? $"{name} took no step from seed {seed}: draw again, or set a seed in the settings."
+                : $"{name} drew {steps.Steps.Count} step{(steps.Steps.Count == 1 ? "" : "s")} from seed {seed}.";
             return true;
         }
         catch (Exception e) when (e is NotSupportedException or ArgumentException)
@@ -584,24 +597,92 @@ public sealed class ImageViewModel : ViewModel
     /// time; the run is cold when a transform of it had not run in this process, else warm; the result's picture made once.
     /// The pipeline is checked first (an unknown step names the ones) and kept in the settings. True when it ran.
     /// </summary>
-    public Task<bool> ApplyAsync()
+    public async Task<bool> ApplyAsync()
     {
         if (IsBusy)
         {
-            return Task.FromResult(false);
+            return false;
         }
 
         Error = "";
-        if (_photo is null)
+        if (_photo is not { } photo)
         {
             Error = "Take or pick a photo first.";
-            return Task.FromResult(false);
+            return false;
         }
 
-        // Running the pipeline's steps as image transforms by name is not on the new design yet.
-        Status = "";
-        Error = "The pipeline stopped: image transforms by name are not on the new design yet.";
-        return Task.FromResult(false);
+        ImageTransformPipeline pipeline;
+        try
+        {
+            pipeline = LibraryImageTransforms.Parse(Pipeline, _options.Transforms);
+        }
+        catch (ArgumentException e)
+        {
+            Error = e.Message;
+            return false;
+        }
+
+        _options.Pipeline = pipeline.IsEmpty ? null : pipeline.ToString();
+        var own = _options.Transforms;
+        Keep();
+        IsBusy = true;
+        Status = pipeline.IsEmpty ? "No step: the photo as decoded." : $"Running {pipeline.Steps.Count} step{(pipeline.Steps.Count == 1 ? "" : "s")}…";
+        try
+        {
+            int? side = _options.PreviewPixels;
+            var resampling = _options.Resampling;
+            var (result, steps, total, cold, preview) = await Task.Run(() =>
+            {
+                bool cold;
+                lock (RanGate)
+                {
+                    cold = pipeline.Steps.Any(s => !Ran.Contains(s.Name));
+                }
+
+                var image = photo.Pixels;
+                var times = new List<StepTime>(pipeline.Steps.Count);
+                long start = _time.GetTimestamp();
+                foreach (var step in pipeline.Steps)
+                {
+                    bool first;
+                    lock (RanGate)
+                    {
+                        first = Ran.Add(step.Name);
+                    }
+
+                    // The step's transform, as the pipeline resolved it (the app's of that name, else the library's).
+                    var transform = LibraryImageTransforms.Named(step.Name, own)
+                        ?? throw new ArgumentException($"The image transform '{step.Name}' is not registered ({LibraryScans.Names}).");
+                    long at = _time.GetTimestamp();
+                    image = transform.Apply(image, step);
+                    times.Add(new StepTime(step.ToString(), _time.GetElapsedTime(at), first));
+                }
+
+                var took = _time.GetElapsedTime(start);
+                return (image, times, took, cold, Photos.Preview(image, side, resampling));
+            }).ConfigureAwait(true);
+            _result = result;
+            _saved = null;
+            _shown = preview;
+            ResultSource = preview.Source();
+            Steps = steps;
+            StepsText = string.Join("\n", steps.Select(s => s.Text));
+            ResultText = string.Create(CultureInfo.InvariantCulture, $"{result.Width:N0} x {result.Height:N0}, {(result.Channels == 1 ? "grey" : "colour")}")
+                + (pipeline.IsEmpty ? ", as decoded" : $", from {pipeline}");
+            Report(total, cold, pipeline);
+            Status = $"Done in {Photos.Milliseconds(total)}.";
+            return true;
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidDataException or NotSupportedException or InvalidOperationException)
+        {
+            Status = "";
+            Error = $"The pipeline stopped: {e.Message}";
+            return false;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     /// <summary>
@@ -690,23 +771,38 @@ public sealed class ImageViewModel : ViewModel
         return true;
     }
 
-    // Picking the scan profiles and image transforms by name is not on the new design yet.
-    private static string ProfileDrawn(string name, int seed) =>
-        throw new NotSupportedException($"The scan profile '{name}' by name is not on the new design yet.");
-
-    private static string ProfileSummary(string name) => throw new NotSupportedException($"The scan profile '{name}' by name is not on the new design yet.");
-
     private void Keep() => ImageSettings.Save(_settings, _options);
 
     private void UpdateProfileText()
     {
         try
         {
-            ProfileText = _profile is { Length: > 0 } name ? ProfileSummary(name) : "";
+            ProfileText = _profile is { Length: > 0 } name ? LibraryScans.Profile(name).Summary : "";
         }
         catch (Exception e) when (e is NotSupportedException or ArgumentException)
         {
             ProfileText = e.Message;
+        }
+    }
+
+    // The run's time onto the cold or the warm line.
+    private void Report(TimeSpan total, bool cold, ImageTransformPipeline pipeline)
+    {
+        string what = pipeline.IsEmpty ? "no step" : string.Join(", ", pipeline.Steps.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase));
+        if (cold)
+        {
+            ColdText = $"Cold (the first run of {what} in this app: compiling its methods): {Photos.Milliseconds(total)}";
+        }
+        else
+        {
+            if (_warmFor != pipeline.ToString())
+            {
+                _warm.Clear();                                                  // another pipeline: its own mean
+                _warmFor = pipeline.ToString();
+            }
+
+            _warm.Add(total.TotalMilliseconds);
+            WarmText = string.Create(CultureInfo.InvariantCulture, $"Warm: {Photos.Milliseconds(total)} last, {_warm.Average():F1} ms mean over {_warm.Count} run{(_warm.Count == 1 ? "" : "s")} of this pipeline");
         }
     }
 }

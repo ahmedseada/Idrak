@@ -76,6 +76,12 @@ public sealed class TranscribeLabOptions
     /// <summary>The cleaning pipeline run on the sound before it is transcribed (<see cref="AudioPipeline"/> text, live steps only); null: none.</summary>
     public string? Pipeline { get; set; }
 
+    /// <summary>
+    /// The app's own processors the pipeline may name, asked before the library's (<see cref="IdrakMauiOptions.AudioProcessors"/>,
+    /// set by the lab); not kept in the settings.
+    /// </summary>
+    public IReadOnlyList<IAudioProcessor> Processors { get; set; } = [];
+
     /// <summary>The capture (an <see cref="AudioCaptures"/> name); null: <see cref="AudioCaptures.ForThisMachine"/> (aaudio on Android).</summary>
     public string? Capture { get; set; }
 
@@ -152,11 +158,14 @@ public sealed class TranscribeLabOptions
         };
     }
 
-    /// <summary>The cleaning pipeline (empty when none), checked against the processors and refused when a step needs the whole recording.</summary>
+    /// <summary>
+    /// The cleaning pipeline (empty when none), checked against <see cref="Processors"/> and the library's, and refused when
+    /// a step needs the whole recording.
+    /// </summary>
     /// <exception cref="ArgumentException">An unknown processor or option, or a step that is not live (the message names it and its live alternative).</exception>
     public AudioPipeline ToPipeline()
     {
-        var pipeline = AudioPipeline.Parse(Pipeline);
+        var pipeline = AudioPipeline.Parse(Pipeline, Processors);
         pipeline.ThrowIfNotLive();
         return pipeline;
     }
@@ -239,12 +248,16 @@ public static class TranscribeSettings
     /// <summary>The settings edited on the page, in its order.</summary>
     public static IReadOnlyList<TranscribeSetting> Definitions { get; } = Define();
 
-    /// <summary>The options saved in <paramref name="store"/> (the library's defaults where nothing is); a saved value that no longer reads is skipped and named.</summary>
-    public static TranscribeLabOptions Load(ISettingsStore store, out IReadOnlyList<string> skipped)
+    /// <summary>
+    /// The options saved in <paramref name="store"/> (the library's defaults where nothing is), a pipeline read with
+    /// <paramref name="processors"/> (the app's, before the library's); a saved value that no longer reads is skipped and named.
+    /// </summary>
+    public static TranscribeLabOptions Load(ISettingsStore store, out IReadOnlyList<string> skipped, IReadOnlyList<IAudioProcessor>? processors = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         var options = new TranscribeLabOptions
         {
+            Processors = processors ?? [],
             Model = Empty(store.Get(ModelKey)),
             Language = Empty(store.Get(LanguageKey)),
             Task = Empty(store.Get(TaskKey)),
@@ -309,7 +322,7 @@ public static class TranscribeSettings
             new("pre_roll_s", "Pre-roll (s)", "Seconds of the quiet before speech kept with it (PreRollSeconds).",
                 TranscribeSettingKind.Number, Show(live.PreRollSeconds), o => Show(o.PreRollSeconds), (o, t) => o.PreRollSeconds = Real(t, atLeast: 0)),
             new("policy", "Commit policy", "Which words are final before a segment ends (LiveCommitPolicies).", TranscribeSettingKind.Choice, $"default ({live.Policy})",
-                o => o.Policy ?? "", (o, t) => o.Policy = Policy(t), () => ["default"]),
+                o => o.Policy ?? "", (o, t) => o.Policy = Policy(t), () => ["default", .. LiveCommitPolicies.Names]),
             new("agreement", "Agreement", "How many readings in a row a word must keep to be final (Agreement).",
                 TranscribeSettingKind.Number, Show(live.Agreement), o => Show(o.Agreement), (o, t) => o.Agreement = Whole(t, 1)),
             new("prompt_chars", "Carried text (characters)", "The characters of the finished text given to the next segment as its prompt; 0: none (PromptCharacters).",
@@ -321,9 +334,9 @@ public static class TranscribeSettings
             new("prompt", "Prompt", "Text given to the model before the first segment: names, spellings, style (TranscriptionOptions.Prompt).",
                 TranscribeSettingKind.Text, "none", o => o.Prompt ?? "", (o, t) => o.Prompt = t.Length == 0 ? null : t),
             new("pipeline", "Cleaning pipeline", "Audio processors run on the sound as it comes, before it is read: live steps only, such as highpass=80, dehum=50, agc (AudioPipeline).",
-                TranscribeSettingKind.Text, "none", o => o.Pipeline ?? "", (o, t) => o.Pipeline = Pipeline(t)),
+                TranscribeSettingKind.Text, "none", o => o.Pipeline ?? "", (o, t) => o.Pipeline = Pipeline(t, o.Processors)),
             new("capture", "Capture", "The system's sound input (AudioCaptures); default: the first that can run here (aaudio on Android).", TranscribeSettingKind.Choice, "default",
-                o => o.Capture ?? "", (o, t) => o.Capture = Capture(t), () => ["default"]),
+                o => o.Capture ?? "", (o, t) => o.Capture = Capture(t), () => ["default", .. LibraryAudio.CaptureNames]),
             new("input_device", "Input device", "The input device's id as the capture lists it; empty: the system's default.",
                 TranscribeSettingKind.Text, "the system's default", o => o.InputDevice ?? "", (o, t) => o.InputDevice = t.Length == 0 ? null : t),
             new("sample_rate", "Sample rate (Hz)", "The rate the microphone is asked for (AudioCaptureOptions.SampleRate).",
@@ -384,21 +397,21 @@ public static class TranscribeSettings
 
     private static string? Policy(string text) =>
         text.Length == 0 || text.Equals("default", StringComparison.OrdinalIgnoreCase) ? null
-        : NotOnTheNewDesign.Names("live commit policies").Contains(text, StringComparer.OrdinalIgnoreCase) ? text
-        : throw new FormatException($"'{text}' is not a commit policy (choices: {string.Join(", ", NotOnTheNewDesign.Names("live commit policies"))}).");
+        : LiveCommitPolicies.Names.FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase))
+          ?? throw new FormatException($"'{text}' is not a commit policy (registered: {string.Join(", ", LiveCommitPolicies.Names)}).");
 
     private static string? Capture(string text) =>
         text.Length == 0 || text.Equals("default", StringComparison.OrdinalIgnoreCase) ? null
-        : NotOnTheNewDesign.Names("audio captures").Contains(text, StringComparer.OrdinalIgnoreCase) ? text
-        : throw new FormatException($"'{text}' is not an audio capture (choices: {string.Join(", ", NotOnTheNewDesign.Names("audio captures"))}).");
+        : LibraryAudio.CaptureNames.FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase))
+          ?? throw new FormatException($"'{text}' is not an audio capture (registered: {string.Join(", ", LibraryAudio.CaptureNames)}).");
 
     private static TranscribeFileMode FileMode(string text) =>
         text.Length == 0 || text.Equals("live", StringComparison.OrdinalIgnoreCase) ? TranscribeFileMode.Live
         : text.Equals("whole", StringComparison.OrdinalIgnoreCase) ? TranscribeFileMode.Whole
         : throw new FormatException($"'{text}' is not live or whole.");
 
-    // The pipeline text, checked as the page's live path takes it: live steps only.
-    private static string? Pipeline(string text)
+    // The pipeline text, checked as the page's live path takes it (`processors` before the library's): live steps only.
+    private static string? Pipeline(string text, IReadOnlyList<IAudioProcessor> processors)
     {
         if (text.Length == 0 || text.Equals("none", StringComparison.OrdinalIgnoreCase))
         {
@@ -407,7 +420,7 @@ public static class TranscribeSettings
 
         try
         {
-            AudioPipeline.Parse(text).ThrowIfNotLive();
+            AudioPipeline.Parse(text, processors).ThrowIfNotLive();
             return text;
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException)

@@ -14,10 +14,10 @@ namespace Idrak.Maui;
 
 /// <summary>
 /// The Chat lab's models (<see cref="IChatModelService"/>) in the <see cref="IModelService"/>'s "chat" host: each loaded
-/// once by <see cref="PretrainedModel.Load"/> in the weights format asked for, with its own chat template
+/// once by <see cref="PretrainedModel.Load"/>, its weights as the checkpoint stores them, with its own chat template
 /// (<see cref="PretrainedModelExtensions"/>' <c>CreateChat</c>), after measuring that its weights and key/value cache fit
-/// the memory the device reports now. Family-neutral: the architecture is the one config.json names, read by its family
-/// (found by that name: not on the new design yet).
+/// the memory the device reports now. Family-neutral: the architecture is the one config.json names, read by the family
+/// of the app's (<see cref="IdrakMauiOptions.ModelFamilies"/>) that states it.
 /// </summary>
 public sealed class ChatModelService : IChatModelService
 {
@@ -25,13 +25,18 @@ public sealed class ChatModelService : IChatModelService
     public const string HostName = "chat";
 
     private readonly IModelService _models;
+    private readonly IFamilyProvider? _families;
     private readonly ConcurrentDictionary<string, (ChatLoadRequest Request, string Folder, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);
     private readonly Lazy<ModelHost<HostedChat>> _host;
 
-    /// <summary>Chat models kept in <paramref name="models"/>' "chat" host.</summary>
-    public ChatModelService(IModelService models)
+    /// <summary>
+    /// Chat models kept in <paramref name="models"/>' "chat" host, read through <paramref name="families"/> (the app's,
+    /// <see cref="IdrakMauiOptions.ModelFamilies"/>; null: none, and every model is refused naming that).
+    /// </summary>
+    public ChatModelService(IModelService models, IFamilyProvider? families = null)
     {
         _models = models ?? throw new ArgumentNullException(nameof(models));
+        _families = families;
         _host = new Lazy<ModelHost<HostedChat>>(() => _models.Host<HostedChat>(HostName, Load));
     }
 
@@ -43,13 +48,13 @@ public sealed class ChatModelService : IChatModelService
     }
 
     // The estimate, and the folder the library reads (prepared once: Load takes it as it is).
-    private static (ChatMemoryEstimate Estimate, string Folder) Measure(ChatLoadRequest request)
+    private (ChatMemoryEstimate Estimate, string Folder) Measure(ChatLoadRequest request)
     {
         var device = DeviceOf(request.Device);
-        var (folder, spec) = Read(request.Path);
+        var (folder, spec) = Read(request.Path, _families);
         int context = Math.Min(request.Context, spec.MaxPositions);
         long weights = WeightBytes(spec);
-        var layout = request.KeyValueFormat is { } name ? NotOnTheNewDesign.Yet<IKeyValueLayout>($"The key/value layout '{name}' by name") : KeyValueLayouts.For(KeyValueFormat.Float32);
+        var layout = LayoutOf(request.KeyValueFormat);
         long cache = ModelMemory.KeyValueCacheBytes(spec, context, layout);
         var (available, limit) = Available(device);
         return (new ChatMemoryEstimate(request.Model, device.ToString(), weights, cache, available, limit), folder);
@@ -119,6 +124,7 @@ public sealed class ChatModelService : IChatModelService
             Device = device,
             MaxPositions = request.Context,
             ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
+            Families = _families,
         });
         try
         {
@@ -127,7 +133,7 @@ public sealed class ChatModelService : IChatModelService
                 throw new InvalidOperationException($"{request.Model} has no chat template (tokenizer_config.json, chat_template.jinja): it is not a chat model.");
             }
 
-            var layout = request.KeyValueFormat is { } kv ? NotOnTheNewDesign.Yet<IKeyValueLayout>($"The key/value layout '{kv}' by name") : KeyValueLayouts.For(KeyValueFormat.Float32);
+            var layout = LayoutOf(request.KeyValueFormat);
             int context = Math.Min(request.Context, model.MaxPositions);
             var chat = model.CreateChat(layout, context);
             var info = new ChatModelInfo(request.Model, device.ToString(), request.KeyValueFormat ?? "float32", context,
@@ -161,20 +167,39 @@ public sealed class ChatModelService : IChatModelService
         }
     }
 
+    // The key/value layout a request names (one of the library's, KeyValueLayouts.Of), or float32 when it names none.
+    internal static IKeyValueLayout LayoutOf(string? name) => name is { Length: > 0 } ? KeyValueLayouts.Of(name) : KeyValueLayouts.For(KeyValueFormat.Float32);
+
     // The folder the library reads (a .gguf file prepared once into the cache, as loading it does) and its spec through the
-    // architecture's family (found by its name: not on the new design yet). The vision readers' service measures with it too.
-    internal static (string Folder, DecoderSpec Spec) Read(string path)
+    // family of `families` that states the architecture config.json names. The vision readers' service measures with it too.
+    internal static (string Folder, DecoderSpec Spec) Read(string path, IFamilyProvider? families)
     {
-        string folder = Prepared(path);
+        string folder = PretrainedModel.FormatOf(path, families).Prepare(path);
         string configPath = Path.Combine(folder, "config.json");
         var config = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject ?? throw new InvalidDataException($"{configPath} is not a JSON object.");
         string architecture = (string?)config["architectures"]?[0] ?? throw new InvalidDataException($"{configPath} names no architecture.");
-        return (folder, NotOnTheNewDesign.Yet<IPretrainedArchitecture>($"The architecture '{architecture}' by name").Spec(config, []));
+        return (folder, FamilyOf(families, architecture).Spec(config, []));
     }
 
-    // The library's checkpoint format that opens the path (PretrainedModel.FormatOf: a .gguf file, read through no families
-    // here, so refused naming that; else a model folder of safetensors).
-    private static string Prepared(string path) => PretrainedModel.FormatOf(path, null).Prepare(path);
+    /// <summary>
+    /// The family of <paramref name="families"/> that states <paramref name="architecture"/> (config.json's name), its
+    /// families walked in order, each one's own names compared.
+    /// </summary>
+    /// <exception cref="NotSupportedException">None states it (the message names the names they state), or none was handed over.</exception>
+    internal static IPretrainedArchitecture FamilyOf(IFamilyProvider? families, string architecture)
+    {
+        foreach (var family in families?.Families ?? [])
+        {
+            if (family.Names.Contains(architecture, StringComparer.Ordinal))
+            {
+                return family;
+            }
+        }
+
+        throw new NotSupportedException(families is null
+            ? $"The checkpoint is a '{architecture}'; no family was handed over to read it (the app's IdrakMauiOptions.ModelFamilies)."
+            : $"The checkpoint is a '{architecture}'; none of the families handed over states that name ({string.Join(", ", families.Families.SelectMany(f => f.Names))}).");
+    }
 
     internal static Device DeviceOf(string device) => IdrakMauiSettings.IsAuto(device) ? Device.Default : DeviceInformation.Named(device);
 

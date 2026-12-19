@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Abstraction.Devices;
+using Idrak.Audio.Abstractions;
 using Idrak.Maui.Abstractions;
+using Idrak.Models.Abstractions;
 
 namespace Idrak.Maui;
 
@@ -164,7 +166,7 @@ public sealed class IdrakMauiOptions
     /// </summary>
     public bool? ChatEnterSends { get; set; }
 
-    /// <summary>The chat's key/value cache format (by name: not on the new design yet); null: the library's (float32). Taken at the next load.</summary>
+    /// <summary>The chat's key/value cache format (one of the library's, <see cref="KeyValueLayouts.Of"/>: float16, int8 or bfloat16 take less memory); null: the library's (float32). Taken at the next load.</summary>
     public string? ChatKeyValueFormat { get; set; }
 
     /// <summary>
@@ -301,6 +303,59 @@ public sealed class IdrakMauiOptions
     public IReadOnlyList<string> ChatSuggestions { get; set; } =
         ["Explain what runs on this phone", "Summarise this in one paragraph", "Write a haiku about GPUs"];
 
+    /// <summary>
+    /// The app's own features (pages with their view models), listed beside the library's (<see cref="MobileFeatures"/>);
+    /// one under a library feature's name takes its place. None by default.
+    /// </summary>
+    public IReadOnlyList<IMobileFeature> Features { get; set; } = [];
+
+    /// <summary>
+    /// The app's own sections of the navigation, beside the library's (<see cref="AppSections"/>); one under a library
+    /// section's name takes its place. None by default.
+    /// </summary>
+    public IReadOnlyList<IAppSection> Sections { get; set; } = [];
+
+    /// <summary>
+    /// The app's own start-up steps, run with the library's when the window first shows (<see cref="Abstractions.StartupSteps"/>);
+    /// one under a library step's name takes its place. None by default.
+    /// </summary>
+    public IReadOnlyList<IStartupStep> StartupSteps { get; set; } = [];
+
+    /// <summary>
+    /// The model families the Chat and OCR labs read checkpoints with, handed over by the app (for example
+    /// Idrak.Vision.Plugins' <c>BuiltInVisionFamilies.All</c>, whose text families come with it): a checkpoint's
+    /// architecture is matched against their own names. Null by default: the library has none, and a model is refused
+    /// naming that.
+    /// </summary>
+    public IFamilyProvider? ModelFamilies { get; set; }
+
+    /// <summary>The speech recognition families the Transcribe lab reads with (for example Idrak.Audio.Plugins' <c>BuiltInAudioFamilies.Speech</c>); none by default.</summary>
+    public IReadOnlyList<ISpeechFamily> SpeechFamilies { get; set; } = [];
+
+    /// <summary>The speech synthesis families the Speak lab reads with (for example <c>BuiltInAudioFamilies.Synthesis</c>); none by default.</summary>
+    public IReadOnlyList<ISpeechSynthesisFamily> SynthesisFamilies { get; set; } = [];
+
+    /// <summary>The voice converter families the Speak lab converts voices with (for example <c>BuiltInAudioFamilies.VoiceConverters</c>); none by default.</summary>
+    public IReadOnlyList<IVoiceConverterFamily> VoiceConverterFamilies { get; set; } = [];
+
+    /// <summary>
+    /// The app's own audio processors (a plug-in's learned denoiser), asked before the library's wherever a lab's pipeline
+    /// names a step (<see cref="AudioPipeline.Parse"/>); none by default.
+    /// </summary>
+    public IReadOnlyList<IAudioProcessor> AudioProcessors { get; set; } = [];
+
+    /// <summary>
+    /// The app's own sound inputs: a lab whose capture setting names none records with the first of them that can run here,
+    /// else the library's (<see cref="Idrak.Audio.Abstractions.AudioCaptures.ForThisMachine"/>); one is also found by its name. None by default.
+    /// </summary>
+    public IReadOnlyList<IAudioCapture> AudioCaptures { get; set; } = [];
+
+    /// <summary>
+    /// The app's own sound outputs: the speaker plays on the first of them that can play here when no playback is named,
+    /// else on the library's (<see cref="Idrak.Audio.Abstractions.AudioPlaybacks.ForThisMachine"/>); one is also found by its name. None by default.
+    /// </summary>
+    public IReadOnlyList<IAudioPlayback> AudioPlaybacks { get; set; } = [];
+
     /// <summary>The features turned off in the settings (by name); every other feature shows.</summary>
     public ISet<string> DisabledFeatures { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -351,6 +406,16 @@ public sealed class IdrakMauiOptions
         SplashBaseSize = other.SplashBaseSize;
         KeepSettings = other.KeepSettings;
         UseMauiProgress = other.UseMauiProgress;
+        Features = other.Features;
+        Sections = other.Sections;
+        StartupSteps = other.StartupSteps;
+        ModelFamilies = other.ModelFamilies;
+        SpeechFamilies = other.SpeechFamilies;
+        SynthesisFamilies = other.SynthesisFamilies;
+        VoiceConverterFamilies = other.VoiceConverterFamilies;
+        AudioProcessors = other.AudioProcessors;
+        AudioCaptures = other.AudioCaptures;
+        AudioPlaybacks = other.AudioPlaybacks;
         SettingsStore = other.SettingsStore;
         SecretStore = other.SecretStore;
     }

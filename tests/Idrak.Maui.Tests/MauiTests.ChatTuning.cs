@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Idrak.Maui.Abstractions;
 using Idrak.Maui.ViewModels;
 using Idrak.Maui.Views;
+using Idrak.Text.Plugins;
 
 namespace Idrak.Maui.Tests;
 
@@ -76,8 +77,9 @@ internal static partial class MauiTests
               && entries["system_prompt"].Default == "Be brief." && entries["context"].Default == "2048" && entries["thinking"].Default == "the model's",
             $"defaults: temperature {entries["temperature"].Default}, top-k {entries["top_k"].Default}, system '{entries["system_prompt"].Default}', context {entries["context"].Default}");
 
-        // GenerationOptions' every field a decoder-only chat reads is on the sheet (the beam and returned-ids ones are not a chat's).
-        var notAChats = new[] { "NumBeams", "LengthPenalty", "EarlyStopping", "ReturnTokens", "ReturnLogProbabilities" };
+        // GenerationOptions' every field a decoder-only chat reads is on the sheet (the beam and returned-ids ones are not a
+        // chat's, nor the speculative draft's: the chat picks no draft model).
+        var notAChats = new[] { "NumBeams", "LengthPenalty", "EarlyStopping", "ReturnTokens", "ReturnLogProbabilities", "Draft", "DraftTokens", "DraftMinTokens", "DraftMaxTokens" };
         var read = typeof(GenerationOptions).GetProperties().Select(p => p.Name).Except(notAChats).ToList();
         var mapped = typeof(ChatReplyOptions).GetProperties().Select(p => p.Name switch { "MaxNewTokens" => "NumPredict", "Context" => "NumCtx", var n => n }).ToHashSet();
         Check(read.All(mapped.Contains), $"not on the sheet: {string.Join(", ", read.Where(n => !mapped.Contains(n)))}");
@@ -120,6 +122,77 @@ internal static partial class MauiTests
         again.ResetTuningCommand.Execute(null);
         Check(again.Tuning.SelectMany(g => g).All(e => e.Text.Length == 0) && again.ReplyGeneration() == ChatViewModel.Options(options)
               && settings.Get(ChatReplySettings.KeyOf("lab/tuned") + "temperature") is null, "Reset: the defaults again, nothing kept");
+    }
+
+    // The text families the app hands over (Qwen, Llama, Gemma, Mistral), each read by its config alone through the chat
+    // model service and answering on the CPU, its weights as the checkpoint stores them; a Gemma 3 whose tokenizer has a
+    // token past the model's vocabulary (as gemma-3-270m-it's does) answers too.
+    private static void ChatFamiliesLoad()
+    {
+        string data = Path.Combine(RepositoryRoot(), "tests", "Idrak.Tests", "data", "gguf");
+        string Copy(string name, string from, Action<string>? change = null)
+        {
+            string folder = Temp(name);
+            foreach (string file in Directory.GetFiles(Path.Combine(data, from)))
+            {
+                File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+            }
+
+            change?.Invoke(folder);
+            return folder;
+        }
+
+        void Edit(string file, Action<JsonObject> change)
+        {
+            var json = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            change(json);
+            File.WriteAllText(file, json.ToJsonString());
+        }
+
+        var models = new (string Name, string Folder)[]
+        {
+            ("qwen3", Copy("family-qwen3", "tiny-qwen3-q8-hf")),
+            ("llama", Copy("family-llama", "tiny-llama-hf")),
+            ("gemma3", Copy("family-gemma3", "tiny-gemma3-hf")),
+            ("mistral", Copy("family-mistral", "tiny-llama-hf", f => Edit(Path.Combine(f, "config.json"), c =>
+            {
+                c["architectures"] = new JsonArray("MistralForCausalLM");
+                c["model_type"] = "mistral";
+            }))),
+            ("gemma3-added-token", Copy("family-gemma3-added", "tiny-gemma3-hf", f => Edit(Path.Combine(f, "tokenizer.json"), t =>
+            {
+                int next = t["added_tokens"]!.AsArray().Max(a => (int)a!["id"]!) + 1;
+                int vocab = t["model"]!["vocab"] is JsonObject words ? words.Count : t["model"]!["vocab"]!.AsArray().Count;
+                t["added_tokens"]!.AsArray().Add(new JsonObject { ["id"] = Math.Max(next, vocab), ["content"] = "<image_soft_token>", ["special"] = true });
+            }))),
+        };
+
+        var failures = new List<string>();
+        var options = new IdrakMauiOptions
+        {
+            Device = "cpu", ChatMaxNewTokens = 4, ChatTemperature = 0, ChatContext = 64, ModelKeepAlive = null, ModelFamilies = BuiltInFamilies.All,
+        };
+        using var service = new ModelService(new ManualMemoryPressure(), options);
+        var chats = new ChatModelService(service, options.ModelFamilies);           // one for the model service, as the app has
+        foreach (var (name, folder) in models)
+        {
+            var page = new ChatViewModel(new ListedStore(Stored(folder, "lab/" + name)), chats, options, new InlineDispatcher(), new ManualTime());
+            page.RefreshAsync().GetAwaiter().GetResult();
+            page.SelectedModel = page.Models.Single();
+            if (!page.Loading!.GetAwaiter().GetResult())
+            {
+                failures.Add($"{name}: not loaded: {page.Error}");
+                continue;
+            }
+
+            page.Draft = "hello";
+            if (!page.SendAsync().GetAwaiter().GetResult())
+            {
+                failures.Add($"{name}: no answer: {page.Error}");
+            }
+        }
+
+        Check(failures.Count == 0, string.Join("; ", failures));
     }
 
     // A store whose list the test changes between refreshes.

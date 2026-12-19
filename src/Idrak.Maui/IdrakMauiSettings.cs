@@ -266,7 +266,7 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
         new("section_fade_ms", "Tab fade (ms)", "How long a tab's view fades in when shown; 0 shows it at once. The tap's command never waits for it.", IdrakSettingKind.Number,
             o => Text(o.SectionFade.TotalMilliseconds), (o, t) => o.SectionFade = TimeSpan.FromMilliseconds(Real(t, minimum: 0) ?? 0), placeholder: "0", range: (0, 400, 10)),
         new("frame_clock", "Live drawing clock", "What the live waveform and level meters draw on (FrameClocks): display (the display's own frames, on Android and Windows), timer (a timer at the display's rate), or auto.",
-            IdrakSettingKind.Choice, o => o.FrameClock ?? "", (o, t) => o.FrameClock = FrameClockName(t), placeholder: "auto", choices: ["auto"]),
+            IdrakSettingKind.Choice, o => o.FrameClock ?? "", (o, t) => o.FrameClock = FrameClockName(t), placeholder: "auto", choices: ["auto", .. FrameClocks.Names]),
         new("live_fps", "Live drawing rate (frames/s)", "The most frames a second the live waveform and meters draw. Empty: every frame the display shows.", IdrakSettingKind.Number,
             o => Text(o.LiveFrameRate), (o, t) => o.LiveFrameRate = Real(t, exclusiveMinimum: 0), placeholder: "the display's"),
         new("live_level_ms", "Waveform bar (ms)", "The sound one bar of the live waveform stands for (and one step of a level meter); taken at the next recording.", IdrakSettingKind.Number,
@@ -332,9 +332,9 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             IdrakSettingKind.Number, o => Text(o.ChatSeed), (o, t) => o.ChatSeed = (int?)Whole(t, int.MinValue, int.MaxValue), placeholder: "random"),
         new("chat_thinking", "Chat: thinking", "Whether the chat asks for reasoning, where the model's template has a switch for it (ChatRequest.Think); the chat page switches it too.",
             IdrakSettingKind.Choice, o => Text(o.ChatThinking), (o, t) => o.ChatThinking = Switch(t), placeholder: "default", choices: ["default", "on", "off"]),
-        new("chat_kv", "Chat: key/value cache format", "How the chat's key/value cache is kept (KeyValueLayouts). Default: float32. Taken at the next load.",
+        new("chat_kv", "Chat: key/value cache format", "How the chat's key/value cache is kept (KeyValueLayouts): float16, int8 or bfloat16 take less memory than float32. Default: float32. Taken at the next load.",
             IdrakSettingKind.Choice, o => o.ChatKeyValueFormat ?? "", (o, t) => o.ChatKeyValueFormat = CacheFormat(t), placeholder: "default",
-            choices: ["default"]),
+            choices: ["default", .. CacheFormats()]),
         new("chat_enter_sends", "Chat: Enter sends", "On a desktop keyboard, Enter sends the message and Shift+Enter makes a new line; off, Enter makes a new line and the send button sends. A phone's soft keyboard is not changed.",
             IdrakSettingKind.Choice, o => Text(o.ChatEnterSends), (o, t) => o.ChatEnterSends = Switch(t), placeholder: "on", choices: ["on", "off"]),
         .. TerminalSettings(),
@@ -377,17 +377,26 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
     // The library's generation defaults, which an empty chat setting keeps (shown as the placeholders).
     private static GenerationOptions Library => field ??= new GenerationOptions();
 
-    // "default" or "float32" is the library's own (null); a key/value layout otherwise.
+    // The library's key/value layouts' names, in its order (KeyValueLayouts.BuiltIns).
+    private static IEnumerable<string> CacheFormats() => KeyValueLayouts.BuiltIns.Select(l => l.Name);
+
+    // "default" or "float32" is the library's own (null); else one of the library's layouts, as it names itself.
     private static string? CacheFormat(string text)
     {
-        string name = text.ToLowerInvariant() switch { "" or "default" or "float32" or "f32" => "", var other => other };
+        string name = text.ToLowerInvariant() switch { "" or "default" or "float32" or "f32" => "", "bf16" => "bfloat16", var other => other };
         if (name.Length == 0)
         {
             return null;
         }
 
-        return NotOnTheNewDesign.Names("key/value layouts").Contains(name, StringComparer.OrdinalIgnoreCase) ? name
-            : throw new FormatException($"'{text}' is not a key/value cache format: default, {string.Join(", ", NotOnTheNewDesign.Names("key/value layouts").Order(StringComparer.Ordinal))}.");
+        try
+        {
+            return KeyValueLayouts.Of(name).Name;
+        }
+        catch (NotSupportedException)
+        {
+            throw new FormatException($"'{text}' is not a key/value cache format: default, {string.Join(", ", CacheFormats())}.");
+        }
     }
 
     private static string Text(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
@@ -480,7 +489,7 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
         }
     }
 
-    // "auto" or empty is the first clock that ticks here (null); else a frame clock, as it is spelled there.
+    // "auto" or empty is the first clock that ticks here (null); else one of the library's frame clocks, as it names itself.
     private static string? FrameClockName(string text)
     {
         if (text.Length == 0 || text.Equals("auto", StringComparison.OrdinalIgnoreCase))
@@ -488,8 +497,15 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             return null;
         }
 
-        return NotOnTheNewDesign.Names("frame clocks").FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase))
-            ?? throw new FormatException($"'{text}' is not a frame clock: auto, {string.Join(", ", NotOnTheNewDesign.Names("frame clocks"))}.");
+        foreach (string name in FrameClocks.Names)
+        {
+            if (name.Equals(text, StringComparison.OrdinalIgnoreCase))
+            {
+                return name;
+            }
+        }
+
+        throw new FormatException($"'{text}' is not a frame clock: auto, {string.Join(", ", FrameClocks.Names)}.");
     }
 
     // "auto", "cpu" or kind:ordinal; whether the device exists is the start-up's to say (IdrakMauiStartup).

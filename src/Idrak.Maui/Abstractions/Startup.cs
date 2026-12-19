@@ -37,7 +37,7 @@ public sealed record StartupContext(IServiceProvider Services, Page? Host);
 /// <summary>
 /// One piece of the app's real start-up work, run once when the window first shows (<see cref="StartupRun.RunAsync"/>) and
 /// shown by the splash while it runs: its <see cref="Title"/> is the splash's line. The library's read the CPU, start the CUDA, Vulkan and HIP backends and
-/// make the tabs ahead (<see cref="StartupSteps"/>: listing them is not on the new design yet).
+/// make the tabs ahead (<see cref="StartupSteps"/>).
 /// </summary>
 public interface IStartupStep
 {
@@ -66,7 +66,9 @@ public interface IStartupStep
 /// <summary>
 /// The start-up steps' names, ignoring case: "cpu" (the CPU described), "gpu"
 /// (every CUDA, Vulkan and HIP backend started, and Home's device summary and model list read) and "sections" (the tabs' views made ahead,
-/// when <see cref="IdrakMauiOptions.PrebuildSections"/> is on) are the library's. <see cref="All"/> lists them in order.
+/// when <see cref="IdrakMauiOptions.PrebuildSections"/> is on) are the library's, a fixed list (<see cref="Library"/>). The
+/// app hands its own over in <see cref="IdrakMauiOptions.StartupSteps"/>: one under a library name takes the library's
+/// place. <see cref="All"/> lists them in order.
 /// </summary>
 public static class StartupSteps
 {
@@ -79,11 +81,54 @@ public static class StartupSteps
     /// <summary>The tabs' views made ahead, one a turn of the UI thread.</summary>
     public const string Sections = "sections";
 
-    /// <summary>Every step in order (<see cref="IStartupStep.Order"/>, then the name).</summary>
-    public static IReadOnlyList<IStartupStep> All => [.. Listed().OrderBy(s => s.Order).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)];
+    // The library's steps, made once.
+    private static readonly IStartupStep[] LibrarySteps = [.. LibraryStartupSteps.All()];
 
-    // Listing the steps is not on the new design yet.
-    private static IEnumerable<IStartupStep> Listed() => throw new NotSupportedException("Listing the app's start-up steps is not on the new design yet.");
+    /// <summary>The library's steps, in order (<see cref="IStartupStep.Order"/>, then the name).</summary>
+    public static IReadOnlyList<IStartupStep> Library { get; } = Sorted(LibrarySteps);
+
+    /// <summary>The library's steps' names, in order.</summary>
+    public static IReadOnlyList<string> Names { get; } = [.. Library.Select(s => s.Name)];
+
+    /// <summary>
+    /// Every step in order (<see cref="IStartupStep.Order"/>, then the name): the app's own
+    /// (<see cref="IdrakMauiOptions.StartupSteps"/>), then the library's that none of them takes the place of.
+    /// </summary>
+    public static IReadOnlyList<IStartupStep> All(IdrakMauiOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var own = options.StartupSteps;
+        return Sorted([.. own, .. LibrarySteps.Where(s => Named(own, s.Name) is null)]);
+    }
+
+    /// <summary>The step named <paramref name="name"/>: the app's own, else the library's; null when none states it.</summary>
+    public static IStartupStep? Find(string name, IdrakMauiOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(options);
+        return Named(options.StartupSteps, name) ?? Named(LibrarySteps, name);
+    }
+
+    /// <summary>The step named <paramref name="name"/> (see <see cref="Find"/>).</summary>
+    /// <exception cref="NotSupportedException">None states that name (the message names the steps there are).</exception>
+    public static IStartupStep Get(string name, IdrakMauiOptions options) => Find(name, options)
+        ?? throw new NotSupportedException($"The start-up step '{name}' is not registered (steps: {string.Join(", ", All(options).Select(s => s.Name))}).");
+
+    private static IReadOnlyList<IStartupStep> Sorted(IEnumerable<IStartupStep> steps) =>
+        [.. steps.OrderBy(s => s.Order).ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)];
+
+    private static IStartupStep? Named(IReadOnlyList<IStartupStep> steps, string name)
+    {
+        foreach (var step in steps)
+        {
+            if (step.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return step;
+            }
+        }
+
+        return null;
+    }
 }
 
 /// <summary>
@@ -193,7 +238,7 @@ public sealed class StartupRun
     }
 
     /// <summary>
-    /// Runs <paramref name="steps"/> (the ones, <see cref="StartupSteps.All"/>, by default) that are wanted in
+    /// Runs <paramref name="steps"/> (the library's, <see cref="StartupSteps.Library"/>, by default) that are wanted in
     /// <paramref name="context"/>, once: they are all planned first (so the bar knows its length), then the worker steps run
     /// one after another on a worker thread while the UI steps run one after another on the calling (UI) thread; a step that
     /// throws is marked failed and the rest still run. The run is complete (<see cref="IsDone"/>) when both have ended (and
@@ -213,7 +258,7 @@ public sealed class StartupRun
         }
 
         var wanted = new List<(IStartupStep Step, int Entry)>();
-        foreach (var step in steps ?? StartupSteps.All)
+        foreach (var step in steps ?? StartupSteps.Library)
         {
             bool want;
             try

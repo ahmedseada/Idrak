@@ -85,15 +85,15 @@ public sealed class VisionReaderLease : IDisposable
 /// <summary>
 /// The OCR lab's readers: a vision-language model from the model store loaded once through the <see cref="IModelService"/>
 /// (its vision host: shared, kept for the keep-alive, released on memory pressure) on the device of the settings, after
-/// the same measured check as the Chat lab's (<see cref="IChatModelService"/>): its decoder's weights in the format asked
-/// for, its vision part's and the attention cache for the context, against what the device has now. The families are the
-/// app's: a model whose vision family or text decoder cannot be found (by its name: not on the new design yet) fails as the library does.
+/// the same measured check as the Chat lab's (<see cref="IChatModelService"/>): its decoder's weights, its vision part's and
+/// the attention cache for the context, against what the device has now. The families are the app's
+/// (<see cref="IdrakMauiOptions.ModelFamilies"/>): a model whose vision family or text decoder none of them states is
+/// refused as the library refuses it.
 /// </summary>
 public interface IVisionReaderService
 {
     /// <summary>What <paramref name="request"/>'s model needs against what its device has now (reads its config and its weights' shapes; loads nothing).</summary>
-    /// <exception cref="NotSupportedException">The model's text decoder cannot be found (by its name: not on the new design yet).</exception>
-    /// <exception cref="NotSupportedException">The model's vision family cannot be found (by its name: not on the new design yet).</exception>
+    /// <exception cref="NotSupportedException">None of the app's families states the model's architecture.</exception>
     ChatMemoryEstimate Estimate(VisionLoadRequest request);
 
     /// <summary>
@@ -102,8 +102,7 @@ public interface IVisionReaderService
     /// loaded with its vision part. Runs on a worker thread.
     /// </summary>
     /// <exception cref="ModelDoesNotFitException">It does not fit the memory measured (nothing was loaded).</exception>
-    /// <exception cref="NotSupportedException">Its text decoder cannot be found (by its name: not on the new design yet).</exception>
-    /// <exception cref="NotSupportedException">Its vision family cannot be found (by its name: not on the new design yet).</exception>
+    /// <exception cref="NotSupportedException">None of the app's families states its architecture.</exception>
     /// <exception cref="InvalidOperationException">It reads text only, or the device cannot start.</exception>
     Task<VisionReaderLease> AcquireAsync(VisionLoadRequest request, CancellationToken cancellationToken = default);
 }

@@ -14,16 +14,22 @@ namespace Idrak.Maui;
 /// </summary>
 public sealed class ImageLabOptions
 {
-    /// <summary>The pipeline of the page's box (<c>ImageTransformPipeline</c> text); null: none.</summary>
+    /// <summary>The pipeline of the page's box (<see cref="ImageTransformPipeline"/> text); null: none.</summary>
     public string? Pipeline { get; set; }
 
-    /// <summary>The scan profile picked (a <see cref="ScanProfiles"/> name, or profiles joined with '+'); null: none.</summary>
+    /// <summary>
+    /// The app's own image transforms a pipeline may name, asked before the library's (<see cref="LibraryImageTransforms"/>)
+    /// and listed first as chips; none by default. Not kept in the settings.
+    /// </summary>
+    public IReadOnlyList<IImageTransform> Transforms { get; set; } = [];
+
+    /// <summary>The scan profile picked (one of the library's, <see cref="LibraryScans"/>, or profiles joined with '+'); null: none.</summary>
     public string? Profile { get; set; }
 
     /// <summary>The seed a profile draws its steps from (the same seed, the same steps); null: a new one each time, shown.</summary>
     public int? Seed { get; set; }
 
-    /// <summary>The format a result is saved and shared in: "png", "jpeg" or another <see cref="ImageEncoders"/> name; null: png.</summary>
+    /// <summary>The format a result is saved and shared in: "png", "jpeg" or another of the library's encoders (<see cref="ImageFileFormats.Encoders"/>); null: png.</summary>
     public string? SaveFormat { get; set; }
 
     /// <summary>The JPEG quality, 1 to 100 (<see cref="JpegEncoder.Encode(ImageData, int, bool, JpegSubsampling)"/>); null: the library's.</summary>
@@ -38,23 +44,27 @@ public sealed class ImageLabOptions
     /// <summary>A copy.</summary>
     public ImageLabOptions Clone() => (ImageLabOptions)MemberwiseClone();
 
+    /// <summary>The pipeline of <see cref="Pipeline"/>, checked against <see cref="Transforms"/> and the library's (<see cref="LibraryImageTransforms"/>; empty when none).</summary>
+    /// <exception cref="ArgumentException">An unknown transform or option, or a value the transform refuses (the message names the transforms there are).</exception>
+    public ImageTransformPipeline ToPipeline() => LibraryImageTransforms.Parse(Pipeline, Transforms);
+
     /// <summary>The save format in effect ("png" when none is set).</summary>
     public string Format => SaveFormat ?? ImageSettings.Png;
 
     /// <summary>
     /// <paramref name="image"/> as a file of <see cref="Format"/>: the library's JPEG encoder at <see cref="JpegQuality"/>
-    /// (the library's quality when none), else the encoder of that name.
+    /// (the library's quality when none), else the library's encoder of that name (<see cref="ImageFileFormats.EncoderNamed"/>).
     /// </summary>
     public byte[] Encode(ImageData image)
     {
         ArgumentNullException.ThrowIfNull(image);
         return Format == ImageSettings.Jpeg
             ? JpegQuality is { } quality ? JpegEncoder.Encode(image, quality) : JpegEncoder.Encode(image)
-            : NotOnTheNewDesign.Yet<IImageEncoder>($"The image encoder '{Format}' by name").Encode(image);
+            : ImageFileFormats.EncoderNamed(Format).Encode(image);
     }
 
     /// <summary>The file extension of <see cref="Format"/> (".png", ".jpg").</summary>
-    public string Extension => Format == ImageSettings.Jpeg ? ".jpg" : NotOnTheNewDesign.Yet<IImageEncoder>($"The image encoder '{Format}' by name").Extensions.FirstOrDefault() ?? "." + Format;
+    public string Extension => Format == ImageSettings.Jpeg ? ".jpg" : ImageFileFormats.EncoderNamed(Format).Extensions.FirstOrDefault() ?? "." + Format;
 
     /// <summary>The media type of <see cref="Format"/> for the share sheet.</summary>
     public string MediaType => Format switch
@@ -88,8 +98,9 @@ public static class ImageSettings
     /// <summary>The settings edited on the page, in its order.</summary>
     public static IReadOnlyList<LabSetting<ImageLabOptions>> Definitions { get; } = Define();
 
-    /// <summary>The formats a result is saved in: png and jpeg (another encoder by name is not on the new design yet).</summary>
-    public static IReadOnlyList<string> Formats => [Png, Jpeg];
+    /// <summary>The formats a result is saved in: png, jpeg, then the library's other encoders (<see cref="ImageFileFormats.Encoders"/>).</summary>
+    public static IReadOnlyList<string> Formats { get; } =
+        [Png, Jpeg, .. ImageFileFormats.Encoders.Select(e => e.Name).Where(n => !n.Equals(Png, StringComparison.OrdinalIgnoreCase) && !n.Equals(Jpeg, StringComparison.OrdinalIgnoreCase))];
 
     /// <summary>
     /// The options saved in <paramref name="store"/>, over <paramref name="defaults"/> (a copy; the library's defaults when
@@ -103,7 +114,7 @@ public static class ImageSettings
         {
             try
             {
-                options.Pipeline = LabSettings.Pipeline(pipeline);
+                options.Pipeline = LabSettings.Pipeline(pipeline, options.Transforms);
             }
             catch (FormatException e)
             {
@@ -125,11 +136,11 @@ public static class ImageSettings
 
     private static IReadOnlyList<LabSetting<ImageLabOptions>> Define() =>
     [
-        new("profile", "Scan profile", "The scan profile Apply profile draws from (ScanProfiles; several joined with '+', such as damaged+marked).", LabSettingKind.Choice, "none",
-            o => o.Profile ?? "", (o, t) => o.Profile = Profile(t), () => ["none"]),
+        new("profile", "Scan profile", "The scan profile Apply profile draws from (the library's, LibraryScans; several joined with '+', such as damaged+marked).", LabSettingKind.Choice, "none",
+            o => o.Profile ?? "", (o, t) => o.Profile = Profile(t), () => ["none", .. LibraryScans.Profiles.Select(p => p.Name)]),
         new("seed", "Profile seed", "The seed a scan profile draws its steps from: the same seed, the same steps; empty: a new one each time (shown).",
             LabSettingKind.Number, "a new one each time", o => LabSettings.Show(o.Seed), (o, t) => o.Seed = LabSettings.Whole(t, 0)),
-        new("save_format", "Save as", "The format a result is saved and shared in (png: the library's PNG encoder; jpeg: its JPEG encoder).",
+        new("save_format", "Save as", "The format a result is saved and shared in (png: the library's PNG encoder; jpeg: its JPEG encoder; or another of the library's encoders).",
             LabSettingKind.Choice, Png, o => o.SaveFormat ?? "", (o, t) => o.SaveFormat = Format(t), () => Formats),
         new("jpeg_quality", "JPEG quality", "1 to 100, for a result saved as JPEG (JpegEncoder.Encode's quality); empty: the library's.",
             LabSettingKind.Number, "the library's", o => LabSettings.Show(o.JpegQuality), (o, t) => o.JpegQuality = LabSettings.Whole(t, 1, 100)),
@@ -151,7 +162,7 @@ public static class ImageSettings
 
         try
         {
-            _ = NotOnTheNewDesign.Yet<object>($"The scan profile '{text}' by name");
+            _ = LibraryScans.Profile(text);
             return text;
         }
         catch (Exception e) when (e is NotSupportedException or ArgumentException)
@@ -163,6 +174,6 @@ public static class ImageSettings
     private static string? Format(string text) =>
         text.Length == 0 || text.Equals(Png, StringComparison.OrdinalIgnoreCase) ? null
         : text.Equals(Jpeg, StringComparison.OrdinalIgnoreCase) || text.Equals("jpg", StringComparison.OrdinalIgnoreCase) ? Jpeg
-        : NotOnTheNewDesign.Names("image encoders").FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase))
+        : Formats.FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase))
           ?? throw new FormatException($"'{text}' is not a format a result is saved in ({string.Join(", ", Formats)}).");
 }

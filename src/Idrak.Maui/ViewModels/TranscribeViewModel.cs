@@ -192,7 +192,7 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
         _picker = picker;
         _time = _progress.Time;
         _publish = Publish;
-        _options = TranscribeSettings.Load(settings, out var skipped);
+        _options = TranscribeSettings.Load(settings, out var skipped, _app.AudioProcessors);
         _language = _options.Language ?? AutoLanguage;
         _task = _options.Task ?? TranscribeTask;
         if (skipped.Count > 0)
@@ -702,7 +702,8 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
         IsListing = true;
         try
         {
-            var (found, others) = await Task.Run(() => ListSpeechModels(_store)).ConfigureAwait(true);
+            var families = _app.SpeechFamilies;
+            var (found, others) = await Task.Run(() => ListSpeechModels(_store, families)).ConfigureAwait(true);
             if (Lists.Replace(SpeechModels, found, static (a, b) => a.Model == b.Model && a.Architecture == b.Architecture))
             {
                 OnPropertyChanged(nameof(HasSpeechModels));
@@ -711,11 +712,10 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
             }
 
             var speech = SpeechModels;
-            var families = NotOnTheNewDesign.Names("speech families");
             ModelsText = speech.Count > 0 ? $"{speech.Count} speech model{(speech.Count == 1 ? "" : "s")} on this phone."
-                : families.Count == 0 ? "No speech family here."
+                : families.Count == 0 ? "No speech family was handed over: the app hands over the families it shows (IdrakMauiOptions.SpeechFamilies)."
                 : $"No speech model on this phone{(others > 0 ? $" among the {others} other model{(others == 1 ? "" : "s")}" : "")}: pull one in Models, "
-                  + $"of one of these architectures: {string.Join(", ", families)}.";
+                  + $"of an architecture handed over here ({string.Join(", ", families.Select(f => f.Name))}).";
             var keep = speech.FirstOrDefault(m => string.Equals(m.Key, _options.Model, StringComparison.OrdinalIgnoreCase))
                 ?? speech.FirstOrDefault(m => _selected is { } current && current.Key == m.Key)
                 ?? speech.FirstOrDefault();
@@ -909,7 +909,7 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
         {
             pipeline = _options.ToPipeline();
             live = Checked(_options.ToLive(microphone: true));
-            capture = _options.Capture is { Length: > 0 } name ? NotOnTheNewDesign.Yet<IAudioCapture>($"The audio capture '{name}' by name") : AudioCaptures.ForThisMachine();
+            capture = LibraryAudio.Capture(_options.Capture, _app.AudioCaptures);
             if (!capture.IsAvailable(out string reason))
             {
                 throw new NotSupportedException($"The {capture.Name} capture cannot record here: {reason}.");
@@ -1278,14 +1278,14 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
         }
     }
 
-    // The store's complete models whose config.json names a speech architecture, and how many others there are.
-    internal static (List<SpeechModelEntry> Speech, int Others) ListSpeechModels(IModelStore store)
+    // The store's complete models whose config.json names the architecture of one of `families`, and how many others there are.
+    internal static (List<SpeechModelEntry> Speech, int Others) ListSpeechModels(IModelStore store, IReadOnlyList<ISpeechFamily> families)
     {
         var speech = new List<SpeechModelEntry>();
         int others = 0;
         foreach (var model in store.List())
         {
-            if (model.Complete && Architecture(model.Folder) is { } architecture && NotOnTheNewDesign.Yet<object?>($"The speech family '{architecture}' by name") is not null)
+            if (model.Complete && Architecture(model.Folder) is { } architecture && families.Any(f => string.Equals(f.Name, architecture, StringComparison.Ordinal)))
             {
                 speech.Add(new SpeechModelEntry(model, architecture));
             }
@@ -1323,13 +1323,13 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
     private static LiveTranscriptionOptions Checked(LiveTranscriptionOptions live)
     {
         live.Check();
-        _ = NotOnTheNewDesign.Yet<object>($"The live commit policy '{live.Policy}' by name");
+        _ = LiveCommitPolicies.Of(live.Policy);
         return live;
     }
 
     private static FilePickerFileType AudioFileTypes()
     {
-        string[] extensions = [.. NotOnTheNewDesign.Names("audio codecs' extensions").Select(e => e.StartsWith('.') ? e : "." + e)];
+        string[] extensions = [.. LibraryAudio.Extensions];
         return new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
         {
             [DevicePlatform.Android] = ["audio/*"],
@@ -1344,10 +1344,10 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
     // The speech model host: a model is loaded once by its device and folder ("cpu|/path"), kept and released by the service.
     private ModelHost<ISpeechRecognizer> Host => _models.Host<ISpeechRecognizer>(ModelHostName, LoadRecognizer);
 
-    private static ISpeechRecognizer LoadRecognizer(string key)
+    private ISpeechRecognizer LoadRecognizer(string key)
     {
         int bar = key.IndexOf('|', StringComparison.Ordinal);
-        return Idrak.Audio.SpeechModels.Load(key[(bar + 1)..], new SpeechModelOptions { Device = DeviceInformation.Named(key[..bar]) });
+        return Idrak.Audio.SpeechModels.Load(key[(bar + 1)..], new SpeechModelOptions { Device = DeviceInformation.Named(key[..bar]), Families = _app.SpeechFamilies });
     }
 
     private Device ChosenDevice()

@@ -138,7 +138,7 @@ public static class Photos
     }
 
     /// <summary>The formats the library's codecs read, with their extensions: "png (.png), jpeg (.jpg, .jpeg), …".</summary>
-    public static string Readable() => NotOnTheNewDesign.Yet<string>("Listing the formats the library's codecs read");
+    public static string Readable() => string.Join(", ", ImageFileFormats.Codecs.Select(c => $"{c.Name} ({string.Join(", ", c.Extensions)})"));
 
     /// <summary>The brand of a HEIF-family file (an ISO media "ftyp" box naming heic, heif, avif and the like), or null.</summary>
     public static string? HeifBrand(ReadOnlySpan<byte> file)
@@ -183,7 +183,7 @@ public static class Photos
         var shown = side is { } s && Math.Max(image.Width, image.Height) > s
             ? resampling is { } filter ? PillowImageOps.ScaleDown(image, s, s, filter) : PillowImageOps.ScaleDown(image, s, s)
             : image;
-        byte[] png = NotOnTheNewDesign.Yet<IImageEncoder>("The PNG encoder by name").Encode(shown);
+        byte[] png = ImageFileFormats.EncoderNamed(ImageSettings.Png).Encode(shown);
         return new PhotoPreview(png, shown.Width, shown.Height, Stopwatch.GetElapsedTime(start));
     }
 

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Imaging;
 using Idrak.Maui.Abstractions;
 using Idrak.Text;
 
@@ -113,8 +114,9 @@ public static class GenerateSettings
     /// <summary>The settings edited on the page, in its order.</summary>
     public static IReadOnlyList<LabSetting<GenerateLabOptions>> Definitions { get; } = Define();
 
-    /// <summary>The image formats a page is written in: jpeg (another encoder by name is not on the new design yet).</summary>
-    public static IReadOnlyList<string> Formats => ["jpeg"];
+    /// <summary>The image formats a page is written in: jpeg, then the library's other encoders (<see cref="ImageFileFormats.Encoders"/>).</summary>
+    public static IReadOnlyList<string> Formats { get; } =
+        ["jpeg", .. ImageFileFormats.Encoders.Select(e => e.Name).Where(n => !n.Equals("jpeg", StringComparison.OrdinalIgnoreCase))];
 
     /// <summary>The options saved in <paramref name="store"/> over <paramref name="defaults"/> (a copy; the library's when null); a value that no longer reads is skipped and named.</summary>
     public static GenerateLabOptions Load(ISettingsStore store, out IReadOnlyList<string> skipped, GenerateLabOptions? defaults = null)
@@ -144,7 +146,7 @@ public static class GenerateSettings
             LabSettingKind.Text, "the library's style", o => o.Page ?? "", (o, t) => o.Page = PageSettings(t)),
         new("parts", "Parts file", "A JSON file of header, subject, signature and footer parts around the text (--parts, SyntheticPageParts); empty: the text alone.",
             LabSettingKind.Text, "none", o => o.Parts ?? "", (o, t) => o.Parts = PartsFile(t)),
-        new("image_format", "Image format", "The format a page is saved and a data set's images written in (--image-format): jpeg (another encoder by name is not on the new design yet).", LabSettingKind.Choice,
+        new("image_format", "Image format", "The format a page is saved and a data set's images written in (--image-format): jpeg, or another of the library's encoders.", LabSettingKind.Choice,
             Library.ImageFormat, o => o.ImageFormat ?? "", (o, t) => o.ImageFormat = Format(t), () => Formats),
         new("quality", "JPEG quality", "1 to 100 (--quality).", LabSettingKind.Number, LabSettings.Show(Library.Quality), o => LabSettings.Show(o.Quality),
             (o, t) => o.Quality = LabSettings.Whole(t, 1, 100)),
@@ -202,6 +204,6 @@ public static class GenerateSettings
 
     private static string? Format(string text) =>
         text.Length == 0 || text.Equals("jpeg", StringComparison.OrdinalIgnoreCase) || text.Equals("jpg", StringComparison.OrdinalIgnoreCase) ? null
-        : NotOnTheNewDesign.Names("image encoders").FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase))
+        : Formats.FirstOrDefault(n => n.Equals(text, StringComparison.OrdinalIgnoreCase))
           ?? throw new FormatException($"'{text}' is not an image format ({string.Join(", ", Formats)}).");
 }

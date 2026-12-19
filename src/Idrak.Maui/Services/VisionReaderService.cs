@@ -17,7 +17,8 @@ namespace Idrak.Maui;
 /// through the library's <see cref="ImageReader"/>, after the Chat lab's measured check (<see cref="ChatModelService"/>):
 /// the decoder's weights by their format, the vision part's (the checkpoint's tensors beyond the decoder's, in float32)
 /// and the attention cache for the context, against the memory the device reports now (within the settings' limit).
-/// Family-neutral: the architecture is the one config.json names, read by its vision family (found by that name: not on the new design yet).
+/// Family-neutral: the architecture is the one config.json names, read by the vision family of the app's
+/// (<see cref="IdrakMauiOptions.ModelFamilies"/>) that states it.
 /// </summary>
 public sealed class VisionReaderService : IVisionReaderService
 {
@@ -27,13 +28,18 @@ public sealed class VisionReaderService : IVisionReaderService
     // The vision part's parameters of a checkpoint folder, counted once from its tensors' shapes.
     private static readonly ConcurrentDictionary<string, long> VisionParameters = new(StringComparer.Ordinal);
     private readonly IModelService _models;
+    private readonly IFamilyProvider? _families;
     private readonly ConcurrentDictionary<string, (VisionLoadRequest Request, string Folder, string Architecture, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);
     private readonly Lazy<ModelHost<HostedReader>> _host;
 
-    /// <summary>Readers kept in <paramref name="models"/>' "vision" host.</summary>
-    public VisionReaderService(IModelService models)
+    /// <summary>
+    /// Readers kept in <paramref name="models"/>' "vision" host, read through <paramref name="families"/> (the app's,
+    /// <see cref="IdrakMauiOptions.ModelFamilies"/>; null: none, and every model is refused naming that).
+    /// </summary>
+    public VisionReaderService(IModelService models, IFamilyProvider? families = null)
     {
         _models = models ?? throw new ArgumentNullException(nameof(models));
+        _families = families;
         _host = new Lazy<ModelHost<HostedReader>>(() => _models.Host<HostedReader>(HostName, Load));
     }
 
@@ -45,10 +51,10 @@ public sealed class VisionReaderService : IVisionReaderService
     }
 
     /// <summary>
-    /// The architecture a model folder's config.json names (its first "architectures" entry), when a vision
-    /// family reads it; null otherwise (no config.json, a text model, or a family the app did not register).
+    /// The architecture a model folder's config.json names (its first "architectures" entry), when a vision family of
+    /// <paramref name="families"/> states it; null otherwise (no config.json, a text model, or a family the app did not hand over).
     /// </summary>
-    public static string? VisionArchitecture(string folder)
+    public static string? VisionArchitecture(string folder, IFamilyProvider? families)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         string path = Path.Combine(folder, "config.json");
@@ -60,7 +66,7 @@ public sealed class VisionReaderService : IVisionReaderService
         try
         {
             return JsonNode.Parse(File.ReadAllBytes(path)) is JsonObject config && config["architectures"] is JsonArray { Count: > 0 } names
-                   && names[0] is JsonValue first && first.TryGetValue(out string? name) && NotOnTheNewDesign.Yet<object?>($"The vision family '{name}' by name") is not null
+                   && names[0] is JsonValue first && first.TryGetValue(out string? name) && VisionFamilyOf(families, name) is not null
                 ? name : null;
         }
         catch (Exception e) when (e is System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
@@ -69,20 +75,42 @@ public sealed class VisionReaderService : IVisionReaderService
         }
     }
 
+    // The vision family of `families` that states `architecture` (its vision families walked in order, each one's own
+    // names compared), or null.
+    private static IVisionFamily? VisionFamilyOf(IFamilyProvider? families, string architecture)
+    {
+        foreach (var family in families?.VisionFamilies ?? [])
+        {
+            if (family.Names.Contains(architecture, StringComparer.Ordinal))
+            {
+                return family;
+            }
+        }
+
+        return null;
+    }
+
     // The estimate, the folder the library reads and the architecture.
-    private static (ChatMemoryEstimate Estimate, string Folder, string Architecture) Measure(VisionLoadRequest request)
+    private (ChatMemoryEstimate Estimate, string Folder, string Architecture) Measure(VisionLoadRequest request)
     {
         var device = ChatModelService.DeviceOf(request.Device);
-        string folder = PretrainedModel.FormatOf(request.Path, null).Prepare(request.Path);
+        string folder = PretrainedModel.FormatOf(request.Path, _families).Prepare(request.Path);
         string configPath = Path.Combine(folder, "config.json");
         var config = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject ?? throw new InvalidDataException($"{configPath} is not a JSON object.");
         string architecture = (string?)config["architectures"]?[0] ?? throw new InvalidDataException($"{configPath} names no architecture.");
-        if (NotOnTheNewDesign.Yet<object?>($"The vision family '{architecture}' by name") is null)
+        if (config["vision_config"] is null)
         {
             throw new InvalidOperationException($"{request.Model} reads text only (no vision part in its config.json): give a vision-language model.");
         }
 
-        var spec = NotOnTheNewDesign.Yet<IPretrainedArchitecture>($"The architecture '{architecture}' by name").Spec(config, []);
+        if (VisionFamilyOf(_families, architecture) is null)
+        {
+            throw new NotSupportedException(_families is null
+                ? $"The checkpoint is a '{architecture}'; no vision family was handed over to read it (the app's IdrakMauiOptions.ModelFamilies)."
+                : $"The checkpoint is a '{architecture}'; none of the vision families handed over states that name ({string.Join(", ", _families.VisionFamilies.SelectMany(f => f.Names))}).");
+        }
+
+        var spec = ChatModelService.FamilyOf(_families, architecture).Spec(config, []);
         int context = Math.Min(request.Context, spec.MaxPositions);
         long vision = VisionParameters.GetOrAdd(Path.GetFullPath(folder), _ => CountVision(folder, spec));
         long weights = ChatModelService.WeightBytes(spec) + vision * sizeof(float);
@@ -165,6 +193,7 @@ public sealed class VisionReaderService : IVisionReaderService
             Device = device,
             MaxPositions = request.Context,
             ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
+            Families = _families,
         });
         try
         {

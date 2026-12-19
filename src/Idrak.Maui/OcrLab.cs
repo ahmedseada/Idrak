@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Imaging;
 using Idrak.Maui.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Generation;
@@ -26,8 +27,14 @@ public sealed class OcrLabOptions
     /// <summary>A system turn before the page (<see cref="ImageReadRequest.System"/>); null: none.</summary>
     public string? System { get; set; }
 
-    /// <summary>The preprocessing pipeline run on the page before the family's own processor (<c>ImageTransformPipeline</c> text); null: none.</summary>
+    /// <summary>The preprocessing pipeline run on the page before the family's own processor (<see cref="ImageTransformPipeline"/> text); null: none.</summary>
     public string? Pipeline { get; set; }
+
+    /// <summary>
+    /// The app's own image transforms the pipeline may name, asked before the library's (<see cref="LibraryImageTransforms"/>);
+    /// none by default. Not kept in the settings.
+    /// </summary>
+    public IReadOnlyList<IImageTransform> Transforms { get; set; } = [];
 
     /// <summary>The most tokens the answer takes (<see cref="ImageReadRequest.MaxTokens"/>); null: the library's.</summary>
     public int? MaxTokens { get; set; }
@@ -47,6 +54,10 @@ public sealed class OcrLabOptions
     /// <summary>A copy.</summary>
     public OcrLabOptions Clone() => (OcrLabOptions)MemberwiseClone();
 
+    /// <summary>The pipeline of <see cref="Pipeline"/>, checked against <see cref="Transforms"/> and the library's (<see cref="LibraryImageTransforms"/>; empty when none).</summary>
+    /// <exception cref="ArgumentException">An unknown transform or option, or a value the transform refuses (the message names the transforms there are).</exception>
+    public ImageTransformPipeline ToPipeline() => LibraryImageTransforms.Parse(Pipeline, Transforms);
+
     /// <summary>The read of <paramref name="page"/>: the instruction, the system text, the pipeline, the length and the stop over the library's defaults.</summary>
     public ImageReadRequest ToRequest(ChatImage page)
     {
@@ -56,6 +67,7 @@ public sealed class OcrLabOptions
         {
             Prompt = string.IsNullOrWhiteSpace(Prompt) ? library.Prompt : Prompt,
             System = string.IsNullOrWhiteSpace(System) ? library.System : System,
+            Transforms = ToPipeline(),
             MaxTokens = MaxTokens ?? library.MaxTokens,
             RepeatStop = RepeatStop ?? library.RepeatStop,
         };
@@ -120,7 +132,7 @@ public static class OcrSettings
             new("system", "System text", "A system turn before the page (ImageReadRequest.System); empty: none.",
                 LabSettingKind.Text, "none", o => o.System ?? "", (o, t) => o.System = t.Length == 0 ? null : t),
             new("pipeline", "Preprocessing", "Image transforms run on the page before the model's own processor, such as grayscale,max_width=1024,contrast=1.5 (ImageTransformPipeline).",
-                LabSettingKind.Text, "none", o => o.Pipeline ?? "", (o, t) => o.Pipeline = LabSettings.Pipeline(t)),
+                LabSettingKind.Text, "none", o => o.Pipeline ?? "", (o, t) => o.Pipeline = LabSettings.Pipeline(t, o.Transforms)),
             new("max_tokens", "Most answer tokens", "The most tokens the answer takes (ImageReadRequest.MaxTokens).",
                 LabSettingKind.Number, LabSettings.Show(request.MaxTokens), o => LabSettings.Show(o.MaxTokens), (o, t) => o.MaxTokens = LabSettings.Whole(t, 1)),
             new("repeat_stop", "Repetition stop", "Ends an answer that repeats one run of tokens this many times in a row; 0: off (ImageReadRequest.RepeatStop).",

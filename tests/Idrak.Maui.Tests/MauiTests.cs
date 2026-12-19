@@ -21,12 +21,18 @@ internal static partial class MauiTests
 
     public static readonly (string Name, Action Run)[] All =
     [
+        ("maui options: applying them sets every ComputeResources limit, the device, the token and the cache folder (the app's storage by default)", OptionsApplied),
+        ("maui options: applied again with empty limits, the library's own values come back; the cache folder waits for the next start; a missing device is named, not thrown", OptionsReapplied),
         ("maui settings: saved and read back, the token in the secret store only; an empty value is the library's own; a bad saved value is skipped and named; clear forgets them", SettingsSavedAndRead),
         ("maui settings: values are checked (a comma reads as the decimal point), and a change to the cache folder or the GPU chunk needs a restart", SettingsChecked),
-        ("maui settings: the desktop window's least size and whether its size and place are kept are settings (Layout and motion), kept and read back; a least size below the floor or not a number is refused, an empty one the default", WindowSettings),
+        ("maui settings page: a refused value saves nothing and says why; a saved restart-only change says so and stays as it runs", SettingsPage),
+        ("maui settings: the desktop window's least size and whether its size and place are kept are settings (Layout and motion, found by the search), kept and read back; a least size below the floor or not a number is refused, an empty one the default", WindowSettings),
         ("maui window: on a desktop the main window takes its least size, opens at the size and place kept from the last run (raised to the least size), and keeps each resize and move off the UI thread, changes during a write making one write; a minimised place and keeping turned off write nothing; a phone's window is left as it is", WindowPlaceKept),
+        ("maui features: the library's devices feature is the default; an app's own, handed over, are found by name and one of a library name takes its place; turned-off ones are not enabled; an unknown name is not registered", FeaturesRegistry),
         ("maui features: the devices feature opens its page bound to its view model", FeaturesOpen),
-        ("maui features: the placeholder page and its view model open for a planned feature (the app's self-test) and refuse another view model; the needs' lines; a ready feature on the placeholder", PlaceholderOpens),
+        ("maui features: every planned feature is the library's, by its name with its title, order, needs and state (planned, with what is coming); the menu lists them after devices in the plan's order; each can be turned off", PlannedRegistered),
+        ("maui features: the placeholder page and its view model open for every planned feature, with its title, glyph, summary, what it will need and what it will do", PlaceholderOpens),
+        ("maui features: a ready feature the app hands over in a planned one's name keeps its place in the menu; one that sets no order or state is ready and sorts after the ordered ones, by title", PlannedReplaced),
         ("maui theme: the planned mark has its style and colours in light and dark, readable on its own ground, a card's and the page's; the placeholder view takes sizes and colours from theme keys", PlannedMark),
         ("maui progress: thousands of reports between two showings make one UI update; the item shows the amounts, share, rate and time left; the detail is asked once a showing", ProgressThrottled),
         ("maui progress: stages, finishing with a message and clearing the item; nothing is shown after the end", ProgressStages),
@@ -43,17 +49,54 @@ internal static partial class MauiTests
         ("maui chat: a model of the store is chosen and loaded (device, formats, load time); an answer streams into its bubble with its count and tokens per second, cold then warm; the request carries the system prompt, the history, thinking and the settings' options; a new chat clears it; copying goes through the page's clipboard", ChatStreams),
         ("maui chat: a thousand tokens make a few UI updates (one a progress interval, the first and the last), the bubble every token", ChatBatched),
         ("maui chat: Stop cancels mid-answer, keeping what came as the answer", ChatStopped),
+        ("maui chat: the settings map to GenerationOptions over the library's defaults, are checked, and give the load request (device, cache format, context)", ChatSettings),
+        ("maui chat: a model is measured before loading (its weights, the cache by the context and its format) and refused with the limit named when it does not fit; a family none of the app's states fails naming them, and so does an app that hands none over", ChatRefused),
+        ("maui chat: a tiny generated Qwen3 decoder loads from a folder through the model service and streams its answers on the CPU, cold then warm, and cold again after memory pressure took it", ChatEndToEnd),
         ("maui chat: the chat feature is the library's (order 20, needs a model) and opens its page bound to its view model", ChatPageOpens),
         ("maui chat: the composer's microphone dictates into the message after what was typed, live, and stops on the next tap; no speech model says so and offers Models; no dictation says so", ChatDictates),
         ("maui chat: the header's title, avatar and status come from one state: a refresh whose picker drops its choice keeps the chosen and loaded model named, and a model the store no longer lists stays named while loaded", ChatHeaderOneState),
         ("maui chat: the tune sheet holds every generation setting a chat reads with its default (the app's, else the library's), refuses a bad value naming it, rounds a slider to its step, keeps the values per model, and the next reply and load take them; Reset forgets them", ChatTuningSheet),
+        ("maui chat: the app's text families (Qwen, Llama, Gemma 3, Mistral) load from their own configs and answer on the CPU, their weights as stored, and a Gemma 3 whose tokenizer has a token past the model's vocabulary answers", ChatFamiliesLoad),
+        ("maui host: the bottom bar steps aside while the soft keyboard is up, and a pushed page's bottom edge follows the keyboard", HostKeyboard),
         ("maui transcribe settings: empty, every value is the library's (live, transcription and capture options); each setting maps to its option, is kept and read back; a bad value is refused saying what is taken", TranscribeSettingsMapped),
+        ("maui transcribe: live from a capture the app hands over (a loud tone, a pause, a soft one) through a scripted recognizer: tentative and committed words reach the view model as they come, each finished segment committed on its own line; level, time and lag shown", TranscribeLive),
+        ("maui transcribe: hundreds of audio blocks and several readings inside one progress interval make at most one UI dispatch; the last values are shown at the end and an older showing never replaces them", TranscribeBatched),
+        ("maui transcribe: stop ends the microphone's input and its last segment is read and committed; a second recording goes below the first", TranscribeStop),
+        ("maui transcribe: dictation reads the microphone with the lab's model and settings, the whole text handed on live and its last words read when stopped; the lab's transcript left as it is and its recording refused meanwhile; one at a time; no speech model says so", TranscribeDictates),
+        ("maui transcribe: a refused microphone opens no capture and says how to allow it (dictation too); the app's settings open from the page", TranscribePermission),
+        ("maui transcribe: the pipeline setting takes live steps only (a whole-recording step refused naming its live alternative, an unknown one naming the library's); a live pipeline cleans the capture", TranscribePipeline),
+        ("maui transcribe: a WAV made here is decoded by the library's codecs and read through the live path and whole; the text copied and shared; a file that is not sound named", TranscribeFile),
+        ("maui transcribe: the speech models are the store's complete ones a family handed over reads, picked and loaded once in the speech host; none says why; the feature opens its page", TranscribeModels),
+        ("maui transcribe: tiny-whisper through the lab on the CPU gives the library's own transcription of a file, whole and live", TranscribeWhisper),
+        ("maui sound: the app's speaker plays through a playback the app hands over, a recording or blocks as they come (the next asked for while one is written), drained and closed; one sound at a time (a play stops the one before, Stop at once); a playback that cannot play here, one not registered and options out of range refused", SoundPlayed),
         ("maui speak settings: empty, every value is the library's (synthesis and playback options) but the lab's pieces; each setting maps to its option, is kept and read back; a bad value is refused saying what is taken", SpeakSettingsMapped),
-        ("maui speak: the speak feature is the library's (order 40, needs a model) and opens its page bound to its view model; the page takes theme keys only", SpeakPageOpens),
+        ("maui speak: a scripted synthesizer's pieces play on a playback the app hands over as they are made and are kept as the speech; the first speech after a load is cold, the next warm, with the time to the first sound and the real-time factor; played again, saved as WAV and MP3, shared", SpeakStreams),
+        ("maui speak: sixty pieces inside one progress interval make at most one UI dispatch; the last values are shown at the end", SpeakBatched),
+        ("maui speak: stop cuts the speech at once, the output closed undrained, what was made kept, no measure of a stopped speech", SpeakStopped),
+        ("maui speak: a model whose text front end reads phonemes is listed with the espeak-ng reason (SpeechSynthesisModels.TextNeeds), not hidden, never loaded, refused before speaking; the app's VITS family brings no espeak-ng; installed voices that need a converter not handed over or a phonemizer are listed with their reason and refused", SpeakEspeakReason),
+        ("maui speak: tiny-vits through the lab on the CPU plays the library's own speech for the same text and options, saved and shared", SpeakTinyVits),
+        ("maui speak: the speak feature is the library's (order 40, needs a model) and opens its page bound to its view model; none says why; the page takes theme keys only", SpeakPageOpens),
         ("maui audio process settings: empty, every value is the library's (capture and playback) and the lab's own for monitoring; each setting maps to its option, is kept and read back; a bad value is refused saying what is taken", AudioProcessSettingsMapped),
-        ("maui image settings: empty, every value is the library's (png, JpegEncoder's quality, the resampling); each setting maps, is kept and read back over the app's defaults; a bad value is refused saying what is taken", ImageSettingsMapped),
+        ("maui audio process: every processor (the app's own first, then the library's) is a chip (name, summary, parameters, live or not) whose step reads; tapping appends it after a comma and keeps it; the pipeline is checked as it is written, an unknown step named", AudioProcessChips),
+        ("maui audio process: a WAV made here through a pipeline gives the library's own result bit for bit, its latency and delay, cold then warm, the levels before and after (the peak meter's vector and tail alike); in blocks the same samples; saved as WAV and MP3, shared; a file that is not sound named", AudioProcessApplied),
+        ("maui audio process: a recording from a capture the app hands over is the microphone's samples, stops at the longest recording or when asked; a refused microphone opens nothing; hundreds of blocks inside one progress interval make at most one UI dispatch", AudioProcessRecorded),
+        ("maui audio process: the original and the processed play on a playback the app hands over (A/B), one stopping the other, one output at a time; Stop stops it", AudioProcessPlayed),
+        ("maui audio process: monitoring refuses a whole-recording step by name; it plays the microphone through the pipeline's stage bit for bit (the apply shifted by the latency), on a short low-latency buffer, its delay shown; stopped when asked", AudioProcessMonitored),
+        ("maui audio process: the feature is the library's (order 50, needs the microphone) and opens its page bound to its view model; the page takes theme keys only", AudioProcessPageOpens),
+        ("maui image: photos made here (PNG and JPEG by the library's encoders, a phone's JPEG with EXIF orientation 6) open decoded once by the library's codecs, upright and still 8-bit; the picture is made once, shrunk to the setting's size (the image's own when no screen is measured); HEIC and an unknown file are refused naming the formats the library reads", ImageOpens),
+        ("maui image: the transforms (the app's own first, then the library's) are chips (name, label, summary, inputs) whose steps parse; tapping adds to the pipeline; an unknown step is refused naming the library's; a scan profile draws its steps from the settings' seed, the same seed the same steps", ImageChips),
+        ("maui image: the pipeline runs on the decoded photo (never decoded again), giving the library's own result step by step with times; cold the first time a transform runs in the process, warm after with its mean; the result shown, saved as PNG (its own pixels) and as JPEG at the settings' quality, and shared", ImageApplied),
+        ("maui image settings: empty, every value is the library's (the PNG encoder, JpegEncoder's quality, the resampling); each setting maps, is kept and read back over the app's defaults; a bad value is refused saying what is taken", ImageSettingsMapped),
         ("maui image: the image feature is the library's (order 70, needs the camera) and opens its page; a refused camera opens nothing and says how to allow it; a cancelled photo and a phone without a camera are said", ImagePageOpens),
-        ("maui ocr: the OCR feature is the library's (order 60, needs the camera and a model) and opens its page; a refused camera is said", OcrPageOpens),
+        ("maui ocr settings: empty, every value is the library's (ImageReadRequest, ImageReaderOptions, the generation context, the reading pages' instruction); each setting maps to the read and the load, is kept and read back over the app's defaults; a bad value is refused saying what is taken", OcrSettingsMapped),
+        ("maui ocr: the readers are the store's complete models a vision family handed over reads; a page made here is decoded once and prepared once, handed to a scripted reader as prepared with the settings' request; the text streams in a few showings with its tokens per second, cold then warm; copied and shared; another pipeline prepares again without decoding", OcrStreams),
+        ("maui ocr: a thousand tokens make a few UI updates (one a progress interval, the first and the last); Stop keeps what came", OcrBatched),
+        ("maui ocr: the tiny Gemma 3 is measured before loading (every value of its checkpoint, the cache by the context) and refused with the limit named when it does not fit; without its vision family it is not listed and refused by name; a text model is not a reader", OcrRefused),
+        ("maui ocr: the tiny Gemma 3 reads a page made here through the lab on the CPU, the library's own ImageReader answer with the same pipeline, the page decoded once; cold, warm, and cold again after memory pressure took it", OcrEndToEnd),
+        ("maui ocr: the OCR feature is the library's (order 60, needs the camera and a model) and opens its page; no reader in the store, a refused camera and a HEIC photo are said", OcrPageOpens),
+        ("maui redesign: every section's view and every lab's page constructs and binds in light and dark, each label's colour one of the theme's; both layouts lay out", RedesignViewsBind),
+        ("maui redesign: the host shows the bottom bar on a narrow window and the rail on a wide one, switching as the measured width changes (the breakpoint a setting); sections show their views, a feature opens in its section, All labs is a sheet or the rail's page; an app's section joins in order", RedesignHostSwitches),
+        ("maui redesign: All labs groups the enabled features by Language, Voice, Vision and this device's (planned ones marked); the search finds labs, settings and models; the filters by state and needs", RedesignLabs),
         ("maui redesign: the Markdown renderer reads paragraphs, headings, lists, bold, italic, inline code and fenced code (open while streaming), keeps right-to-left text as written, changes only the blocks that differ, and draws them", RedesignMarkdown),
         ("maui redesign: conversations are kept and read back (files and memory); the chat keeps each answered chat, lists it by day, asks again, opens a kept one, starts anew and forgets one", RedesignConversations),
         ("maui redesign: both palettes carry the same keys, the dark one the design's colours; every key a page names is defined; text reads at 4.5:1 on its grounds in light and dark", RedesignTheme),
@@ -61,29 +104,35 @@ internal static partial class MauiTests
         ("maui redesign: the source commit is read at build time into Idrak.Maui's metadata and shown as branch · commit", RedesignSourceCommit),
         ("maui redesign: the design's icons parse into geometries inside the 24-unit view box; an icon view scales, a badge takes its tone's colours", RedesignIcons),
         ("maui redesign: Home takes its slides from the app's options ({device} filled), its carousel interval from the settings, the device's tiles from one reading, the chat tile from the chat; the layout settings are kept", RedesignHome),
-        ("maui redesign: Devices as summary cards with state and key facts, every fact folded, virtual devices apart", RedesignSettingsAndDevices),
-        ("maui redesign: the caret, the record button and the waveform (nothing animates off screen)", RedesignLabParts),
+        ("maui redesign: the settings by group with their controls (segments, pickers, sliders rounded to their step, fields); Devices as summary cards with state and key facts, every fact folded, virtual devices apart", RedesignSettingsAndDevices),
+        ("maui redesign: Studio's pipeline as steps that take themselves out; Speak's measures before a speech; the caret, the record button and the waveform (nothing animates off screen)", RedesignLabParts),
         ("maui redesign: a phone's facts (phase F) on the cards and tiles: the memory from the system's figure (held to a limit), the runtime's labelled as the runtime's, the core groups and vector paths in a line; a GPU's refused kernels as an amber badge, listed folded", RedesignPhoneFacts),
         ("maui redesign: the carousel's indicator, a dot a page and the page shown an elongated pill (wider on a tablet), bound to the carousel's place", RedesignIndicator),
-        ("maui speed: live levels are made a window of sound at a time however the blocks are cut, paced ones shown as they play, a reset starts the readers again; the waveform takes a frame's levels at once and the meter eases; the frame clock is the library's timer and a setting", LiveLevelsPaced),
+        ("maui speed: live levels are made a window of sound at a time however the blocks are cut, paced ones shown as they play, a reset starts the readers again; the waveform takes a frame's levels at once and the meter eases; the frame clocks are the library's list (an app's own first) and a setting", LiveLevelsPaced),
+        ("maui speed: the settings' search shows only what it finds (title, help, value, choices; every word; a group by its heading; the labs, storage and the app's part), says when nothing matches, and is quick; a restart-only change is marked and the restart asked first; each setting makes its own control only", SettingsSearched),
+        ("maui speed: the host keeps every section's view made, the one shown visible; Prebuild makes the tabs, their labs and the sheet ahead; a tab shows its view without making it again; the tabs are listed again only when the sections change", HostKeepsSections),
         ("maui speed: the chat reads its kept chats on a worker thread when shown (none read when it is made), a search filters what was read", ChatReadsKeptOffThread),
+        ("maui generate: text drawn as pages by the library's synthetic pages (the library's own page for the same options, the same seed the same pages), in fonts picked for its characters; effects stack into one look, a random one, every look, clean; before and after; saved to Pictures, shared, written as a data set", GenerateMakesPages),
+        ("maui generate: Stop ends the pages being made, those made kept; no text makes nothing", GenerateCancels),
+        ("maui generate: fonts added from files (checked as fonts, copied, chosen), searched, none chosen; every setting the CLI takes checked, kept and read back; the feature in Vision after Read text and Image, its views bind in light and dark", GenerateFontsAndSettings),
         ("maui terminal: a command's output streams into lines one batch a frame (a thousand lines, one change), a carriage return rewrites the line in place, the console's escapes left out, errors apart; the most lines kept; copy, clear, a quote not closed, no runner", TerminalStreams),
         ("maui terminal: Stop cancels the command running as Ctrl+C would, its last line kept", TerminalStops),
         ("maui terminal: the history recalls earlier lines back and forth and is kept between runs; the suggestions are the runner's commands (one not allowed greyed with why), then a command's options, help's topics", TerminalHistoryAndSuggestions),
         ("maui terminal: the app's own runner runs the idrak commands in this process (help), refuses serve with its reason, one command at a time; the feature in this device's group, its view binds in light and dark", TerminalRunsIdrak),
-        ("maui terminal: the lines kept, the history kept and shown, the suggestions and the working folder are settings (idrak.terminal.*), taken when the page is next shown, without a restart", TerminalSettings),
+        ("maui terminal: the lines kept, the history kept and shown, the suggestions and the working folder are settings (the Terminal part of Settings, idrak.terminal.*, found by the search), taken when the page is next shown, without a restart", TerminalSettings),
         ("maui terminal: what the Terminal's host allows is a setting (idrak.terminal.allow, the Terminal part, kept): other programs and a network listener on a desktop by default, nothing on a phone; on, serve, cluster start and test are allowed (listed and run, not refused for what they need); off, refused with the reason; console input never (shell, serve --mcp); the suggestions and the commands pane follow when the page is next shown", TerminalAllowed),
         ("maui desktop: Enter sends the chat's message from the composer, Shift+Enter left to the field (a new line), nothing sent while it cannot send; the setting chat_enter_sends off leaves Enter a new line", DesktopChatEnter),
-        ("maui desktop: in the Terminal the arrows recall the history into the line (the caret at its end) and Enter runs it; Esc closes the Terminal's commands pane of a narrow window, nothing when none is open", DesktopTerminalKeysAndEscape),
-        ("maui desktop: the mouse wheel zooms a preview about the pointer, a notch a step (parts of one from a touchpad), held from the whole to the most", DesktopWheelZoom),
+        ("maui desktop: in the Terminal the arrows recall the history into the line (the caret at its end) and Enter runs it; Esc closes the sheet on top (All labs, the chat's tune sheet, the Terminal's commands pane of a narrow window), nothing when none is open", DesktopTerminalKeysAndEscape),
+        ("maui desktop: the mouse wheel zooms Generate's preview about the pointer, a notch a step (parts of one from a touchpad), held from the whole to the most; the preview's view is the one the wheel zooms", DesktopWheelZoom),
         ("maui desktop: the buttons, chips, lab cards and the rail's tabs hover (PointerOver) from the styles, once, on theme keys in light and dark; back to their own look after; a phone's styles take no hover; the rail's selected tab is its own style", DesktopHover),
-        ("maui splash: the start-up run records the work before the window, plans the steps given, runs the worker ones one after another and the UI ones alongside, marks a failing one and runs the rest, and is done once both end; the library's steps are cpu, gpu and sections", SplashStartupRun),
+        ("maui splash: the start-up run records the work before the window, plans the steps given, runs the worker ones one after another and the UI ones alongside, marks a failing one and runs the rest, and is done once both end; the library's steps are cpu, gpu and sections, an app's joins in order, an unknown one is not registered", SplashStartupRun),
         ("maui splash: the design's motion by its time: the system splash's frame at 0, the signals, the pulse, the swell, the rings and the lift in their keyframes, the name settled at the end, the same values for the same time", SplashMotion),
         ("maui splash: short (the default) runs while the start-up runs and, once it is done, cuts ahead to the name and fades into Home within the fade; a start-up longer than the animation keeps the status line going; past the longest it hands over", SplashShort),
         ("maui splash: full plays the whole animation even when the start-up is quicker, then Ready its least time and the fade; the steps are shown in the order they began, each its least time, then Ready", SplashFull),
+        ("maui splash: the host lays the splash over Home (made underneath), back does nothing while it shows, and it is taken away when it has faded; off and an app that does not ask show none; the start-up steps run under it, the tabs made ahead and the device read", SplashHandOver),
         ("maui splash: it draws in light (the tile) and dark (the bare mark), stacked on a narrow window and side by side on a wide one, from the theme's colours, the names and the status line", SplashDraws),
         ("maui splash: a frame (the timeline moved, the view drawn) allocates nothing, across the animation, the status line's changes and both layouts", SplashNoAllocation),
-        ("maui settings: the splash's length, its timings and the system picture's size are settings (Layout and motion), kept and read back; a bad value is refused", SplashSettings),
+        ("maui settings: the splash's length, its timings and the system picture's size are settings (Layout and motion, found by the search), kept and read back; a bad value is refused", SplashSettings),
     ];
 
     private static void Check(bool condition, string message)
@@ -106,6 +155,14 @@ internal static partial class MauiTests
         return folder;
     }
 
+    // Puts the library's values back after a test that applied options (the defaults the first Apply read).
+    private static void Restore(string storage)
+    {
+        IdrakMauiStartup.Apply(new IdrakMauiOptions(), storage);         // at start-up's: the GPU chunk and stack too
+        ComputeResources.CacheFolder = null;
+        Device.Default = Device.Cpu;
+    }
+
     private static IdrakMauiOptions Limits() => new()
     {
         Device = "cpu",
@@ -125,7 +182,69 @@ internal static partial class MauiTests
         HuggingFaceToken = "hf_test_token",
     };
 
-    private static readonly string PackedFolder = Path.Combine(Path.GetTempPath(), "idrak-maui-packed");
+    private static void OptionsApplied()
+    {
+        string storage = Temp("apply");
+        bool offload = ComputeResources.OffloadToHostMemory;
+        try
+        {
+            var options = Limits();
+            var report = IdrakMauiStartup.Apply(options, storage);
+            string expected = Environment.GetEnvironmentVariable("IDRAK_CACHE") is { Length: > 0 } variable ? Path.GetFullPath(variable) : Path.Combine(storage, "idrak");
+            Check(ComputeResources.CacheFolder == expected && report.CacheFolder == expected && report.AppStorage == storage, $"cache folder {ComputeResources.CacheFolder}, expected {expected}");
+            Check(ComputeResources.MaxCpuThreads == 1, $"threads {ComputeResources.MaxCpuThreads}");
+            Check(ComputeResources.CpuMemoryLimit == 512L << 20 && ComputeResources.GpuMemoryLimit == 1024L << 20 && ComputeResources.GpuMemoryReserve == 64L << 20
+                  && ComputeResources.OffloadReturnHeadroom == 32L << 20, "memory limits in MiB to bytes");
+            Check(ComputeResources.OffloadToHostMemory == !offload, "offload");
+            Check(ComputeResources.GpuChunkBytes == 8L << 20 && ComputeResources.GpuStackBytes == 4096, "GPU chunk and stack");
+            Check(ComputeResources.WorkspaceShare == 0.25 && ComputeResources.TuningBudget == TimeSpan.FromMilliseconds(200) && ComputeResources.TuningNeighbourOctaves == 2,
+                "workspace and tuning");
+            Check(ComputeResources.LookupTables == LookupTablePlacement.HostMemory, $"lookup tables {ComputeResources.LookupTables}");
+            Check(ComputeResources.CpuVectors == CpuVectorPaths.Portable, $"vector paths {ComputeResources.CpuVectors}");
+            Check(Environment.GetEnvironmentVariable("HF_TOKEN") == "hf_test_token", "HF_TOKEN set in the process");
+            Check(Device.Default == Device.Cpu && report.Problems.Count == 0, $"device {Device.Default}; problems: {string.Join("; ", report.Problems)}");
+
+            var own = new IdrakMauiOptions { CacheFolder = Path.Combine(storage, "elsewhere") };
+            IdrakMauiStartup.Apply(own, storage);
+            Check(ComputeResources.CacheFolder == Path.Combine(storage, "elsewhere"), $"the app's own folder: {ComputeResources.CacheFolder}");
+        }
+        finally
+        {
+            Restore(storage);
+        }
+    }
+
+    private static void OptionsReapplied()
+    {
+        string storage = Temp("reapply");
+        int threads = ComputeResources.MaxCpuThreads;
+        long? cpuLimit = ComputeResources.CpuMemoryLimit;
+        double share = ComputeResources.WorkspaceShare;
+        var lookup = ComputeResources.LookupTables;
+        var vectors = ComputeResources.CpuVectors;
+        try
+        {
+            var first = Limits();
+            IdrakMauiStartup.Apply(first, storage);
+            string folder = ComputeResources.CacheFolder;
+            var empty = new IdrakMauiOptions { CacheFolder = Path.Combine(storage, "next-start") };
+            var report = IdrakMauiStartup.Apply(empty, storage, previous: first);
+            Check(ComputeResources.MaxCpuThreads == threads && ComputeResources.CpuMemoryLimit == cpuLimit && ComputeResources.WorkspaceShare == share
+                  && ComputeResources.LookupTables == lookup && ComputeResources.CpuVectors == vectors,
+                $"the library's values back: threads {ComputeResources.MaxCpuThreads} (was {threads}), vector paths {ComputeResources.CpuVectors} (was {vectors})");
+            Check(ComputeResources.CacheFolder == folder && report.CacheFolder == folder, "the cache folder changed before a restart");
+            Check(Environment.GetEnvironmentVariable("HF_TOKEN") is null, "the app's token is gone from the process");
+            Check(IdrakMauiSettings.NeedRestart(first, empty).Contains("Cache and models folder"), "the restart is named");
+
+            var missing = IdrakMauiStartup.Apply(new IdrakMauiOptions { Device = "nosuchkind:3" }, storage, previous: empty);
+            Check(missing.Problems.Count == 1 && missing.Problems[0].Contains("nosuchkind:3", StringComparison.Ordinal) && Device.Default == Device.Cpu,
+                $"problems: {string.Join("; ", missing.Problems)}");
+        }
+        finally
+        {
+            Restore(storage);
+        }
+    }
 
     private static void SettingsSavedAndRead()
     {
@@ -178,8 +297,7 @@ internal static partial class MauiTests
         IdrakSetting Find(string key) => IdrakMauiSettings.Definitions.Single(s => s.Key == key);
         var options = new IdrakMauiOptions();
         foreach (var (key, text) in new[] { ("cpu_threads", "0"), ("cpu_threads", "two"), ("workspace_share", "1.5"), ("cache_folder", "relative/folder"), ("device", "vulkan:x"),
-                     ("theme", "blue"), ("offload", "maybe"), ("lookup_tables", "disk"), ("cpu_vectors", "fast"), ("tuning_budget_ms", "0"), ("unload_models_at", "never"), ("storage_headroom_mb", "-1"),
-                     ("packed_cache", "maybe"), ("packed_cache_folder", "relative/folder") })
+                     ("theme", "blue"), ("offload", "maybe"), ("lookup_tables", "disk"), ("cpu_vectors", "fast"), ("tuning_budget_ms", "0"), ("unload_models_at", "never"), ("storage_headroom_mb", "-1") })
         {
             bool refused = false;
             try
@@ -225,14 +343,97 @@ internal static partial class MauiTests
         Check(IdrakMauiSettings.Definitions.Select(s => s.Key).Distinct().Count() == IdrakMauiSettings.Definitions.Count, "a key twice");
     }
 
+    private static void SettingsPage()
+    {
+        string storage = Temp("settings-page");
+        try
+        {
+            var options = new IdrakMauiOptions();
+            var startup = IdrakMauiStartup.Apply(options, storage);
+            var settings = new IdrakMauiSettings(new MemorySettingsStore(), new MemorySecretStore());
+            var progress = new ProgressCenter(TimeSpan.FromMilliseconds(250));
+            var page = new SettingsViewModel(options, settings, startup, progress);
+            Check(page.Entries.Count == IdrakMauiSettings.Definitions.Count && page.Features.Any(f => f.Name == MobileFeatures.Devices), "entries and features");
+            Check(page.Entries.Single(e => e.Setting.Key == "device").Choices.Take(2).SequenceEqual(["auto", "cpu"]), "device choices");
+
+            var threads = page.Entries.Single(e => e.Setting.Key == "cpu_threads");
+            threads.Text = "lots";
+            Check(!page.SaveAsync().GetAwaiter().GetResult() && threads.HasError && !settings.HasSaved, "a refused value saved");
+
+            threads.Text = "";
+            page.Entries.Single(e => e.Setting.Key == "cache_folder").Text = Path.Combine(storage, "later");
+            page.Entries.Single(e => e.Setting.Key == "progress_interval_ms").Text = "500";
+            page.Features.Single(f => f.Name == MobileFeatures.Devices).IsEnabled = false;
+            Check(page.SaveAsync().GetAwaiter().GetResult() && settings.HasSaved, $"not saved: {page.Message}");
+            Check(page.Message.Contains("Restart the app for: Cache and models folder", StringComparison.Ordinal), page.Message);
+            Check(options.CacheFolder is null && progress.Interval == TimeSpan.FromMilliseconds(500) && !options.IsFeatureEnabled(MobileFeatures.Devices),
+                "the restart-only change stays as it runs; the rest applies at once");
+            var saved = new IdrakMauiOptions();
+            settings.LoadIntoAsync(saved).GetAwaiter().GetResult();
+            Check(saved.CacheFolder == Path.Combine(storage, "later"), "the restart-only change is saved for the next start");
+        }
+        finally
+        {
+            Restore(storage);
+        }
+    }
+
+    private sealed class LabFeature(string name, string title, int order = 5) : IMobileFeature
+    {
+        public string Name => name;
+
+        public string Summary => "a test feature";
+
+        public string Title => title;
+
+        public string Glyph => "*";
+
+        public int Order => order;
+
+        public PhoneNeeds Needs => PhoneNeeds.Microphone | PhoneNeeds.Model;
+
+        public IReadOnlyList<string> Packages => ["Idrak.Audio"];
+
+        public IReadOnlyList<string> ModelFamilies => [];
+
+        public object CreateViewModel(IServiceProvider services) => new object();
+
+        public Page CreatePage(IServiceProvider services, object viewModel) => new ContentPage();
+    }
+
+    private static void FeaturesRegistry()
+    {
+        var library = new IdrakMauiOptions();
+        Check(MobileFeatures.Get("DEVICES", library) is DevicesFeature && MobileFeatures.Library.Any(f => f is DevicesFeature), "the library's devices feature");
+        var lab = new LabFeature("lab", "Lab");
+        var mine = new LabFeature(MobileFeatures.Devices, "My devices", order: 0);
+        var options = new IdrakMauiOptions { Features = [lab, mine] };
+        Check(MobileFeatures.Find("lab", options) == lab && MobileFeatures.Get(MobileFeatures.Devices, options) == mine, "handed over");
+        Check(MobileFeatures.Find("lab", library) is null && MobileFeatures.Get(MobileFeatures.Devices, library) is DevicesFeature, "another app's options: the library's alone");
+        Check(MobileFeatures.All(options).Select(f => f.Name).Take(3).SequenceEqual([MobileFeatures.Devices, "lab", MobileFeatures.Models])
+              && MobileFeatures.All(options).Count(f => f.Name == MobileFeatures.Devices) == 1,
+            $"order: {string.Join(", ", MobileFeatures.All(options).Select(f => f.Name))}");
+        options.DisabledFeatures.Add("LAB");
+        Check(MobileFeatures.Enabled(options).Select(f => f.Name).Take(2).SequenceEqual([MobileFeatures.Devices, MobileFeatures.Models])
+              && !MobileFeatures.Enabled(options).Any(f => f.Name == "lab"), "a turned-off feature is enabled");
+
+        try
+        {
+            MobileFeatures.Get("nope", options);
+            Check(false, "an unknown feature was found");
+        }
+        catch (NotSupportedException e)
+        {
+            Check(e.Message.Contains("'nope' is not registered", StringComparison.Ordinal) && e.Message.Contains("devices", StringComparison.Ordinal), e.Message);
+        }
+    }
+
     private static void FeaturesOpen()
     {
         using var services = new ServiceCollection().AddSingleton<IDeviceInformation, DeviceInformation>().BuildServiceProvider();
-        var devices = new DevicesFeature();
-        var page = devices.CreatePage(services, devices.CreateViewModel(services));
+        var page = MobileFeatures.Open(MobileFeatures.Devices, services);
         Check(page is DevicesPage { BindingContext: DevicesViewModel } && page.Title == "Devices", $"page {page.GetType().Name}, title {page.Title}");
-        var store = new ModelsFeature();
-        var models = store.CreatePage(services, store.CreateViewModel(services));
+        var models = MobileFeatures.Open(MobileFeatures.Models, services);
         Check(models is ModelsPage { BindingContext: ModelsViewModel { Confirm: not null } } && models.Title == "Models", $"page {models.GetType().Name}, title {models.Title}");
     }
 

@@ -10,7 +10,7 @@ namespace Idrak.Maui.Views;
 /// <summary>
 /// The library's "chat" feature: a model from the model store chats, its answer streamed with its token count and tokens
 /// per second, the first answer after a load (cold) reported apart from the warm ones. The families it reads are the app's
-/// (finding one by its name is not on the new design yet); a model whose family cannot be found is refused, named. Its
+/// (<see cref="IdrakMauiOptions.ModelFamilies"/>); a model none of them states is refused, named. Its
 /// view model is the app's one (<c>UseIdrak</c> registers it once), so a conversation goes on while another page is open.
 /// </summary>
 public sealed class ChatFeature : IMobileFeature
@@ -62,7 +62,7 @@ public sealed class ChatFeature : IMobileFeature
 
         var options = services.GetService<IdrakMauiOptions>() ?? new IdrakMauiOptions();
         var models = services.GetService<IModelService>() ?? new ModelService(new ManualMemoryPressure(), options);
-        return new ChatViewModel(services.GetService<IModelStore>() ?? new ModelStore(options), services.GetService<IChatModelService>() ?? new ChatModelService(models), options,
+        return new ChatViewModel(services.GetService<IModelStore>() ?? new ModelStore(options), services.GetService<IChatModelService>() ?? new ChatModelService(models, options.ModelFamilies), options,
             conversations: services.GetService<IConversationStore>(), settings: services.GetService<ISettingsStore>());
     }
 
