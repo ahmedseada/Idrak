@@ -89,6 +89,7 @@ internal static class CpuLaneSites
     public static readonly CpuLaneSite Softmax = new("Softmax");
     public static readonly CpuLaneSite SoftmaxBackward = new("SoftmaxBackward");
     public static readonly CpuLaneSite SoftmaxCrossEntropyRows = new("SoftmaxCrossEntropyRows");
+    public static readonly CpuLaneSite StoredGradient = new("StoredGradient");
     public static readonly CpuLaneSite Sum = new("Sum");
     public static readonly CpuLaneSite SumFloat64 = new("Sum float64");
     public static readonly CpuLaneSite SumAxis = new("SumAxis");

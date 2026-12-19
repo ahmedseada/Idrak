@@ -35,6 +35,9 @@ internal enum VulkanForm
     /// <summary>The few-row fused passes over stored weights.</summary>
     Fused,
 
+    /// <summary>The input's gradient through a stored weight (dx += dy · W: VulkanBackend.StoredGradient.cs).</summary>
+    Gradient,
+
     /// <summary>The number of forms.</summary>
     Count,
 }

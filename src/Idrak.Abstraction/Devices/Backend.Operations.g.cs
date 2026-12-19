@@ -8210,6 +8210,72 @@ public abstract partial class Backend
         }
     }
 
+    /// <summary>
+    /// dx [m, k] += dy [m, n] · W, W [n, k] stored as <paramref name="weight"/>: n rows of k values read by its description
+    /// (<see cref="Storage.Description"/>) alone, never widened into a copy (the input's gradient through x · Wᵀ). dy and dx
+    /// are float32; each output adds its n terms in W's row order, one fused multiply-add a term.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.StoredGradient"/>: <c>StoredGradientKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void StoredGradient(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            StoredGradientKernel(dy, weight, dx, m, n, k);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            StoredGradientGuarded(dy, weight, dx, m, n, k);
+        }
+        else
+        {
+            StoredGradientScoped(dy, weight, dx, m, n, k);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGradientScoped(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredGradient);
+        if (Refused(OperationIndex.StoredGradient))
+        {
+            StoredGradientOnHost(dy, weight, dx, m, n, k);
+            return;
+        }
+
+        if (RefusedKernelsFallBack)
+        {
+            StoredGradientGuarded(dy, weight, dx, m, n, k);
+        }
+        else
+        {
+            StoredGradientKernel(dy, weight, dx, m, n, k);
+        }
+    }
+
+    // StoredGradient on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGradientGuarded(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        try
+        {
+            StoredGradientKernel(dy, weight, dx, m, n, k);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredGradient))
+        {
+            FellBack(Ops.StoredGradient, refused, "the host");
+            StoredGradientOnHost(dy, weight, dx, m, n, k);
+        }
+    }
+
+    // The host fallback of StoredGradient (the default body of StoredGradientKernel), for a refused kernel (BuildsKernelsWhenUsed).
+    private void StoredGradientOnHost(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        using var h = new HostCall(this, Ops.StoredGradient);
+        Cpu.CpuBackend.Instance.StoredGradient(h[dy], h[weight], h[dx], m, n, k);
+    }
+
     private delegate void MaxPoolBackwardOwn(Storage dy, Storage argmax, Storage dx, int count);
 
     private delegate void MaxPoolBackward2Own(Storage dy, Storage argmax, Storage dx, in ConvGeometry g);
@@ -8352,6 +8418,7 @@ public abstract partial class Backend
         own[OperationIndex.AddRmsNormAffineDigits] = Overrides(b.AddRmsNormAffineDigitsKernel);
         own[OperationIndex.GatedActivationDigits] = Overrides(b.GatedActivationDigitsKernel);
         own[OperationIndex.StoredMatMulOnDigits] = Overrides(b.StoredMatMulOnDigitsKernel);
+        own[OperationIndex.StoredGradient] = Overrides(b.StoredGradientKernel);
         return own;
     }
 }

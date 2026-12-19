@@ -22,7 +22,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] StoredLayerGroup =
     [
-        ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; a weight of blocks, rows with scales or int8 (q8_0, int8's rows, int8) is refused naming its type; a short LoRA run over a float16 checkpoint lowers the loss", StoredInputGradient),
+        ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows, and through the device's gradient product every GGUF block type, int8's rows and int8) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; short LoRA runs over a float16 checkpoint and over q8_0 and q4_0 projections lower the loss", StoredInputGradient),
         ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
         ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit, VITS and OpenVoice through their stored products", StoredModelsSpeak),
         ("stored layers: a decoding step's output projection and a feed-forward block's down projection (q4_k, q8_0; 1 and 3 rows) with their residual addition and the next RMS norm (Linear.StoredAddRmsNorm, FeedForward.DownAddNorm) run as one StoredMatMulAddRmsNorm call where the device offers it (CUDA; Vulkan with its memory model) and give the composition's sum and norm within the products' rounding, the norm that of its own sum; the CPU and a device without the pass leave the composition to the caller", StoredProjectionNorms),
@@ -30,7 +30,7 @@ internal abstract partial class Tests
 
     internal static void StoredInputGradient(Device device)
     {
-        const int Rows = 5, In = 40, Hidden = 40, Out = 24, Rank = 4;
+        const int Rows = 5, In = 40, Out = 24, Rank = 4;
         const float Scale = 0.5f;
         var random = new Random(23);
         float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
@@ -45,35 +45,54 @@ internal abstract partial class Tests
             return worst;
         }
 
-        IElementType[] types = [F16.Type, BF16.Type, F8E4M3.Type, F8E5M2.Type, F32.Type];
-        foreach (var type in types)
+        // The types read a value at a time (the device's product of a B kept as stored) on rows of 40 values; every GGUF block
+        // type, int8's rows and int8 (the device's gradient product) on rows of whole units: 64 values, 256 for the 256-value
+        // blocks.
+        (IElementType Type, int Hidden)[] types =
+        [
+            (F16.Type, 40), (BF16.Type, 40), (F8E4M3.Type, 40), (F8E5M2.Type, 40), (F32.Type, 40),
+            (Idrak.Types.Q4_0.Type, 64), (Idrak.Types.Q4_1.Type, 64), (Idrak.Types.Q5_0.Type, 64), (Idrak.Types.Q5_1.Type, 64), (Idrak.Types.Q8_0.Type, 64),
+            (Idrak.Types.IQ4_NL.Type, 64), (Idrak.Types.MXFP4.Type, 64), (Idrak.Types.Q2_K.Type, 256), (Idrak.Types.Q3_K.Type, 256), (Idrak.Types.Q4_K.Type, 256),
+            (Idrak.Types.Q5_K.Type, 256), (Idrak.Types.Q6_K.Type, 256), (Idrak.Types.IQ4_XS.Type, 256), (Idrak.Types.IQ3_S.Type, 256), (Idrak.Types.IQ2_XXS.Type, 256),
+            (Idrak.Types.TQ2_0.Type, 256), (I8.Type.ForRow(64), 64), (I8.Type, 40),
+        ];
+        foreach (var (type, hidden) in types)
         {
-            // W [Out, Hidden] as stored, its values as the type reads them back (the reference's).
-            var bytes = new byte[type.ByteCount(Out * Hidden)];
-            type.Write(Values(Out * Hidden), bytes);
-            var w = new double[Out * Hidden];
+            // W [Out, hidden] as stored, its values as the type reads them back (the reference's).
+            var bytes = new byte[type.ByteCount(Out * hidden)];
+            type.Write(Values(Out * hidden), bytes);
+            var w = new double[Out * hidden];
             type.Read(bytes, w);
             float[] r = Values(Rows * Out);
-            using var frozen = Linear.FromStored(Tensor.Stored(type, bytes, [Out, Hidden], device));
+            using var frozen = Linear.FromStored(Tensor.Stored(type, bytes, [Out, hidden], device));
 
             // dx = dy · W.
-            float[] xv = Values(Rows * Hidden);
-            using (var x = Tensor.From(xv, [Rows, Hidden], device, requiresGrad: true))
+            float[] xv = Values(Rows * hidden);
+            using (var x = Tensor.From(xv, [Rows, hidden], device, requiresGrad: true))
             using (var dy = Tensor.From(r, [Rows, Out], device))
             {
-                frozen.Forward(x).Backward(dy);
-                var dx = new double[Rows * Hidden];
+                // CUDA's and Vulkan's own gradient product over the common GGUF types they read: no host fallback.
+                bool own = device.Type is DeviceType.Cuda or DeviceType.Vulkan && type.Name is "q4_0" or "q8_0" or "q4_k" or "q6_k" && device.Backend.Reads(type.Description);
+                long fallbacks = 0;
+                using (var trace = own ? Kernels.Trace(device.Backend) : null)
+                {
+                    frozen.Forward(x).Backward(dy);
+                    fallbacks = trace?.HostCallsByOperation.GetValueOrDefault(nameof(Ops.StoredGradient)) ?? 0;
+                }
+
+                Check(fallbacks == 0, $"{type.Name}: the input's gradient on {device}'s own kernel, {fallbacks} host fallbacks");
+                var dx = new double[Rows * hidden];
                 for (int i = 0; i < Rows; i++)
                 {
-                    for (int c = 0; c < Hidden; c++)
+                    for (int c = 0; c < hidden; c++)
                     {
                         double sum = 0;
                         for (int j = 0; j < Out; j++)
                         {
-                            sum += (double)r[i * Out + j] * w[j * Hidden + c];
+                            sum += (double)r[i * Out + j] * w[j * hidden + c];
                         }
 
-                        dx[i * Hidden + c] = sum;
+                        dx[i * hidden + c] = sum;
                     }
                 }
 
@@ -82,29 +101,29 @@ internal abstract partial class Tests
             }
 
             // A LoRA adapter on the layer before the frozen one: h = x · W1 + s · (x · A) · B, y = h · Wᵀ.
-            float[] x1 = Values(Rows * In), w1 = Values(In * Hidden), av = Values(In * Rank), bv = Values(Rank * Hidden);
-            using var first = Linear.FromWeights(Tensor.Persistent(w1, [In, Hidden], device, requiresGrad: false));
+            float[] x1 = Values(Rows * In), w1 = Values(In * hidden), av = Values(In * Rank), bv = Values(Rank * hidden);
+            using var first = Linear.FromWeights(Tensor.Persistent(w1, [In, hidden], device, requiresGrad: false));
             var a = Tensor.Persistent(av, [In, Rank], device, requiresGrad: true);
-            var bb = Tensor.Persistent(bv, [Rank, Hidden], device, requiresGrad: true);
+            var bb = Tensor.Persistent(bv, [Rank, hidden], device, requiresGrad: true);
             first.Adapter = new LoraAdapter(a, bb, Rank, Scale);
             using (var input = Tensor.From(x1, [Rows, In], device))
             using (var dy = Tensor.From(r, [Rows, Out], device))
             {
                 frozen.Forward(first.Forward(input)).Backward(dy);
                 // dh = dy · W; dB = s · (x · A)ᵀ · dh; dA = s · xᵀ · (dh · Bᵀ).
-                var dh = new double[Rows * Hidden];
+                var dh = new double[Rows * hidden];
                 var xa = new double[Rows * Rank];
                 for (int i = 0; i < Rows; i++)
                 {
-                    for (int c = 0; c < Hidden; c++)
+                    for (int c = 0; c < hidden; c++)
                     {
                         double sum = 0;
                         for (int j = 0; j < Out; j++)
                         {
-                            sum += (double)r[i * Out + j] * w[j * Hidden + c];
+                            sum += (double)r[i * Out + j] * w[j * hidden + c];
                         }
 
-                        dh[i * Hidden + c] = sum;
+                        dh[i * hidden + c] = sum;
                     }
 
                     for (int q = 0; q < Rank; q++)
@@ -119,19 +138,19 @@ internal abstract partial class Tests
                     }
                 }
 
-                var dB = new double[Rank * Hidden];
+                var dB = new double[Rank * hidden];
                 var dA = new double[In * Rank];
                 for (int q = 0; q < Rank; q++)
                 {
-                    for (int c = 0; c < Hidden; c++)
+                    for (int c = 0; c < hidden; c++)
                     {
                         double sum = 0;
                         for (int i = 0; i < Rows; i++)
                         {
-                            sum += xa[i * Rank + q] * dh[i * Hidden + c];
+                            sum += xa[i * Rank + q] * dh[i * hidden + c];
                         }
 
-                        dB[q * Hidden + c] = Scale * sum;
+                        dB[q * hidden + c] = Scale * sum;
                     }
                 }
 
@@ -143,9 +162,9 @@ internal abstract partial class Tests
                         for (int i = 0; i < Rows; i++)
                         {
                             double back = 0;
-                            for (int h = 0; h < Hidden; h++)
+                            for (int h = 0; h < hidden; h++)
                             {
-                                back += dh[i * Hidden + h] * bv[q * Hidden + h];
+                                back += dh[i * hidden + h] * bv[q * hidden + h];
                             }
 
                             sum += x1[i * In + c] * back;
@@ -160,16 +179,47 @@ internal abstract partial class Tests
             }
         }
 
-        // A weight of blocks or of rows with their scales: no product of the gradient by them yet, said naming the type.
-        foreach (var blockType in new[] { Idrak.Types.Q8_0.Type, I8.Type.ForRow(64), I8.Type })
+        // Short LoRA runs over TinyLlama's attention and feed-forward projections kept as stored in q8_0 and in q4_0 (as a
+        // GGUF file of those types keeps them), frozen: the loss falls.
+        foreach (var blockType in new[] { Idrak.Types.Q8_0.Type, Idrak.Types.Q4_0.Type })
         {
-            var blocks = new byte[blockType.ByteCount(Out * 64)];
-            blockType.Write(Values(Out * 64), blocks);
-            using var blocked = Linear.FromStored(Tensor.Stored(blockType, blocks, [Out, 64], device));
-            using var x = Tensor.From(Values(Rows * 64), [Rows, 64], device, requiresGrad: true);
-            using var dy = Tensor.From(Values(Rows * Out), [Rows, Out], device);
-            var refused = Failure<NotSupportedException>(() => blocked.Forward(x).Backward(dy));
-            Check(refused.Message.Contains(blockType.Name, StringComparison.Ordinal) && refused.Message.Contains("blocks", StringComparison.Ordinal), refused.Message);
+            using var model = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+            int kept = 0;
+            foreach (var linear in model.Network.Descendants().OfType<Linear>().Where(l => l.TiedTo is null && l.InFeatures % 32 == 0).ToList())
+            {
+                // W [out, in] from the layer's [in, out] values (a float32 weight's, or as the CPU keeps a float32 checkpoint's),
+                // written as the type stores it.
+                var values = ((Idrak.Abstraction.Modules.ILinearLayer)linear).WeightValues();
+                var rowsFirst = new float[values.Length];
+                for (int c = 0; c < linear.InFeatures; c++)
+                {
+                    for (int o = 0; o < linear.OutFeatures; o++)
+                    {
+                        rowsFirst[o * linear.InFeatures + c] = values[c * linear.OutFeatures + o];
+                    }
+                }
+
+                var stored = new byte[blockType.ByteCount(rowsFirst.Length)];
+                blockType.Write(rowsFirst, stored);
+                linear.HoldStored(Tensor.Stored(blockType, stored, [linear.OutFeatures, linear.InFeatures], device));
+                kept++;
+            }
+
+            var tokensRandom = new Random(4);
+            var sequences = Enumerable.Range(0, 4).Select(_ =>
+            {
+                int[] tokens = [.. Enumerable.Range(0, 12).Select(i => (i * 37 + tokensRandom.Next(3)) % 250)];
+                return new Idrak.Text.Abstractions.TrainingSequence(tokens, [.. tokens.Select(_ => true)]);
+            }).ToList();
+            var options = new Idrak.Text.FineTuningOptions
+            {
+                Rank = 4, Alpha = 8, LearningRate = 2e-2f, Epochs = 15, BatchTokens = 256, WarmupFraction = 0f, Seed = 5, Targets = ["q", "k", "v", "o"],
+            };
+            float before = Idrak.Text.FineTuner.Evaluate(model, sequences);
+            Idrak.Text.FineTuner.Train(model, sequences, null, options);
+            float after = Idrak.Text.FineTuner.Evaluate(model, sequences);
+            Check(kept > 0 && model.Network.Descendants().OfType<Linear>().Count(l => l.Stored is { } w && w.Type.Name == blockType.Name) == kept && after < before * 0.8f,
+                $"a LoRA run over {kept} projections kept as stored {blockType.Name}: loss {before:F3} → {after:F3}");
         }
 
         // A short LoRA run over a float16 checkpoint (every projection kept as stored, frozen): the loss falls.

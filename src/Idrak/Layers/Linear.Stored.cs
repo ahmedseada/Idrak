@@ -105,9 +105,9 @@ public sealed partial class Linear
             // The input's gradient through the frozen weight, dx = dy · W (W [n, k] as stored), never a widened copy of W:
             // over float32's own words the device's product reads them where they are; over a type read a value at a time
             // (float16, bfloat16, the float8s) the device's product of a B kept as stored reads each value through its type
-            // where the term uses it, written beside and added to the gradient. A type of blocks or rows with their scales
-            // (the GGUF types, int8's rows) or another per-value type (int8) has no such product yet, which is said rather
-            // than the gradient dropped.
+            // where the term uses it, written beside and added to the gradient; over any other type (blocks, rows with
+            // their scales, int8: the GGUF types among them) the device's gradient product (Backend.StoredGradient) reads W
+            // by its description and adds to the gradient.
             y.Record("stored_matmul", g =>
             {
                 var backend = input.Backend;
@@ -119,8 +119,8 @@ public sealed partial class Linear
 
                 if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.ElementReadable(stored.Storage))
                 {
-                    throw new NotSupportedException($"The input's gradient through a weight kept as stored {stored.Storage.Type.Name} [{n}, {k}] needs a product of "
-                        + "the gradient by its blocks, which the devices do not have yet; a type read a value at a time (float16, bfloat16, the float8s) has one.");
+                    backend.StoredGradient(g.Storage, stored.Storage, x.GradStorage(), m, n, k);
+                    return;
                 }
 
                 var part = backend.Allocate(checked(m * k), zeroed: false);

@@ -284,6 +284,18 @@ internal sealed unsafe partial class CudaBackend
         }
 
         private bool _expertsTried;
+
+        // The gradient kernel (GradientOf, CudaBackend.StoredGradient.cs: loaded the first time the input's gradient through a
+        // weight of the type asks), null where it does not load; GradientTried once it was asked (written after Gradient).
+        public CudaFunction? Gradient { get; set; }
+
+        public bool GradientTried
+        {
+            get => Volatile.Read(ref _gradientTried);
+            set => Volatile.Write(ref _gradientTried, value);
+        }
+
+        private bool _gradientTried;
     }
 
     // A plan's generation module (PtxKernels.DescribedGenerationModule) for rows of one alignment: the rows product's dp4a

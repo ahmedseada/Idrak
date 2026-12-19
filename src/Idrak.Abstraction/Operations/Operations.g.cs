@@ -147,9 +147,10 @@ internal static class OperationIndex
     public const int AddRmsNormAffineDigits = 131;
     public const int GatedActivationDigits = 132;
     public const int StoredMatMulOnDigits = 133;
+    public const int StoredGradient = 134;
 
     /// <summary>The number of operations.</summary>
-    public const int Count = 134;
+    public const int Count = 135;
 }
 
 /// <summary>
@@ -1211,6 +1212,14 @@ public static class OperationKernels
     /// the products on x).
     /// </summary>
     public delegate bool StoredMatMulOnDigits(Backend backend, Storage x, XDigits digits, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.StoredGradient"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// dx [m, k] += dy [m, n] · W, W [n, k] stored as <paramref name="weight"/>: n rows of k values read by its description
+    /// (<see cref="Storage.Description"/>) alone, never widened into a copy (the input's gradient through x · Wᵀ). dy and dx
+    /// are float32; each output adds its n terms in W's row order, one fused multiply-add a term.
+    /// </summary>
+    public delegate void StoredGradient(Backend backend, Storage dy, Storage weight, Storage dx, int m, int n, int k);
 }
 
 /// <summary>
@@ -2139,6 +2148,13 @@ public static partial class Ops
     /// </summary>
     public static readonly Operation<OperationKernels.StoredMatMulOnDigits> StoredMatMulOnDigits = new("StoredMatMulOnDigits", OperationIndex.StoredMatMulOnDigits, KernelSource.None);
 
+    /// <summary>
+    /// dx [m, k] += dy [m, n] · W, W [n, k] stored as <c>weight</c>: n rows of k values read by its description
+    /// (<see cref="Storage.Description"/>) alone, never widened into a copy (the input's gradient through x · Wᵀ). dy and dx
+    /// are float32; each output adds its n terms in W's row order, one fused multiply-add a term.
+    /// </summary>
+    public static readonly Operation<OperationKernels.StoredGradient> StoredGradient = new("StoredGradient", OperationIndex.StoredGradient, KernelSource.Host);
+
     /// <summary>Every operation, by <see cref="Operation.Index"/>.</summary>
     public static IReadOnlyList<Operation> All { get; } =
     [
@@ -2276,5 +2292,6 @@ public static partial class Ops
         AddRmsNormAffineDigits,
         GatedActivationDigits,
         StoredMatMulOnDigits,
+        StoredGradient,
     ];
 }

@@ -1555,6 +1555,9 @@ internal static partial class PtxKernels
 
         /// <summary>The float4 lane's module (Float4Module): the residual and norm, and the gated activation, rounding x to its digits as they write it.</summary>
         Float4Norm, Float4Gated,
+
+        /// <summary>The gradient module's (DescribedGradientModule): the input's gradient through the stored weight, dx += dy · W.</summary>
+        Gradient,
     }
 
     /// <summary>
