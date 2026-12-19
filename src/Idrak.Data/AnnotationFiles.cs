@@ -20,20 +20,15 @@ internal static class AnnotationFiles
         float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) && float.IsFinite(value) ? value
             : throw new InvalidDataException($"{path}: {what} is not a number ('{text}').");
 
-    // The image files under `folder` (by the image codecs' extensions), as paths relative to it with '/', in ordinal order.
-    // The image codecs' extensions and sizes are not on the new design yet.
-    internal static List<string> Images(string folder)
-    {
-        var extensions = new HashSet<string>(ImageExtensions(folder), StringComparer.OrdinalIgnoreCase);
-        return [.. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Where(f => extensions.Contains(Path.GetExtension(f)))
+    // The image files under `folder` (by the image codecs' extensions, Idrak.Imaging's), as paths relative to it with '/',
+    // in ordinal order.
+    internal static List<string> Images(string folder) =>
+        [.. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Where(f => Idrak.Imaging.ImageFileFormats.CanDecode(f))
             .Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).Order(StringComparer.Ordinal)];
-    }
 
     internal static (int Width, int Height) SizeOf(string path) =>
-        throw new NotSupportedException($"{path}: an image's size through the image codecs is not on the new design yet.");
-
-    private static IEnumerable<string> ImageExtensions(string folder) =>
-        throw new NotSupportedException($"{folder}: the image codecs' extensions are not on the new design yet.");
+        Idrak.Imaging.ImageFileFormats.ReadInfo(path) is { Width: > 0, Height: > 0 } info ? (info.Width, info.Height)
+            : throw new InvalidDataException($"{path}: no image codec reads its size.");
 
     // classes.txt: one name a line (empty lines dropped at the end only).
     internal static List<string>? ClassesFile(string folder)

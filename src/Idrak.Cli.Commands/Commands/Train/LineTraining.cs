@@ -455,7 +455,7 @@ internal static class LineTraining
         var lines = new StoredLine[samples.Count];
         Parallel.For(0, samples.Count, ComputeResources.ParallelOptions, i =>
         {
-            var prepared = reader.Prepare(NotOnTheNewDesign.Yet<ImageData>($"Picking the image codec of {samples[i].Image}"));
+            var prepared = reader.Prepare(Idrak.Imaging.ImageFileFormats.Decode(samples[i].Image));
             var bytes = new byte[prepared.Pixels.Length];
             for (int k = 0; k < bytes.Length; k++)
             {

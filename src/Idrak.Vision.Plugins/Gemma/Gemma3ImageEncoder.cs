@@ -205,10 +205,10 @@ public sealed class Gemma3ImageEncoder : Module, ITrainableVisionEncoder, IVisio
     /// <summary>The soft-token embeddings of an image file, [1, tokens per image, text width].</summary>
     public Tensor Encode(string path) => Encode(DecodedFile(path));
 
-    // Decoding an image through the image codecs is not on the new design yet.
-    private static ImageData DecodedFile(string path) => throw new NotSupportedException($"Decoding {path} through the image codecs is not on the new design yet.");
+    // An image decoded by the codec that knows its first bytes (Idrak.Imaging's).
+    private static ImageData DecodedFile(string path) => Idrak.Imaging.ImageFileFormats.Decode(path);
 
-    private static ImageData Decoded(ReadOnlySpan<byte> data) => throw new NotSupportedException("Decoding an image through the image codecs is not on the new design yet.");
+    private static ImageData Decoded(ReadOnlySpan<byte> data) => Idrak.Imaging.ImageFileFormats.Decode(data);
 
     /// <summary>The soft-token embeddings of chat images (their encoded bytes, decoded), [images.Count, tokens per image, text width].</summary>
     public Tensor Encode(IReadOnlyList<ChatImage> images)

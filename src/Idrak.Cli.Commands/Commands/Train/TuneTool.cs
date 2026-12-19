@@ -367,8 +367,19 @@ internal sealed class TuneTool(ToolConsole console)
             rowKind = RowKind.Preference;                                       // rows as prompt, chosen and rejected
         }
 
-        // The images' preparation.
+        // The images' preparation, the data format and the feature cache, checked by name before anything loads.
         preparation = TuningImages.Parse(imageTransform, visionItems, grayscale);
+        if (dataFormat is not null && !dataFormat.Equals("auto", StringComparison.OrdinalIgnoreCase)
+            && !TuningDataFormats.Library.Any(f => f.Name.Equals(dataFormat, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ArgumentException($"--data-format {dataFormat}: use auto, {string.Join(", ", TuningDataFormats.Library.Select(f => f.Name))}.");
+        }
+
+        if (featureCache is not null && !featureCache.Equals(FeatureCaches.Memory, StringComparison.OrdinalIgnoreCase)
+            && !featureCache.Equals(FeatureCaches.Disk, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"--feature-cache {featureCache}: use {FeatureCaches.Memory}, {FeatureCaches.Disk}.");
+        }
         if (metricEvery < 0 || metricSamples < 0)
         {
             throw new ArgumentException("--metric-every and --metric-samples are 0 or more.");

@@ -9,7 +9,7 @@ namespace Idrak.Imaging;
 
 /// <summary>
 /// A chat message's image (<see cref="ChatImage"/>: the encoded bytes as a client sent them) read the way transformers'
-/// <c>load_image</c> reads a file: decoded by the codecs (<see cref="ImageCodecs"/>) and turned upright by its
+/// <c>load_image</c> reads a file: decoded by the codecs (<see cref="ImageFileFormats"/>) and turned upright by its
 /// EXIF orientation (<c>ImageOps.exif_transpose</c>; an 8-bit image stays 8-bit). The codecs and <see cref="ImagePreprocessor"/> apply no orientation
 /// themselves; the command line's images and the server's uploads and data URLs come through here.
 /// </summary>
@@ -25,7 +25,7 @@ public static class ChatImageDecoder
 
     /// <summary>An image file held in memory, decoded and turned upright (see <see cref="Decode(ChatImage)"/>).</summary>
     /// <exception cref="InvalidDataException">No codec reads it, or its data is damaged.</exception>
-    public static ImageData Decode(ReadOnlySpan<byte> file) => Orient(Codecs.Decode(file), Orientation(file));
+    public static ImageData Decode(ReadOnlySpan<byte> file) => Orient(ImageFileFormats.Decode(file), Orientation(file));
 
     /// <summary>
     /// The width and height of an image file held in memory as <see cref="Decode(ReadOnlySpan{byte})"/> gives it (turned
@@ -33,7 +33,7 @@ public static class ChatImageDecoder
     /// codec knows its format or its header gives no size.
     /// </summary>
     public static (int Width, int Height)? Size(ReadOnlySpan<byte> file) =>
-        Codecs.ReadInfo(file) is { Width: > 0, Height: > 0 } info
+        ImageFileFormats.ReadInfo(file) is { Width: > 0, Height: > 0 } info
             ? Orientation(file) >= 5 ? (info.Height, info.Width) : (info.Width, info.Height)
             : null;
 
@@ -45,7 +45,7 @@ public static class ChatImageDecoder
     {
         ArgumentNullException.ThrowIfNull(image);
         var header = image.Data.Span[..Math.Min(image.Data.Length, ImageCodecs.HeaderBytes)];
-        return Codecs.FormatOf(header);
+        return ImageFileFormats.FormatOf(header);
     }
 
     /// <summary>
@@ -293,14 +293,4 @@ public static class ChatImageDecoder
             }
         });
     }
-}
-
-// Finding an image's format among the image codecs is not on the new design yet.
-file static class Codecs
-{
-    public static ImageData Decode(ReadOnlySpan<byte> file) => throw new NotSupportedException("Decoding an image by its format is not on the new design yet.");
-
-    public static ImageInfo? ReadInfo(ReadOnlySpan<byte> file) => throw new NotSupportedException("Reading an image's size by its format is not on the new design yet.");
-
-    public static string? FormatOf(ReadOnlySpan<byte> header) => throw new NotSupportedException("Finding an image's format is not on the new design yet.");
 }

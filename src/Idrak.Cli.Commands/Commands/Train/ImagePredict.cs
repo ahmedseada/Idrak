@@ -81,7 +81,8 @@ internal static class ImagePredict
         var results = new Result[files.Count];
         for (int i = 0; i < files.Count; i++)
         {
-            var info = NotOnTheNewDesign.Yet<ImageInfo>($"Picking the image codec of {files[i]}");
+            var info = Idrak.Imaging.ImageFileFormats.ReadInfo(files[i])
+                       ?? throw new InvalidDataException($"{files[i]}: not an image format of the codecs ({string.Join(", ", Idrak.Imaging.ImageFileFormats.Codecs.Select(c => c.Name))}).");
             sizes[i] = model.Preprocessor.OutputSize(info.Height, info.Width);
             results[i] = new Result(files[i], info.Width, info.Height);
         }
@@ -96,7 +97,7 @@ internal static class ImagePredict
                 batches.Run(members.Length, (start, count) =>
                 {
                     var chunk = members.AsSpan(start, count).ToArray();
-                    var images = chunk.Select(i => NotOnTheNewDesign.Yet<ImageData>($"Picking the image codec of {files[i]}")).ToList();
+                    var images = chunk.Select(i => Idrak.Imaging.ImageFileFormats.Decode(files[i])).ToList();
                     switch (model.Task)
                     {
                         case ImageTask.Detection:
@@ -188,7 +189,8 @@ internal static class ImagePredict
         var widths = new int[files.Count];
         for (int i = 0; i < files.Count; i++)
         {
-            var info = NotOnTheNewDesign.Yet<ImageInfo>($"Picking the image codec of {files[i]}");
+            var info = Idrak.Imaging.ImageFileFormats.ReadInfo(files[i])
+                       ?? throw new InvalidDataException($"{files[i]}: not an image format of the codecs ({string.Join(", ", Idrak.Imaging.ImageFileFormats.Codecs.Select(c => c.Name))}).");
             widths[i] = Math.Max(lines.Stride, (int)Math.Round(info.Width * (double)lines.Height / info.Height));
         }
 
@@ -202,7 +204,7 @@ internal static class ImagePredict
             {
                 var chunk = order.AsSpan(start, count).ToArray();
                 var prepared = new PreparedLine[chunk.Length];
-                Parallel.For(0, chunk.Length, ComputeResources.ParallelOptions, k => prepared[k] = reader.Prepare(NotOnTheNewDesign.Yet<ImageData>($"Picking the image codec of {files[chunk[k]]}")));
+                Parallel.For(0, chunk.Length, ComputeResources.ParallelOptions, k => prepared[k] = reader.Prepare(Idrak.Imaging.ImageFileFormats.Decode(files[chunk[k]])));
                 var read = reader.Read(prepared);
                 for (int k = 0; k < chunk.Length; k++)
                 {
@@ -343,7 +345,7 @@ internal static class ImagePredict
                     levels[i] = labels[i] / 255f;
                 }
 
-                File.WriteAllBytes(path, NotOnTheNewDesign.Yet<IImageEncoder>($"Picking the image encoder of {path}").Encode(new ImageData(levels, 1, mask.Height, mask.Width)));
+                Idrak.Imaging.ImageFileFormats.Save(path, new ImageData(levels, 1, mask.Height, mask.Width));
                 result.Written = path;
             }
             else if (result.Features is { } features)

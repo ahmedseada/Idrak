@@ -29,12 +29,8 @@ internal static class PdfWriterImages
     /// <summary>The name of the image encoder JPEG images are written with.</summary>
     public const string JpegEncoder = "jpeg";
 
-    // Looking up the image encoders by name is not on the new design yet. The one JPEG images are written with, "jpeg"
-    // (Idrak.Imaging's JpegImageEncoder), is reached directly; another name stops.
-    private static readonly Idrak.Imaging.JpegImageEncoder Jpeg = new();
-
-    private static IImageEncoder EncoderNamed(string name) =>
-        name.Equals(JpegEncoder, StringComparison.OrdinalIgnoreCase) ? Jpeg : throw new NotSupportedException($"The image encoder '{name}' by name is not on the new design yet.");
+    // The image encoders by name: Idrak.Imaging's (the one JPEG images are written with, "jpeg", is its JpegImageEncoder).
+    private static IImageEncoder EncoderNamed(string name) => Idrak.Imaging.ImageFileFormats.EncoderNamed(name);
 
     // The predictor is kept when its rows' residuals sum to less than this share of the plain rows' (a row's best of five
     // filters is a little smaller than its plain sum even on noise, by chance: a fifth smaller is a predictor that pays).

@@ -52,8 +52,8 @@ public interface IImageEncoder
 /// The image formats files are written in. The library's (Idrak.Imaging): "png" (8-bit grey or RGB,
 /// deflated with the zlib in .NET), "jpeg" (baseline, the quality from <see cref="ImageEncodeOptions.Quality"/>, 75
 /// unless given) and "netpbm" (binary PGM for grey, PPM for colour). A segmentation mask, for example, is an 8-bit grey
-/// image whose level is the class (<c>idrak predict --out</c> writes them). Picking one by its name is not on the new
-/// design yet.
+/// image whose level is the class (<c>idrak predict --out</c> writes them). Idrak.Imaging's <c>ImageFileFormats</c> picks one
+/// by its name or by a path's extension (after the encoders a caller hands over).
 /// </summary>
 public static class ImageEncoders
 {

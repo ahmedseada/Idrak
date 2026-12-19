@@ -46,7 +46,8 @@ public interface IImageCodec
 /// colour type, interlaced or not, inflated with the zlib in .NET),
 /// "jpeg" (baseline and progressive, grey, YCbCr, RGB, CMYK and YCCK, any whole sampling ratio, decoded to Pillow's
 /// RGB; not 12-bit or arithmetic-coded), "bmp" (1, 4, 8, 16, 24 and 32 bits, uncompressed or with bit fields) and
-/// "netpbm" (PGM and PPM, text or binary). Alpha is dropped. Picking one for a file is not on the new design yet.
+/// "netpbm" (PGM and PPM, text or binary). Alpha is dropped. Idrak.Imaging's <c>ImageFileFormats</c> offers a file to them
+/// (after the codecs a caller hands over) by its first bytes.
 /// </summary>
 public static class ImageCodecs
 {

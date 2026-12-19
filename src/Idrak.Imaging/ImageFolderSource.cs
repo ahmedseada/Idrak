@@ -5,7 +5,7 @@
 namespace Idrak.Imaging;
 
 /// <summary>
-/// Images as samples, decoded when read (with the <see cref="ImageCodecs"/>) and resized to one
+/// Images as samples, decoded when read (with the codecs of <see cref="ImageFileFormats"/>) and resized to one
 /// [channels, height, width] shape with values in [0, 1]. The targets are one-hot rows over <see cref="Classes"/>
 /// (none for unlabelled images, to predict). The usual layout is a folder per class, read by the folder constructor:
 /// <c>folder/cat/*.png</c>, <c>folder/dog/*.png</c>.
@@ -75,12 +75,12 @@ public sealed class ImageFolderSource : ISampleSource
         var files = Scan(folder, out var classes);
         if (channels is null || height is null || width is null)
         {
-            var first = files.Count > 0 ? Codecs.ReadInfo(files[0].Path) : null;
+            var first = files.Count > 0 ? ImageFileFormats.ReadInfo(files[0].Path) : null;
             if (first is not { } info)
             {
                 throw new InvalidDataException(files.Count == 0
-                    ? $"{folder} has no images in class folders."
-                    : $"{files[0].Path}: no image codec reads it.");
+                    ? $"{folder} has no images in class folders ({string.Join(", ", ImageFileFormats.Extensions())})."
+                    : $"{files[0].Path}: no image codec reads it ({string.Join(", ", ImageFileFormats.Codecs.Select(c => c.Name))}).");
             }
 
             channels ??= info.Channels;
@@ -116,7 +116,7 @@ public sealed class ImageFolderSource : ISampleSource
     /// <exception cref="InvalidDataException">The file is not an image a codec reads; the message names it.</exception>
     public void Read(int index, Span<float> features, Span<float> targets)
     {
-        Codecs.Decode(_files[index]).Resize(_featureShape[0], _featureShape[1], _featureShape[2], features);
+        ImageFileFormats.Decode(_files[index]).Resize(_featureShape[0], _featureShape[1], _featureShape[2], features);
         if (_labels is not null)
         {
             targets.Clear();
@@ -135,16 +135,6 @@ public sealed class ImageFolderSource : ISampleSource
         var folders = Directory.GetDirectories(folder).Order(StringComparer.Ordinal).ToList();
         classes = [.. folders.Select(Path.GetFileName).OfType<string>()];
         return [.. folders.SelectMany((d, label) => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories)
-            .Where(Codecs.CanDecode).Order(StringComparer.Ordinal).Select(f => (f, label)))];
+            .Where(f => ImageFileFormats.CanDecode(f)).Order(StringComparer.Ordinal).Select(f => (f, label)))];
     }
-}
-
-// Decoding a file through the image codecs is not on the new design yet.
-file static class Codecs
-{
-    public static ImageData Decode(string path) => throw new NotSupportedException($"{path}: decoding an image by its format is not on the new design yet.");
-
-    public static ImageInfo? ReadInfo(string path) => throw new NotSupportedException($"{path}: reading an image's size by its format is not on the new design yet.");
-
-    public static bool CanDecode(string path) => throw new NotSupportedException($"{path}: finding an image codec by the file's extension is not on the new design yet.");
 }

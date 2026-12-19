@@ -113,11 +113,11 @@ public sealed class AugmentedImageLoader : IEnumerable<DetectionBatch>
         Device = device ?? Device.Default;
     }
 
-    // Decoding a file through the image codecs is not on the new design yet.
-    private static ImageData Decode(string path) => throw new NotSupportedException($"{path}: decoding an image by its format is not on the new design yet.");
+    // A file decoded by the codec that knows its first bytes (Idrak.Imaging's).
+    private static ImageData Decode(string path) => Idrak.Imaging.ImageFileFormats.Decode(path);
 
     /// <summary>
-    /// A loader over an annotated dataset's images (decoded with <see cref="ImageCodecs"/> when read): each image's boxes and
+    /// A loader over an annotated dataset's images (decoded with Idrak.Imaging's <c>ImageFileFormats</c> when read): each image's boxes and
     /// classes and, with <paramref name="masks"/>, its objects' masks (crowd and difficult objects left out).
     /// </summary>
     public static AugmentedImageLoader FromDataset(AnnotatedDataset dataset, int width, int height, int batchSize = 16, bool shuffle = false, int? seed = null,

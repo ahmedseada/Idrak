@@ -440,7 +440,7 @@ public static class SyntheticPages
     internal static bool ShapeProfilesNamed(string text) =>
         text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? true : throw new NotSupportedException($"The shape profiles '{text}' by name are not on the new design yet.");
 
-    internal static IImageEncoder EncoderNamed(string name) => throw new NotSupportedException($"The image encoder '{name}' by name is not on the new design yet.");
+    internal static IImageEncoder EncoderNamed(string name) => ImageFileFormats.EncoderNamed(name);   // the library's: png, jpeg, netpbm
 
     internal static IPen PenNamed(string name) => ShapesLayout.PenFor(PageOptions.None, name).Pen;
 

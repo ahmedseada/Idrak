@@ -728,7 +728,7 @@ internal static class ImageTraining
             Classes = segment ? ["background", .. dataset.Classes] : dataset.Classes,
             Read = i =>
             {
-                var sample = dataset.Images[i].ToSample(NotOnTheNewDesign.Yet<ImageData>($"Picking the image codec of {dataset.PathOf(i)}"), masks: segment);
+                var sample = dataset.Images[i].ToSample(ImageFileFormats.Decode(dataset.PathOf(i)), masks: segment);
                 if (!segment)
                 {
                     return sample;
@@ -782,7 +782,7 @@ internal static class ImageTraining
         return new ImageSet
         {
             Source = path, Layout = "class folders", Files = files, Classes = [.. folders.Select(Path.GetFileName).OfType<string>()],
-            Read = i => new AnnotatedImage(NotOnTheNewDesign.Yet<ImageData>($"Picking the image codec of {files[i]}")), ImageClasses = [.. classes],
+            Read = i => new AnnotatedImage(ImageFileFormats.Decode(files[i])), ImageClasses = [.. classes],
         };
     }
 
@@ -814,9 +814,9 @@ internal static class ImageTraining
             Source = path, Layout = "image and mask folders", Files = images, Classes = classes,
             Read = i =>
             {
-                var image = NotOnTheNewDesign.Yet<ImageData>($"Picking the image codec of {images[i]}");
+                var image = ImageFileFormats.Decode(images[i]);
                 string maskFile = masks[Path.GetFileNameWithoutExtension(images[i])];
-                var mask = NotOnTheNewDesign.Yet<ImageData>($"Picking the image codec of {maskFile}");
+                var mask = ImageFileFormats.Decode(maskFile);
                 if (mask.Width != image.Width || mask.Height != image.Height)
                 {
                     throw new InvalidDataException($"{maskFile} is {mask.Width} x {mask.Height}; its image is {image.Width} x {image.Height}.");

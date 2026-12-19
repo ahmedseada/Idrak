@@ -173,7 +173,12 @@ internal sealed class VlmCheckCommand : Command
         {
             var chatImage = ChatImage.FromFile(imagePath);
             var decoded = (bool?)manifest["exif_applied"] == false
-                ? NotOnTheNewDesign.Yet<ImageData>("Decoding an image by its format") : ImageInputs.Decode(chatImage);
+                ? Idrak.Imaging.ImageFileFormats.Decode(chatImage.Data.Span) : ImageInputs.Decode(chatImage);
+            if (grayscale)
+            {
+                decoded = Idrak.Imaging.ChatImageDecoder.Grayscale(decoded);               // as the run's images (ImageInputs.For)
+            }
+
             using (var own = stages.PixelValues(decoded, visionOptions))
             {
                 ownPixels = own.ToArray();
