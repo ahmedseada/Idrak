@@ -189,7 +189,7 @@ internal sealed class DashboardServer : IClusterDashboard
 
         try
         {
-            var topology = ClusterTopology.Load(file);
+            var topology = ClusterTopology.Load(file).Resolve(Idrak.Cli.Shared.ClusterChoices.Providers);
             return Json(new JsonObject { ["path"] = Path.GetFullPath(file), ["answers"] = DashboardTopology.AnswersOf(topology), ["json"] = File.ReadAllText(file) });
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException)
@@ -270,8 +270,8 @@ internal sealed class DashboardServer : IClusterDashboard
         }
 
         ClusterSimCommand.CheckTrainer(command);
-        var topology = ClusterTopology.Load(path);
-        var options = ClusterOptions.FromEnvironment() with { Topology = path, DeviceKinds = Idrak.Gpu.BuiltInDevices.All };
+        var topology = ClusterTopology.Load(path).Resolve(Idrak.Cli.Shared.ClusterChoices.Providers);
+        var options = ClusterOptions.FromEnvironment() with { Topology = path, DeviceKinds = Idrak.Gpu.BuiltInDevices.All, Providers = Idrak.Cli.Shared.ClusterChoices.Providers };
         if ((string?)body["collective"] is { Length: > 0 } collective)
         {
             options = options with { Collective = collective };

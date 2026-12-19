@@ -78,7 +78,7 @@ internal sealed class ClusterBenchCommand : Command
     // A rank started by the launcher: joins, measures, and (rank 0) hands the rows back on one line.
     private static int Worker(CommandContext context, LinkBenchOptions bench)
     {
-        using var joined = LocalhostCluster.Join();
+        using var joined = LocalhostCluster.Join(Idrak.Cli.Shared.ClusterChoices.FromEnvironment());
         int me = joined.Rank.Rank;
         var inv = CultureInfo.InvariantCulture;
         var progress = new Progress(p => context.Write(string.Create(inv,
@@ -102,7 +102,7 @@ internal sealed class ClusterBenchCommand : Command
     // This machine's ranks (or every rank, --localhost), each running this command as a worker.
     private static int Launch(CommandContext context, LinkBenchOptions bench)
     {
-        var options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds };
+        var options = Idrak.Cli.Shared.ClusterChoices.FromEnvironment();
         string path;
         ClusterTopology topology;
         try

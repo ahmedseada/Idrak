@@ -14,7 +14,7 @@ namespace Idrak.Networking.Training;
 /// of them): each step's time from one step's end to the next, with the wall time of its reduction replaced by the network
 /// time the step waited for (the virtual clock's on a simulated transport, so a simulated step is the cluster's), the
 /// network's time and the backward pass's. As the last of them ends, it reduces its figures so every rank gets the means
-/// over the ranks; rank 0 asks the "cluster" advisor (<see cref="ClusterSettingAdvisor"/>, reached directly) and the measurement ends for the run. Nothing a run computes changes: the figures are reduced after
+/// over the ranks; rank 0 asks the advisors handed over (<see cref="ClusterOptions.Providers"/>: Idrak.Network's "cluster", <see cref="ClusterSettingAdvisor"/>, an app's own) and the measurement ends for the run. Nothing a run computes changes: the figures are reduced after
 /// the step's own reduction. Off, the cost is one field read a step. A group that changes (a fault) ends the measurement on
 /// every member.
 /// <para>
@@ -147,11 +147,16 @@ internal partial class GradientReduction
         var published = Run.Published;
         lock (published)
         {
-            foreach (var suggestion in new ClusterSettingAdvisor().Suggest(new AdviceSituation(Collectives.Device, measure, null), measure))
+            // The advisors handed over (ClusterOptions.Providers: Idrak.Network's "cluster", an app's own), each asked in turn.
+            var situation = new AdviceSituation(Collectives.Device, measure, null);
+            foreach (var advisor in Options.Providers.Advisors)
             {
-                if (published.Add((suggestion.Setting, suggestion.Value)))
+                foreach (var suggestion in advisor.Suggest(situation))
                 {
-                    Telemetry.Suggestion(in suggestion);
+                    if (published.Add((suggestion.Setting, suggestion.Value)))
+                    {
+                        Telemetry.Suggestion(in suggestion);
+                    }
                 }
             }
         }

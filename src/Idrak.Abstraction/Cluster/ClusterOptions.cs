@@ -171,11 +171,20 @@ public sealed record ClusterOptions
     /// </summary>
     public Devices.IDeviceKinds? DeviceKinds { get; init; }
 
+    /// <summary>
+    /// What the run is built from (<see cref="IClusterProviders"/>: transports, selectors, collectives, gradient
+    /// synchronisations, stop agreements, pipeline schedules, failure models, link profiles, steerings), handed over by
+    /// whoever starts it; the names below pick among them. None by default: a run names what it lacks as not registered.
+    /// Not read from the environment: each process's edge (the command line, an app) hands its own over.
+    /// </summary>
+    public IClusterProviders Providers { get; init; } = ClusterProviders.None;
+
     /// <summary>The transport by name, or "auto" for the selector's choice per pair
     /// (<c>IDRAK_CLUSTER_TRANSPORT</c>).</summary>
     public string Transport { get; init; } = "auto";
 
-    /// <summary></summary>
+    /// <summary>The transport selector that picks each pair's transport when <see cref="Transport"/> is "auto", by name
+    /// among <see cref="Providers"/>' (<c>IDRAK_CLUSTER_SELECTOR</c>).</summary>
     public string Selector { get; init; } = "fastest";
 
     /// <summary>The collective algorithm's name, or null: "hierarchical" when the topology has more than one node, else

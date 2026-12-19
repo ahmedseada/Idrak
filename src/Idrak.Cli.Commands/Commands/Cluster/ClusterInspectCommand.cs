@@ -71,7 +71,7 @@ internal sealed class ClusterInspectCommand : Command
         ClusterOptions settings;
         try
         {
-            settings = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds } with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
+            settings = Idrak.Cli.Shared.ClusterChoices.FromEnvironment() with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
         }
         catch (ArgumentException e)
         {
@@ -81,7 +81,7 @@ internal sealed class ClusterInspectCommand : Command
         ClusterTopology topology;
         try
         {
-            topology = ClusterTopology.Load(path);
+            topology = ClusterTopology.Load(path).Resolve(Idrak.Cli.Shared.ClusterChoices.Providers);
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or FileNotFoundException)
         {
@@ -156,7 +156,7 @@ internal sealed class ClusterInspectCommand : Command
         string? planned = null;
         try
         {
-            var plan = NotOnTheNewDesign.Yet<TransportPlan>("Picking the transport of each pair of ranks (the transport selectors)");
+            var plan = TransportPlan.Make(topology, settings);
             var groups = new SortedDictionary<string, int>(StringComparer.Ordinal);
             for (int a = 0; a < topology.WorldSize; a++)
             {

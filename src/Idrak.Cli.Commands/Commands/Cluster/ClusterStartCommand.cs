@@ -100,7 +100,7 @@ internal sealed class ClusterStartCommand : Command
 
     public override int Run(CommandContext context)
     {
-        var options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds };
+        var options = Idrak.Cli.Shared.ClusterChoices.FromEnvironment();
         ClusterTopology topology;
         string path;
         try

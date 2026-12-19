@@ -90,7 +90,7 @@ internal sealed class ClusterCalibrateCommand : Command
         IReadOnlyList<AdapterShare> adapters = [];
         try
         {
-            var topology = ClusterTopology.Load(topologyPath);
+            var topology = ClusterTopology.Load(topologyPath).Resolve(Idrak.Cli.Shared.ClusterChoices.Providers);
             if (bench is not null)
             {
                 samples = LinkCalibration.FromBench(bench, topology);

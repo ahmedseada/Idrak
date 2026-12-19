@@ -54,3 +54,23 @@ public interface IGradientCompression
     IGradientCompressor Create(ICollectives collectives, IReadOnlyList<Tensor> parameters, ClusterOptions options);
 }
 
+
+/// <summary>Idrak.Network's gradient compressions, chosen by name: a fixed switch over its own ("none", "top-k").</summary>
+public static class GradientCompressions
+{
+    /// <summary>The names, in order.</summary>
+    public static IReadOnlyList<string> Names { get; } = ["none", "top-k"];
+
+    /// <summary>The compression <paramref name="name"/> names (case ignored).</summary>
+    /// <exception cref="NotSupportedException">Not one of Idrak.Network's (not registered): the message names them.</exception>
+    public static IGradientCompression Of(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return name.Equals("none", StringComparison.OrdinalIgnoreCase) ? new Compression.PlainCompression()
+            : name.Equals("top-k", StringComparison.OrdinalIgnoreCase) ? new Compression.TopKCompression()
+            : throw new NotSupportedException($"The gradient compression '{name}' is not registered (Idrak.Network's: {string.Join(", ", Names)}).");
+    }
+
+    /// <summary>Each compression as "name: summary", one a line.</summary>
+    public static string Describe() => string.Join("\n", Names.Select(n => $"{n}: {Of(n).Summary}"));
+}

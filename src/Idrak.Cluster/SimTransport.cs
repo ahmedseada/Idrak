@@ -12,12 +12,13 @@ namespace Idrak.Cluster;
 /// The "sim" transport (plan 23): ranks that are threads of one process, joined by bounded queues (one per sender,
 /// receiver and tag, holding <see cref="ClusterOptions.InFlight"/> messages, so a rank that races ahead waits as it would
 /// on a socket), every transfer charged on a <see cref="VirtualClock"/> from the topology's link profiles, with the faults
-/// of its failure model injected (phase C3; <paramref name="failures"/>, given by whoever makes the provider: the run's
-/// failure model is no longer looked up by name). Ranks rendezvous by <see cref="ClusterOptions.Coordinator"/> as a name
-/// (any text: the in-process cluster gives each run its own), as network ranks do at an address.
+/// of its failure model injected (phase C3; <paramref name="failures"/>, else the one the run names,
+/// <see cref="SimulationOptions.Failures"/> or the topology's, among <see cref="ClusterOptions.Providers"/>' failure models).
+/// Ranks rendezvous by <see cref="ClusterOptions.Coordinator"/> as a name (any text: the in-process cluster gives each run
+/// its own), as network ranks do at an address.
 /// </summary>
-/// <param name="failures">The faults the run injects (<see cref="BuiltInFailures.Create"/>, or an app's own model).</param>
-internal sealed class SimTransportProvider(IFailureModel failures) : ITransportProvider
+/// <param name="failures">The faults the run injects, or null for the model the run names.</param>
+internal sealed class SimTransportProvider(IFailureModel? failures = null) : ITransportProvider
 {
     private static readonly ConcurrentDictionary<string, SimHub> Rendezvous = new(StringComparer.Ordinal);
 
@@ -36,7 +37,8 @@ internal sealed class SimTransportProvider(IFailureModel failures) : ITransportP
     {
         ArgumentNullException.ThrowIfNull(context);
         string name = context.Options.Coordinator ?? "sim";
-        var hub = Rendezvous.GetOrAdd(name, _ => new SimWorld(context, failures).Root);
+        var hub = Rendezvous.GetOrAdd(name, _ => new SimWorld(context, failures
+            ?? ClusterProviders.FailureModel(context.Options.Providers, context.Options.Simulation.Failures ?? context.Topology.Simulation.Failures)).Root);
         try
         {
             hub.Join(context, cancellationToken);

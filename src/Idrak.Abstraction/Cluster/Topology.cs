@@ -111,8 +111,14 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
     private readonly Dictionary<(int Node, int Peer), string> _cableAddresses = [];
     private readonly Dictionary<string, int> _byName = new(StringComparer.OrdinalIgnoreCase);
 
+    // The links as profiles, resolved through the providers handed over (Resolve): the intra-node link, two ranks on one
+    // device's, and each pair of nodes' (its override, else the inter-node link, a shared adapter's share already taken) at
+    // node a · nodes + node b. Null: the topology's links are names only.
+    private readonly ILinkProfile? _intra, _same;
+    private readonly ILinkProfile?[]? _between;
+
     private ClusterTopology(IReadOnlyList<ClusterNodeSpec> nodes, string? intraNode, string? interNode, IReadOnlyList<ClusterLinkOverride> overrides,
-        ClusterSimulationSpec simulation)
+        ClusterSimulationSpec simulation, IClusterProviders? providers = null)
     {
         if (nodes.Count == 0)
         {
@@ -220,6 +226,80 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
         {
             throw new InvalidDataException("The simulation's failure model has no name (\"none\" for none).");
         }
+
+        if (providers is not null)
+        {
+            (_intra, _same, _between) = Profiles(providers);
+        }
+    }
+
+    // The links' profiles through `providers`: the intra-node link, the same-device link (where a node repeats a device),
+    // and each pair of nodes' link, its override's or the inter-node one, a link whose machines share one network adapter
+    // among their ranks (a calibration found it, plan 23 C8) taken as each pair's share: the adapter's rate over the ranks of
+    // the larger of the two nodes, never more than the pair's own link (a static share, so the virtual clock stays the same
+    // bit for bit whatever order the rank threads charge it in).
+    private (ILinkProfile? Intra, ILinkProfile? Same, ILinkProfile?[] Between) Profiles(IClusterProviders providers)
+    {
+        var intra = IntraNode is null ? null : ClusterProviders.LinkProfile(providers, IntraNode);
+        var inter = InterNode is null ? null : ClusterProviders.LinkProfile(providers, InterNode);
+        bool repeats = false;
+        foreach (var node in Nodes)
+        {
+            for (int i = 0; i < node.Devices.Count && !repeats; i++)
+            {
+                for (int j = i + 1; j < node.Devices.Count; j++)
+                {
+                    repeats |= string.Equals(node.Devices[i].Device, node.Devices[j].Device, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        }
+
+        var same = repeats ? ClusterProviders.LinkProfile(providers, SameDevice) : null;
+        int count = Nodes.Count;
+        var between = new ILinkProfile?[count * count];
+        foreach (var o in Overrides)
+        {
+            int a = _byName[o.A], b = _byName[o.B];
+            if (between[a * count + b] is not null)
+            {
+                throw new InvalidDataException($"Two link overrides join '{o.A}' and '{o.B}'.");
+            }
+
+            between[a * count + b] = between[b * count + a] = ClusterProviders.LinkProfile(providers, o.Link);
+        }
+
+        for (int a = 0; a < count; a++)
+        {
+            for (int b = a + 1; b < count; b++)
+            {
+                var link = between[a * count + b] ?? inter;
+                if (link is LinkProfile { AdapterBytesPerSecond: > 0 } shared)
+                {
+                    double each = shared.AdapterBytesPerSecond / Math.Max(_nodeRanks[a].Length, _nodeRanks[b].Length);
+                    link = shared.BandwidthBytesPerSecond > 0 && shared.BandwidthBytesPerSecond <= each ? shared : shared.With(bandwidthBytesPerSecond: each);
+                }
+
+                between[a * count + b] = between[b * count + a] = link;
+            }
+        }
+
+        return (intra, same, between);
+    }
+
+    /// <summary>Whether the links are resolved to profiles (<see cref="Resolve"/>), so <see cref="Link"/> answers.</summary>
+    public bool Resolved => _between is not null;
+
+    /// <summary>
+    /// This topology with its links resolved to profiles through <paramref name="providers"/> (a run's
+    /// <see cref="ClusterOptions.Providers"/>: each name, or a name with a rate suffix, among the link profiles handed
+    /// over, a calibration applied).
+    /// </summary>
+    /// <exception cref="NotSupportedException">A link name is not handed over (not registered): the message names those handed over.</exception>
+    /// <exception cref="InvalidDataException">Two overrides join the same nodes.</exception>
+    public ClusterTopology Resolve(IClusterProviders providers)
+    {
+        ArgumentNullException.ThrowIfNull(providers);
+        return new(Nodes, IntraNode, InterNode, Overrides, Simulation, providers);
     }
 
     /// <inheritdoc />
@@ -243,7 +323,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
     /// <summary>The first node's address, where rank 0 listens, or null when the file gives none.</summary>
     public string? Coordinator => Nodes[0].Address;
 
-    /// <summary>A topology from its parts (its links named; resolving a name to its profile is not on the new design yet).</summary>
+    /// <summary>A topology from its parts (its links named: <see cref="Resolve"/> makes them profiles).</summary>
     /// <exception cref="InvalidDataException">A part is missing or inconsistent; the message names it.</exception>
     public static ClusterTopology Create(IReadOnlyList<ClusterNodeSpec> nodes, string? intraNode, string? interNode,
         IReadOnlyList<ClusterLinkOverride>? overrides = null, ClusterSimulationSpec? simulation = null)
@@ -262,7 +342,17 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
             throw new ArgumentException($"Rank {rankA} has no link to itself.");
         }
 
-        throw new InvalidOperationException($"The topology has no link profile between ranks {rankA} and {rankB}: its links were named profiles.");
+        var between = _between ?? throw new InvalidOperationException(
+            $"The topology's links are names (between ranks {rankA} and {rankB}); resolve them to profiles with the providers handed over (ClusterTopology.Resolve, ClusterOptions.Providers).");
+        int a = _rankNode[rankA], b = _rankNode[rankB];
+        if (a == b)
+        {
+            var devices = Nodes[a].Devices;
+            return (string.Equals(devices[_rankLocal[rankA]].Device, devices[_rankLocal[rankB]].Device, StringComparison.OrdinalIgnoreCase) ? _same : _intra)
+                ?? throw new InvalidOperationException($"Ranks {rankA} and {rankB} share node '{Nodes[a].Name}' and the topology names no link between them.");
+        }
+
+        return between[a * Nodes.Count + b] ?? throw new InvalidOperationException($"The topology names no link between nodes '{Nodes[a].Name}' and '{Nodes[b].Name}'.");
     }
 
     /// <inheritdoc />

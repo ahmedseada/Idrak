@@ -16,8 +16,9 @@ internal abstract partial class Tests
     [
         ("cluster: wire header round trip, every field and byte; fewer bytes than a header wait for more; a wrong magic and a newer version refused naming both versions; the keyed hello verified, a wrong key or rank refused, the key never written", ClusterWireFormat),
         ("cluster: options from environment, every variable read (sizes with units, shares, flags, choices), a bad value naming its variable and what it takes, the key never in ToString", ClusterOptionsFromEnvironment),
-        ("cluster: link rates in bits a second (10g, 2.5g, 300m); the kit's LinkProfileSuite passes a profile and fails one whose time shrinks with the bytes", ClusterLinkProfiles),
-        ("cluster: topology file parses (comments, trailing commas, memory in GB and GiB as powers of 1,024), ranks in file order, the first node's address as coordinator; refusals name the key; the JSON reads back", ClusterTopologyFile),
+        ("cluster: the providers handed over (ClusterOptions.Providers): a transport, collective algorithm, selector, failure model and link profile of an unknown name are refused as not registered, naming those handed over; one's own, handed over first, is found ignoring case", ClusterRegistries),
+        ("cluster: link profiles resolve a rate suffix in bits a second (direct-link-10g); the kit's LinkProfileSuite passes a profile and fails one whose time shrinks with the bytes", ClusterLinkProfiles),
+        ("cluster: topology file parses (comments, trailing commas, memory in GB and GiB as powers of 1,024), ranks in file order, same-device for a shared card, the intra-node and inter-node links and an override, the first node's address as coordinator; refusals name the key; the kit's TopologySuite passes and the JSON reads back", ClusterTopologyFile),
         ("cluster: the kit's TransportSuite passes on the reference in-memory transport and fails one that corrupts messages", ClusterTransportSuite),
         ("cluster: the kit's CollectivesSuite passes on the reference naive collectives over buffers on the device, and fails collectives that do not reduce", ClusterCollectivesSuite),
         ("cluster: the network telemetry events reach the console, the metrics recorder and the JSON lines log, at the network level only", ClusterTelemetry),
@@ -25,6 +26,148 @@ internal abstract partial class Tests
     ];
 
     internal static string ClusterData(string relative) => TestData(Path.Combine("cluster", relative));
+
+    // What the tool hands its cluster runs: Idrak.Network's built-ins, then Idrak.Cluster's (the command line's ClusterChoices),
+    // with the failure models and link profiles a test hands over for its scope walked first (ScopedFailureModels,
+    // ScopedLinkProfiles: a test's own, in place of a built-in of the same name while it runs).
+    internal static IClusterProviders ClusterBuiltInProviders { get; } = new ScopedClusterProviders(
+        ClusterProviders.Join(Idrak.Networking.NetworkProviders.Library, Idrak.Cluster.SimulationProviders.Library));
+
+    internal static readonly List<IFailureModel> ScopedFailureModels = [];
+    internal static readonly List<ILinkProfile> ScopedLinkProfiles = [];
+    internal static readonly List<ISettingAdvisor> ScopedAdvisors = [];
+
+    // A test's setting advisor handed over until the scope ends (asked before the built-in ones).
+    internal static IDisposable HandOver(ISettingAdvisor advisor)
+    {
+        lock (ScopedAdvisors)
+        {
+            ScopedAdvisors.Insert(0, advisor);
+        }
+
+        return new Undo(() =>
+        {
+            lock (ScopedAdvisors)
+            {
+                ScopedAdvisors.Remove(advisor);
+            }
+        });
+    }
+
+    // A test's failure model handed over until the scope ends.
+    internal static IDisposable HandOver(IFailureModel model)
+    {
+        lock (ScopedFailureModels)
+        {
+            ScopedFailureModels.Insert(0, model);
+        }
+
+        return new Undo(() =>
+        {
+            lock (ScopedFailureModels)
+            {
+                ScopedFailureModels.Remove(model);
+            }
+        });
+    }
+
+    // A test's link profile handed over until the scope ends.
+    internal static IDisposable HandOver(ILinkProfile profile)
+    {
+        lock (ScopedLinkProfiles)
+        {
+            ScopedLinkProfiles.Insert(0, profile);
+        }
+
+        return new Undo(() =>
+        {
+            lock (ScopedLinkProfiles)
+            {
+                ScopedLinkProfiles.Remove(profile);
+            }
+        });
+    }
+
+    private sealed class ScopedClusterProviders(IClusterProviders inner) : IClusterProviders
+    {
+        public IReadOnlyList<ITransportProvider> Transports => inner.Transports;
+
+        public IReadOnlyList<ITransportSelector> Selectors => inner.Selectors;
+
+        public IReadOnlyList<ICollectivesProvider> Collectives => inner.Collectives;
+
+        public IReadOnlyList<IGradientSyncProvider> GradientSyncs => inner.GradientSyncs;
+
+        public IReadOnlyList<IStopAgreementProvider> StopAgreements => inner.StopAgreements;
+
+        public IReadOnlyList<IPipelineSchedule> Schedules => inner.Schedules;
+
+        public IReadOnlyList<IFailureModel> FailureModels
+        {
+            get
+            {
+                lock (ScopedFailureModels)
+                {
+                    return [.. ScopedFailureModels, .. inner.FailureModels];
+                }
+            }
+        }
+
+        public IReadOnlyList<ILinkProfile> LinkProfiles
+        {
+            get
+            {
+                lock (ScopedLinkProfiles)
+                {
+                    return [.. ScopedLinkProfiles, .. inner.LinkProfiles];
+                }
+            }
+        }
+
+        public IReadOnlyList<IRunSteeringProvider> Steerings => inner.Steerings;
+
+        public IReadOnlyList<ISettingAdvisor> Advisors
+        {
+            get
+            {
+                lock (ScopedAdvisors)
+                {
+                    return [.. ScopedAdvisors, .. inner.Advisors];
+                }
+            }
+        }
+    }
+
+    // A rank's gradient synchronisation as a trainer picks it: the one the options name (GradientSyncName) among those handed
+    // over (the options' Providers; null options: the collectives' own, else the tool's built-ins).
+    internal static IGradientSync GradientSyncOf(ICollectives collectives, Optimizer optimizer, ClusterOptions? options = null)
+    {
+        var o = options ?? collectives.Context?.Options ?? new ClusterOptions { Providers = ClusterBuiltInProviders, DeviceKinds = Idrak.Gpu.BuiltInDevices.All };
+        return ClusterProviders.GradientSync(o.Providers, o.GradientSyncName).Create(collectives, optimizer, o);
+    }
+
+    // The steering a trainer takes over `collectives` (null: one process), as it picks it among the providers handed over.
+    internal static IRunSteering? SteeringOf(ICollectives? collectives, ClusterOptions? options = null)
+    {
+        var o = options ?? collectives?.Context?.Options ?? new ClusterOptions { Providers = ClusterBuiltInProviders, DeviceKinds = Idrak.Gpu.BuiltInDevices.All };
+        return ClusterProviders.Steering(o.Providers, collectives, o);
+    }
+
+    // The link profiles the topology tests name, handed over before Idrak.Network's and Idrak.Cluster's built-ins (walked in
+    // order, so the test's own profile of a name is the one found).
+    internal static IClusterProviders ClusterTestProviders { get; } = ClusterProviders.Join(
+        new ClusterProviders
+        {
+            LinkProfiles =
+            [
+                new LinkProfile(ClusterTopology.SameDevice, 400e9, TimeSpan.FromMicroseconds(8)),
+                new LinkProfile("pcie", 25e9, TimeSpan.FromMicroseconds(5)),
+                new LinkProfile("ethernet-1g", 125e6, TimeSpan.FromMicroseconds(80)) { Jitter = TimeSpan.FromMicroseconds(20) },
+                new LinkProfile("direct-link", 125e6, TimeSpan.FromMicroseconds(40)),
+            ],
+        },
+        Idrak.Networking.NetworkProviders.Library,
+        Idrak.Cluster.SimulationProviders.Library);
 
     internal sealed class Undo(Action undo) : IDisposable
     {
@@ -123,12 +266,12 @@ internal abstract partial class Tests
         var all = ClusterOptions.From(n => good.GetValueOrDefault(n), null);
         Check(all is { RebalanceSteps: 5, RebalanceTolerance: 0.25, GradientSync: "mine", GradientSyncName: "mine", StartingState: StartingState.Check, Overlap: false, Compression: "top-k" } && all.MessageCost == TimeSpan.FromSeconds(0.00005),
             $"the data-parallel settings parsed: {all}");
-        Check(defaults is { GradientSyncName: "all-reduce", CompressionName: "none", Overlap: true } && new ClusterOptions { LocalSgdEvery = 4 }.GradientSyncName == "local-sgd" && new ClusterOptions { TopK = 0.1 }.CompressionName == "top-k",
+        Check(defaults is { GradientSyncName: "all-reduce", CompressionName: "none", Overlap: true } && new ClusterOptions { Providers = ClusterBuiltInProviders, DeviceKinds = Idrak.Gpu.BuiltInDevices.All, LocalSgdEvery = 4 }.GradientSyncName == "local-sgd" && new ClusterOptions { Providers = ClusterBuiltInProviders, DeviceKinds = Idrak.Gpu.BuiltInDevices.All, TopK = 0.1 }.CompressionName == "top-k",
             "unset, the synchronisation follows IDRAK_CLUSTER_LOCAL_SGD and the compression IDRAK_CLUSTER_TOPK");
         Check(all is { Device: "cuda:1", RunId: "run-7", Parent: 4242, SharedMemoryBytes: 1L << 20, SharedMemoryFolder: "rings" } && all.RetryDelay == TimeSpan.FromSeconds(0.25),
             $"the C5 settings parsed: {all}");
         Check(all is { ReceiveBytes: 1L << 20, AsyncStaging: false, DeviceCollectives: false, DeviceActivations: false, DirectWake: false, OwnTensorsOnly: false, StreamedSave: false, GatherBytes: 64L << 20, SharedMemorySpin: { } spin } && spin == TimeSpan.FromSeconds(0.0001)
-              && all.SharedMemoryCheck == TimeSpan.FromSeconds(2) && new ClusterOptions { Shard = ShardMode.Optimizer }.GradientSyncName == "sharded",
+              && all.SharedMemoryCheck == TimeSpan.FromSeconds(2) && new ClusterOptions { Providers = ClusterBuiltInProviders, DeviceKinds = Idrak.Gpu.BuiltInDevices.All, Shard = ShardMode.Optimizer }.GradientSyncName == "sharded",
             $"the C6 settings parsed, and a shard picks the sharded synchronisation: {all}");
         Check(all is { Rank: 2, WorldSize: 4, Shard: ShardMode.Parameters, ChunkBytes: 4L << 20, SocketBufferBytes: 512L << 10, BucketBytes: 25L << 20,
                   TopK: 0.01, ErrorFeedback: false, LocalSgdEvery: 4, Simulation: { Seed: 7, Mode: SimulationMode.Localhost, Throttle: false, Failures: "mixed", ReplayStep: 12, Clock: ThroughputClock.Simulated,
@@ -151,6 +294,75 @@ internal abstract partial class Tests
         {
             ThrowsNaming<ArgumentException>(() => ClusterOptions.From(n => n == name ? value : null, null), $"{name}={value}", name, expected);
         }
+    }
+
+    internal sealed class TestTransportProvider : ITransportProvider
+    {
+        public string Name => "test-transport";
+
+        public string Summary => "a test's";
+
+        public TransportCapabilities Capabilities => default;
+
+        public TransportAvailability Availability(ClusterContext context, int peer) => new(Name, false, "a test's");
+
+        public ITransport Connect(ClusterContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    internal sealed class TestCollectivesProvider : ICollectivesProvider
+    {
+        public string Name => "test-collectives";
+
+        public string Summary => "a test's";
+
+        public ICollectives Create(ITransport transport, Device device, ClusterContext context) => new NaiveReferenceCollectives(transport, device);
+    }
+
+    internal sealed class TestSelector : ITransportSelector
+    {
+        public string Name => "test-selector";
+
+        public string Summary => "a test's";
+
+        public (string Transport, string Reason) Choose(int rankA, int rankB, IClusterTopology topology, IReadOnlyList<TransportAvailability> available) => ("memory", "a test's");
+    }
+
+    internal sealed class TestFailures : IFailureModel
+    {
+        public string Name => "test-failures";
+
+        public string Summary => "a test's";
+
+        public IReadOnlyList<Fault> Draw(long step, IClusterTopology topology, Random seeded) => [];
+    }
+
+    internal static void ClusterRegistries(Device device)
+    {
+        if (!FirstRun(nameof(ClusterRegistries)))
+        {
+            return;
+        }
+
+        var own = new ClusterProviders
+        {
+            Transports = [new TestTransportProvider()], Collectives = [new TestCollectivesProvider()], Selectors = [new TestSelector()],
+            FailureModels = [new TestFailures()], LinkProfiles = [new LinkProfile("test-link", 1e9, TimeSpan.FromMicroseconds(3))],
+        };
+        var providers = ClusterProviders.Join(own, Idrak.Networking.NetworkProviders.Library, Idrak.Cluster.SimulationProviders.Library);
+        void Picked<T>(string what, Func<IClusterProviders, string, T> pick, T entry, string name)
+            where T : class
+        {
+            ThrowsNaming<NotSupportedException>(() => pick(providers, "no-such-" + name), $"{what} of an unknown name", "is not registered", "handed over", name);
+            Check(ReferenceEquals(pick(providers, name.ToUpperInvariant()), entry), $"{what}: the one handed over is found, ignoring case");
+            ThrowsNaming<NotSupportedException>(() => pick(ClusterProviders.None, name), $"{what} with none handed over", "is not registered", "handed over: none");
+        }
+
+        Picked("transport", ClusterProviders.Transport, own.Transports[0], "test-transport");
+        Picked("collective algorithm", ClusterProviders.Collective, own.Collectives[0], "test-collectives");
+        Picked("selector", ClusterProviders.Selector, own.Selectors[0], "test-selector");
+        Picked("failure model", ClusterProviders.FailureModel, own.FailureModels[0], "test-failures");
+        Picked("link profile", ClusterProviders.LinkProfile, own.LinkProfiles[0], "test-link");
+        ThrowsNaming<NotSupportedException>(() => ClusterProviders.LinkProfile(providers, "no-such-link-10g"), "a rate suffix on an unknown name", "not registered", "-10g");
     }
 
     // A profile whose time shrinks as the bytes grow: the suite must fail it.
@@ -183,6 +395,15 @@ internal abstract partial class Tests
         Check(LinkProfiles.TryParseRate("10g", out double ten) && ten == 1.25e9 && LinkProfiles.TryParseRate("2.5G", out double twoHalf) && twoHalf == 312.5e6
               && LinkProfiles.TryParseRate("300m", out double wifi) && wifi == 37.5e6, "rates in bits a second, powers of 1,000");
         Check(!LinkProfiles.TryParseRate("10x", out _) && !LinkProfiles.TryParseRate("g", out _) && !LinkProfiles.TryParseRate("-1g", out _), "a rate that is not one is refused");
+        {
+            var resolved = ClusterProviders.LinkProfile(ClusterTestProviders, "direct-link-10g");
+            Check(resolved is { Name: "direct-link-10g", BandwidthBytesPerSecond: 1.25e9 } && resolved.Latency == TimeSpan.FromMicroseconds(40),
+                $"direct-link-10g is direct-link at 10 Gb/s, its latency kept: {resolved.Name} {resolved.BandwidthBytesPerSecond} {resolved.Latency}");
+            Check(ReferenceEquals(ClusterProviders.LinkProfile(ClusterTestProviders, "ethernet-1g"), ClusterTestProviders.LinkProfiles.First(p => p.Name == "ethernet-1g")),
+                "a name handed over resolves to its profile");
+            Conformance.CheckLinkProfile(ClusterProviders.LinkProfile(ClusterTestProviders, "ethernet-1g")).ThrowIfFailed();
+        }
+
         Conformance.CheckLinkProfile(new LinkProfile("unmeasured", 0, TimeSpan.FromMicroseconds(10))).ThrowIfFailed();
         var broken = Conformance.CheckLinkProfile(new ShrinkingProfile());
         Check(!broken.Passed && broken.Failures.Any(f => f.Check == "the time grows with the bytes"), $"the suite fails a shrinking profile:\n{broken}");
@@ -227,49 +448,59 @@ internal abstract partial class Tests
         Check(ClusterTopology.FormatMemory(8L << 30) == "8GB" && ClusterTopology.FormatMemory(512L << 20) == "512MB" && ClusterTopology.FormatMemory(100) == "100B"
               && ClusterTopology.FormatMemory(1536L << 20) == "1536MB" && ClusterTopology.FormatMemory(0) == "0B", "sizes written in the largest exact unit");
 
-        var lan = ClusterTopology.Parse(ClusterLanJson);
-        Check(lan.WorldSize == 4 && lan.Nodes.Count == 3 && lan.Place(1) == (0, 1) && lan.Place(2) == (1, 0) && lan.Place(3) == (2, 0) && lan.Ranks(0).SequenceEqual([0, 1]),
-            "ranks in file order: desk 0 and 1, mini 2, old 3");
-        Check(lan.Nodes[0].Devices.All(d => d.MemoryBytes == 8L << 30) && lan.Nodes[1].Devices[0].MemoryBytes == 8L << 30 && lan.Nodes[2].Devices[0].MemoryBytes == 6L << 30,
-            "8GB, 8GiB and 8 GB are one size; 6GB");
-        Check(lan.Coordinator == "192.168.1.10:29500" && lan.NodeOf("DESK") == 0 && lan.NodeOf("Old") == 2 && lan.NodeOf("laptop") is null, "the first node's address coordinates; nodes found by host name");
-        Check(lan.Simulation == new ClusterSimulationSpec(7, "none"), "the simulation block");
-
-        var one = ClusterTopology.Parse("""{ "nodes": [ { "name": "solo", "gpus": [ { "device": "cpu" } ] } ] }""");
-        Check(one.WorldSize == 1 && one.Coordinator is null && one.Simulation == new ClusterSimulationSpec(1, "none"), "one device needs no links");
-
-        string Swap(string from, string to) => ClusterLanJson.Replace(from, to, StringComparison.Ordinal);
-        foreach (var (json, what, expected) in new[]
-                 {
-                     (Swap("\"gpus\": [ { \"device\": \"cuda:0\", \"memory\": \"6GB\" } ]", "\"gpu\": []"), "an unknown key", "unknown key \"gpu\""),
-                     (Swap("\"name\": \"old\"", "\"name\": \"MINI\""), "two nodes named alike", "named 'MINI'"),
-                     (Swap("\"inter-node\": \"ethernet-1g\",", ""), "two nodes without an inter-node link", "inter-node"),
-                     (Swap("\"between\": [\"desk\", \"mini\"]", "\"between\": [\"desk\", \"laptop\"]"), "an override naming no node", "laptop"),
-                     (Swap("idrak-topology/1", "idrak-topology/2"), "a newer format", "newer"),
-                     (Swap("\"memory\": \"6GB\"", "\"memory\": \"6QB\""), "a bad memory size", "not a memory size"),
-                     (Swap("\"nodes\"", "\"machines\""), "no nodes", "unknown key \"machines\""),
-                 })
         {
-            ThrowsNaming<InvalidDataException>(() => ClusterTopology.Parse(json), what, expected);
-        }
+            var lan = ClusterTopology.Parse(ClusterLanJson).Resolve(ClusterTestProviders);
+            Check(lan.WorldSize == 4 && lan.Nodes.Count == 3 && lan.Place(1) == (0, 1) && lan.Place(2) == (1, 0) && lan.Place(3) == (2, 0) && lan.Ranks(0).SequenceEqual([0, 1]),
+                "ranks in file order: desk 0 and 1, mini 2, old 3");
+            Check(lan.Nodes[0].Devices.All(d => d.MemoryBytes == 8L << 30) && lan.Nodes[1].Devices[0].MemoryBytes == 8L << 30 && lan.Nodes[2].Devices[0].MemoryBytes == 6L << 30,
+                "8GB, 8GiB and 8 GB are one size; 6GB");
+            Check(lan.Link(0, 1).Name == ClusterTopology.SameDevice && lan.Link(1, 0).Name == ClusterTopology.SameDevice, "two ranks on desk's card share same-device");
+            Check(lan.Link(0, 2) is { Name: "direct-link-10g", BandwidthBytesPerSecond: 1.25e9 } && lan.Link(1, 2).Name == "direct-link-10g", "desk and mini use their override");
+            Check(lan.Link(2, 3).Name == "ethernet-1g" && lan.Link(0, 3).Name == "ethernet-1g", "the others use the inter-node link");
+            Check(lan.Coordinator == "192.168.1.10:29500" && lan.NodeOf("DESK") == 0 && lan.NodeOf("Old") == 2 && lan.NodeOf("laptop") is null, "the first node's address coordinates; nodes found by host name");
+            Check(lan.Simulation == new ClusterSimulationSpec(7, "none"), "the simulation block");
+            Conformance.CheckTopology(lan).ThrowIfFailed();
 
-        ThrowsNaming<InvalidDataException>(() => ClusterTopology.Create([new ClusterNodeSpec("box", null, [new ClusterDeviceSpec("cuda:0", null), new ClusterDeviceSpec("cuda:1", null)])], null, null),
-            "two devices of a node without an intra-node link", "intra-node");
-        ThrowsNaming<ArgumentOutOfRangeException>(() => lan.Place(4), "a rank outside the group", "0 to 3");
-        ThrowsNaming<ArgumentException>(() => lan.Link(2, 2), "a rank's link to itself", "itself");
+            var one = ClusterTopology.Parse("""{ "nodes": [ { "name": "solo", "gpus": [ { "device": "cpu" } ] } ] }""");
+            Check(one.WorldSize == 1 && one.Coordinator is null && one.Simulation == new ClusterSimulationSpec(1, "none"), "one device needs no links");
+            var mixed = ClusterTopology.Create([new ClusterNodeSpec("box", null, [new ClusterDeviceSpec("cuda:0", null), new ClusterDeviceSpec("cuda:1", null), new ClusterDeviceSpec("cpu", 4L << 30)])], "pcie", null).Resolve(ClusterTestProviders);
+            Check(mixed.Link(0, 1).Name == "pcie" && mixed.Link(1, 2).Name == "pcie", "different devices of one node use the intra-node link");
+            Conformance.CheckTopology(mixed).ThrowIfFailed();
 
-        string path = Path.Combine(Path.GetTempPath(), $"idrak-topology-{Guid.NewGuid():N}.json");
-        File.WriteAllText(path, lan.ToJson());
-        try
-        {
-            var loaded = ClusterTopology.Load(path);
-            Check(loaded.ToJson() == lan.ToJson() && loaded.WorldSize == 4, "the written file loads back the same");
-            File.WriteAllText(path, Swap("\"seed\": 7", "\"seed\": \"seven\""));
-            ThrowsNaming<InvalidDataException>(() => ClusterTopology.Load(path), "a bad seed in a file", path, "seed");
-        }
-        finally
-        {
-            File.Delete(path);
+            string Swap(string from, string to) => ClusterLanJson.Replace(from, to, StringComparison.Ordinal);
+            foreach (var (json, what, expected) in new[]
+                     {
+                         (Swap("\"gpus\": [ { \"device\": \"cuda:0\", \"memory\": \"6GB\" } ]", "\"gpu\": []"), "an unknown key", "unknown key \"gpu\""),
+                         (Swap("\"name\": \"old\"", "\"name\": \"MINI\""), "two nodes named alike", "named 'MINI'"),
+                         (Swap("\"inter-node\": \"ethernet-1g\",", ""), "two nodes without an inter-node link", "inter-node"),
+                         (Swap("\"between\": [\"desk\", \"mini\"]", "\"between\": [\"desk\", \"laptop\"]"), "an override naming no node", "laptop"),
+                         (Swap("idrak-topology/1", "idrak-topology/2"), "a newer format", "newer"),
+                         (Swap("\"memory\": \"6GB\"", "\"memory\": \"6QB\""), "a bad memory size", "not a memory size"),
+                         (Swap("\"nodes\"", "\"machines\""), "no nodes", "unknown key \"machines\""),
+                     })
+            {
+                ThrowsNaming<InvalidDataException>(() => ClusterTopology.Parse(json), what, expected);
+            }
+
+            ThrowsNaming<InvalidDataException>(() => ClusterTopology.Create([new ClusterNodeSpec("box", null, [new ClusterDeviceSpec("cuda:0", null), new ClusterDeviceSpec("cuda:1", null)])], null, null),
+                "two devices of a node without an intra-node link", "intra-node");
+            ThrowsNaming<NotSupportedException>(() => ClusterTopology.Parse(Swap("\"inter-node\": \"ethernet-1g\"", "\"inter-node\": \"warp-drive\"")).Resolve(ClusterTestProviders), "an unregistered link", "warp-drive", "not registered");
+            ThrowsNaming<ArgumentOutOfRangeException>(() => lan.Place(4), "a rank outside the group", "0 to 3");
+            ThrowsNaming<ArgumentException>(() => lan.Link(2, 2), "a rank's link to itself", "itself");
+
+            string path = Path.Combine(Path.GetTempPath(), $"idrak-topology-{Guid.NewGuid():N}.json");
+            File.WriteAllText(path, lan.ToJson());
+            try
+            {
+                var loaded = ClusterTopology.Load(path);
+                Check(loaded.ToJson() == lan.ToJson() && loaded.WorldSize == 4, "the written file loads back the same");
+                File.WriteAllText(path, Swap("\"seed\": 7", "\"seed\": \"seven\""));
+                ThrowsNaming<InvalidDataException>(() => ClusterTopology.Load(path), "a bad seed in a file", path, "seed");
+            }
+            finally
+            {
+                File.Delete(path);
+            }
         }
     }
 

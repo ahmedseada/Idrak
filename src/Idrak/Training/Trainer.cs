@@ -197,7 +197,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
     /// k of one process with batches W times as large; a shuffling loader needs a seed, so every rank draws the same order),
     /// another batch source by batch.
     /// After each backward pass the gradients are summed across the ranks, weighted by each rank's samples
-    /// (<see cref="IGradientSync"/>; picking it by its name is not on the new design yet), so every rank updates with the gradient of the whole step; the reported losses and
+    /// (<see cref="IGradientSync"/>, the one <see cref="Abstraction.Cluster.ClusterOptions.GradientSyncName"/> names among the options' <see cref="Abstraction.Cluster.ClusterOptions.Providers"/>), so every rank updates with the gradient of the whole step; the reported losses and
     /// metrics are over every rank's samples, so every rank makes the same early-stopping decision; validation is
     /// sharded the same way; the model's buffers (batch-norm statistics) are rank 0's at every epoch's end; dropout masks
     /// differ by rank; callbacks that write files write on rank 0.
@@ -281,14 +281,14 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
         long step = 0, begun = -1;
         bool cancelled = false, present = true;
         var callbacks = Callbacks.ToArray();
-        var clusterOptions = Cluster is null ? null : ClusterOptions ?? Abstraction.Cluster.ClusterOptions.FromEnvironment();
+        var clusterOptions = Cluster is null ? null : ClusterOptions ?? Cluster.Context?.Options ?? Abstraction.Cluster.ClusterOptions.FromEnvironment();
         if (clusterOptions is { Pipelined: true })
         {
             throw new NotSupportedException("Pipeline placement (IDRAK_CLUSTER_PLACEMENT=pipeline) cuts a decoder into stages (PipelineStage; the Pretrainer trains through it); the Trainer runs with single placement.");
         }
 
         using var sync = Cluster is { } cluster
-            ? NotOnTheNewDesign.Yet<IGradientSyncProvider>($"The gradient synchronisation '{clusterOptions!.GradientSyncName}', picked by its name,").Create(cluster, Optimizer, clusterOptions)
+            ? ClusterProviders.GradientSync(clusterOptions!.Providers, clusterOptions.GradientSyncName).Create(cluster, Optimizer, clusterOptions)
             : null;
         var sharded = sync as IShardedGradientSync;                         // asked once: the update, gathers and state are its
         if (sync is not null && train is IShardableBatchSource { Seeded: false })
@@ -338,7 +338,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
 
         // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary (Plan 27, R7), so no rank
         // leaves a step the others are in; in one process the token stops the loop after the current batch, as before.
-        var agreement = Cluster is { } ranks ? NotOnTheNewDesign.Yet<IStopAgreementProvider>("The stop agreement, picked by its name,").Create(ranks, clusterOptions!) : null;
+        var agreement = Cluster is { } ranks ? ClusterProviders.StopAgreement(clusterOptions!.Providers, ranks).Create(ranks, clusterOptions) : null;
         agreement?.Reset();
         using var asks = agreement?.Watch(cancellationToken) ?? default;
         bool Cancelled() => agreement is null && cancellationToken.IsCancellationRequested;

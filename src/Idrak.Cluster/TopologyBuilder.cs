@@ -102,10 +102,17 @@ public sealed class TopologyBuilder
     private readonly Dictionary<string, string> _answers = new(StringComparer.Ordinal);
     private readonly IReadOnlyDictionary<string, string> _given;
 
-    /// <summary>A builder suggesting from <paramref name="facts"/>, with <paramref name="given"/> answered in advance (by key).</summary>
-    public TopologyBuilder(MachineFacts facts, IReadOnlyDictionary<string, string>? given = null)
+    private readonly IClusterProviders _providers;
+
+    /// <summary>
+    /// A builder suggesting from <paramref name="facts"/>, with <paramref name="given"/> answered in advance (by key); the
+    /// link profiles and failure models its answers name are checked among <paramref name="providers"/> (a run's
+    /// <see cref="ClusterOptions.Providers"/>: Idrak.Cluster's built-ins for links and failures; null: Idrak.Cluster's).
+    /// </summary>
+    public TopologyBuilder(MachineFacts facts, IReadOnlyDictionary<string, string>? given = null, IClusterProviders? providers = null)
     {
         _facts = facts ?? throw new ArgumentNullException(nameof(facts));
+        _providers = providers ?? SimulationProviders.Library;
         _given = given ?? new Dictionary<string, string>();
         foreach (string key in _given.Keys.Where(k => !KnownKey(k)))
         {
@@ -187,7 +194,7 @@ public sealed class TopologyBuilder
 
         return ClusterTopology.Create(specs, _answers.GetValueOrDefault("intra-node") is { Length: > 0 } intra ? intra : null,
             _answers.GetValueOrDefault("inter-node") is { Length: > 0 } inter ? inter : null, overrides,
-            new ClusterSimulationSpec(int.Parse(_answers["seed"], CultureInfo.InvariantCulture), _answers["failures"]));
+            new ClusterSimulationSpec(int.Parse(_answers["seed"], CultureInfo.InvariantCulture), _answers["failures"])).Resolve(_providers);
     }
 
     /// <summary>The topology file, a comment on every key (comments and trailing commas are allowed where it is read).</summary>
@@ -247,7 +254,7 @@ public sealed class TopologyBuilder
         w.Append("  },\n");
         w.Append("  \"simulation\": {\n");
         w.Append($"    \"seed\": {topology.Simulation.Seed.ToString(CultureInfo.InvariantCulture)},   // fixes jitter and faults: a simulated run replays bit for bit\n");
-        w.Append($"    \"failures\": {Q(topology.Simulation.Failures)}   // the failure model's name\n");
+        w.Append($"    \"failures\": {Q(topology.Simulation.Failures)}   // {string.Join(" | ", _providers.FailureModels.Select(f => f.Name))}\n");
         w.Append("  }\n");
         w.Append($"  // {topology.WorldSize} ranks in this order. The world size is never typed again: idrak cluster start finds this machine's node by\n");
         w.Append("  // its host name and starts its ranks; IDRAK_RANK and IDRAK_WORLD_SIZE are read only without a file.\n");
@@ -395,7 +402,7 @@ public sealed class TopologyBuilder
                 return new(key, "Seed for simulated runs?", "Fixes jitter and faults, so a simulated run replays bit for bit.", "1", null);
             case "failures":
                 return new(key, "Failure model for simulated runs?",
-                    "The failure model's name. Overridable per run.", "none", "none for a first run");
+                    $"Models: {string.Join(", ", _providers.FailureModels.Select(f => f.Name))}. Overridable per run.", "none", "none for a first run");
         }
 
         int node = int.Parse(parts[1], CultureInfo.InvariantCulture);
@@ -447,14 +454,16 @@ public sealed class TopologyBuilder
                     return value.Length == 0 || (value.LastIndexOf(':') is var colon and > 0 && int.TryParse(value.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is >= 1 and <= 65535)
                         ? null : "host:port (port 1 to 65535), or empty";
                 case "intra-node" or "inter-node":
-                    return null;                                       // a profile's name: no longer looked up (not on the new design yet)
+                    ClusterProviders.LinkProfile(_providers, value);
+                    return null;
                 case "overrides":
-                    _ = Overrides(value).Select(o => (Node(o.A), Node(o.B))).ToList();
+                    _ = Overrides(value).Select(o => (Node(o.A), Node(o.B), ClusterProviders.LinkProfile(_providers, o.Link))).ToList();
                     return null;
                 case "seed":
                     return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ? null : "a whole number";
                 case "failures":
-                    return null;                                       // a model's name: no longer looked up (not on the new design yet)
+                    return _providers.FailureModels.Any(f => f.Name.Equals(value, StringComparison.OrdinalIgnoreCase)) ? null
+                        : $"not a failure model ({string.Join(", ", _providers.FailureModels.Select(f => f.Name))})";
             }
 
             if (parts[2] == "name")
@@ -578,8 +587,14 @@ public sealed class TopologyBuilder
         return name;
     }
 
-    // The profiles' names (their rates were looked up by name, which is not on the new design yet).
-    private static string Profiles(params string[] names) => string.Join(" · ", names);
+    // The profiles' names, each with its rate where the profile handed over has one.
+    private string Profiles(params string[] names) => string.Join(" · ", names.Select(n =>
+    {
+        var profile = _providers.LinkProfiles.FirstOrDefault(p => p.Name.Equals(n, StringComparison.OrdinalIgnoreCase));
+        return profile is null ? n
+            : profile.BandwidthBytesPerSecond > 0 ? string.Create(CultureInfo.InvariantCulture, $"{n} {profile.BandwidthBytesPerSecond / 1e6:0.#} MB/s")
+            : profile is IDeviceMeasuredLink ? $"{n} measured here" : $"{n} (give a rate)";
+    }));
 
     // A JSON string, non-ASCII names kept readable.
     private static string Q(string text) => "\"" + JsonEncodedText.Encode(text, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping).Value + "\"";

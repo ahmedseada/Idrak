@@ -43,8 +43,88 @@ internal sealed class RoutedTransport : ITransport
 
     public bool Simulated => _carriers.Any(c => c.Simulated);
 
+    public static RoutedTransport Connect(TransportPlan plan, ClusterContext context, CancellationToken cancellationToken)
+    {
+        int world = plan.WorldSize, me = context.Rank;
+        // The carriers, in the order of the plan's transports (the same on every rank).
+        var carriers = new List<(string Carrier, ITransportProvider Provider, List<string> Transports)>();
+        foreach (string name in plan.Used)
+        {
+            var provider = ClusterProviders.Transport(context.Options.Providers, name);
+            string carrier = provider.Carrier;
+            int at = carriers.FindIndex(c => string.Equals(c.Carrier, carrier, StringComparison.OrdinalIgnoreCase));
+            if (at < 0)
+            {
+                carriers.Add((carrier, provider, [name]));
+            }
+            else
+            {
+                carriers[at].Transports.Add(name);
+            }
+        }
+
+        var connected = new List<ITransport>();
+        var routes = new (int, int)[world];
+        Array.Fill(routes, (-1, -1));
+        try
+        {
+            foreach (var (carrier, provider, names) in carriers)
+            {
+                int[] members = Component(plan, world, me, names);
+                if (members.Length < 2)
+                {
+                    continue;                                      // no pair of this rank rides on it
+                }
+
+                if (provider.Capabilities.CrossMachine && members[0] != 0)
+                {
+                    throw new NotSupportedException($"Transport '{carrier}' joins ranks {string.Join(", ", members)}, which leave out rank 0, the coordinator its rendezvous needs; force one transport with ClusterOptions.Transport (IDRAK_CLUSTER_TRANSPORT).");
+                }
+
+                ClusterContext sub = members.Length == world
+                    ? context
+                    : new ClusterContext(new SubsetTopology(context.Topology, members), Array.IndexOf(members, me),
+                        context.Options with { RunId = $"{context.Options.RunId ?? context.Options.Coordinator ?? "run"}.{carrier}.{string.Join('-', members)}" });
+                var transport = provider.Connect(sub, cancellationToken);
+                connected.Add(transport);
+                for (int p = 0; p < world; p++)
+                {
+                    if (p != me && Holds(names, plan[me, p].Transport))
+                    {
+                        routes[p] = (connected.Count - 1, Array.IndexOf(members, p));
+                    }
+                }
+            }
+        }
+        catch
+        {
+            foreach (var transport in connected)
+            {
+                transport.Dispose();
+            }
+
+            throw;
+        }
+
+        return new RoutedTransport(string.Join("+", carriers.Select(c => c.Carrier)), me, world, [.. connected], routes);
+    }
+
+    // Whether `names` holds `name` (case ignored).
+    private static bool Holds(List<string> names, string name)
+    {
+        foreach (string held in names)
+        {
+            if (string.Equals(held, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // The ranks joined to `rank` by pairs over `transports`, in rank order.
-    private static int[] Component(TransportPlan plan, int world, int rank, HashSet<string> transports)
+    private static int[] Component(TransportPlan plan, int world, int rank, List<string> transports)
     {
         var seen = new bool[world];
         var stack = new Stack<int>();
@@ -55,7 +135,7 @@ internal sealed class RoutedTransport : ITransport
             int a = stack.Pop();
             for (int b = 0; b < world; b++)
             {
-                if (!seen[b] && b != a && transports.Contains(plan[a, b].Transport))
+                if (!seen[b] && b != a && Holds(transports, plan[a, b].Transport))
                 {
                     seen[b] = true;
                     stack.Push(b);

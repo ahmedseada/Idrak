@@ -22,6 +22,13 @@ public static class SimulatedDevices
     /// <summary>The device kind of carved devices ("sim:0").</summary>
     public const string Kind = "sim";
 
+    /// <summary>
+    /// The device kind of carved devices (<see cref="Kind"/>): its devices are those carved so far in this process, never
+    /// listed or chosen by default. Hand it over beside the machine's own kinds (<c>ClusterOptions.DeviceKinds</c>, an
+    /// edge's device names) where a carved device's name ("sim:0") is read.
+    /// </summary>
+    public static IDeviceKind DeviceKind { get; } = new CarvedKind();
+
     private static readonly Lock Gate = new();
     private static readonly List<Carved> Devices = [];
     private static readonly Dictionary<(string Physical, long? Cap, int Slot, bool? Offload), int> Index = [];
@@ -61,20 +68,18 @@ public static class SimulatedDevices
             throw new ArgumentException($"A carved device's cap must be more than 0 bytes (got {memoryBytes}).", nameof(memoryBytes));
         }
 
-        int ordinal;
         lock (Gate)
         {
             var key = (physical.ToString(), memoryBytes, slot, offload);
-            if (!Index.TryGetValue(key, out ordinal))
+            if (!Index.TryGetValue(key, out int ordinal))
             {
                 ordinal = Devices.Count;
                 Devices.Add(new Carved(physical, memoryBytes, offload, ordinal));
                 Index[key] = ordinal;
             }
-        }
 
-        _ = ordinal;
-        throw new NotSupportedException($"A device carved from {physical} (the {Kind} kind) is not on the new design yet: the carved devices are not a device kind yet.");
+            return Devices[ordinal].Device;
+        }
     }
 
     /// <summary>
@@ -129,19 +134,80 @@ public static class SimulatedDevices
         }
     }
 
-    // One carved device: its backend is made on first use.
-    private sealed class Carved(Device physical, long? cap, bool? offload, int ordinal)
+    // The "sim" kind: one device per carving, never listed or chosen by default.
+    private sealed class CarvedKind : IDeviceKind
+    {
+        public string Name => Kind;
+
+        public string Display => "Simulated";
+
+        public string Summary => "devices carved out of a physical one, each with its own memory pool and cap (a simulated cluster)";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public IReadOnlyList<Device> Devices
+        {
+            get
+            {
+                lock (Gate)
+                {
+                    return [.. SimulatedDevices.Devices.Select(c => c.Device)];
+                }
+            }
+        }
+
+        public string? UnavailableReason => Count == 0 ? "no device has been carved yet (SimulatedDevices.Carve, or a simulated cluster run)" : null;
+
+        public string? Fix => null;
+
+        public string Why => "a simulated cluster gives each rank a device of its own, carved out of a physical one with its own memory pool and cap";
+    }
+
+    // One carved device: its backend is made on first use; its Device made once, with it.
+    private sealed class Carved : IFoundDevice
     {
         private readonly Lock _gate = new();
+        private readonly bool? _offload;
 
-        public Device Physical { get; } = physical;
+        public Carved(Device physical, long? cap, bool? offload, int ordinal)
+        {
+            Physical = physical;
+            Cap = cap;
+            _offload = offload;
+            Ordinal = ordinal;
+            Device = new Device(DeviceKind, this);
+        }
 
-        public long? Cap { get; } = cap;
+        public Device Device { get; }
+
+        public int Ordinal { get; }
+
+        public DeviceType Type => Physical.Type;
+
+        public Guid? Uuid => Physical.Found.Uuid;
+
+        public long? MemoryBytes => Cap;
+
+        public string? Driver => Physical.Found.Driver;
+
+        public bool Listed => false;
+
+        public string? Note => $"carved: {Name}";
+
+        public bool IsOpen => Backend is not null;
+
+        public Backend Open() => Start();
+
+        public Backend? OpenSeparate(SeparateBackendOptions options) => null;   // a carved device is one already
+
+        public Device Physical { get; }
+
+        public long? Cap { get; }
 
         public Backend? Backend { get; private set; }
 
         public string Name => string.Create(CultureInfo.InvariantCulture,
-            $"{Kind}:{ordinal} ({Physical}, {(Cap is { } c ? ClusterTopology.FormatMemory(c) + " cap" : "its own memory")})");
+            $"{Kind}:{Ordinal} ({Physical}, {(Cap is { } c ? ClusterTopology.FormatMemory(c) + " cap" : "its own memory")})");
 
         // Set once released (Release): the device starts no new backend.
         private bool _released;
@@ -152,7 +218,7 @@ public static class SimulatedDevices
             {
                 return _released
                     ? throw new ObjectDisposedException(Name, $"{Name} was released (SimulatedDevices.Release, or its run ended); carve a device again.")
-                    : Backend ??= Physical.CreateSeparateBackend(new SeparateBackendOptions(Name, Cap, offload));
+                    : Backend ??= Physical.CreateSeparateBackend(new SeparateBackendOptions(Name, Cap, _offload));
             }
         }
 

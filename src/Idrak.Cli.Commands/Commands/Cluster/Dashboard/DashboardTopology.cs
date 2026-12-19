@@ -30,10 +30,13 @@ internal static class DashboardTopology
         {
             ["device"] = d.Device, ["type"] = d.Type.ToString(), ["memory"] = d.MemoryBytes, ["name"] = d.Name, ["card"] = d.CardKey,
         })]),
-        // The link profiles, failure models and collectives: listing them is not on the new design yet.
-        ["links"] = new JsonArray(),
-        ["failure_models"] = new JsonArray(),
-        ["collectives"] = new JsonArray(),
+        // The link profiles, failure models and collectives the tool hands its runs (ClusterChoices.Providers).
+        ["links"] = new JsonArray([.. Idrak.Cli.Shared.ClusterChoices.Providers.LinkProfiles.OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => (JsonNode)new JsonObject
+        {
+            ["name"] = p.Name, ["bandwidth"] = p.BandwidthBytesPerSecond, ["latency_us"] = p.Latency.TotalMicroseconds,
+        })]),
+        ["failure_models"] = new JsonArray([.. Idrak.Cli.Shared.ClusterChoices.Providers.FailureModels.Select(f => f.Name).Order(StringComparer.Ordinal).Select(n => (JsonNode)n)]),
+        ["collectives"] = new JsonArray([.. Idrak.Cli.Shared.ClusterChoices.Providers.Collectives.Select(c => c.Name).Order(StringComparer.Ordinal).Select(n => (JsonNode)n)]),
         ["fault_kinds"] = new JsonArray([.. Enum.GetNames<FaultKind>().Select(n => (JsonNode)n)]),
         ["topology"] = settings.Topology is { } path ? Path.GetFullPath(path) : null,
         ["lang"] = settings.Language,
@@ -140,7 +143,12 @@ internal static class DashboardTopology
     /// </summary>
     public static JsonObject Inspect(ClusterTopology topology, MachineFacts facts, long bytes, string? path)
     {
-        var options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds } with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
+        var options = Idrak.Cli.Shared.ClusterChoices.FromEnvironment() with { Simulation = new SimulationOptions { Mode = SimulationMode.InProcess } };
+        if (!topology.Resolved)
+        {
+            topology = topology.Resolve(options.Providers);              // its links as profiles, through the tool's providers
+        }
+
         int? here = topology.NodeOf(facts.HostName);
         long? Physical(string device) => facts.Devices.FirstOrDefault(d => d.Device.Equals(device, StringComparison.OrdinalIgnoreCase))?.MemoryBytes;
         var nodes = new JsonArray();
@@ -232,7 +240,7 @@ internal static class DashboardTopology
         result["predictions"] = predictions;
         try
         {
-            var plan = NotOnTheNewDesign.Yet<TransportPlan>("Picking the transport of each pair of ranks (the transport selectors)");
+            var plan = TransportPlan.Make(topology, options);
             var transports = new JsonArray();
             for (int a = 0; a < topology.WorldSize; a++)
             {

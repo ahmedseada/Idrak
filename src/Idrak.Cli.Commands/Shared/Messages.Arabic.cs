@@ -382,6 +382,8 @@ internal static partial class Messages
             "إعادة جدول أعطال تشغيل محاكى وساعته حتى خطوة معينة، وإعادة تشغيل تلك الخطوة",
         ["Fits each link's bandwidth and latency to a run's or bench's transfers and keeps the profiles"] =
             "ضبط عرض نطاق كل رابط وزمن استجابته على النقلات المقيسة في تشغيل أو قياس، وحفظهما",
+        ["Every transport the cluster runs may use, its capabilities, and whether it is available here and why"] =
+            "كل وسائل النقل التي يمكن لتشغيل العنقود استخدامها وقدراتها، وهل هي متاحة على هذا الجهاز ولماذا",
         ["Writes the config file: default device, cache folder, model aliases"] = "كتابة ملف الإعدادات: الجهاز الافتراضي ومجلد التخزين المؤقت وأسماء النماذج المختصرة",
         ["Stores a token for the Hugging Face hub, GitHub or Kaggle where the library reads it"] = "حفظ رمز دخول لمستودع Hugging Face أو GitHub أو Kaggle حيث تقرؤه المكتبة",
         ["Removes a stored token (Hugging Face hub, GitHub or Kaggle)"] = "إزالة رمز دخول محفوظ (مستودع Hugging Face أو GitHub أو Kaggle)",

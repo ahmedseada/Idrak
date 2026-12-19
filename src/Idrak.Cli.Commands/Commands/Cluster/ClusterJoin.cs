@@ -68,7 +68,7 @@ internal static class ClusterJoin
         ClusterOptions options;
         try
         {
-            options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds };
+            options = Idrak.Cli.Shared.ClusterChoices.FromEnvironment();
         }
         catch (ArgumentException e)
         {

@@ -128,8 +128,8 @@ public static class LocalhostCluster
         ArgumentException.ThrowIfNullOrWhiteSpace(topologyPath);
         ArgumentNullException.ThrowIfNull(launch);
         string path = Path.GetFullPath(topologyPath);
-        var topology = ClusterTopology.Load(path);
         options ??= ClusterOptions.FromEnvironment();
+        var topology = ClusterTopology.Load(path).Resolve(options.Providers);   // its links as profiles, through the providers handed over
         bool simulate = node is null;
         int nodeIndex = simulate ? -1 : topology.NodeOf(node!) ?? throw new ArgumentException($"The topology {path} has no node '{node}' (nodes: {string.Join(", ", topology.Nodes.Select(n => n.Name))}).", nameof(node));
         int[] ranks = simulate ? [.. Enumerable.Range(0, topology.WorldSize)] : [.. topology.Ranks(nodeIndex)];
@@ -138,8 +138,13 @@ public static class LocalhostCluster
         string coordinator = simulate ? string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{FreePort()}") : options.Coordinator ?? topology.Coordinator
             ?? throw new InvalidOperationException($"The ranks of a real cluster meet at a coordinator: give the first node of {path} an address (host:port) or set IDRAK_COORDINATOR.");
         string run = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
-        // The check that a coordinator crossing machines has a port read the plan's transports by name: gone with them (each
-        // rank's process stops at Join, not on the new design yet).
+        var planned = options with { Coordinator = coordinator, RunId = run, Simulation = options.Simulation with { Mode = SimulationMode.Localhost } };
+        var plan = TransportPlan.Make(topology, planned);
+        if (plan.Used.Any(t => ClusterProviders.Transport(options.Providers, t).Capabilities.CrossMachine) && coordinator.EndsWith(":0", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"The coordinator {coordinator} has no port: give the first node's address a port (host:port) so every machine meets rank 0 there.");
+        }
+
         var results = new (int? Code, Queue<string> Output, Queue<string> Errors)[topology.WorldSize];
         for (int r = 0; r < results.Length; r++)
         {
@@ -374,7 +379,7 @@ public static class LocalhostCluster
     /// a node of its own); <paramref name="source"/> names it in messages.
     /// </summary>
     /// <exception cref="InvalidOperationException">No rank, or a rank, world size or node that contradicts the topology (the message names both).</exception>
-    /// <exception cref="NotSupportedException">Always after those checks for now: the transports and collectives are picked by name, not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A transport, selector, collective algorithm or link profile the run names is not among <see cref="ClusterOptions.Providers"/> (not registered).</exception>
     public static LocalhostRank Join(ClusterTopology topology, ClusterOptions options, string? source = null)
     {
         ArgumentNullException.ThrowIfNull(topology);
@@ -403,9 +408,56 @@ public static class LocalhostCluster
             WatchParent(parent, rank);
         }
 
-        // Each pair's transport was chosen by name (TransportPlan.Make, the transport selectors) and the collectives were
-        // looked up by name (Collectives.Get): not on the new design yet.
-        throw new NotSupportedException($"Rank {rank} of {path} joins over a transport and collectives picked by name: not on the new design yet.");
+        if (!topology.Resolved)
+        {
+            topology = topology.Resolve(options.Providers);               // its links as profiles, through the providers handed over
+        }
+
+        var (node, local) = topology.Place(rank);
+        var spec = topology.Nodes[node].Devices[local];
+        var physical = MeasuredLink.DeviceOf(options.Device ?? options.Simulation.CarveFrom ?? spec.Device, options.DeviceKinds);
+        var device = spec.MemoryBytes is { } cap ? SimulatedDevices.Carve(physical, cap, rank) : physical;
+        var context = new ClusterContext(topology, rank, options);
+        var plan = TransportPlan.Make(topology, options);
+        var transport = plan.Connect(context);
+        try
+        {
+            if (options.Simulation.Throttle && OnThisMachine(options.Coordinator ?? topology.Coordinator))
+            {
+                transport = ThrottledTransport.Wrap(transport, context);
+            }
+
+            // Each rank's memory, measured on its device and reported to every rank as the ranks join (plan 37, N2); a device
+            // that cannot say reports none, so no peer waits for it (its own work meets the error again).
+            long? measured;
+            try
+            {
+                measured = ClusterMemory.Measure(device);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                measured = null;
+            }
+
+            context = context with { RankMemory = ClusterMemory.Exchange(transport, measured) };
+            var collectives = ClusterProviders.Collective(options.Providers, options.CollectiveFor(topology)).Create(transport, device, context);
+            try
+            {
+                // Every rank runs rank 0's measured kernel choices, taken before this rank's work makes one (ShareTuning).
+                var shared = ChoiceSharing.Exchange(transport, device, options);
+                return new LocalhostRank(new ClusterRank(rank, device, transport, collectives, context) { SharedChoices = shared }, plan);
+            }
+            catch
+            {
+                collectives.Dispose();
+                throw;
+            }
+        }
+        catch
+        {
+            transport.Dispose();
+            throw;
+        }
     }
 
     /// <summary>

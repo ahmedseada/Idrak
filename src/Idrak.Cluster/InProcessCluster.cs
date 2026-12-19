@@ -86,7 +86,8 @@ public static class InProcessCluster
 {
     /// <summary>Runs <paramref name="work"/> on every rank of <paramref name="topology"/> and waits for them all.</summary>
     /// <exception cref="NotSupportedException">
-    /// Always for now: the run picks its transport and collectives by name, which is not on the new design yet.
+    /// A transport, selector, collective algorithm, failure model or link profile the run names is not among
+    /// <see cref="ClusterOptions.Providers"/> (not registered), or the transports cannot join a pair.
     /// </exception>
     public static ClusterRunResult Run(IClusterTopology topology, ClusterOptions? options, Action<ClusterRank> work) => Run(topology, options, work, null);
 
@@ -106,6 +107,10 @@ public static class InProcessCluster
             Coordinator = run,
             Simulation = (options?.Simulation ?? new SimulationOptions()) with { Mode = SimulationMode.InProcess },
         };
+        if (topology is ClusterTopology { Resolved: false } named)
+        {
+            topology = named.Resolve(options.Providers);                // its links as profiles, through the providers handed over
+        }
 
         // The cluster advisor's measurement, decided once for the run before any rank starts (plan 23, C8c): set, or on while
         // someone listens for suggestions now. Every rank takes it from its context, and the event log keeps it for a replay.
@@ -127,12 +132,60 @@ public static class InProcessCluster
         }
     }
 
-    // The plan chose each pair's transport by name (TransportPlan.Make, the transport selectors, Transports.Get) and the
-    // collectives were looked up by name (Collectives.Get): not on the new design yet, so a run stops here, before any device
-    // is carved. RunRanks below runs the ranks once a transport and collectives are given.
-    private static ClusterRunResult Start(IClusterTopology topology, ClusterOptions options, Action<ClusterRank> work, bool steered = false) =>
-        throw new NotSupportedException($"An in-process cluster run ({topology.WorldSize} ranks{(steered ? ", steered" : "")}, transport '{options.Transport}') "
-                                        + "picks its transport and collectives by name: not on the new design yet.");
+    // The run on its ranks: each pair's transport by the plan (the transports handed over, ClusterOptions.Providers; "sim"
+    // unless one is forced or the selector picks others), the collectives the options name among those handed over, and
+    // a device carved for each rank.
+    private static ClusterRunResult Start(IClusterTopology topology, ClusterOptions options, Action<ClusterRank> work, bool steered = false)
+    {
+        var plan = TransportPlan.Make(topology, options);
+        // One transport for every pair, or (phase C5) several routed per pair, each carrier connected once.
+        string? transportName = plan.Single ?? (plan.Used.Count == 0
+            ? (string.Equals(options.Transport, "auto", StringComparison.OrdinalIgnoreCase) ? "sim" : options.Transport)
+            : null);
+        var transports = transportName is null ? null : ClusterProviders.Transport(options.Providers, transportName);
+        string failures = options.Simulation.Failures ?? topology.Simulation.Failures;
+        if (steered && !string.Equals(transportName, "sim", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException($"A run steered live (paused, stopped, faults injected) needs the sim transport; this run uses '{transportName ?? string.Join("+", plan.Used)}': "
+                                            + "set IDRAK_CLUSTER_TRANSPORT=auto (or sim).");
+        }
+
+        if (!string.Equals(transportName, "sim", StringComparison.OrdinalIgnoreCase) && !string.Equals(failures, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException($"Faults ('{failures}') are injected by the sim transport; this run uses '{transportName ?? string.Join("+", plan.Used)}': set IDRAK_CLUSTER_FAILURES=none, or let the selector choose sim.");
+        }
+
+        var collectives = ClusterProviders.Collective(options.Providers, options.CollectiveFor(topology));
+        int world = topology.WorldSize;
+        var devices = new Device[world];
+        for (int r = 0; r < world; r++)
+        {
+            var (node, local) = topology.Place(r);
+            var spec = topology.Nodes[node].Devices[local];
+            devices[r] = SimulatedDevices.Carve(MeasuredLink.DeviceOf(options.Simulation.CarveFrom ?? spec.Device, options.DeviceKinds), spec.MemoryBytes, r);
+        }
+
+        // The run's carved devices are given back when it ends (SimulationOptions.ReleaseDevices): their backends disposed,
+        // their memory returned to the physical device, after the ranks stop following rank 0's choices.
+        ChoiceSharing.Following? shared = null;
+        try
+        {
+            // Every rank runs rank 0's measured kernel choices, followed before any rank's thread makes one (ShareTuning).
+            shared = ChoiceSharing.Follow(devices, options);
+
+            // Each rank's memory, measured on its carved device as the ranks join (plan 37, N2): every rank's context holds them all.
+            var memory = Measure(devices);
+            return RunRanks(topology, options, work, plan, transports, collectives, devices, shared, memory);
+        }
+        finally
+        {
+            shared?.Dispose();
+            if (options.Simulation.ReleaseDevices)
+            {
+                ReleaseDevices(devices);
+            }
+        }
+    }
 
     // Each device's free memory now (ClusterMemory.Measure); null for one that cannot say (its rank's thread meets the error again).
     private static long?[] Measure(Device[] devices)
@@ -175,7 +228,7 @@ public static class InProcessCluster
         }
     }
 
-    private static ClusterRunResult RunRanks(IClusterTopology topology, ClusterOptions options, Action<ClusterRank> work, ITransportProvider transports,
+    private static ClusterRunResult RunRanks(IClusterTopology topology, ClusterOptions options, Action<ClusterRank> work, TransportPlan plan, ITransportProvider? transports,
                                         ICollectivesProvider collectives, Device[] devices, ChoiceSharing.Following shared, long?[] memory)
     {
         int world = devices.Length;
@@ -195,7 +248,7 @@ public static class InProcessCluster
                 ClusterRank? me = null;
                 try
                 {
-                    transport = transports.Connect(context);
+                    transport = transports is not null ? transports.Connect(context) : plan.Connect(context);
                     SimStepper? stepper = null;
                     if (transport is SimTransport sim)
                     {

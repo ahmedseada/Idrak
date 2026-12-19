@@ -432,7 +432,7 @@ internal abstract partial class DesktopTests : Tests
             // The replay of the steered run through the step after the fault: the same faults and clocks, bit for bit.
             long through = at + 1;
             Check(through <= last, $"the run passed step {through}");
-            var options = ClusterOptions.FromEnvironment();
+            var options = ClusterOptions.FromEnvironment(new ClusterOptions { Providers = ClusterBuiltInProviders, DeviceKinds = Idrak.Gpu.BuiltInDevices.All });
             ClusterRunResult Replay(string name, EventLog? steering)
             {
                 void Work(ClusterRank rank)
@@ -627,7 +627,7 @@ internal abstract partial class DesktopTests : Tests
             }
 
             var shape = ClusterTopology.Create([new ClusterNodeSpec("box", string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{port}"),
-                [new ClusterDeviceSpec("cpu", null), new ClusterDeviceSpec("cpu", null)])], null, null);
+                [new ClusterDeviceSpec("cpu", null), new ClusterDeviceSpec("cpu", null)])], null, null).Resolve(ClusterBuiltInProviders);
             string topology = Path.Combine(folder, "box.json"), run = Path.Combine(folder, "run");
             File.WriteAllText(topology, shape.ToJson());
             using (var output = new StringWriter(CultureInfo.InvariantCulture))

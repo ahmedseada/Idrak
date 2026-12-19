@@ -75,7 +75,7 @@ internal sealed class ClusterReplayCommand : Command
         ClusterTopology topology;
         try
         {
-            topology = ClusterTopology.Load(path);
+            topology = ClusterTopology.Load(path).Resolve(Idrak.Cli.Shared.ClusterChoices.Providers);
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or FileNotFoundException or DirectoryNotFoundException)
         {
@@ -94,7 +94,7 @@ internal sealed class ClusterReplayCommand : Command
         IReadOnlyList<Fault> schedule;
         try
         {
-            schedule = NotOnTheNewDesign.Yet<IReadOnlyList<Fault>>($"Picking the failure model '{failures}' (seed {seed}, through step {step}) by its name");
+            schedule = ClusterReplay.Schedule(topology, failures, seed, step, Idrak.Cli.Shared.ClusterChoices.Providers);
         }
         catch (NotSupportedException e)
         {

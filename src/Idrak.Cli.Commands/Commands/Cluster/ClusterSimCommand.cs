@@ -37,7 +37,7 @@ internal static class ClusterSession
             return null;
         }
 
-        var joined = LocalhostCluster.Join();
+        var joined = LocalhostCluster.Join(Idrak.Cli.Shared.ClusterChoices.FromEnvironment());
         Current = joined.Rank;
         return new Leave(joined);
     }
@@ -382,7 +382,7 @@ internal sealed class ClusterSimCommand : Command
         ClusterOptions options;
         try
         {
-            options = ClusterOptions.FromEnvironment() with { DeviceKinds = Health.Machine.Kinds } with { Topology = path };
+            options = Idrak.Cli.Shared.ClusterChoices.FromEnvironment() with { Topology = path };
         }
         catch (ArgumentException e)
         {
@@ -462,7 +462,7 @@ internal sealed class ClusterSimCommand : Command
 
         try
         {
-            var topology = ClusterTopology.Load(path);
+            var topology = ClusterTopology.Load(path).Resolve(Idrak.Cli.Shared.ClusterChoices.Providers);
 
             if (options.Stages is { } count && topology.WorldSize % count != 0)
             {
@@ -556,8 +556,10 @@ internal sealed class ClusterSimCommand : Command
         ProfileOptions profileOptions;
         try
         {
-            var probes = ProfileProbes.All.Where(p => !p.Intrusive || p.Name == "kernels").Select(p => p.Name).ToList();
-            profileOptions = ProfileOptions.FromEnvironment(new ProfileOptions { WarmRuns = 1, Probes = probes });
+            // The library's probes and the cluster's own (Idrak.Cluster's "cluster", Idrak.Network's "network"), handed over.
+            IProfileProbe[] added = [Idrak.Cluster.Diagnostics.ClusterProfiling.Probe, Idrak.Networking.Diagnostics.NetworkProfiling.Probe];
+            var probes = ProfileProbes.All.Where(p => !p.Intrusive || p.Name == "kernels").Concat(added).Select(p => p.Name).ToList();
+            profileOptions = ProfileOptions.FromEnvironment(new ProfileOptions { WarmRuns = 1, Probes = probes, Added = added });
         }
         catch (ArgumentException e)
         {

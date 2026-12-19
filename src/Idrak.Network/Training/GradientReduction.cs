@@ -10,8 +10,8 @@ using Idrak.Networking.Compression;
 namespace Idrak.Networking.Training;
 
 /// <summary>"all-reduce": every step's gradients summed across the ranks, a bucket at a time, each sent while the backward pass goes on.</summary>
-/// <param name="compression">How each bucket is compressed on its way (it was looked up by the options' name).</param>
-public sealed class AllReduceSyncProvider(IGradientCompression compression) : IGradientSyncProvider
+/// <param name="compression">How each bucket is compressed on its way; null: the one the options name (<see cref="ClusterOptions.CompressionName"/>, <see cref="GradientCompressions.Of"/>).</param>
+public sealed class AllReduceSyncProvider(IGradientCompression? compression = null) : IGradientSyncProvider
 {
     /// <summary>"all-reduce".</summary>
     public string Name => "all-reduce";
@@ -23,7 +23,7 @@ public sealed class AllReduceSyncProvider(IGradientCompression compression) : IG
     /// <exception cref="ArgumentException">The options shard the state (all-reduce keeps every rank's state whole).</exception>
     public IGradientSync Create(ICollectives collectives, Optimizer optimizer, ClusterOptions options) =>
         options.Shard == ShardMode.None
-            ? new GradientReduction(collectives, optimizer, options, compression)
+            ? new GradientReduction(collectives, optimizer, options, compression ?? GradientCompressions.Of(options.CompressionName))
             : throw new ArgumentException($"all-reduce keeps every rank's state whole; IDRAK_CLUSTER_SHARD={options.Shard.ToString().ToLowerInvariant()} needs the sharded "
                                           + "synchronisation (leave IDRAK_CLUSTER_GRADIENT_SYNC unset, or name sharded).", nameof(options));
 }

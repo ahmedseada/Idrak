@@ -12,16 +12,17 @@ namespace Idrak.Cluster;
 public static class ClusterReplay
 {
     /// <summary>
-    /// The faults the failure model <paramref name="failures"/> (a model's name) draws on <paramref name="topology"/> from
-    /// <paramref name="seed"/> for steps 0 to <paramref name="throughStep"/>, without running anything: the schedule a run
-    /// of the seed injects. The model was looked up by its name, which is not on the new design yet.
+    /// The faults the failure model <paramref name="failures"/> (a model's name, among <paramref name="providers"/>' failure
+    /// models) draws on <paramref name="topology"/> from <paramref name="seed"/> for steps 0 to <paramref name="throughStep"/>,
+    /// without running anything: the schedule a run of the seed injects.
     /// </summary>
-    /// <exception cref="NotSupportedException">Always for now: a failure model by name is not on the new design yet.</exception>
-    public static IReadOnlyList<Fault> Schedule(IClusterTopology topology, string failures, int seed, long throughStep)
+    /// <exception cref="NotSupportedException">The model is not handed over (not registered): the message names those handed over.</exception>
+    public static IReadOnlyList<Fault> Schedule(IClusterTopology topology, string failures, int seed, long throughStep, IClusterProviders providers)
     {
         ArgumentNullException.ThrowIfNull(topology);
+        ArgumentNullException.ThrowIfNull(providers);
         ArgumentOutOfRangeException.ThrowIfNegative(throughStep);
-        throw new NotSupportedException($"The failure model '{failures}' (seed {seed}): a failure model by name is not on the new design yet.");
+        return FaultInjector.Schedule(ClusterProviders.FailureModel(providers, failures), topology, seed, throughStep);
     }
 
     /// <summary>

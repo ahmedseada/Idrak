@@ -99,18 +99,18 @@ public sealed class FineTuningSession : IDisposable
         }
     }
 
-    // Picking the gradient syncs and compressions by the cluster options is not on the new design yet: the library's
-    // all-reduce with the "none" compression is constructed directly, and options that pick another (sharded, local SGD,
-    // top-k) stop.
+    // The gradient synchronisation the cluster options name (GradientSyncName: all-reduce, local SGD, sharded; its compression
+    // by CompressionName) among the run's providers (ClusterOptions.Providers).
     private static IGradientSync GradientSyncFor(ICollectives collectives, Optimizer optimizer, ClusterOptions options) =>
-        options.GradientSyncName == "all-reduce" && options.CompressionName == "none"
-            ? new AllReduceSyncProvider(new PlainCompression()).Create(collectives, optimizer, options)
-            : throw new NotSupportedException($"The gradient sync '{options.GradientSyncName}' with the '{options.CompressionName}' compression, picked by the cluster options, is not on the new design yet.");
+        ClusterProviders.GradientSync(options.Providers, options.GradientSyncName).Create(collectives, optimizer, options);
 
-    // Picking the stop agreements for the collectives is not on the new design yet: the library's all-reduce agreement
-    // (what the pick fell back on) is constructed directly.
-    private static IStopAgreement StopAgreementFor(ICollectives collectives, ClusterOptions? options) =>
-        new AllReduceStopAgreement(collectives, options ?? collectives.Context?.Options ?? ClusterOptions.FromEnvironment());
+    // The stop agreement of the collectives: the one the run's providers give for them (ClusterOptions.Providers: "shared"
+    // for an in-process simulated cluster's ranks when handed over, else "all-reduce").
+    private static IStopAgreement StopAgreementFor(ICollectives collectives, ClusterOptions? options)
+    {
+        var o = options ?? collectives.Context?.Options ?? ClusterOptions.FromEnvironment();
+        return ClusterProviders.StopAgreement(o.Providers, collectives).Create(collectives, o);
+    }
 
     // What a run sets up before its steps (FineTuner.Train's order): the image side, adapters (resumed), the trained
     // parameters, FP8 copies, the optimizer, the cluster's sync (its optimizer state loaded) and its start. Begin follows,
