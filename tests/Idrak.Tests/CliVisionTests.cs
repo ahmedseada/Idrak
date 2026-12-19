@@ -12,7 +12,7 @@ internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] CliVisionGroup =
     [
-        ("cli vision: the PNG and Netpbm encoders write PNG and PGM that their codecs read back exactly; explain knows every step; kernels lists the vision operations", CliVisionBasics),
+        ("cli vision: the image encoders write PNG and PGM that the codecs read back exactly, by the files' extensions (an unknown extension refused, not registered); explain knows every step; kernels lists the vision operations", CliVisionBasics),
     ];
 
     private static void CliVisionBasics(Device device)
@@ -23,18 +23,12 @@ internal abstract partial class DesktopTests : Tests
         {
             // PNG (grey and colour) and binary PGM/PPM: the codecs read back the same 8-bit levels.
             var random = new Random(4);
-            var png = new PngEncoder();
-            var pngCodec = new PngCodec();
-            foreach (var (channels, name, encoder, codec) in new (int, string, IImageEncoder, IImageCodec)[]
-                     {
-                         (1, "grey.png", png, pngCodec), (3, "colour.png", png, pngCodec), (1, "grey.pgm", new NetpbmEncoder(), new NetpbmCodec()),
-                         (3, "colour.ppm", new NetpbmEncoder(), new NetpbmCodec()),
-                     })
+            foreach (var (channels, name) in new[] { (1, "grey.png"), (3, "colour.png"), (1, "grey.pgm"), (3, "colour.ppm") })
             {
                 var pixels = Enumerable.Range(0, channels * 5 * 7).Select(_ => random.Next(256) / 255f).ToArray();
                 string path = Path.Combine(folder, name);
-                File.WriteAllBytes(path, encoder.Encode(new ImageData(pixels, channels, 5, 7)));
-                var read = codec.Decode(File.ReadAllBytes(path));
+                ImageFileFormats.Save(path, new ImageData(pixels, channels, 5, 7));
+                var read = ImageFileFormats.Decode(path);
                 Check(read.Channels == channels && read.Height == 5 && read.Width == 7 && read.Pixels.Zip(pixels).All(p => MathF.Abs(p.First - p.Second) < 1e-6f),
                     $"{name}: read back as written");
             }
@@ -50,12 +44,14 @@ internal abstract partial class DesktopTests : Tests
                     pixels[i] = (i % 3 == 0 ? random.Next(256) : (x * 3 + y * 2 + random.Next(4)) % 256) / 255f;
                 }
 
-                var read = pngCodec.Decode(png.Encode(new ImageData(pixels, channels, height, width)));
+                var read = ImageFileFormats.Decode(ImageFileFormats.EncoderNamed("png").Encode(new ImageData(pixels, channels, height, width)));
                 Check(read.Channels == channels && read.Height == height && read.Width == width && read.Pixels.Zip(pixels).All(p => MathF.Abs(p.First - p.Second) < 1e-6f),
                     $"a {width} x {height} PNG of {channels} channels: read back as written");
             }
 
             Check(Idrak.Imaging.PngEncoder.Crc(0xFFFFFFFFu, "123456789"u8) == ~0xCBF43926u, "CRC-32's check value (the sliced tables and the byte tail)");
+            Check(ImageFileFormats.Encoders.Select(e => e.Name).SequenceEqual(["png", "jpeg", "netpbm"]), "the library's encoders");
+            ExpectRefusal<NotSupportedException>(() => ImageFileFormats.Save(Path.Combine(folder, "x.tiff"), new ImageData(new float[4], 1, 2, 2)), "not registered", "an unknown extension");
 
             // explain: the normalize step is known (no step built just to count it).
             string network = Path.Combine(folder, "normalized.json");

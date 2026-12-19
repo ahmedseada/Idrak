@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("data loaders: views (subset, shuffle, split, concat) read the right samples and train like the copied Dataset", LoaderViews),
         ("data loaders: the streamed CSV source reads Dataset.LoadCsv's samples, in order as a stream, and trains to the same weights", LoaderCsv),
         ("data loaders: PNG (every depth, palette, interlaced), BMP and Netpbm decode as independent encoders wrote them", LoaderCodecs),
+        ("data loaders: the image folder source with transforms trains like its in-memory Dataset", LoaderImageFolder),
         ("data loaders: image transforms flip, shift, rotate and add noise as computed directly, seeded by epoch and sample", LoaderTransforms),
         ("data loaders: token files and .npy arrays are memory-mapped, read in their own element types, and train like the same samples in memory", LoaderMappedFiles),
         ("data loaders: a stream is batched in order or shuffled in a buffer, counted after an epoch, and trains like a Dataset", LoaderStreams),
@@ -563,6 +564,83 @@ internal abstract partial class Tests
 
             float ink = new ImageData(line, 1, 280, 280).Resize(1, 28, 28).Sum();
             Check(MathF.Abs(ink - 3f * 201 / 100) < 1e-3f, $"shrink: a 3-pixel line at x = {left} keeps its ink ({ink:F3} of {3f * 201 / 100:F3})");
+        }
+    }
+
+    // Three classes of 8x8 drawings (a bar, a column, a dot) in PGM, PNG and BMP, some of other sizes.
+    internal static string ImageFolder(string root, int perClass)
+    {
+        string[] classes = ["bar", "column", "dot"];
+        var random = new Random(4);
+        for (int c = 0; c < classes.Length; c++)
+        {
+            Directory.CreateDirectory(Path.Combine(root, classes[c], "more"));
+            for (int n = 0; n < perClass; n++)
+            {
+                int size = n % 5 == 4 ? 10 : 8, at = random.Next(2, 6);
+                var pixels = new byte[size * size];
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        bool on = c == 0 ? y == at : c == 1 ? x == at : Math.Abs(x - at) + Math.Abs(y - at) <= 1;
+                        pixels[y * size + x] = (byte)(on ? 200 + random.Next(55) : random.Next(40));
+                    }
+                }
+
+                string name = Path.Combine(root, classes[c], n % 7 == 6 ? "more" : "", $"{n:D3}");
+                switch (n % 3)
+                {
+                    case 0:
+                        File.WriteAllBytes(name + ".pgm", [.. Encoding.ASCII.GetBytes($"P5\n{size} {size}\n255\n"), .. pixels]);
+                        break;
+                    case 1:
+                        File.WriteAllBytes(name + ".png", GrayPng(pixels, size, size));
+                        break;
+                    default:
+                        File.WriteAllBytes(name + ".bmp", TestBmp(size, size, 24, false, (x, y) => (pixels[y * size + x], pixels[y * size + x], pixels[y * size + x])));
+                        break;
+                }
+            }
+
+            File.WriteAllText(Path.Combine(root, classes[c], "notes.txt"), "not an image");
+        }
+
+        return root;
+    }
+
+    internal static void LoaderImageFolder(Device device)
+    {
+        string folder = TempFolder();
+        try
+        {
+            string root = ImageFolder(Path.Combine(folder, "images"), 24);
+            var images = new ImageFolderSource(root, 1, 8, 8);
+            Check(images.Classes.SequenceEqual(["bar", "column", "dot"]) && images.Count == 72, $"{images.Count} images of {string.Join(", ", images.Classes)}");
+            Check(images.FeatureShape.SequenceEqual([1, 8, 8]) && images.TargetShape.SequenceEqual([3]), "the shapes");
+
+            // The pixels of one PGM file, and its one-hot class.
+            var x = new float[64];
+            var y = new float[3];
+            int pgm = images.Files.ToList().FindIndex(f => f.EndsWith("column" + Path.DirectorySeparatorChar + "000.pgm", StringComparison.Ordinal));
+            images.Read(pgm, x, y);
+            var bytes = File.ReadAllBytes(images.Files[pgm])[^64..];
+            AssertClose([.. bytes.Select(b => b / 255f)], x, 1e-6f, "a PGM image's pixels");
+            AssertClose([0, 1, 0], y, 0, "its class");
+
+            var memory = Dataset.FromSource(images, targetNames: images.Classes);
+            Check(memory.TargetNames.SequenceEqual(images.Classes) && memory.FeatureShape.SequenceEqual([1, 8, 8]), "the in-memory copy");
+            ISampleTransform[] transforms = [new RandomFlip(), new RandomShift(1), new RandomRotation(10), new GaussianNoise(0.02f)];
+            SameTraining(images, memory, device, "image folder source with transforms", transforms);
+
+            // Unlabelled images, as predict reads them.
+            var unlabelled = new ImageFolderSource(images.Files.Take(5).ToList(), 1, 8, 8);
+            Check(unlabelled.TargetShape.SequenceEqual([0]) && unlabelled.Labels is null && Dataset.FromSource(unlabelled).Count == 5, "unlabelled images");
+            Throws<DirectoryNotFoundException>(() => _ = new ImageFolderSource(Path.Combine(folder, "nowhere"), 1, 8, 8), "a missing folder");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
         }
     }
 
