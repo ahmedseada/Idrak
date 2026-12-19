@@ -77,6 +77,113 @@ internal static class ScanTransforms
             ? (((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f, (rgb & 255) / 255f)
             : throw new ArgumentException($"tint's color is RRGGBB in hexadecimal (f2e6c4), not '{text}'.");
     }
+
+    /// <summary>
+    /// The library's scan degradations, in the order they are asked (LibraryScans: after the transforms a caller hands
+    /// over and the library's Pillow ones): rotate, perspective, noise, speckle, dropout, fade, tint, stain, lowres and bleed.
+    /// </summary>
+    internal static IReadOnlyList<IImageTransform> All { get; } = Array.AsReadOnly<IImageTransform>(
+    [
+            new Effect("rotate", "rotate=DEG: turn the page DEG degrees (-180 to 180) counterclockwise about its centre (bilinear, same size); fill=V the grey level of the corners it uncovers (the paper's, measured, unless given)",
+                ["fill"], s => Check(s, -180, 180, "fill"), (i, s) => ScanImageOps.Rotate(i, s.Number(), Fill(s)))
+            {
+                Label = "Rotate", Parameters = [Number("Degrees", -180, 180, 0.1, "a scan is rarely more than a few degrees off; 90 or 180 for a page fed sideways or upside down"), FillInput],
+            },
+            new Effect("perspective", "perspective=S: move each corner up to S of the page's size (a photographed page); seed=N, fill=V as rotate",
+                ["seed", "fill"], s => Check(s, 0, 0.25, "fill"), (i, s) => ScanImageOps.Perspective(i, s.Number(), Seed(s), Fill(s)))
+            {
+                Label = "Perspective", Parameters = [Number("Corner shift, share of the size", 0, 0.25, 0.005, "0.01 to 0.03 for a phone photo"), SeedInput, FillInput],
+            },
+            new Effect("noise", "noise=SIGMA: add grain, normal with SIGMA grey levels (0 to 100); seed=N",
+                ["seed"], s => Check(s, 0, 100), (i, s) => ScanImageOps.Noise(i, s.Number(), Seed(s)))
+            {
+                Label = "Grain (noise)", Parameters = [Number("Strength, grey levels", 0, 100, 0.5, "2 to 8 for a scanner"), SeedInput],
+            },
+            new Effect("speckle", "speckle=N: N specks a megapixel (dust, toner), up to size=R pixels across (1.5); seed=N",
+                ["seed", "size"], s => { Check(s, 0, 100000); Size(s); }, (i, s) => ScanImageOps.Speckle(i, s.Number(), Size(s), Seed(s)))
+            {
+                Label = "Specks", Parameters = [Number("Specks a megapixel", 0, 100000, 10, "dust and toner"), SeedInput,
+                    new ImageTransformParameter("size", "Largest speck radius, pixels", ImageTransformInput.Number) { Min = 0.3, Max = 20, Step = 0.1, Optional = true }],
+            },
+            new Effect("dropout", "dropout=D: worn ink: patches over about D of the page (0 to 0.6) lose part of their ink, strength=S (0.85) at most, up to size=R pixels across (6), so strokes break and letters thin while staying readable; the paper is left as it is; seed=N",
+                ["seed", "size", "strength"], s => { Check(s, 0, 0.6); PatchSize(s); Strength(s); }, (i, s) => ScanImageOps.Dropout(i, s.Number(), PatchSize(s), Strength(s), Seed(s)))
+            {
+                Label = "Worn ink (dropout)", Parameters = [Number("Share of the page", 0, 0.6, 0.01, "0.05 to 0.25: broken strokes, thinned letters"), SeedInput,
+                    new ImageTransformParameter("size", "Largest patch, pixels", ImageTransformInput.Number) { Min = 1, Max = 60, Step = 0.5, Optional = true },
+                    new ImageTransformParameter("strength", "Ink taken at most", ImageTransformInput.Number) { Min = 0, Max = 1, Step = 0.05, Optional = true }],
+            },
+            new Effect("fade", "fade=F: ink lightened toward the paper by F (0 to 0.95); uneven=U (0 to 1) varies it over the page, smoothly; seed=N",
+                ["seed", "uneven"], s => { Check(s, 0, 0.95); Uneven(s); }, (i, s) => ScanImageOps.Fade(i, s.Number(), Uneven(s), Seed(s)))
+            {
+                Label = "Faded ink", Parameters = [Number("Fading", 0, 0.95, 0.01, "0.3 to 0.6 for an old letter"), SeedInput,
+                    new ImageTransformParameter("uneven", "Unevenness", ImageTransformInput.Number) { Min = 0, Max = 1, Step = 0.05, Optional = true }],
+            },
+            new Effect("tint", "tint=A: paper and ink multiplied toward color=RRGGBB (f2e6c4, old paper) by A (0 to 1)",
+                ["color"], s => { Check(s, 0, 1); Color(s); }, (i, s) => ScanImageOps.Tint(i, s.Number(), Color(s)))
+            {
+                Label = "Paper tint", Parameters = [Number("Strength", 0, 1, 0.05, ""),
+                    new ImageTransformParameter("color", "Paper colour, RRGGBB", ImageTransformInput.Choice) { Choices = ["f2e6c4", "eee8d5", "e8dcc0", "f5f0e6", "dfe6ee"], Optional = true }],
+            },
+            new Effect("stain", "stain=N: N soft stains with darker rims (coffee, water), opacity=A (0.25); seed=N",
+                ["seed", "opacity"], s => { Count(s); Opacity(s); }, (i, s) => ScanImageOps.Stain(i, Count(s), Opacity(s), Seed(s)))
+            {
+                Label = "Stains", Parameters = [new ImageTransformParameter("", "Stains", ImageTransformInput.Integer) { Min = 0, Max = 50, Step = 1 }, SeedInput,
+                    new ImageTransformParameter("opacity", "Opacity", ImageTransformInput.Number) { Min = 0, Max = 1, Step = 0.05, Optional = true }],
+            },
+            new Effect("lowres", "lowres=F: scan at F of the resolution (0.1 to 1: shrunk by area, then back to size, bilinear)",
+                [], s => Check(s, 0.1, 1), (i, s) => ScanImageOps.LowResolution(i, s.Number()))
+            {
+                Label = "Low resolution", Parameters = [Number("Share of the resolution", 0.1, 1, 0.05, "0.5 is a 150 dpi page scanned at 75")],
+            },
+            new Effect("bleed", "bleed=A: the page's mirror image showing through by A (0 to 1), blurred spread=R pixels (2): ink on the back of thin paper",
+                ["spread"], s => { Check(s, 0, 1); BleedBlur(s); }, (i, s) => ScanImageOps.BleedThrough(i, s.Number(), BleedBlur(s)))
+            {
+                Label = "Bleed-through", Parameters = [Number("Strength", 0, 1, 0.05, "0.1 to 0.3"),
+                    new ImageTransformParameter("spread", "Blur, pixels", ImageTransformInput.Number) { Min = 0, Max = 50, Step = 0.5, Optional = true }],
+            },
+    ]);
+
+    /// <summary>The library's scan profiles of these degradations: clean, office, old, pale, worn and fax (LibraryScans).</summary>
+    internal static readonly (string Name, string Text, string Summary)[] Profiles =
+    [
+        // Each page draws one profile. Real scans are mostly straight: a page is turned in about one case in six over the
+        // seven looks (none never, clean and pale 10 %, worn 15 %, fax 25 %, office and old 30 %), and by little.
+        ("clean", "rotate=-0.4..0.4@0.1,jpeg=75..95@0.5", "a careful scan: rarely a slight turn, light JPEG"),
+        ("office",
+            "rotate=-1.5..1.5@0.3,perspective=0..0.015@0.1,blur=0.3..1@0.5,noise=2..7@0.6,lowres=0.5..0.9@0.35,jpeg=40..90@0.7",
+            "an office scanner or a phone: sometimes a turn, rarely perspective, blur, grain, lower resolution, JPEG"),
+        ("old",
+            "tint=0.2..0.6@0.8,stain=1..4@0.4,fade=0.2..0.6@0.8,uneven=0..0.6,bleed=0.05..0.25@0.35,dropout=0.02..0.12@0.4,rotate=-2.0..2.0@0.3,speckle=20..400@0.6,blur=0.4..1.2@0.6,noise=3..9@0.6,lowres=0.4..0.8@0.5,jpeg=35..80@0.7",
+            "an old letter: tinted, stained paper, faded, uneven and worn ink, bleed-through, specks, sometimes a turn, blur, grain, low resolution, JPEG"),
+        ("pale",
+            "fade=0.45..0.8,uneven=0.2..0.8,tint=0.1..0.4@0.5,blur=0.3..0.8@0.4,rotate=-0.8..0.8@0.1,noise=2..6@0.5,jpeg=50..90@0.6",
+            "faint ink over the whole page, lighter in places (a pale copy or a weak printer)"),
+        ("worn",
+            "dropout=0.05..0.25,size=3..8,fade=0.15..0.5@0.6,uneven=0..0.6,speckle=50..300@0.5,blur=0.3..0.9@0.4,rotate=-1.0..1.0@0.15,jpeg=50..90@0.5",
+            "worn ink: broken strokes and thinned letters, patchy fading, specks"),
+        ("fax",
+            "rotate=-1.2..1.2@0.25,lowres=0.5..0.75,binarize=150..190,speckle=50..400@0.7",
+            "a fax: black and white at low resolution, with broken strokes and specks, now and then turned"),
+    ];
+
+    /// <summary>A library degradation: its name, summary, option keys, check and step (as the library's Pillow transforms are made).</summary>
+    internal sealed class Effect(string name, string summary, string[] keys, Action<ImageTransformStep> check, Func<ImageData, ImageTransformStep, ImageData> apply)
+        : IImageTransform
+    {
+        public string Name => name;
+
+        public string Label { get => field ?? Name; init; }
+
+        public IReadOnlyList<ImageTransformParameter> Parameters { get; init; } = [];
+
+        public string Summary => summary;
+
+        public IReadOnlyCollection<string> Keys => keys;
+
+        public void Check(ImageTransformStep step) => check(step);
+
+        public ImageData Apply(ImageData image, ImageTransformStep step) => apply(image, step);
+    }
 }
 
 /// <summary>The scan degradations on 8-bit planes; each returns a new image and leaves its input alone.</summary>

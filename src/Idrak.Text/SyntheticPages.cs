@@ -194,6 +194,12 @@ public sealed record SyntheticPageOptions
     /// </summary>
     public IReadOnlyList<string> Scans { get; init; } = ["none", "clean", "office", "old", "pale", "worn", "fax", "handled", "marked", "damaged", "scanner", "aged", "copied", "photo", "wrecked", "mixed", "mixed", "mixed"];
 
+    /// <summary>Scan profiles of the caller's own, asked by their names before the library's (<see cref="Scans"/> names them).</summary>
+    public IReadOnlyList<IScanProfile> ScanProfiles { get; init; } = [];
+
+    /// <summary>Image transforms of the caller's own, asked by their names before the library's in a scan profile written as text.</summary>
+    public IReadOnlyList<IImageTransform> ScanEffects { get; init; } = [];
+
     /// <summary>
     /// The shape profiles (<see cref="ShapeProfiles"/>: a name, or a profile written as text; "none" for no shapes), one
     /// drawn per page from a seed of its own (so adding them moves no other choice), given to the layout as its
@@ -284,7 +290,7 @@ public sealed record SyntheticPageOptions
 
         foreach (string scan in Scans)
         {
-            SyntheticPages.CheckProfile(scan);
+            _ = SyntheticPages.Profile(scan, ScanProfiles, ScanEffects);
         }
 
         if (Shapes.Count == 0)
@@ -531,15 +537,19 @@ public static class SyntheticPages
 
         throw new InvalidDataException($"{input}: no synthetic record format recognizes it ({string.Join(", ", RecordFormats.Select(f => f.Name))}); name the format.");
     }
-    /// <summary>Checks the scan profile <paramref name="nameOrText"/>: "none" (no look) is the only one for now.</summary>
-    /// <exception cref="NotSupportedException">Another: a scan profile's looks are image transforms by name, which is not on the new design yet.</exception>
-    public static void CheckProfile(string nameOrText)
-    {
-        if (!nameOrText.Trim().Equals("none", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new NotSupportedException($"The scan profile '{nameOrText}' by name is not on the new design yet.");
-        }
-    }
+    /// <summary>
+    /// The scan profile <paramref name="nameOrText"/> names or writes (Idrak.Imaging's LibraryScans: the library's by name,
+    /// joined with '+', or written as text); null for "none" (a page as drawn).
+    /// </summary>
+    /// <exception cref="NotSupportedException">A name that is not registered.</exception>
+    /// <exception cref="ArgumentException">A profile written as text that does not parse.</exception>
+    public static IScanProfile? Profile(string nameOrText, IReadOnlyList<IScanProfile>? profiles = null, IReadOnlyList<IImageTransform>? effects = null) =>
+        nameOrText.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? null : LibraryScans.Profile(nameOrText, profiles, effects);
+
+    /// <summary>Checks the scan profile <paramref name="nameOrText"/> as <see cref="Profile"/> reads it.</summary>
+    /// <exception cref="NotSupportedException">A name that is not registered.</exception>
+    /// <exception cref="ArgumentException">A profile written as text that does not parse.</exception>
+    public static void CheckProfile(string nameOrText) => _ = Profile(nameOrText);
 
     /// <summary>The keys <see cref="Style"/> reads besides those of the default pens and text binding (<see cref="KindStyleKeys"/>).</summary>
     public static IReadOnlyList<string> StyleKeys { get; } =
@@ -1148,14 +1158,10 @@ public static class SyntheticPages
 
         // A vector document's page is the page as drawn: no look is put on it.
         bool look = options.Output != SyntheticPageOutput.VectorDocuments;
-        if (look)
-        {
-            CheckProfile(scanName);
-        }
-
-        var image = drawn;
+        var steps = look ? Profile(scanName, options.ScanProfiles, options.ScanEffects)?.Sample(scanSeed) ?? ImageTransformPipeline.Empty : ImageTransformPipeline.Empty;
+        var image = steps.IsEmpty ? drawn : steps.Apply(drawn);
         string label = options.Style.Label == PageLabel.Source ? Unvaried(rendered.Text, body, source) : rendered.Text;
-        return new SyntheticPage(image, label, answer.With(label), seed, layoutName, "", description, look ? scanName : "none")
+        return new SyntheticPage(image, label, answer.With(label), seed, layoutName, steps.ToString(), description, look ? scanName : "none")
         {
             Shapes = shapes, Vectors = options.Documents ? rendered.Vectors : null, Drawn = shown,
         };
