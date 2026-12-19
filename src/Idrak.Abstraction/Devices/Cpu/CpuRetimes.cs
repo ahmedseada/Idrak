@@ -101,6 +101,13 @@ internal static class CpuRetimes
 
         lock (s_gate)
         {
+            // No tie pending: no pass is being timed, so the thread that timed the last one (gone with its sets, or the sets
+            // forgotten) holds nothing; the next use's thread times this one.
+            if (!s_sets.Pending)
+            {
+                s_thread = 0;
+            }
+
             s_sets.Alone = true;                                            // a sample alone at its point, over its places
             int index = s_sets.Open(lanes);
             if (index < 0)
@@ -206,6 +213,7 @@ internal static class CpuRetimes
         {
             s_sets.Clear();
             Array.Clear(s_keep);
+            s_thread = 0;                                                   // no pass timed: the next use's thread times the next
         }
     }
 }
