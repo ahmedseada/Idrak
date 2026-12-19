@@ -66,7 +66,7 @@ internal sealed partial class CommandProfile
         ProfileOptions options;
         try
         {
-            options = ProfileOptions.FromEnvironment();
+            options = ProfileOptions.FromEnvironment(new ProfileOptions { Added = [Idrak.Mcp.Diagnostics.McpProfiling.Probe] });   // the tool's packages' probes besides the library's
             if (!ProfileWriters.All.Any(w => w.Name.Equals(options.Format, StringComparison.OrdinalIgnoreCase)))
             {
                 throw ProfileWriters.Unnamed(options.Format);                     // a writer that is not there fails now, not after the command

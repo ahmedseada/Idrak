@@ -182,6 +182,13 @@ public sealed record ProfileOptions
     /// </summary>
     public IReadOnlyList<string>? Probes { get; init; }
 
+    /// <summary>
+    /// Probes handed over besides the library's (an outside package's, such as Idrak.Mcp's "mcp"): walked after
+    /// <see cref="ProfileProbes.All"/>, both for the names <see cref="Probes"/> gives and, when it gives none, as probes
+    /// the run takes. None by default.
+    /// </summary>
+    public IReadOnlyList<IProfileProbe> Added { get; init; } = [];
+
     /// <summary>How the warm runs are summed up (the median by default).</summary>
     public ProfileStatistic Statistic { get; init; } = ProfileStatistic.Median;
 
@@ -219,7 +226,7 @@ public sealed record ProfileOptions
             {
                 Probes = probes.Trim().ToLowerInvariant() switch
                 {
-                    "all" => [.. ProfileProbes.Names],                     // named, so a watched run takes the intrusive ones too
+                    "all" => [.. ProfileProbes.Names, .. options.Added.Select(p => p.Name)],   // named, so a watched run takes the intrusive ones too
                     "none" => [],
                     _ => [.. probes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)],
                 },
@@ -429,7 +436,7 @@ public interface IProfileWriter
 public static class Profiler
 {
     /// <summary>Profiles <paramref name="workload"/> on <paramref name="device"/> by <paramref name="options"/>.</summary>
-    /// <exception cref="NotSupportedException">A probe named in the options is not one of <see cref="ProfileProbes"/> (the message names them).</exception>
+    /// <exception cref="NotSupportedException">A probe named in the options is neither one of <see cref="ProfileProbes"/> nor one of <see cref="ProfileOptions.Added"/> (the message names them).</exception>
     public static ProfileReport Run(string name, Device device, Action<ProfileRun> workload, ProfileOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -437,11 +444,10 @@ public static class Profiler
         ArgumentNullException.ThrowIfNull(workload);
         options ??= new ProfileOptions();
         ArgumentOutOfRangeException.ThrowIfLessThan(options.WarmRuns, 1, nameof(options));
-        // The probes the options name, matched here, where their text comes in (the list walked for each name, each probe's
-        // own name compared); none named: every probe.
-        List<IProfileProbe> named = options.Probes is { } names
-            ? [.. names.Select(n => ProfileProbes.All.FirstOrDefault(p => p.Name.Equals(n, StringComparison.OrdinalIgnoreCase)) ?? throw ProfileProbes.Unnamed(n))]
-            : [.. ProfileProbes.All];
+        // The probes the options name, matched here, where their text comes in (the library's, then those handed over,
+        // walked for each name, each probe's own name compared); none named: every probe.
+        var all = Walked(options);
+        List<IProfileProbe> named = options.Probes is { } names ? [.. names.Select(n => Named(all, n))] : [.. all];
         var probes = named.Where(p => p.Supports(device)).ToList();
         var skipped = named.Where(p => !p.Supports(device)).Select(p => p.Name).ToList();
         var runs = new List<ProfileRun>();
@@ -509,7 +515,7 @@ public static class Profiler
     /// An intrusive probe cannot have a run of its own here: named in <see cref="ProfileOptions.Probes"/>, it measures the
     /// same run, and a note says the times include its cost.
     /// </summary>
-    /// <exception cref="NotSupportedException">A probe named in the options is not one of <see cref="ProfileProbes"/> (the message names them).</exception>
+    /// <exception cref="NotSupportedException">A probe named in the options is neither one of <see cref="ProfileProbes"/> nor one of <see cref="ProfileOptions.Added"/> (the message names them).</exception>
     /// <example>
     /// <code>
     /// using var watch = Profiler.Watch("idrak reinforce …", device, ProfileOptions.FromEnvironment());
@@ -522,15 +528,14 @@ public static class Profiler
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(device);
         options ??= new ProfileOptions();
-        // The probes the options name, matched here, where their text comes in (the list walked for each name, each probe's
-        // own name compared); none named: every probe a watched run takes.
-        List<IProfileProbe> named = options.Probes is { } names
-            ? [.. names.Select(n => ProfileProbes.All.FirstOrDefault(p => p.Name.Equals(n, StringComparison.OrdinalIgnoreCase)) ?? throw ProfileProbes.Unnamed(n))]
-            : [.. ProfileProbes.All.Where(p => p.Watched)];
+        // The probes the options name, matched here, where their text comes in (the library's, then those handed over,
+        // walked for each name, each probe's own name compared); none named: every probe a watched run takes.
+        var all = Walked(options);
+        List<IProfileProbe> named = options.Probes is { } names ? [.. names.Select(n => Named(all, n))] : [.. all.Where(p => p.Watched)];
         var probes = named.Where(p => p.Supports(device)).ToList();
         var skipped = named.Where(p => !p.Supports(device)).Select(p => p.Name).ToList();
         var notes = new List<string>();
-        if (options.Probes is null && ProfileProbes.All.Where(p => !p.Watched).Select(p => p.Name).ToList() is { Count: > 0 } left)
+        if (options.Probes is null && all.Where(p => !p.Watched).Select(p => p.Name).ToList() is { Count: > 0 } left)
         {
             notes.Add($"not measured in a watched run (they would change it): {string.Join(", ", left)}; name them in IDRAK_PROFILE_PROBES to add them");
         }
@@ -541,6 +546,24 @@ public static class Profiler
         }
 
         return new ProfileSession(name, device, options, probes, skipped, notes);
+    }
+
+    // The probes a profile walks: the library's (ProfileProbes.All), then those its options hand over.
+    private static IReadOnlyList<IProfileProbe> Walked(ProfileOptions options) =>
+        options.Added.Count == 0 ? ProfileProbes.All : [.. ProfileProbes.All, .. options.Added];
+
+    // The probe of that name among `probes` (case ignored), else the refusal naming them all.
+    private static IProfileProbe Named(IReadOnlyList<IProfileProbe> probes, string name)
+    {
+        foreach (var probe in probes)
+        {
+            if (probe.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return probe;
+            }
+        }
+
+        throw new NotSupportedException($"No profile probe '{name}' (probes: {string.Join(", ", probes.Select(p => p.Name))}).");
     }
 }
 
