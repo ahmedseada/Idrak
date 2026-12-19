@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Ahmed Seada
+﻿// Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text;
@@ -9,42 +9,98 @@ using Idrak.Data.Abstractions;
 using Idrak.Imaging;
 using Idrak.Vision;
 
-// Plan 13, step 5: augmentations that move boxes and masks with the pixels (deterministic with a seed, run off the
-// training thread by AugmentedImageLoader), and the COCO, YOLO and Pascal VOC dataset formats (each round-tripping through
-// the testing kit's suite).
+// Plan 13, step 5: augmentations that move boxes and masks with the pixels (by name in a pipeline's text, deterministic
+// with a seed, run off the training thread by AugmentedImageLoader), and the COCO, YOLO and Pascal VOC dataset formats
+// (by name in AnnotationFormats, each round-tripping through the testing kit's suite).
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VisionAugmentationGroup =
     [
+        ("vision augment: the pipelines' kinds are core's flip and shift and Idrak.Vision's resized-crop, rotation, affine, color-jitter, cutout, mosaic, mixup, noise and resize; pipelines parse from text; unknown names and options are refused naming the kinds; kinds handed over are asked first", AugmentationRegistry),
         ("vision augment: every library augmentation passes the testing kit's suite (well formed, deterministic, boxes hold their masks, pixel classes and pixels move with the masks)", AugmentationsConformant),
         ("vision augment: flip and shift move boxes, masks and pixel classes exactly with the pixels, drawing what the sample-transform path draws; crops and letterboxes scale boxes; a wrong augmentation fails the kit", AugmentationsAligned),
         ("vision augment: AugmentedImageLoader batches augmented samples off the training thread (workers from the machine's cores, batches ahead from its free memory); the same batches whatever the workers; letterbox, channels, pixel classes, leaving early", AugmentedLoaderBatches),
-        ("vision data: COCO, YOLO and VOC declare what they keep (Keeps) and pass the testing kit's round-trip suite on it; hand-written files read as expected (RLE and polygon masks, crowds, data.yaml names, difficult objects); errors name the file", AnnotationFormatsRoundTrip),
+        ("vision data: COCO, YOLO and VOC are the library's AnnotationFormats (found by a file, read and written by name), declare what they keep (Keeps) and pass the testing kit's round-trip suite on it; hand-written files read as expected (RLE and polygon masks, crowds, data.yaml names, difficult objects); errors name the file", AnnotationFormatsRoundTrip),
         ("vision data: a COCO dataset with masks loads into augmented batches (decoded, letterboxed, boxes and masks moved)", AnnotatedDatasetIntoLoader),
     ];
+
+    internal static void AugmentationRegistry(Device device)
+    {
+        _ = device;
+        string[] expected = ["flip", "shift", "resized-crop", "rotation", "affine", "color-jitter", "cutout", "mosaic", "mixup", "noise", "resize"];
+        string[] names = [.. LibraryVisionAugmentations.All.Select(k => k.Name)];
+        Check(names.SequenceEqual(expected) && LibraryAugmentations.All.Select(k => k.Name).SequenceEqual(["flip", "shift"]), $"augmentations: {string.Join(", ", names)}");
+        var pipeline = LibraryVisionAugmentations.Parse("flip(p=1, vertical=true), rotation(degrees=15), resized-crop(width=32, height=24, scale=0.5:1), color-jitter(brightness=0.3, hue=0.1), mosaic");
+        Check(pipeline.Select(a => a.Name).SequenceEqual(["flip", "rotation", "resized-crop", "color-jitter", "mosaic"]), $"parsed: {string.Join(", ", pipeline.Select(a => a.Name))}");
+        Check(pipeline[0] is RandomFlip { Vertical: true, Probability: 1 } && pipeline[1] is RandomAffine { Degrees: (-15, 15) } && pipeline[2] is RandomResizedCrop { Width: 32, Scale: (0.5, 1) },
+            "parsed options");
+        Check(LibraryVisionAugmentations.Parse(" none ").Count == 0 && LibraryVisionAugmentations.Parse(null).Count == 0, "none");
+        Check(LibraryAugmentations.Parse("FLIP(p=1)").Single() is RandomFlip { Probability: 1 } && LibraryAugmentations.Named("mosaic") is null, "core's parser holds flip and shift only");
+        foreach (string bad in new[] { "blur", "flip(sigma=2)", "rotation(degrees=a)", "resized-crop(scale=1:0.5)", "flip(p=1", "resize" })
+        {
+            try
+            {
+                LibraryVisionAugmentations.Parse(bad);
+                throw new Exception($"'{bad}' parsed");
+            }
+            catch (ArgumentException e)
+            {
+                Check(e.Message.Length > 0, bad);
+            }
+        }
+
+        try
+        {
+            LibraryVisionAugmentations.Parse("blur");
+        }
+        catch (ArgumentException e)
+        {
+            Check(e.Message.Contains("'blur' is not registered (the library's: ", StringComparison.Ordinal) && e.Message.Contains("mosaic", StringComparison.Ordinal), $"unknown name: {e.Message}");
+        }
+
+        // A kind of one's own, handed over: asked by its name before the library's, with the same random state.
+        var sample = AugmentationSuite.Synthetic(new Random(1), 20, 20, 3, 2, masks: false, pixelClasses: false);
+        var libraryResult = LibraryVisionAugmentations.Parse("flip(p=1)").Single().Apply(sample, new AugmentationContext(new Random(3)));
+        IAugmentationKind[] own = [new AugmentationKind("flip", o => new RandomFlip(horizontal: false, vertical: true, o.Number("p", 0.5))), new AugmentationKind("blur", _ => new RandomShift(0))];
+        var mine = LibraryVisionAugmentations.Parse("flip(p=1), blur", own);
+        Check(mine[0] is RandomFlip { Vertical: true, Horizontal: false } && mine[1] is RandomShift, "the handed-over kinds answer first, a new name too");
+        var flipped = mine[0].Apply(sample, new AugmentationContext(new Random(3)));
+        Check(!flipped.Boxes.SequenceEqual(libraryResult.Boxes) && LibraryVisionAugmentations.Parse("flip(p=1)").Single().Apply(sample, new AugmentationContext(new Random(3))).Boxes
+            .SequenceEqual(libraryResult.Boxes), "the library's flip without them");
+        try
+        {
+            LibraryVisionAugmentations.Parse("sharpen", own);
+            throw new Exception("'sharpen' parsed");
+        }
+        catch (ArgumentException e)
+        {
+            Check(e.Message.Contains("handed over: flip, blur", StringComparison.Ordinal), $"an unknown name names the handed-over kinds: {e.Message}");
+        }
+    }
 
     internal static void AugmentationsConformant(Device device)
     {
         _ = device;
         var options = new ContractCheckOptions { RandomCases = 12 };
-        foreach (IAugmentation augmentation in new IAugmentation[]
+        foreach (string text in new[]
                  {
-                     new RandomFlip(vertical: true, probability: 1), new RandomFlip(), new RandomShift(6), new RandomResizedCrop(40, 30), new RandomResizedCrop(scale: (0.3, 0.6), minVisibility: 0.3),
-                     new RandomAffine((-30, 30)), new RandomAffine((-20, 20), (0.2, 0.2), (0.7, 1.3), (-10, 10)), new Mosaic(48, 40), new Mosaic(),
-                     new SampleResize(50, 20), new SampleResize(37, 41, keepRatio: true),
+                     "flip(p=1, vertical=true)", "flip", "shift(pixels=6)", "resized-crop(width=40, height=30)", "resized-crop(scale=0.3:0.6, min_visibility=0.3)",
+                     "rotation(degrees=30)", "affine(degrees=20, translate=0.2, scale=0.7:1.3, shear=10)", "mosaic(width=48, height=40)", "mosaic",
+                     "resize(width=50, height=20)", "resize(width=37, height=41, keep_ratio=true)",
                  })
         {
+            var augmentation = LibraryVisionAugmentations.Parse(text).Single();
             var report = Conformance.Check(augmentation, new AugmentationSuite(), options);
-            Check(report.Passed, $"{augmentation.Name}:\n{report}");
+            Check(report.Passed, $"{text}:\n{report}");
         }
 
         // Colour changes, erasing and mixing change pixels inside the objects (and mixing keeps one sample's pixel classes).
-        foreach (IAugmentation augmentation in new IAugmentation[] { new ColorJitter(0.4, 0.4, 0.4, 0.2), new Cutout(probability: 1, count: 3) })
+        foreach (string text in new[] { "color-jitter(brightness=0.4, contrast=0.4, saturation=0.4, hue=0.2)", "cutout(p=1, count=3)" })
         {
-            Conformance.Check(augmentation, new AugmentationSuite { ColorsKept = false }, options).ThrowIfFailed();
+            Conformance.Check(LibraryVisionAugmentations.Parse(text).Single(), new AugmentationSuite { ColorsKept = false }, options).ThrowIfFailed();
         }
 
-        Conformance.Check(new MixUp(), new AugmentationSuite { ColorsKept = false, PixelClassesFollowMasks = false }, options).ThrowIfFailed();
+        Conformance.Check(LibraryVisionAugmentations.Parse("mixup").Single(), new AugmentationSuite { ColorsKept = false, PixelClassesFollowMasks = false }, options).ThrowIfFailed();
     }
 
     internal sealed class FlipsPixelsOnly : IAugmentation
@@ -120,7 +176,7 @@ internal abstract partial class Tests
             return AugmentationSuite.Synthetic(new Random(100 + i), 40 + i % 3 * 7, 30, i % 4 == 0 ? 1 : 3, 3, masks: true, pixelClasses: true);
         }
 
-        IAugmentation[] augmentations = [new RandomFlip(), new RandomAffine((-10, 10), scale: (0.8, 1.2)), new Mosaic(probability: 0.5), new ColorJitter(brightness: 0.2)];
+        var augmentations = LibraryVisionAugmentations.Parse("flip, affine(degrees=10, scale=0.8:1.2), mosaic(p=0.5), color-jitter(brightness=0.2)");
         List<(float[] Images, BoundingBox[][] Boxes, int[][] Labels, float[] Classes)> Epoch(int workers)
         {
             var loader = new AugmentedImageLoader(10, Read, 32, 24, batchSize: 4, shuffle: true, seed: 7, device: device) { Augmentations = augmentations, Workers = workers };
@@ -192,15 +248,17 @@ internal abstract partial class Tests
     internal static void AnnotationFormatsRoundTrip(Device device)
     {
         _ = device;
+        Check(AnnotationFormats.Library.Select(f => f.Name).SequenceEqual(["coco", "yolo", "voc"]), $"formats: {string.Join(", ", AnnotationFormats.Library.Select(f => f.Name))}");
         var options = new ContractCheckOptions { RandomCases = 6 };
-        foreach (var (format, traits) in new (IAnnotationFormat, AnnotationFormatTraits)[]
+        foreach (var (name, traits) in new[]
                  {
-                     (new CocoFormat(), new AnnotationFormatTraits { FileName = "instances.json", Crowd = true, Area = true, Ids = true, Polygons = true, RunLength = true }),
-                     (new YoloFormat(), new AnnotationFormatTraits { Polygons = true }),
-                     (new VocFormat(), new AnnotationFormatTraits { Difficult = true, Truncated = true, Pose = true }),
+                     ("coco", new AnnotationFormatTraits { FileName = "instances.json", Crowd = true, Area = true, Ids = true, Polygons = true, RunLength = true }),
+                     ("yolo", new AnnotationFormatTraits { Polygons = true }),
+                     ("voc", new AnnotationFormatTraits { Difficult = true, Truncated = true, Pose = true }),
                  })
         {
-            Check(format.Keeps == traits, $"{format.Name} declares what it keeps: {format.Keeps}, expected {traits}");
+            var format = AnnotationFormats.Named(name);
+            Check(format.Keeps == traits, $"{name} declares what it keeps: {format.Keeps}, expected {traits}");
             Conformance.Check(new AnnotationFormatUnderTest(path => format.Read(path), format.Write, format.Keeps), new AnnotationFormatSuite(), options).ThrowIfFailed();
         }
 
@@ -219,7 +277,8 @@ internal abstract partial class Tests
                   {"id": 2, "image_id": 10, "category_id": 3, "bbox": [1, 0, 2, 4], "area": 4, "iscrowd": 1, "segmentation": {"size": [5, 4], "counts": [3, 2, 5, 2, 8]}},
                   {"id": 5, "image_id": 11, "category_id": 3, "bbox": [0, 0, 8, 6], "area": 48, "iscrowd": 0, "segmentation": {"size": [5, 4], "counts": "{{{compressed}}}"}}]}
                 """);
-            var d = new CocoFormat().Read(coco);
+            Check(AnnotationFormats.For(coco)?.Name == "coco", "a COCO file is found as COCO");
+            var d = AnnotationFormats.Read(coco);
             Check(d.Classes.SequenceEqual(["cat", "dog"]) && d.ClassIds!.SequenceEqual([3L, 7L]) && d.Images.Count == 2 && d.Images[0].Id == 10, "COCO classes and images");
             var o = d.Images[0].Objects;
             Check(o[0] is { Class: 1, Area: 4.5f, Crowd: false, Id: 1 } && o[0].Box == new BoundingBox(0.5f, 1, 2, 3) && o[0].Mask!.IsPolygons, "COCO polygon object");
@@ -229,7 +288,7 @@ internal abstract partial class Tests
             Check(sample.Count == 2 && sample.Masks![1].Count(v => v != 0) == 4 && d.Images[0].ToSample(new ImageData(new float[3 * 20], 3, 5, 4)).Count == 1,
                 "a sample's masks; the crowd left out of training");
             File.WriteAllText(Path.Combine(root, "coco", "bad.json"), """{"images": [{"id": 1, "file_name": "a.ppm"}], "categories": [], "annotations": [{"id": 1, "image_id": 1, "category_id": 4, "bbox": [0, 0, 1, 1]}]}""");
-            ExpectInvalid(() => new CocoFormat().Read(Path.Combine(root, "coco", "bad.json")), "bad.json", "category 4");
+            ExpectInvalid(() => AnnotationFormats.Read(Path.Combine(root, "coco", "bad.json"), "coco"), "bad.json", "category 4");
 
             // YOLO by hand: data.yaml names as a map, a box line and a polygon line, an image without a label file.
             string yolo = Path.Combine(root, "yolo");
@@ -238,14 +297,15 @@ internal abstract partial class Tests
             Directory.CreateDirectory(Path.Combine(yolo, "labels", "train"));
             File.WriteAllText(Path.Combine(yolo, "labels", "train", "x.txt"), "1 0.5 0.5 0.5 0.4\n0 0.1 0.2 0.3 0.2 0.3 0.6\n");
             File.WriteAllText(Path.Combine(yolo, "data.yaml"), "path: .\ntrain: images/train\nnames:\n  0: person\n  1: 'bicycle'\n");
-            var y = new YoloFormat().Read(yolo);
+            Check(AnnotationFormats.For(yolo)?.Name == "yolo", "a YOLO folder is found as YOLO");
+            var y = AnnotationFormats.Read(yolo, "yolo");
             Check(y.Classes.SequenceEqual(["person", "bicycle"]) && y.Images.Select(i => i.File).SequenceEqual(["train/empty.ppm", "train/x.ppm"]) && y.Images[0].Objects.Count == 0,
                 $"YOLO images {string.Join(", ", y.Images.Select(i => i.File))}");
             var x = y.Images[1];
             Check(x is { Width: 20, Height: 10 } && x.Objects[0].Class == 1 && Near(x.Objects[0].Box, new BoundingBox(5, 3, 10, 4)) && x.Objects[1].Mask!.IsPolygons
                   && Near(x.Objects[1].Box, BoundingBox.FromCorners(2, 2, 6, 6)), $"YOLO objects {x.Objects[0].Box}, {x.Objects[1].Box}");
             File.WriteAllText(Path.Combine(yolo, "labels", "train", "x.txt"), "1 0.5 0.5\n");
-            ExpectInvalid(() => new YoloFormat().Read(yolo), "x.txt:1", "class cx cy w h");
+            ExpectInvalid(() => AnnotationFormats.Read(yolo, "yolo"), "x.txt:1", "class cx cy w h");
 
             // VOC by hand: 1-based pixels, a difficult object, sizes in the XML.
             string voc = Path.Combine(root, "voc");
@@ -256,13 +316,14 @@ internal abstract partial class Tests
                 <object><name>person</name><pose>Unspecified</pose><truncated>0</truncated><difficult>1</difficult><bndbox><xmin>8</xmin><ymin>12</ymin><xmax>352</xmax><ymax>498</ymax></bndbox></object>
                 </annotation>
                 """);
-            var v = new VocFormat().Read(voc);
+            Check(AnnotationFormats.For(voc)?.Name == "voc", "a VOC folder is found as VOC");
+            var v = AnnotationFormats.Read(voc);
             var dog = v.Images[0].Objects[0];
             Check(v.Classes.SequenceEqual(["dog", "person"]) && v.Images[0] is { File: "000001.jpg", Width: 353, Height: 500 }
                   && dog.Box == new BoundingBox(47, 239, 148, 132) && dog is { Pose: "Left", Truncated: true, Difficult: false } && v.Images[0].Objects[1] is { Difficult: true, Pose: null },
                 $"VOC objects {dog.Box}");
             File.WriteAllText(Path.Combine(voc, "Annotations", "000002.xml"), "<annotation><filename>2.jpg</filename><size><width>5</width><height>5</height></size><object><name>cat</name></object></annotation>");
-            ExpectInvalid(() => new VocFormat().Read(voc), "000002.xml", "<bndbox>");
+            ExpectInvalid(() => AnnotationFormats.Read(voc, "voc"), "000002.xml", "<bndbox>");
         }
         finally
         {
@@ -301,8 +362,8 @@ internal abstract partial class Tests
                     [new ObjectAnnotation(box, i % 2) { Mask = ObjectMask.FromPolygons([[box.X, box.Y, box.Right, box.Y, box.Right, box.Bottom, box.X, box.Bottom]]) }]));
             }
 
-            new CocoFormat().Write(new AnnotatedDataset(["a", "b"], images), Path.Combine(root, "instances.json"));
-            var dataset = new CocoFormat().Read(Path.Combine(root, "instances.json"), new AnnotationReadOptions { ImagesRoot = Path.Combine(root, "images") });
+            AnnotationFormats.Write(new AnnotatedDataset(["a", "b"], images), Path.Combine(root, "instances.json"), "coco");
+            var dataset = AnnotationFormats.Read(Path.Combine(root, "instances.json"), options: new AnnotationReadOptions { ImagesRoot = Path.Combine(root, "images") });
             var loader = AugmentedImageLoader.FromDataset(dataset, 48, 48, batchSize: 2, seed: 1, device: device, masks: true);
             int seen = 0;
             foreach (var batch in loader)

@@ -2,16 +2,21 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using Idrak.Abstraction.Plugins;
 using Idrak.Data;
 using Idrak.Imaging;
 using Idrak.Models.Abstractions;
 using Idrak.Vision.Abstractions;
 
+[assembly: IdrakPlugin(typeof(Idrak.PluginTests.ImageFamilyPlugin.Provider))]
+
 namespace Idrak.PluginTests;
 
 /// <summary>
-/// The architecture names of this assembly's ONNX image families of its own: a segmenter (<see cref="OnnxSegmenterFamily"/>)
-/// and a backbone (<see cref="OnnxBackboneFamily"/>, features).
+/// This assembly as a command-line plug-in for image models (<c>idrak predict -P</c>, <c>idrak train -P</c>, plan 13 step 7):
+/// its <see cref="Provider"/> provides the two families of <see cref="ImageFamilyPluginTests"/>, an ONNX segmenter family,
+/// an ONNX backbone family (features), and the grid detector's decoder with its training head. The library holds none of
+/// them.
 /// </summary>
 public static class ImageFamilyPlugin
 {
@@ -20,6 +25,19 @@ public static class ImageFamilyPlugin
 
     /// <summary>The backbone family's architecture name.</summary>
     public const string Backbone = "OutsideOnnxBackbone";
+
+    /// <summary>The image model families this plug-in provides, in the order a host asks them.</summary>
+    public static IReadOnlyList<IImageModelFamily> Families { get; } = [new TinyResNetFamily(), new GridDetectorFamily(), new OnnxSegmenterFamily(), new OnnxBackboneFamily()];
+
+    /// <summary>The detection decoders this plug-in provides: the grid detector's, with its head.</summary>
+    public static IReadOnlyList<IDetectionDecoderKind> Decoders { get; } = [GridDecoder.Kind(ImageFamilyPluginTests.Decoder)];
+
+    /// <summary>The plug-in a host makes from this assembly's attribute: the families, then the decoder.</summary>
+    public sealed class Provider : IIdrakPlugin
+    {
+        /// <inheritdoc />
+        public IReadOnlyList<object> Provided { get; } = [.. Families, .. Decoders];
+    }
 }
 
 /// <summary>
@@ -73,7 +91,7 @@ public sealed class OnnxBackboneFamily : IImageModelFamily
 }
 
 /// <summary>
-/// The grid detector's training head: the outputs [N, 5 + C, rows,
+/// The grid detector's training head (<see cref="IDetectionHeadKind.CreateHead"/>, of its decoder's kind): the outputs [N, 5 + C, rows,
 /// columns] read as <see cref="GridDecoder"/> reads them, as tensors: each cell's box centre ((g + σ(t)) · stride), size
 /// (e^t · stride) as corners, its objectness logit and its class logits.
 /// </summary>
