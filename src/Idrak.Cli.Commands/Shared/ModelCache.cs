@@ -261,11 +261,12 @@ internal static class ModelCache
 
     /// <summary>
     /// The library's checkpoint format that opens <paramref name="path"/>, each asked in turn (its own test of the path): a
-    /// .gguf file or the folder prepared from one (read through the built-in families' GGUF mappings), else a model folder.
+    /// .gguf file or the folder prepared from one (read through the built-in families' GGUF mappings), a PyTorch checkpoint
+    /// or a folder holding one and no safetensors, else a model folder.
     /// </summary>
     public static ICheckpointFormat FormatOf(string path)
     {
-        foreach (var format in (ReadOnlySpan<ICheckpointFormat>)[new GgufCheckpointFormat(Idrak.Text.Plugins.BuiltInFamilies.All), SafeTensorsCheckpointFormat.Format])
+        foreach (var format in (ReadOnlySpan<ICheckpointFormat>)[new GgufCheckpointFormat(Idrak.Text.Plugins.BuiltInFamilies.All), new PyTorchCheckpointFormat(), SafeTensorsCheckpointFormat.Format])
         {
             if (format.CanOpen(path))
             {
