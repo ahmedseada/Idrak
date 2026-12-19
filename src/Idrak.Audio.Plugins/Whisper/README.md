@@ -4,7 +4,8 @@
 
 Reads a checkpoint saved by transformers (`WhisperForConditionalGeneration`) into the library's speech contracts
 (`ISpeechRecognizer`, `SpeechFamilies`, `SpeechModels.Load` in `Idrak.Audio`). Nothing of the family is in the library.
-Finding a checkpoint's family by its architecture name is not on the new design yet, so loading stops there.
+A checkpoint loads through this family where it is handed over (`BuiltInAudioFamilies.Speech`), by the architecture name
+it states.
 
 - **Features**: the library's "log-mel" extractor with the checkpoint's `preprocessor_config.json` (rate, n_fft, hop,
   mels, the 30 s segment); sound at another rate is resampled, several channels mixed to one.

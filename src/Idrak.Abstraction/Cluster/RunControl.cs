@@ -209,7 +209,7 @@ public interface IRunSteering
     ClusterControlCommand Boundary(long step, CancellationToken cancellationToken = default);
 }
 
-/// <summary>One way of steering a run at its trainer's boundaries. Picking one by its name is not on the new design yet.</summary>
+/// <summary>One way of steering a run at its trainer's boundaries: the first handed over that steers the run is taken (<see cref="ClusterProviders.Steering"/>).</summary>
 public interface IRunSteeringProvider
 {
     /// <summary>The name ("in-process").</summary>
@@ -227,8 +227,8 @@ public interface IRunSteeringProvider
 /// "in-process" (a simulated run's ranks, held and stopped through the run's
 /// <c>ClusterRunControl</c>, the dashboard's in-process control), Idrak.Network's "control-file" (a launcher's control file,
 /// <see cref="SimulationOptions.Control"/>: read by rank 0 at each boundary and told to every rank in one broadcast of one
-/// value; in one process read as it is, at most every <see cref="SimulationOptions.ControlPoll"/>). Picking one is not on
-/// the new design yet.
+/// value; in one process read as it is, at most every <see cref="SimulationOptions.ControlPoll"/>). The first of those handed
+/// over (<see cref="ClusterOptions.Providers"/>) that steers the run is taken.
 /// </summary>
 public static class RunSteerings
 {

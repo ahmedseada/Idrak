@@ -1,7 +1,8 @@
 # RNNoise: a learned denoiser as an audio processor (plan 31, P5)
 
 `Idrak.Audio.Plugins.RnNoise`: the live audio processor `rnnoise`; the library has no learned denoiser of its own.
-Picking a processor by its name in a pipeline is not on the new design yet.
+A pipeline names it once it is handed over (`AudioPipeline.Parse(text, [RnNoisePlugin.Processor])`), asked before the
+library's processors.
 
 A C# port of xiph's RNNoise, its last classic release (tag v0.1.1, https://github.com/xiph/rnnoise; Jean-Marc Valin's
 "A Hybrid DSP/Deep Learning Approach to Real-Time Full-Band Speech Enhancement", 2018):

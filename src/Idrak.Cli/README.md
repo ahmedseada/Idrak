@@ -168,8 +168,8 @@ idrak speak ./mms-tts-eng "Hello." -o hello.wav            # -o hello.mp3 writes
 idrak run ./audio-model --audio clip.wav "What is said?"      # an audio-language model
 ```
 
-Speech families are Idrak.Audio.Plugins', never the library's; finding a model's family by its name is not on the new
-design yet. `idrak help audio` describes the commands and the audio pipelines.
+Speech families are Idrak.Audio.Plugins', never the library's; the tool hands them over, and a model loads through the
+one that states its architecture name. `idrak help audio` describes the commands and the audio pipelines.
 
 ### Serve
 
@@ -392,8 +392,9 @@ idrak reinforce --env cartpole --algorithm ppo --iterations 50 -o runs/cartpole
 idrak reinforce --env cartpole --algorithm dqn --steps 50000 -o runs/cartpole-dqn
 ```
 
-Image models (classifiers, detectors, segmenters, backbones) come from an image model family; finding a family, decoder
-or head by its name is not on the new design yet. `idrak predict` reads a model folder, a .safetensors or .onnx file and prints classes (`--top`),
+Image models (classifiers, detectors, segmenters, backbones) come from an image model family: the tool's
+(Idrak.Vision.Plugins') and the -P plug-ins', each found by the name it states, and so are detection decoders and heads.
+`idrak predict` reads a model folder, a .safetensors or .onnx file and prints classes (`--top`),
 boxes (`--decoder`, `--threshold`, `--iou`, `--max`), pixels per class (`-o DIR`: mask PNGs) or features (`-o DIR`:
 .npy files); how many images run at once is measured on the device (`--batch N` caps it). `idrak train` reads class
 folders, `images/` and `masks/`, or COCO, YOLO and Pascal VOC annotations (`--data-format`), augments on worker
@@ -500,7 +501,7 @@ the page as software makes it, before any look: its text as glyphs in its fonts 
 stand for, its shapes, rules, emblems and stamps as paths and their words as real text. A page of W x H pixels is
 W x H x 72 / `--dpi` points (`IDRAK_DOCUMENT_DPI`, 150). `--pdf-pages N` puts N pages in a file, named after its first
 page; each record names its file as its image and the page's index in it, from 0, in `"pages"`. `--writer` picks a
-document writer by name (not on the new design yet), `--pdf-images` and `--pdf-fonts` the image encoding and font embedding
+document writer by name (`pdf`, Idrak.Data's), `--pdf-images` and `--pdf-fonts` the image encoding and font embedding
 (`IDRAK_DOCUMENT_IMAGE_ENCODING`, `IDRAK_DOCUMENT_EMBED_FONTS`) and `--quality` the JPEG quality
 (`IDRAK_DOCUMENT_JPEG_QUALITY`).
 

@@ -7,10 +7,11 @@ namespace Idrak.Text.Plugins.Gemma;
 
 /// <summary>
 /// The Gemma family's names and parts: Gemma, Gemma 2 and Gemma 3 text models (Hugging Face's <c>GemmaForCausalLM</c>,
-/// <c>Gemma2ForCausalLM</c>, <c>Gemma3ForCausalLM</c>, config.json's "architectures") and the text decoder of Gemma 3 with
-/// images (<c>Gemma3ForConditionalGeneration</c>), read by <see cref="GemmaArchitectures"/>; llama.cpp's "gemma",
+/// <c>Gemma2ForCausalLM</c>, <c>Gemma3ForCausalLM</c>, config.json's "architectures") and the text decoder of Gemma 3
+/// with images (<c>Gemma3ForConditionalGeneration</c>), read by <see cref="GemmaArchitectures"/>; llama.cpp's "gemma",
 /// "gemma2" and "gemma3", read by <see cref="GemmaGguf"/>; and CodeGemma's fill-in-the-middle format "gemma"
-/// (<see cref="FillInMiddle"/>). Registering them is not on the new design yet.
+/// (<see cref="FillInMiddle"/>). Nothing is registered: <see cref="BuiltInFamilies"/> hands them over, and a loader
+/// asks each by the names it states.
 /// </summary>
 public static class GemmaPlugin
 {

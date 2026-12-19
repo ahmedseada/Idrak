@@ -9,9 +9,10 @@ namespace Idrak.Text.Plugins.Mistral;
 /// <summary>
 /// The Mistral family's names and parts: Hugging Face's <c>MistralForCausalLM</c> and <c>MixtralForCausalLM</c>
 /// (config.json's "architectures", read by <see cref="MistralArchitectures"/>), the tekken GGUF pre-tokenizer's split
-/// pattern (<see cref="MistralArchitectures.TekkenPattern"/>), Mistral's tool-call format "mistral" (<c>[TOOL_CALLS]</c>),
-/// and Codestral's fill-in-the-middle format "mistral" (<see cref="FillInMiddle"/>). Its GGUF files are llama.cpp's
-/// "llama" (<see cref="LlamaArchitectures.Gguf"/>). Registering them is not on the new design yet.
+/// pattern (<see cref="MistralArchitectures.TekkenPattern"/>), Mistral's tool-call format "mistral"
+/// (<c>[TOOL_CALLS]</c>), and Codestral's fill-in-the-middle format "mistral" (<see cref="FillInMiddle"/>). Its GGUF
+/// files are llama.cpp's "llama" (<see cref="LlamaArchitectures.Gguf"/>). Nothing is registered:
+/// <see cref="BuiltInFamilies"/> hands them over, and a loader asks each by the names it states.
 /// </summary>
 public static class MistralPlugin
 {

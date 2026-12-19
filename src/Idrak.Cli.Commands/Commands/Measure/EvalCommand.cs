@@ -26,8 +26,8 @@ internal sealed class EvalCommand : Command
         "Options:\n" +
         "  -k, --kv FORMAT       the key/value cache format\n" +
         "      --context N       the context length; --adapter DIR: merge an adapter first\n" +
-        "      --metric NAME     auto (default: number for '#### n' references, else f1) or a metric's name (picking\n" +
-        "                        one by its name is not on the new design yet)\n" +
+        "      --metric NAME     auto (default: number for '#### n' references, else f1) or a metric's name: cer, wer,\n" +
+        "                        number, exact, contains, f1\n" +
         "      --max-tokens N    longest answer (default 512)\n" +
         "      --batch N         conversations answered together (default 1)\n" +
         "      --limit N         only the first N conversations\n" +
@@ -60,6 +60,10 @@ internal sealed class EvalCommand : Command
 
         string metric = context.Option("--metric") is not { } named || named.Equals(ChatEvaluation.Auto, StringComparison.OrdinalIgnoreCase) ? ChatEvaluation.Auto
             : named;
+        if (metric != ChatEvaluation.Auto && !TuningMetrics.Names.Contains(metric, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new UsageException($"--metric {metric}: use auto or one of {string.Join(", ", TuningMetrics.Names)}.");
+        }
         if (context.Flag("--think") && context.Flag("--no-think"))
         {
             throw new UsageException("Choose --think or --no-think, not both.");
@@ -110,7 +114,7 @@ internal sealed class EvalCommand : Command
         }
         if (context.Verbose)
         {
-            bool lowerIsBetter = NotOnTheNewDesign.Yet<bool>($"Finding the metric '{metricName}' by its name");
+            bool lowerIsBetter = TuningMetrics.Of(metricName).LowerIsBetter;
             foreach (var wrong in report.Answers.Where(a => lowerIsBetter ? a.Score > 0 : a.Score < 1).Take(5))
             {
                 context.Detail($"  expected: {Shorten(wrong.Reference)}\n  answered: {Shorten(wrong.Answer)}");

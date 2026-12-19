@@ -50,6 +50,9 @@ public sealed record DocumentSetLine(string Text, float Width, bool RightToLeft,
 /// </summary>
 public interface IDocumentTextSetter
 {
+    /// <summary>The setter's name (names ignore case): what <see cref="DocumentFormOptions.TextSetter"/> names it by.</summary>
+    string Name { get; }
+
     /// <summary>
     /// <paramref name="text"/>'s lines, top to bottom: each paragraph (a line feed ends one) on one line, or on several
     /// where it passes <see cref="DocumentTextSetting.Width"/>; an empty paragraph an empty line.
@@ -59,8 +62,9 @@ public interface IDocumentTextSetter
 }
 
 /// <summary>
-/// The name of the library's text setter (Idrak.Imaging): <see cref="Shaped"/>. Picking one by its name is not on the
-/// new design yet.
+/// The name of the library's text setter (Idrak.Imaging): <see cref="Shaped"/>. A form's appearances take the setter
+/// <see cref="DocumentFormOptions.TextSetter"/> names: the caller's of that name (<see cref="DocumentFormOptions.TextSetters"/>),
+/// else the library's; another is not registered.
 /// </summary>
 public static class DocumentTextSetters
 {

@@ -393,12 +393,18 @@ public sealed record DocumentFormOptions
     /// <summary>The colour behind a list's chosen rows (a light blue).</summary>
     public DocumentColour Highlight { get; init; } = DocumentColour.Rgb(0.6f, 0.75f, 0.95f);
 
-    /// <summary>The text setter a field's text is laid out by: a <see cref="DocumentTextSetters"/> name (<see cref="DocumentTextSetters.Shaped"/>).</summary>
+    /// <summary>
+    /// The text setter a field's text is laid out by, by name (case ignored): the first of <see cref="TextSetters"/> of that
+    /// name, else the library's (<see cref="DocumentTextSetters.Shaped"/>); another is not registered.
+    /// </summary>
     public string TextSetter
     {
         get => _textSetter;
         init => _textSetter = string.IsNullOrWhiteSpace(value) ? throw new ArgumentException("A text setter is named.", nameof(TextSetter)) : value;
     }
+
+    /// <summary>Text setters of the caller's own, asked by their <see cref="IDocumentTextSetter.Name"/> before the library's (none unless set).</summary>
+    public IReadOnlyList<IDocumentTextSetter> TextSetters { get; init; } = [];
 }
 
 /// <summary>The kinds of <see cref="DocumentAnnotation"/> the library names (a document's other kinds keep their own names).</summary>

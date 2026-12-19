@@ -6,8 +6,8 @@ using Idrak.Models;
 namespace Idrak.Data;
 
 /// <summary>
-/// Hugging Face models by id ("Qwen/Qwen3-0.6B"), this package's model source ("huggingface"; picking it among the
-/// sources is not on the new design yet). An id is looked up in Hugging Face's own cache (models fetched with transformers or huggingface-cli), then in
+/// Hugging Face models by id ("Qwen/Qwen3-0.6B"), this package's model source ("huggingface": <see cref="Source"/>, which a
+/// caller hands to model loading among its sources, asked in order). An id is looked up in Hugging Face's own cache (models fetched with transformers or huggingface-cli), then in
 /// Idrak's download cache, and downloaded otherwise: only the files the library reads (config, tokenizer, chat template,
 /// generation config and the safetensors weights, else one PyTorch checkpoint read without running it), into
 /// downloads/huggingface/models/&lt;owner&gt;/&lt;name&gt;/&lt;commit&gt;/ (a subfolder's model below it, <see cref="DownloadFolderAsync(string, string, string, string?, IDownloader?, CancellationToken)"/>).

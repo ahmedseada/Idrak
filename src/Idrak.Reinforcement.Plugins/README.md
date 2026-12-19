@@ -5,8 +5,9 @@ uses. The library (`Idrak.Reinforcement`, `Idrak.Abstraction`'s reinforcement co
 algorithms; the environments live here, one namespace each (`Idrak.Reinforcement.Plugins.<Family>`), written on the
 library's public API only. It builds on Idrak.Reinforcement and Idrak.Text (and through them Idrak).
 
-Nothing is registered: picking an environment kind, a reward or a command sandbox by its name is not on the new
-design yet; an environment is made directly (`new CartPoleEnvironment()`, a `CodingEnvironmentKind` of one's tasks).
+Nothing is registered: an environment is made directly (`new CartPoleEnvironment()`, a `CodingEnvironmentKind` of one's
+tasks), or its kind, a reward or a command sandbox is handed to what names it (`ReinforcementTrainer.Kind`, the idrak
+tool's reinforce), each asked by its own name.
 
 ## The families
 
@@ -56,6 +57,6 @@ state. Options: `max-steps` (each one's Gymnasium limit, 500, 200, 200), and `su
 `bandit` is a multi-armed bandit (Gymnasium has none): `arms`, `means`, `spreads`, `means-seed` (Sutton and Barto's
 10-armed testbed by default) and `pulls` an episode.
 
-Picking an environment kind by its name is not on the new design yet.
+An environment kind is picked by its name among those handed over (`ReinforcementTrainer.Kind`).
 
 License: Apache 2.0.

@@ -108,8 +108,8 @@ public sealed record ClusterContext(IClusterTopology Topology, int Rank, Cluster
 }
 
 /// <summary>
-/// One kind of transport: it says whether it can join two ranks here and connects a rank's end. Picking one by its name
-/// is not on the new design yet. Ranks rendezvous at <see cref="ClusterOptions.Coordinator"/>, an address for a network
+/// One kind of transport: it says whether it can join two ranks here and connects a rank's end. One is picked by its name
+/// among those handed over (<see cref="ClusterOptions.Providers"/>: <see cref="ClusterProviders.Transport"/>). Ranks rendezvous at <see cref="ClusterOptions.Coordinator"/>, an address for a network
 /// transport, a name for one inside a process.
 /// </summary>
 public interface ITransportProvider

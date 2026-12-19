@@ -14,9 +14,10 @@ updating) and `IRolloutRanks<TObservation, TAction>` (a policy on every rank of 
 (advantages and returns in a fixed summation order), `IPolicyLoss` and `PolicyLosses` (the algorithms' losses), and the
 data passed between them: `Trajectory`, `ActionRecord`, `RolloutBatch` (pooled arrays, returned on `Dispose`).
 
-This package has the estimators and losses; picking one by its name is not on the new design yet. Environments live in
-plug-ins ([Idrak.Reinforcement.Plugins](../Idrak.Reinforcement.Plugins/README.md)) and apps; picking a kind by its name
-is not on the new design yet. The contract suites (an environment's reset and step rules and seeded replay, a reward's
+This package has the estimators and losses, picked by name through `ReinforcementChoices` (a switch over its own names;
+an app's own is handed over as itself). Environments live in plug-ins
+([Idrak.Reinforcement.Plugins](../Idrak.Reinforcement.Plugins/README.md)) and apps; a kind is picked by its name among
+those handed over (`ReinforcementTrainer.Kind`). The contract suites (an environment's reset and step rules and seeded replay, a reward's
 batch against its single form, an estimator's fixed order, a loss's gradient) are in `Idrak.Abstraction.Testing`
 (`Conformance.CheckEnvironmentKind`, `CheckRewardFunction`, `CheckAdvantageEstimator`, `CheckPolicyLoss`).
 

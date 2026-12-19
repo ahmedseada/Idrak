@@ -166,7 +166,11 @@ internal sealed class VerifyCommand : Command
         {
             string arch = file.Get("general.architecture", "");
             add(Path.GetFileName(path), true, $"GGUF version {file.Version}, {file.Tensors.Count} tensors, {Units.Bytes(new FileInfo(path).Length)}");
-            add("architecture", false, $"'{arch}': picking a GGUF architecture by its name is not on the new design yet");
+            // The GGUF architectures of the families the tool holds (Idrak.Text.Plugins' BuiltInFamilies), each one's own names
+            // compared with the file's as GgufModel.Prepare compares them.
+            var known = Idrak.Text.Plugins.BuiltInFamilies.All.GgufArchitectures;
+            bool found = known.Any(a => a.Names.Contains(arch, StringComparer.Ordinal));
+            add("architecture", found, found ? arch : $"'{arch}' is not registered (the tool's: {string.Join(", ", known.SelectMany(a => a.Names))})");
             if (read)
             {
                 bool ok = Read(file.Tensors.Keys, file.Read, out string detail);

@@ -2,8 +2,8 @@
 
 Qwen2.5-VL (`Qwen2_5_VLForConditionalGeneration`) and Qwen2-VL (`Qwen2VLForConditionalGeneration`) as one implementation
 each of Idrak's vision-language contracts, outside the library ([plans/done/16-qwen-vl.md](../../../plans/done/16-qwen-vl.md)), in
-the package Idrak.Vision.Plugins. It holds, for both, the vision part and the text decoder;
-finding them by a checkpoint's architecture name is not on the new design yet, so loading a Qwen-VL checkpoint stops there.
+the package Idrak.Vision.Plugins. It holds, for both, the vision part and the text decoder; `BuiltInVisionFamilies` hands
+them over, and a Qwen-VL checkpoint loads through the one that states its architecture name.
 
 Checked against transformers 5.19 on tiny random checkpoints of both families, in transformers 5's and the hub's
 config.json layouts (`tests/Idrak.Tests/data/vlm-qwen`, `tools/vlm/make_tiny_qwen_vl.py`; the `qwen vl` test group):

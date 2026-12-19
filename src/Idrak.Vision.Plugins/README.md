@@ -5,8 +5,9 @@ The vision model families: vision-language towers and projectors, image models a
 (`Idrak.Vision.Plugins.<Family>`), written on the library's public API only. It builds on Idrak.Vision (and through it
 Idrak.Imaging and Idrak).
 
-Nothing is registered: finding a checkpoint's vision family, text decoder or image model family by its architecture
-name is not on the new design yet, so loading a model stops there.
+Nothing is registered: `BuiltInVisionFamilies` hands over the vision families and their text decoders, an image model
+family (`CrnnFamily`) is handed in `ImageModelOptions.Families`, and a checkpoint loads through the one that states its
+architecture name.
 
 ## The families
 

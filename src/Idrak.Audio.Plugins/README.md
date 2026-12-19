@@ -3,8 +3,8 @@
 The speech and voice model families: recognition, synthesis, voice conversion and phonemizers. The library (`Idrak`,
 `Idrak.Audio`) keeps only generic defaults; the families live here, one namespace each
 (`Idrak.Audio.Plugins.<Family>`), written on the library's public API only. It builds on Idrak.Audio (and through it
-Idrak). Nothing is registered: picking a family by a checkpoint's architecture name, or a phonemizer, romanizer or
-processor by its name, is not on the new design yet.
+Idrak). Nothing is registered: `BuiltInAudioFamilies` hands the families over (a checkpoint's family is the one that
+states its architecture name), and a phonemizer, romanizer or processor is handed to what names it, asked by its name.
 
 ## The families
 
@@ -26,8 +26,9 @@ package's only one.
 `rnnoise` cleans speech of steady and changing noise (fans, traffic, keyboards, a room's hum) with RNNoise's small
 recurrent network: 42 features of each 10 ms frame (band energies, the pitch and its correlation), three GRUs giving
 a gain for each of 22 bands and a voice probability, a pitch filter, then the gains over the spectrum. It is live (it
-cleans a microphone as it comes) and runs on the CPU, far faster than real time. Naming it in a pipeline
-(`idrak audio process --pipeline`, `idrak transcribe --audio-clean`) is not on the new design yet.
+cleans a microphone as it comes) and runs on the CPU, far faster than real time. A pipeline names it once it is handed
+over (`AudioPipeline.Parse(text, [RnNoisePlugin.Processor])`); the idrak tool hands it to its pipelines
+(`idrak audio process --pipeline`, `idrak transcribe --audio-clean`).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -59,6 +60,6 @@ missing model is refused when a stage opens, naming where it looked and how to g
 port's details and RNNoise's licence.
 `samples/WhisperSpeech/transcribe.cs` and `samples/OpenVoice/voice.cs` are apps on this package.
 
-Loading a model whose family is picked by its architecture name is not on the new design yet.
+A model loads through the family that states its architecture name, among those handed over (`BuiltInAudioFamilies`).
 
 License: Apache 2.0.

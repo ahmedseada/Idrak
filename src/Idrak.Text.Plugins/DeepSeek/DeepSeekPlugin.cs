@@ -8,9 +8,10 @@ namespace Idrak.Text.Plugins.DeepSeek;
 
 /// <summary>
 /// The DeepSeek family's own parts: its special-token tool-call format "deepseek", the GGUF pre-tokenizer
-/// "deepseek-r1-qwen" (its models distilled into Qwen split as Qwen2 does, <see cref="QwenArchitectures.SplitPattern"/>),
-/// and DeepSeek-Coder's fill-in-the-middle format "deepseek" (<see cref="FillInMiddle"/>). Registering them is not on the
-/// new design yet. Its models distilled into Llama or Qwen load through those families.
+/// "deepseek-r1-qwen" (its models distilled into Qwen split as Qwen2 does,
+/// <see cref="QwenArchitectures.SplitPattern"/>), and DeepSeek-Coder's fill-in-the-middle format "deepseek"
+/// (<see cref="FillInMiddle"/>). Nothing is registered: <see cref="BuiltInFamilies"/> hands them over, and a loader
+/// asks each by the names it states. Its models distilled into Llama or Qwen load through those families.
 /// </summary>
 public static class DeepSeekPlugin
 {

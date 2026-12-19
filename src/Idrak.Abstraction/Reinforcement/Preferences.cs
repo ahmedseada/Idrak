@@ -352,7 +352,7 @@ public static class PreferenceReferences
 public interface IPreferencePolicy<TObservation, TAction> : IPolicy<TObservation, TAction>
 {
     /// <summary>Checks, before any rollout, that <paramref name="loss"/> is a preference loss the policy has, that it takes <paramref name="lossOptions"/>, and the reference's name.</summary>
-    /// <exception cref="NotSupportedException">The policy has no preference loss of that name (by its name: not on the new design yet).</exception>
+    /// <exception cref="NotSupportedException">The policy has no preference loss of that name (not registered: the message names those it has).</exception>
     /// <exception cref="ArgumentException">An option the loss does not take, a bad value, or an unknown reference.</exception>
     void CheckPreferences(string loss, IReadOnlyDictionary<string, string>? lossOptions = null, string reference = PreferenceReferences.Previous);
 

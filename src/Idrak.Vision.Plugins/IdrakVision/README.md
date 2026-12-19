@@ -41,8 +41,8 @@ Every key is optional; `"preprocessing"` (a preprocessor_config.json) is too (th
 
 ## Use
 
-The family is `Idrak.Vision.Plugins.IdrakVision` in the package Idrak.Vision.Plugins (finding it by a checkpoint's
-architecture name, as these commands do, is not on the new design yet):
+The family is `Idrak.Vision.Plugins.IdrakVision` in the package Idrak.Vision.Plugins (`BuiltInVisionFamilies` hands it
+over; these commands find it by the checkpoint's architecture name):
 
 ```
 idrak create spec.json -o model

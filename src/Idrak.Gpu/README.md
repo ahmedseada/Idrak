@@ -38,7 +38,8 @@ operation runs, and `idrak kernels dump` writes the generated kernel sources.
 A plug-in can ship Vulkan kernels of its own: `VulkanKernel` (`Idrak.Gpu.Vulkan`) takes SPIR-V 1.3 words (compiled
 from GLSL with glslc, say; storage buffers at set 0, binding i the i-th storage, scalars in one push-constant block) and
 `VulkanKernel.Dispatch(backend, groupsX, groupsY, groupsZ, storages, pushConstants)` queues it on a Vulkan device;
-making it the kernel an operation runs is not on the new design yet. The same for CUDA: `CudaKernel`
+the library's operations run their own kernels, and a kernel of one's own is dispatched this way, never put in an
+operation's place. The same for CUDA: `CudaKernel`
 (`Idrak.Gpu.Cuda`) takes PTX text and an `.entry` name; `Launch(backend, gridX, gridY, gridZ, blockX, blockY, blockZ,
 arguments)` queues it on the device's stream, the arguments being storages, `int`, `float` and `long` values
 (`KernelArgument`) checked against the parameters the PTX declares. Each device compiles a text once (the PTX by the

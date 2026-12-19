@@ -117,8 +117,8 @@ public sealed record HifiGanVocoderConfig
 /// checkpoint's rate, long spectrograms decoded in pieces with context (<see cref="DecoderChunkSeconds"/>) so device
 /// memory follows the piece. Read from a checkpoint folder (<see cref="Load"/>: transformers' <c>conv_pre</c>,
 /// <c>upsampler.N</c>, <c>resblocks.N</c>, <c>conv_post</c>, <c>mean</c> and <c>scale</c> at the root, as SpeechT5's and
-/// FastSpeech 2's HiFi-GAN ship) or built from any <see cref="StoredLayers"/>. A synthesizer picking it by name is not
-/// on the new design yet.
+/// FastSpeech 2's HiFi-GAN ship) or built from any <see cref="StoredLayers"/>; a synthesizer is given it (its folder or
+/// the vocoder itself), not its name.
 /// </summary>
 public sealed class HifiGanVocoder : IVocoder, IDisposable
 {

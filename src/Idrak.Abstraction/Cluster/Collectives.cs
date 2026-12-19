@@ -67,8 +67,8 @@ public interface ICollectives : IDisposable
     ClusterContext? Context => null;
 }
 
-/// <summary>One collective algorithm: it builds a rank's collectives over a connected transport. Picking one by its name
-/// is not on the new design yet.</summary>
+/// <summary>One collective algorithm: it builds a rank's collectives over a connected transport. One is picked by its name
+/// among those handed over (<see cref="ClusterOptions.Providers"/>: <see cref="ClusterProviders.Collective"/>).</summary>
 public interface ICollectivesProvider
 {
     /// <summary>The algorithm's name ("ring").</summary>

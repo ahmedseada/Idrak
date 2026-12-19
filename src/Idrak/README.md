@@ -26,7 +26,7 @@ through its driver alone.
 | Layers | Linear, Conv2d, Conv1d and ConvTranspose1d with weight norm, pooling, BatchNorm, LayerNorm, Embedding, LSTM, GRU, multi-head and relative-position attention, transformer layers, convolutional feed-forward, mixture of experts, dilated depth-separable convolution, coupling flows (rational-quadratic spline, element-wise affine), padded-batch masks; graph modules with skip connections and branches; `StoredLayers` reads a checkpoint into them by name |
 | Training | `Trainer` and `TrainingRun`, losses, metrics, early stopping, SGD, Adam, AdamW (fused on the GPU), schedules, gradient clipping, memory offloading |
 | Datasets | In-memory datasets and lazy sources (streamed CSV, memory-mapped token files and .npy arrays), views, scalers, the `DataLoader` (`Idrak.Datasets`; image folders, augmentation and codecs are in `Idrak.Imaging`) |
-| Pretrained models | Decoder models (the families, such as Llama, Qwen, Mistral and Gemma, are in `Idrak.Text.Plugins`; picking a model's family by its architecture name is not on the new design yet) by Hugging Face id, folder or GGUF file: safetensors and GGUF weights, BPE tokenizers, LoRA and DoRA adapters in the PEFT layout (`Idrak.Models`) |
+| Pretrained models | Decoder models (the families, such as Llama, Qwen, Mistral and Gemma, are in `Idrak.Text.Plugins`, handed over in `PretrainedOptions.Families` and asked by the architecture names they state) by Hugging Face id, folder or GGUF file: safetensors and GGUF weights, BPE tokenizers, LoRA and DoRA adapters in the PEFT layout (`Idrak.Models`) |
 | Inference | Predictors, model packages (`.ikm`), an inference engine with batching and keep-alive (text and chat models are added by `Idrak.Text`) |
 | Vision | Channel normalization layer; per-pixel loss for segmentation (region classification and content framing are in `Idrak.Vision`) |
 | ONNX | Export to `.onnx` (opset 17) that ONNX Runtime, TensorRT, OpenVINO, DirectML and other runtimes can run; import of `.onnx` files into layers or graph modules; no dependencies (the protobuf is read and written here) |
@@ -58,8 +58,9 @@ both.
 | Vulkan | SPIR-V kernels generated in C# for NVIDIA, AMD, Intel and phone GPUs; fused decoding, recorded graphs, cooperative matrices | A Vulkan 1.1+ driver |
 | HIP | AMD GPUs; Idrak's own GCN kernels as they land, the rest through host fallbacks | The AMD graphics driver (Windows) or ROCm's runtime (Linux); no SDK |
 
-`Device` is CPU-only on the new design: `Device.Default` is the CPU unless a host sets it, and reaching the GPU devices
-through it is not on the new design yet. Kernel choices come from what each device reports or from measurements on it,
+`Device.Default` is the CPU unless a host sets it; a GPU device is reached by name through the device kinds of
+`Idrak.Gpu` (`BuiltInDevices.All`: cpu, cuda, vulkan, hip), which the tool, the test runner and apps walk, each kind
+comparing its own name. Kernel choices come from what each device reports or from measurements on it,
 stored per device and driver, never from a card's name.
 
 Tested, every test passing on each: GeForce RTX 5070 Ti, 5050 and 3060 (CUDA and Vulkan), Radeon Vega and Intel UHD
@@ -147,8 +148,9 @@ has one with 2,500 rows).
 
 This package loads decoder models from Hugging Face folders or GGUF files, with their own tokenizers
 (`PretrainedModel`); the families (Llama, Qwen, Mistral, their mixtures of experts, Gemma, …) are in the plug-in
-package `Idrak.Text.Plugins`. Picking a model's family by its architecture name, and the source of a model name, are not
-on the new design yet, so loading stops there with that message. The companion package `Idrak.Text` generates and chats with them (using
+package `Idrak.Text.Plugins`, handed over in `PretrainedOptions.Families` (`BuiltInFamilies.All`) and asked by the
+architecture names they state; a model name's sources (a folder, the store, `Idrak.Data`'s Hugging Face ids) are handed
+over the same way and asked in order. The companion package `Idrak.Text` generates and chats with them (using
 each model's own chat template), fine-tunes them (LoRA, DoRA, preference losses, distillation) and answers from
 documents (RAG); Hugging Face ids are downloaded by `Idrak.Data`, which it brings along:
 

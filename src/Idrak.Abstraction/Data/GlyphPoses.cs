@@ -95,7 +95,8 @@ public interface IGlyphPose
 /// <summary>
 /// The glyph poses. The library's (Idrak.Imaging): <c>none</c> (every glyph as set; the default) and <c>drift</c> (a
 /// slow drift along the line and a little noise per cluster; its keys pose-slant, pose-size, pose-baseline, pose-rotate
-/// and pose-pressure). Picking one by its name is not on the new design yet.
+/// and pose-pressure). Idrak.Imaging's <c>GlyphPainter.PoseNamed</c> gives one by its name, a fixed switch over the
+/// library's, case ignored; another is not registered.
 /// </summary>
 public static class GlyphPoses
 {

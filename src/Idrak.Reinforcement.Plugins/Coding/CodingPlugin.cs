@@ -11,7 +11,8 @@ namespace Idrak.Reinforcement.Plugins.Coding;
 /// (<see cref="ContainerSandbox"/>, "container") and the coding tasks' proof (<see cref="CodingTaskVerifier"/>,
 /// "coding", which proves the drafts of <c>idrak data code</c>). The task layer it builds on (<see cref="CodingTask"/>,
 /// <see cref="CodingSuite"/>, <see cref="CodingWorkspace"/>, <see cref="CodingVerifier"/>) is used directly: an app
-/// evaluates a model on a task suite with it. Picking any of them by its name is not on the new design yet.
+/// evaluates a model on a task suite with it. A tool takes them by name from the lists it hands over (the idrak tool's
+/// reinforce: --env coding, --reward, --sandbox), each asked by its own name.
 /// </summary>
 public static class CodingPlugin
 {

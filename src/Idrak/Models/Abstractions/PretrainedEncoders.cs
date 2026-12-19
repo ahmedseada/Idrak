@@ -104,8 +104,8 @@ public sealed record EncoderHeadRequest(int Width, int Outputs, JsonObject Setti
 /// <summary>
 /// The names of the head kinds an encoder's checkpoint may hold (<see cref="EncoderHead.Kind"/>), each made by its own
 /// factory: "sequence-classification" (<see cref="EncoderHead.Classification"/>), "masked-lm"
-/// (<see cref="EncoderHead.MaskedLanguageModel"/>) and "pooler" (<see cref="EncoderHead.Pooler"/>). Picking a head kind by
-/// its name is not on the new design yet.
+/// (<see cref="EncoderHead.MaskedLanguageModel"/>) and "pooler" (<see cref="EncoderHead.Pooler"/>); a family makes the
+/// head its checkpoint holds through its factory, not by a name.
 /// </summary>
 public static class EncoderHeads
 {

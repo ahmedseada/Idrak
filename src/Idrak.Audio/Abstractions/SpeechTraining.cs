@@ -76,8 +76,7 @@ public interface ISpeechTrainingObjective
 /// The speech training objectives. The library's (Idrak.Audio): "ctc" (<see cref="Idrak.Audio.CtcObjective"/>:
 /// PyTorch's CTC loss over an <see cref="ICtcSpeechModel"/>'s head, CtcDecoders for evaluation) and "seq2seq"
 /// (<see cref="Idrak.Audio.Seq2SeqObjective"/>: an <see cref="ISequenceSpeechModel"/>'s decoder read with teacher forcing,
-/// each utterance's mean token cross-entropy; greedy or beam generation for evaluation). Picking one by its name is not
-/// on the new design yet.
+/// each utterance's mean token cross-entropy; greedy or beam generation for evaluation), picked by name (<see cref="Of"/>).
 /// </summary>
 public static class SpeechTrainingObjectives
 {

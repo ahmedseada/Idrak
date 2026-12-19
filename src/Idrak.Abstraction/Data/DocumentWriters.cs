@@ -437,7 +437,8 @@ public interface IDocumentWriter
 
 /// <summary>
 /// The document writers. The library's (Idrak.Data): "pdf" (pages of images, vector paths and text with their fonts
-/// embedded). Picking one by its name is not on the new design yet.
+/// embedded). Idrak.Data's <c>DocumentFiles.WriterOf</c> gives it by its format's name, a fixed switch; another is not
+/// registered.
 /// </summary>
 public static class DocumentWriters
 {

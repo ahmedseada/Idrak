@@ -130,7 +130,8 @@ public interface IPen
 /// The pens. The library's (Idrak.Imaging): <c>ideal</c> (the path exactly, at its width) and
 /// <c>ballpoint</c> (a hand's ballpoint: a slow wobble, a little jitter, pressure along the stroke, an overshoot or a
 /// short stop at its ends, a slight drift; its keys pen-wobble, pen-jitter, pen-pressure, pen-overshoot and pen-tilt).
-/// Picking one by its name is not on the new design yet.
+/// Idrak.Imaging's <c>ShapesLayout.PenFor</c> gives one by its name, a fixed switch over the library's, case ignored;
+/// another is not registered.
 /// </summary>
 public static class Pens
 {

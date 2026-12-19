@@ -211,16 +211,30 @@ internal sealed partial class PdfDocument : IDocument
         }
     }
 
-    // Picking the page drawers by the options' name is not on the new design yet. The default, "coverage"
-    // (Idrak.Imaging's CoverageDocumentDrawer), is reached directly; another name stops.
+    // The library's page drawer, "coverage" (Idrak.Imaging's CoverageDocumentDrawer).
     private static readonly Idrak.Imaging.CoverageDocumentDrawer Coverage = new();
 
     public DocumentDrawing DrawPage(int index, DocumentDrawOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return options.Drawer.Equals(DocumentPageDrawers.Coverage, StringComparison.OrdinalIgnoreCase)
-            ? Coverage.Draw(ReadPage(index, DocumentPageDrawers.PartsFor(options)), options)
-            : throw new NotSupportedException($"Page {index}: the page drawer '{options.Drawer}' by name (DocumentPageDrawers) is not on the new design yet.");
+        return DrawerNamed(options, index).Draw(ReadPage(index, DocumentPageDrawers.PartsFor(options)), options);
+    }
+
+    // The drawer the options name (case ignored): the first of the caller's of that name, else the library's.
+    private static IDocumentPageDrawer DrawerNamed(DocumentDrawOptions options, int index)
+    {
+        string name = options.Drawer.Trim();
+        foreach (var drawer in options.Drawers)
+        {
+            if (drawer.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return drawer;
+            }
+        }
+
+        return name.Equals(DocumentPageDrawers.Coverage, StringComparison.OrdinalIgnoreCase) ? Coverage
+            : throw new NotSupportedException($"Page {index}: the page drawer '{options.Drawer}' is not registered (the library's: {DocumentPageDrawers.Coverage}; handed over: "
+                                              + $"{(options.Drawers.Count == 0 ? "none" : string.Join(", ", options.Drawers.Select(d => d.Name)))}).");
     }
 
     /// <summary>

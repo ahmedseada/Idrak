@@ -365,7 +365,7 @@ public static class LocalhostCluster
     /// </summary>
     /// <param name="options">The options, or null for the environment's.</param>
     /// <exception cref="InvalidOperationException">No topology, no rank, or a rank, world size or node that contradicts the file (the message names both).</exception>
-    /// <exception cref="NotSupportedException">Always after those checks for now: the transports and collectives are picked by name, not on the new design yet.</exception>
+    /// <exception cref="NotSupportedException">A transport, selector, collective algorithm or link profile the run names is not among <see cref="ClusterOptions.Providers"/> (not registered).</exception>
     public static LocalhostRank Join(ClusterOptions? options = null)
     {
         options ??= ClusterOptions.FromEnvironment();

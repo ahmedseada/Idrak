@@ -47,7 +47,7 @@ public interface ITextBinding
 /// <summary>
 /// The name of the library's text binding (Idrak.Imaging): <c>sequence</c> (each line fills one group of regions in
 /// reading order, a unit a region unless <c>take</c> says otherwise; <c>blank</c> and <c>blank-at</c> leave regions
-/// empty). Picking one by its name is not on the new design yet.
+/// empty). Idrak.Imaging's <c>ShapesLayout.BindingFor</c> gives it by its name, case ignored; another is not registered.
 /// </summary>
 public static class TextBindings
 {

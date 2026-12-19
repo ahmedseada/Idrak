@@ -8,8 +8,9 @@ annotations, bookmarks and redaction (below). Office formats (Word, Excel, Power
 
 ## Documents
 
-This package has the `pdf` document format (`PdfDocument`, which decides from a file's first bytes) and writer; picking a
-format or a writer by its name or a file's bytes is not on the new design yet. A file is opened, not loaded:
+This package has the `pdf` document format (`PdfDocument`, which decides from a file's first bytes) and writer:
+`DocumentFiles.Open` offers a file to the formats in order (this package's, or the caller's), each asked from its first
+bytes, and `DocumentFiles.WriterOf` gives the writer of a format's name. A file is opened, not loaded:
 its objects are read when a page or part asks for them, a page at a time. Every type below is in
 `Idrak.Abstraction.Data` (a global using when implicit usings are on).
 
@@ -372,8 +373,8 @@ settings above recorded, `--save` and `--compare` as `idrak bench`'s (the `idrak
 
 The plug-in points only this package uses are in `Idrak.Data.Abstractions` (add the `using` line to name them):
 `IDataFileFormat` (file formats), `IDatasetSource` (with `DatasetSpec`, `ReadOptions`, `IDatasetRows`), `IParquetCodec`,
-`ITextNormalizer`. Picking one by its name or a file's extension is not on the new design yet; a file format's rows are
-read lazily. Shared contracts (sample sources, `IDownloader`, model sources, and the documents' formats, writers, text
+`ITextNormalizer`. A file format is picked by its name (`DataFiles.FormatNamed`) or a file's extension
+(`DataFiles.FormatFor`) among this package's and the caller's; a file format's rows are read lazily. Shared contracts (sample sources, `IDownloader`, model sources, and the documents' formats, writers, text
 layouts and signature services) are in Idrak.Abstraction; this package has its `pdf` format and writer and the "http"
 and "https" signature services.
 
@@ -382,8 +383,8 @@ and "https" signature services.
 Reading a folder or an archive skips the folders `ReadOptions.SkippedFolders` names: by default
 (`ReadOptions.DefaultSkippedFolders`) only `.git` and the editors' state (`.vs`, `.idea`). No language's build output or
 dependency folders are skipped unless named (`bin`, `obj`, `node_modules`, `dist`, `__pycache__`, …): a caller that knows
-them adds them. The `idrak` tool's data commands add every coding language's (Idrak.Text's coding languages; none on
-the new design yet). A recipe takes them as
+them adds them. The `idrak` tool's data commands add every coding language's (the coding languages it hands over:
+Idrak.Text.Plugins' C#). A recipe takes them as
 `"skip_folders": [...]`, `DatasetSpec.Open` and `GitHub.Repository` as an argument. The table from file extensions to
 language names that labels the `code` format's rows (`DataFiles.LanguageOf`) is data only.
 

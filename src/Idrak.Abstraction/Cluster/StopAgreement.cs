@@ -95,7 +95,7 @@ public interface ICarriedStopAgreement : IStopAgreement
     void Carried(float sum);
 }
 
-/// <summary>One way of agreeing on a stop. Picking one by its name is not on the new design yet.</summary>
+/// <summary>One way of agreeing on a stop, picked by its name among those handed over (<see cref="ClusterProviders.StopAgreement"/>).</summary>
 public interface IStopAgreementProvider
 {
     /// <summary>The name ("all-reduce").</summary>

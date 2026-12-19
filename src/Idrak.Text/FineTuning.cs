@@ -906,7 +906,7 @@ public sealed record FineTuningOptions
 
     /// <summary>
     /// Creates the optimizer from the trainable parameters (the adapters), e.g. <c>ps =&gt; new Sgd(ps, 0.05f, momentum: 0.9f)</c>
-    /// (one by name is not on the new design yet). Null (the default): AdamW with <see cref="LearningRate"/> and
+    /// (a name of Idrak.Abstraction's <c>OptimizerKinds</c> through <c>OptimizerKinds.Of</c>, for a tool that takes one). Null (the default): AdamW with <see cref="LearningRate"/> and
     /// <see cref="WeightDecay"/>. The rate the optimizer starts with is the peak the schedule works from. With
     /// <see cref="HostOptimizer"/> it receives the CPU copies of the parameters (one each). Recorded steps
     /// (<see cref="CudaGraphs"/>) record only the forward and backward pass, so they work with any optimizer that keeps the
@@ -917,7 +917,8 @@ public sealed record FineTuningOptions
 
     /// <summary>
     /// Creates the learning-rate schedule from the optimizer and the number of optimizer steps planned; it is stepped once
-    /// per optimizer step (one by name is not on the new design yet). Null (the default): a linear warm-up over
+    /// per optimizer step (a name of Idrak.Abstraction's <c>LearningRateSchedules</c> through <c>LearningRateSchedules.Of</c>, for a tool that
+    /// takes one). Null (the default): a linear warm-up over
     /// <see cref="WarmupFraction"/> of the steps, then cosine decay to <see cref="MinLearningRate"/>.
     /// </summary>
     public Func<Optimizer, int, ILearningRateScheduler>? Scheduler { get; init; }

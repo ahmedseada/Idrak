@@ -6,8 +6,8 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Abstraction.Data;
 
 /// <summary>
-/// The sample sources tools and configuration files name their data with (picking one by its name is not on the new
-/// design yet). The library's:
+/// The sample sources tools and configuration files name their data with, each a class made directly (nothing in the
+/// library picks one by its name). The library's:
 /// <list type="bullet">
 /// <item><c>csv</c>: <c>CsvSource</c> (Idrak); options <c>target</c> (required, comma-separated), <c>ignore</c>,
 /// <c>delimiter</c>, <c>header</c> (true or false).</item>

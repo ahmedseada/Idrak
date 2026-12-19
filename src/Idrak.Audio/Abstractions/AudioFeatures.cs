@@ -57,7 +57,7 @@ public sealed record AudioFeatureOptions
 
     /// <summary>
     /// Which computation: "auto" (the host on the CPU, the composed device operations elsewhere), "host" or "composed";
-    /// <c>IDRAK_STFT_PATH</c> overrides. "kernel" names a fused device kernel (none on the new design yet).
+    /// <c>IDRAK_STFT_PATH</c> overrides.
     /// </summary>
     public string Path { get; init; } = "auto";
 
@@ -112,9 +112,9 @@ public sealed record AudioFeatureOptions
             throw new ArgumentException($"MelScale is slaney or htk ({MelScale}), MelNorm slaney or none ({MelNorm}), Window hann, hamming or rectangular ({Window}).");
         }
 
-        if (Path is not ("auto" or "host" or "composed" or "kernel"))
+        if (Path is not ("auto" or "host" or "composed"))
         {
-            throw new ArgumentException($"Path is auto, host, composed or kernel, not '{Path}'.");
+            throw new ArgumentException($"Path is auto, host or composed, not '{Path}'.");
         }
     }
 }

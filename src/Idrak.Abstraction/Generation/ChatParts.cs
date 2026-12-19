@@ -174,8 +174,8 @@ public sealed record ChatImage : ChatPart
 /// A kind of message part: how parts of this kind are written to and read from the chat JSON (the content-part objects
 /// of saved conversations, <c>{"type": name, …}</c>). The library's are "text" and "image"; a plug-in makes its own
 /// (audio, video, documents) with its own <see cref="ChatPart"/> type for them. Its <c>Name</c> is the
-/// <see cref="ChatPart.Kind"/> of its parts and the "type" of their JSON. Finding a kind by its name is not on the new
-/// design yet.
+/// <see cref="ChatPart.Kind"/> of its parts and the "type" of their JSON. A reader of chat JSON takes the kinds handed over
+/// to it in a list (a server's, a tuning data set's <c>PartKinds</c>), each asked by its <c>Name</c>.
 /// </summary>
 public interface IChatPartKind
 {
@@ -192,7 +192,7 @@ public interface IChatPartKind
 /// <summary>
 /// A kind of message part whose parts are made from bytes as received (a sound, a video, a document): what a bridge
 /// that holds the bytes of a block it cannot name the type of (the MCP bridge's audio blocks, a tuning data file's
-/// <c>"audios"</c> list) makes a part with. Finding the kind by its name alone is not on the new design yet.
+/// <c>"audios"</c> list) makes a part with, among the kinds handed over to it.
 /// </summary>
 public interface IBinaryPartKind : IChatPartKind
 {

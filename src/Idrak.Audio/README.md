@@ -7,8 +7,8 @@ Built so far (phase S1):
 
 - `AudioData`: planar float32 samples `[channels, samples]` in [-1, 1] at a sample rate; a 16-bit file's samples stay
   as bytes until the floats are read (`TryGetSamples16`), `ToMono`, `Channel`, `Pad`, `Slice`.
-- The sound formats (`IAudioCodec`, `IAudioEncoder`), each reached directly; finding one by a file's extension or first
-  bytes (`AudioCodecs`, `AudioEncoders`) is not on the new design yet.
+- The sound formats (`IAudioCodec`, `IAudioEncoder`): `AudioCodecs` offers a file to the library's codecs in order, each
+  asked from its first bytes; `AudioEncoders` picks the library's encoder of a file's extension (`For`, `Save`).
 - "wav": RIFF/WAVE, PCM 8 to 32 bits, float 32 and 64, WAVE_FORMAT_EXTENSIBLE, chunks before `data` skipped, a data
   chunk larger than the file cut to the file; RF64 and compressed variants refused by name. The encoder writes PCM 8 to
   32 bits and float 32, extensible past two channels or 16 bits.
@@ -44,7 +44,7 @@ and "seconds" (pieces of a fixed length) built in; `AudioSplitOptions` holds eve
 
 Speech text (plan 22): the front end a synthesizer's tokenizer runs before it looks symbols up, in `Idrak.Audio.Abstractions`:
 `ITextRomanizer` and `TextRomanizers` (a script's text to the Latin letters a checkpoint was trained on; none built in:
-Idrak.Audio.Plugins' VITS family has "uroman-arabic"; picking the one covering a text's script is not on the new design yet),
+Idrak.Audio.Plugins' VITS family has "uroman-arabic"; `TextRomanizers.For` takes the first of those handed over that covers a text's script),
 `ITextPhonemizer` and `TextPhonemizers` (text to the phonemes a checkpoint reads; none built in, as the library starts no
 outside program: Idrak.Audio.Plugins' "espeak-ng" runs the espeak-ng program the user installs; `KeepingPunctuation`
 phonemizes between the marks). What a checkpoint's text front end needs is read before it is loaded:
@@ -62,8 +62,8 @@ and `Reverse`), `PosteriorEncoder` (a spectrogram's latents' means and log-stdde
 piece), `HifiGanDiscriminators` with `HifiGanDiscriminatorConfig` (VITS's multi-period and HiFi-GAN's multi-scale
 discriminators, created from a seed or read from `discriminator.safetensors` or a release's `D_*.pth`, saved back),
 `HifiGanVocoder` (HiFi-GAN as an `IVocoder` read from a checkpoint folder under transformers' names, SpeechT5's and
-FastSpeech 2's vocoders among them, the log-mel standardized with the checkpoint's mean and scale; picking one by name for a
-synthesizer is not on the new design yet). With
+FastSpeech 2's vocoders among them, the log-mel standardized with the checkpoint's mean and scale; a synthesizer is given
+it, or its folder, not its name). With
 them `AdversarialLosses` (the least-squares GAN losses and feature matching), `MonotonicAlignment` (the search and its
 durations, on the host in float as VITS adds) and `DifferentiableLogMel` (the log-mel of sound as tensor operations, so a
 mel loss reaches the generator). A padded batch goes through them with `PaddedSequences` masks; each block the trainer
@@ -95,7 +95,7 @@ integrated, to a target LUFS under a true-peak ceiling) and "peaknorm" (whole re
 "denoise-live" (spectral gating against a running noise floor), "declick" (least-squares AR fill), "declip" (clipped
 runs rebuilt above the clip level), "deess" (a split-band compressor on the sibilance band) and "dereverb" (late-reverb
 spectral suppression) live, "spectral-gate" (a per-bin gate over a noise profile) whole recording. After a comma a processor's
-name starts a new step, so an option is best written after a space (`normalize=-20 peak=0.9`). A processor of one's own implements `IAudioProcessor`; naming it in a pipeline is not on the new design yet:
+name starts a new step, so an option is best written after a space (`normalize=-20 peak=0.9`). A processor of one's own implements `IAudioProcessor` and is handed to the pipeline, asked by its name before the library's:
 
 ```csharp
 sealed class Gain : ILiveAudioProcessor          // live: block by block (IRecordingAudioProcessor needs the whole recording)
@@ -117,7 +117,7 @@ sealed class Gain : ILiveAudioProcessor          // live: block by block (IRecor
     }
 }
 
-// AudioPipeline.Parse("highpass=80, gain=6") finds each step's processor by its name: not on the new design yet
+var pipeline = AudioPipeline.Parse("highpass=80, gain=6", [new Gain()]);   // each step's processor by its name: yours first
 ```
 
 `SpeechTrainingOptions.Processing` runs a pipeline over every utterance after the cleaning stages (its text in the

@@ -13,7 +13,8 @@ namespace Idrak.Vision.Plugins.Gemma;
 /// The Gemma 3 vision family (plan 11, "Vision contracts"): the library knows no family; this package brings one, Gemma
 /// 3's vision part (<see cref="Gemma3VisionFamily"/>, for <c>Gemma3ForConditionalGeneration</c>, beside Idrak.Text.Plugins'
 /// text decoder, <see cref="GemmaArchitectures.Gemma3VisionLanguage()"/>); its image tokens attend by the library's rule
-/// <see cref="ImageBlocks"/> (<see cref="ImageBlocksRule"/>). Registering it is not on the new design yet.
+/// <see cref="ImageBlocks"/> (<see cref="ImageBlocksRule"/>). Nothing is registered: Idrak.Vision.Plugins'
+/// BuiltInVisionFamilies hands it over, and a loader asks it by the names it states.
 /// </summary>
 public static class Gemma3VisionPlugin
 {

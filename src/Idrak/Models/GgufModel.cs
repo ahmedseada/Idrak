@@ -14,10 +14,10 @@ namespace Idrak.Models;
 /// Models from GGUF files (the format of llama.cpp and of the local model store). <see cref="Prepare"/> writes a small folder with what the
 /// file's metadata describes, in the Hugging Face layout (config.json, tokenizer.json, tokenizer_config.json with the chat
 /// template, generation_config.json), and <see cref="PretrainedModel.Load"/> reads the weights from the GGUF file itself,
-/// float32 tensor by tensor (another stored type is refused: not on the new design yet), with llama.cpp's names and layouts turned back into the Hugging Face ones (the family's
+/// tensor by tensor in the type the file stores it (a block type kept as stored, never widened), with llama.cpp's names and layouts turned back into the Hugging Face ones (the family's
 /// <see cref="GgufArchitecture.TensorName"/>, less what the converter added to their values, <see cref="GgufArchitecture.StoredOffset"/>).
-/// Picking the file's architecture (general.architecture) and its tokenizer converter (tokenizer.ggml.model) by name is
-/// not on the new design yet. Experts stored together (blk.N.ffn_gate_exps, [experts, ff, dim]) are read one expert at a
+/// The file's architecture (general.architecture) is the first GGUF mapping of the families handed over that states it,
+/// and its tokenizer converter (tokenizer.ggml.model) the first converter that states it. Experts stored together (blk.N.ffn_gate_exps, [experts, ff, dim]) are read one expert at a
 /// time. The tokenizer converters: byte-level BPE ("gpt2"), SentencePiece BPE ("llama") and Unigram ("t5"), WordPiece
 /// ("bert").
 /// </summary>

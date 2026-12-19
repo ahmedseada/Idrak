@@ -32,14 +32,15 @@ In `Idrak.Vision.Abstractions` (add the `using` line to name them): `IObjectDete
 
 `DetectionDecoders` (also in `Idrak.Vision.Abstractions`) names the detection decoders; an image model family names its
 own. The library has only the generic "boxes-scores" (a network that already outputs boxes and class scores); a family's
-decoder (anchors, grids, box encodings) comes with the plug-in or app that brings the family. Picking a decoder, a loss,
-a metric or an augmentation by its name is not on the new design yet.
+decoder (anchors, grids, box encodings) comes with the plug-in or app that brings the family. A decoder, a loss, a
+metric or an augmentation is picked by its name among the library's fixed list and the caller's own, handed over and
+asked first (`DetectionDecoders`, `VisionLosses`, `VisionMetrics`, `LibraryVisionAugmentations`).
 
 ## Image models from their families
 
 Image model families (classifiers, detectors, segmenters, backbones) are plug-ins (the library has none).
-`ImageModels.Load` reads a checkpoint (a safetensors folder with config.json, or an ONNX file) through its family
-(finding it by its architecture name is not on the new design yet, so loading stops there), and this package makes it ready for images with the
+`ImageModels.Load` reads a checkpoint (a safetensors folder with config.json, or an ONNX file) through its family (the
+one of `ImageModelOptions.Families` that states its architecture name), and this package makes it ready for images with the
 family's preprocessing:
 
 ```csharp

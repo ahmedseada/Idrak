@@ -64,8 +64,14 @@ public sealed partial record DocumentDrawOptions
     /// <summary>Whether invisible text (a scan's text layer) is drawn as if it were painted (false).</summary>
     public bool Hidden { get; init; }
 
-    /// <summary>The drawer that draws the page: a <see cref="DocumentPageDrawers"/> name (<see cref="DocumentPageDrawers.Coverage"/>).</summary>
+    /// <summary>
+    /// The drawer that draws the page, by name (case ignored): the first of <see cref="Drawers"/> of that name, else the
+    /// library's (<see cref="DocumentPageDrawers.Coverage"/>); another is not registered.
+    /// </summary>
     public string Drawer { get; init; } = DocumentPageDrawers.Coverage;
+
+    /// <summary>Page drawers of the caller's own, asked by their <see cref="IDocumentPageDrawer.Name"/> before the library's (none unless set).</summary>
+    public IReadOnlyList<IDocumentPageDrawer> Drawers { get; init; } = [];
 
     /// <summary>The rasterizer outlines are filled with: an <see cref="OutlineRasterizers"/> name (<see cref="OutlineRasterizers.Coverage"/>).</summary>
     public string Rasterizer { get; init; } = OutlineRasterizers.Coverage;
@@ -86,6 +92,9 @@ public sealed record DocumentDrawing(ImageData Image, IReadOnlyList<DocumentIssu
 /// </summary>
 public interface IDocumentPageDrawer
 {
+    /// <summary>The drawer's name (names ignore case): what <see cref="DocumentDrawOptions.Drawer"/> names it by.</summary>
+    string Name { get; }
+
     /// <summary>
     /// <paramref name="page"/> drawn to an image of its size times <see cref="DocumentDrawOptions.PixelsPerPoint"/>
     /// (<see cref="DocumentPageDrawers.PixelSize"/>), on the options' background, with the options' parts. A run whose font
@@ -95,8 +104,9 @@ public interface IDocumentPageDrawer
 }
 
 /// <summary>
-/// The page drawers' helpers and the library's drawer's name (Idrak.Imaging): <see cref="Coverage"/>, the one
-/// <see cref="IDocument.DrawPage"/> reaches directly; picking another by its name is not on the new design yet.
+/// The page drawers' helpers and the library's drawer's name (Idrak.Imaging): <see cref="Coverage"/>.
+/// <see cref="IDocument.DrawPage"/> takes the drawer <see cref="DocumentDrawOptions.Drawer"/> names: the caller's of that
+/// name (<see cref="DocumentDrawOptions.Drawers"/>), else the library's; another is not registered.
 /// </summary>
 public static class DocumentPageDrawers
 {

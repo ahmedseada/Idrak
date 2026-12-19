@@ -12,8 +12,8 @@ namespace Idrak.Cli.Commands.Train;
 
 /// <summary>
 /// <c>idrak pretrain</c> and <c>idrak resume</c> for a speech model (plan 21, S7): a folder whose config.json names the
-/// architecture of a speech recognizer or synthesizer family (finding the family by its name is not on the new design
-/// yet) trains on transcribed speech through <see cref="SpeechTrainer"/> (a recognizer: its
+/// architecture of a speech recognizer or synthesizer family among the tool's (Idrak.Audio.Plugins' BuiltInAudioFamilies)
+/// trains on transcribed speech through <see cref="SpeechTrainer"/> (a recognizer: its
 /// objective, "ctc" or "seq2seq", is the model's) or <see cref="SpeechSynthesisTrainer"/> (a synthesizer, on the label
 /// durations of an alignments file). The run folder holds run.json (<see cref="RunFormat"/>), log.jsonl and the
 /// checkpoints, which <c>resume</c> continues and <c>runs show</c> reads.

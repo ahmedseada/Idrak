@@ -219,7 +219,7 @@ public sealed class FillInMiddleLayout : IFillInMiddleFormat
         if (missing.Count > 0)
         {
             throw new NotSupportedException($"Fill-in-the-middle format '{Name}' needs the tokens {string.Join(", ", Tokens.Required())}; the tokenizer has no "
-                                            + $"{string.Join(", ", missing)}: detect the model's format with FillInMiddleFormats.Detect.");
+                                            + $"{string.Join(", ", missing)}: detect the model's format with FillInMiddleFormats.Detect over the formats handed over.");
         }
 
         var builder = new Builder(tokenizer, request.Prefix.Length + request.Suffix.Length + 64);
@@ -387,10 +387,37 @@ public sealed class FillInMiddleLayout : IFillInMiddleFormat
 /// <summary>
 /// The fill-in-the-middle formats' helpers (<see cref="IFillInMiddleFormat"/>). The library has no format of its own:
 /// each is a family's (Idrak.Text.Plugins has "qwen", "deepseek", "gemma" and "mistral", each with its family, on
-/// <see cref="FillInMiddleLayout"/>), or an app's. Picking one by its name is not on the new design yet.
+/// <see cref="FillInMiddleLayout"/>), or an app's. A model's format is detected from its tokenizer among the formats a
+/// caller hands over (<see cref="Detect"/>: Idrak.Text.Plugins' <c>BuiltInFamilies.All.FillInMiddleFormats</c>, say).
 /// </summary>
 public static class FillInMiddleFormats
 {
+    /// <summary>
+    /// The first of <paramref name="formats"/>, walked in order, whose special tokens <paramref name="tokenizer"/> has
+    /// (<see cref="IFillInMiddleFormat.Detect"/>); null when none has them (the model has no format among them).
+    /// </summary>
+    public static IFillInMiddleFormat? Detect(IPretrainedTokenizer tokenizer, IReadOnlyList<IFillInMiddleFormat> formats)
+    {
+        ArgumentNullException.ThrowIfNull(tokenizer);
+        ArgumentNullException.ThrowIfNull(formats);
+        foreach (var format in formats)
+        {
+            if (format.Detect(tokenizer))
+            {
+                return format;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The format <see cref="Detect"/> finds for <paramref name="tokenizer"/> among <paramref name="formats"/>.</summary>
+    /// <exception cref="NotSupportedException">None of them has its tokens in the tokenizer (not registered).</exception>
+    public static IFillInMiddleFormat For(IPretrainedTokenizer tokenizer, IReadOnlyList<IFillInMiddleFormat> formats) => Detect(tokenizer, formats)
+        ?? throw new NotSupportedException($"No fill-in-the-middle format is registered for this tokenizer (handed over: "
+                                           + $"{(formats.Count == 0 ? "none" : string.Join(", ", formats.Select(f => f is FillInMiddleLayout layout ? layout.Name : f.GetType().Name)))}, "
+                                           + "none of whose tokens it has); hand over the model's family's format (Idrak.Text.Plugins' BuiltInFamilies.All.FillInMiddleFormats).");
+
     /// <summary><paramref name="options"/> with the prompt's stops added to <see cref="GenerationOptions.Stop"/> (each once).</summary>
     public static GenerationOptions Options(IFillInMiddlePrompt prompt, GenerationOptions options)
     {

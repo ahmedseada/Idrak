@@ -918,17 +918,29 @@ internal static class PdfFieldAppearances
             return new SetLine(text, (float)(font.Width(text) * size), null);
         }
 
-        var lines = SetterNamed(options.TextSetter).Set(text, new DocumentTextSetting(font.Faces!, size));
+        var lines = SetterNamed(options).Set(text, new DocumentTextSetting(font.Faces!, size));
         return lines.Count == 0 ? new SetLine(text, 0f, []) : new SetLine(lines[0].Text, lines[0].Width, lines[0].Runs);
     }
 
-    // Looking up the text setters by name is not on the new design yet. The default, "shaped" (Idrak.Imaging's
-    // ShapedTextSetter), is reached directly; another name stops.
+    // The library's text setter, "shaped" (Idrak.Imaging's ShapedTextSetter).
     private static readonly Idrak.Imaging.ShapedTextSetter Shaped = new();
 
-    private static IDocumentTextSetter SetterNamed(string name) =>
-        name.Equals(DocumentTextSetters.Shaped, StringComparison.OrdinalIgnoreCase) ? Shaped
-        : throw new NotSupportedException($"The text setter '{name}' by name is not on the new design yet.");
+    // The setter the options name (case ignored): the first of the caller's of that name, else the library's.
+    private static IDocumentTextSetter SetterNamed(DocumentFormOptions options)
+    {
+        string name = options.TextSetter.Trim();
+        foreach (var setter in options.TextSetters)
+        {
+            if (setter.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return setter;
+            }
+        }
+
+        return name.Equals(DocumentTextSetters.Shaped, StringComparison.OrdinalIgnoreCase) ? Shaped
+            : throw new NotSupportedException($"The text setter '{options.TextSetter}' is not registered (the library's: {DocumentTextSetters.Shaped}; handed over: "
+                                              + $"{(options.TextSetters.Count == 0 ? "none" : string.Join(", ", options.TextSetters.Select(t => t.Name)))}).");
+    }
 
     // A text's lines wrapped to `width`: a simple font's words broken greedily at spaces (inside a word too long for a line);
     // faces' through the text setter.
@@ -938,7 +950,7 @@ internal static class PdfFieldAppearances
         if (!font.IsSimple)
         {
             var setting = new DocumentTextSetting(font.Faces!, size) { Width = Math.Max(width, 1e-3f) };
-            foreach (var line in SetterNamed(options.TextSetter).Set(text, setting))
+            foreach (var line in SetterNamed(options).Set(text, setting))
             {
                 lines.Add(new SetLine(line.Text, line.Width, line.Runs));
             }

@@ -233,7 +233,8 @@ public interface IPageLayout
 /// optional emblem, a rule, subject, body, a signature block with a pen-drawn signature, an optional stamp, footer),
 /// "plain" (header lines, title, body, footer, no ornament) and "shapes" (shapes drawn by a pen, <see cref="Shapes"/>
 /// and <see cref="Pens"/>, the body's lines set in the regions they make, <see cref="TextBindings"/>; it reads <see cref="PageStyle.Options"/>).
-/// Picking one by its name is not on the new design yet.
+/// Each is made directly (<c>new LetterLayout()</c>); the synthetic pages (Idrak.Text) take one by its name, a fixed switch
+/// over these three, case ignored; another is not registered.
 /// </summary>
 public static class PageLayouts
 {

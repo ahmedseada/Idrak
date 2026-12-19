@@ -268,7 +268,7 @@ public interface IDocument : IDisposable
     /// <see cref="DocumentPageDrawers"/> (<c>DrawPage</c> does it for a format).
     /// </summary>
     /// <exception cref="NotSupportedException">The format's pages cannot be drawn (the message says why), or the options
-    /// name a drawer other than the library's (by its name: not on the new design yet).</exception>
+    /// name a drawer neither the caller's nor the library's (not registered).</exception>
     DocumentDrawing DrawPage(int index, DocumentDrawOptions options);
 
     /// <summary>The form's fields (empty for a document without a form, or a format that reads none).</summary>

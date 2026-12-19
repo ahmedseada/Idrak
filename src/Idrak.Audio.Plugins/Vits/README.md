@@ -6,7 +6,7 @@ Idrak.Audio).
 The family of transformers' `VitsModel`, the architecture the MMS-TTS checkpoints ship (`facebook/mms-tts-<lang>`, one
 per language, Arabic among them): one safetensors file holds the text encoder, the stochastic duration predictor, the
 flow and the HiFi-GAN decoder, so one plug-in speaks with no second checkpoint. It holds the family `VitsModel` and uroman's Arabic romanizer, and
-builds on the espeak-ng phonemizer (`Idrak.Audio.Plugins.EspeakNg`); the library has no family. Finding a checkpoint's family by its architecture name is not on the new design yet, so loading stops there.
+builds on the espeak-ng phonemizer (`Idrak.Audio.Plugins.EspeakNg`); the library has no family: a checkpoint loads through this one where it is handed over (`BuiltInAudioFamilies`), by the architecture name it states.
 
 ```csharp
 using var model = SpeechSynthesisModels.Load("models/mms-tts-eng", new SpeechSynthesisLoadOptions { Device = device });
@@ -57,13 +57,14 @@ fine-tune (route C, below).
 
 VCTK's and LJSpeech's checkpoints set `phonemize` in tokenizer_config.json: they were trained on espeak's IPA, as
 transformers' `VitsTokenizer` makes it through the `phonemizer` package. `VitsTokenizer` phonemizes such text first
-through a phonemizer (the library has none: it starts no outside program; picking one is not on the new design yet):
+through a phonemizer (the library has none: it starts no outside program; `VitsTokenizer.Phonemizers` holds those it
+picks among):
 this family's is `EspeakNgPhonemizer` (`Idrak.Audio.Plugins.EspeakNg`), which runs the **espeak-ng program,
 which you install** (no one carries it): `espeak-ng -q --ipa -v LANGUAGE` on each stretch of text between punctuation, the marks kept in
 place (the package's `preserve_punctuation`), white space collapsed. The program is `IDRAK_ESPEAK` (its full path) or
 `espeak-ng` on the PATH; the voice is tokenizer_config.json's `language` (else en-us, what transformers asks for), or
-`IDRAK_ESPEAK_VOICE`. `VitsTokenizer.Phonemizer` names a phonemizer (`ITextPhonemizer`); picking one by its name is
-not on the new design yet. The espeak program's output is close to the package's, not checked equal to it.
+`IDRAK_ESPEAK_VOICE`. `VitsTokenizer.Phonemizer` names a phonemizer (`ITextPhonemizer`) among
+`VitsTokenizer.Phonemizers` (this package's, or the caller's). The espeak program's output is close to the package's, not checked equal to it.
 
 ## Checked against the fixture
 
@@ -79,7 +80,7 @@ deterministic duration predictor) give transformers' waveform of each speaker wi
 MMS-TTS checkpoints for languages written in non-Latin scripts (Arabic among them: `facebook/mms-tts-ara`) set
 `is_uroman` in `tokenizer_config.json`: they were trained on text romanised by uroman, and expect the same at
 inference. `VitsTokenizer` romanises such text first, with the romanizer for its script (`VitsTokenizer.Romanizer`
-names one instead; picking one is not on the new design yet):
+names one among `VitsTokenizer.Romanizers`, this package's or the caller's):
 
 - **"uroman-arabic"** (`VitsPlugin.UromanArabic`, this family's: `UromanArabicRomanizer`): uroman's romanisation of the Arabic script, every code point
   of the Arabic blocks and presentation forms plus the three sequences uroman romanises together without a language

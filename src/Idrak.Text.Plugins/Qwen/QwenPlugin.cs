@@ -6,12 +6,14 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Text.Plugins.Qwen;
 
 /// <summary>
-/// The Qwen family's names and parts: Hugging Face's <c>Qwen2ForCausalLM</c>, <c>Qwen3ForCausalLM</c> and their mixtures
-/// of experts <c>Qwen2MoeForCausalLM</c> and <c>Qwen3MoeForCausalLM</c> (config.json's "architectures", read by
-/// <see cref="QwenArchitectures"/>), llama.cpp's "qwen2", "qwen3", "qwen2moe" and "qwen3moe"
-/// (<see cref="QwenArchitectures.Gguf"/>), its GGUF pre-tokenizers' split pattern (<see cref="QwenArchitectures.SplitPattern"/>),
-/// the XML tool-call format "qwen3-coder", and Qwen's fill-in-the-middle format "qwen" (<see cref="FillInMiddle"/>).
-/// Registering them is not on the new design yet. The vision-language Qwen models are Idrak.Vision.Plugins'.
+/// The Qwen family's names and parts: Hugging Face's <c>Qwen2ForCausalLM</c>, <c>Qwen3ForCausalLM</c> and their
+/// mixtures of experts <c>Qwen2MoeForCausalLM</c> and <c>Qwen3MoeForCausalLM</c> (config.json's "architectures", read
+/// by <see cref="QwenArchitectures"/>), llama.cpp's "qwen2", "qwen3", "qwen2moe" and "qwen3moe"
+/// (<see cref="QwenArchitectures.Gguf"/>), its GGUF pre-tokenizers' split pattern
+/// (<see cref="QwenArchitectures.SplitPattern"/>), the XML tool-call format "qwen3-coder", and Qwen's
+/// fill-in-the-middle format "qwen" (<see cref="FillInMiddle"/>). Nothing is registered: <see cref="BuiltInFamilies"/>
+/// hands them over, and a loader asks each by the names it states. The vision-language Qwen models are
+/// Idrak.Vision.Plugins'.
 /// </summary>
 public static class QwenPlugin
 {

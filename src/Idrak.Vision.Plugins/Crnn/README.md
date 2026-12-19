@@ -2,8 +2,8 @@
 
 A line recognizer made of convolutions (pooling to height 1), a bidirectional LSTM over the columns and a score per
 character and CTC's blank, as an image model family of the library's line-recognition task
-(`ImageTask.LineRecognition`, plan 26 G14): `CrnnFamily`, for the architecture name `CrnnForLineRecognition`. Finding the
-family of a model folder by that name is not on the new design yet.
+(`ImageTask.LineRecognition`, plan 26 G14): `CrnnFamily`, for the architecture name `CrnnForLineRecognition`. A model
+folder of that name loads through it where it is handed over (`ImageModelOptions.Families`).
 
 | Type | Holds |
 |---|---|

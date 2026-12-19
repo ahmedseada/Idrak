@@ -73,8 +73,8 @@ public interface ITextShaper
 /// <see cref="AnyScript"/>. The library's (Idrak.Imaging): "general" for <see cref="AnyScript"/> (the
 /// character map, then the font's GSUB and GPOS features for the script: right for scripts that neither join nor
 /// reorder, such as Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew and the CJK scripts) and "arabic" for Arab,
-/// Syrc, Nkoo, Mong, Mand, Mani, Phlp, Adlm, Rohg, Sogd and Ougr (cursive joining). Picking one by its script is not on
-/// the new design yet.
+/// Syrc, Nkoo, Mong, Mand, Mani, Phlp, Adlm, Rohg, Sogd and Ougr (cursive joining). Idrak.Imaging's
+/// <c>TextLayout.Shaper</c> gives the one of a script.
 /// </summary>
 public static class TextShapers
 {

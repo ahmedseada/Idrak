@@ -49,7 +49,7 @@ internal sealed class DataTokenizerCommand : Command
 
         Options:
               --model M            bpe (the default), unigram or wordpiece
-              --trainer NAME       a trainer by its name (not on the new design yet), instead of --model
+              --trainer NAME       a trainer by its name (bpe, unigram, wordpiece, or a -P plug-in's), instead of --model
               --vocab N            the vocabulary to reach: special tokens, the alphabet and the learned tokens (32000)
               --min-frequency N    bpe and wordpiece: a pair seen fewer times is never merged (2)
               --special TOKEN      a special token (repeat for several); replaces the defaults: <pad> <s> </s>

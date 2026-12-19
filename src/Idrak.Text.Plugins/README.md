@@ -4,10 +4,11 @@ The text model families: decoders, encoders and encoder-decoders, with their GGU
 scalings. The library (`Idrak`, `Idrak.Text`) keeps only generic defaults and fallbacks; the families live here, one
 namespace each (`Idrak.Text.Plugins.<Family>`), written on the library's public API only. It builds on Idrak.Text.
 
-Nothing is registered: finding a checkpoint's family by its architecture name (`PretrainedModel.Load`,
-`PretrainedEncoderModel.Load`, `PretrainedSeq2SeqModel.Load`, a GGUF file's architecture), and picking a tool-call format,
-a fill-in-the-middle format, a RoPE scaling or a coding language by its name, are not on the new design yet, so loading a
-model stops there.
+Nothing is registered: `BuiltInFamilies.All` hands the families over (`PretrainedOptions.Families` for
+`PretrainedModel.Load`, `PretrainedEncoderModel.Load` and `PretrainedSeq2SeqModel.Load`, and a GGUF file's architecture),
+and a checkpoint's family is the one that states its architecture name. Its tool-call formats, fill-in-the-middle formats
+and GGUF mappings are lists on it, a RoPE scaling is read by the family's methods (`RopeScalings.All`), and a coding
+language is handed to the coding tools in a list; each is asked by its own name or tokens.
 
 ## Families
 
@@ -136,8 +137,9 @@ using var model = PretrainedModel.Load(folder);              // or GgufModel.Pre
 ### Fill-in-the-middle formats
 
 Four families have a fill-in-the-middle format (`<Family>Plugin.FillInMiddle`), each on the library's
-`FillInMiddleLayout` with the tokens of its own tokenizer; detecting a model's format from its tokenizer is not on the
-new design yet:
+`FillInMiddleLayout` with the tokens of its own tokenizer; a model's format is detected from its tokenizer among those
+handed over (`FillInMiddleFormats.Detect(tokenizer, BuiltInFamilies.All.FillInMiddleFormats)`), and a tokenizer none of
+them matches has none:
 
 | Format | Family | Layout | Repository files |
 |---|---|---|---|
@@ -160,8 +162,8 @@ await foreach (var chunk in generator.StreamAsync(prompt.Text, FillInMiddleForma
 ## Coding languages
 
 The library's coding agent and tools (`CodingAgent`, `CodingTools`, Idrak.Text) name no programming language: they
-compose their defaults from the coding languages (`ICodingLanguage`: `Idrak.Text.Abstractions`); picking them by
-name is not on the new design yet. This package has the library's own, each a plug-in in a namespace of its own:
+compose their defaults from the coding languages handed to them (`ICodingLanguage`: `Idrak.Text.Abstractions`;
+`CodingLanguages.Resolve` picks among them by name or by the workspace). This package has the library's own, each a plug-in in a namespace of its own:
 
 | Namespace | Plug-in | Languages | What they add |
 |---|---|---|---|

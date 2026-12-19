@@ -7,7 +7,7 @@ namespace Idrak.Cli.Shared;
 
 /// <summary>
 /// Concept pages for <c>idrak help topics</c> and <c>idrak help TOPIC</c>: devices, formats, models, plugins,
-/// config, env and exit codes. Listing the choices by name is not on the new design yet.
+/// config, env and exit codes. The choices a page lists are read from the libraries' own names and the tool's families.
 /// </summary>
 internal static class HelpTopics
 {
@@ -82,14 +82,17 @@ internal static class HelpTopics
 
     private static string Formats()
     {
-        var text = new StringBuilder("""
+        var text = new StringBuilder($$"""
             idrak help formats
 
             KV cache formats (-k/--kv) store the attention cache. Checkpoint formats read and write
             weights (safetensors, GGUF, ...); dataset file formats read rows (Parquet, JSON Lines, CSV, ...); tool-call
             formats parse the calls a model writes, detected from its chat template.
 
-            Listing the formats is not on the new design yet.
+            KV cache formats: auto, {{string.Join(", ", Idrak.Abstraction.Generation.KeyValueLayouts.BuiltIns.Select(l => l.Name))}}
+            Checkpoint formats: {{string.Join(", ", CheckpointFormatNames())}}
+            Dataset file formats: {{string.Join(", ", Idrak.Data.DataFiles.Formats.Select(f => $"{f.Name} ({string.Join(" ", f.Extensions)})"))}}
+            Tool-call formats: {{string.Join(", ", Idrak.Text.Plugins.BuiltInFamilies.All.ToolCallFormats.Select(f => f.Name).Distinct())}}
 
             Commands: idrak inspect.
             """);
@@ -197,6 +200,10 @@ internal static class HelpTopics
             """;
     }
 
+    // The checkpoint formats a model is read in, in the order a path is offered to them (as the model cache asks them).
+    private static IEnumerable<string> CheckpointFormatNames() =>
+        [new Idrak.Models.GgufCheckpointFormat(null).Name, new Idrak.Models.PyTorchCheckpointFormat().Name, Idrak.Models.SafeTensorsCheckpointFormat.Format.Name];
+
     private static string Models()
     {
         return $$$"""
@@ -207,7 +214,9 @@ internal static class HelpTopics
             ("aliases": {"qwen": {"model": "Qwen/Qwen3-0.6B"}}). Hub models are downloaded into the cache once
             (idrak pull) and found there afterwards; -k/--kv chooses the KV cache format, --context the context length.
 
-            Listing the families, GGUF architectures and RoPE scalings is not on the new design yet.
+            Families (config.json "architectures"): {{{string.Join(", ", Idrak.Text.Plugins.BuiltInFamilies.All.Families.SelectMany(f => f.Names))}}}
+            GGUF architectures (general.architecture): {{{string.Join(", ", Idrak.Text.Plugins.BuiltInFamilies.All.GgufArchitectures.SelectMany(a => a.Names))}}}
+            RoPE scalings (rope_scaling's type): {{{string.Join(", ", Idrak.Abstraction.Generation.RopeScalings.All.SelectMany(s => s.Names))}}}
 
             Commands: idrak pull, list, show, memory, chat, run, serve, alias set.
             Variables: HF_TOKEN, HF_HOME, HF_ENDPOINT, IDRAK_CACHE (idrak help env).

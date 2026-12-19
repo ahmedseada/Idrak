@@ -5,8 +5,8 @@
 OpenVoice's tone colour converter (MIT licence, `myshell-ai/OpenVoiceV2`'s `converter/`) as an `IVoiceConverter`
 named `openvoice`. A few clips of a real person give a speaker embedding; any speech
 (MMS-TTS Arabic or English, any synthesizer, a recording) is then changed to that person's timbre. Conversion works on
-sound, not text, so it does not depend on the language. The library has no converter family. Finding a checkpoint's converter family is not on the new design yet, so
-loading stops there.
+sound, not text, so it does not depend on the language. The library has no converter family: a checkpoint loads through this one where it is handed over
+(`BuiltInAudioFamilies.VoiceConverters`), by the architecture name it states.
 
 ```csharp
 using var converter = VoiceConverters.Load("models/openvoice-v2", new VoiceConverterLoadOptions { Device = device });
