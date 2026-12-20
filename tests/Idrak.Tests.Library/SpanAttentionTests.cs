@@ -270,7 +270,9 @@ internal abstract partial class Tests
                 using var expected = Tensor.AttentionSpans(q, k, v, starts, ends, scale);
                 foreach (var path in new[] { AttentionPath.Spans, AttentionPath.Composed, AttentionPath.Measured })
                 {
+                    // Inference (nothing records): the composed path's one fused softmax.
                     AttentionPaths.Forced = path;
+                    using var noGrad = Autograd.NoGrad();
                     using var trace = Kernels.Trace(device.Backend);
                     using var y = Tensor.AttentionFastest(q, k, v, starts, ends, scale, everyKey, withMask);
                     AssertClose(expected.ToArray(), y.ToArray(), 1e-4f, $"{name}, {path} on {device}");
@@ -278,6 +280,18 @@ internal abstract partial class Tests
                     {
                         Check(trace.Calls(Ops.ScaleMaskSoftmax) == 1 && trace.Calls(Ops.AttentionSpans) == 0, $"{name}: forced composed composes");
                     }
+                }
+
+                // A recording pass (the gradient on, even over tensors that need none) composes with the recording operations
+                // its recompute runs (Checkpointing.Inference is the one condition for the fused softmax), with the same result.
+                if (device.Backend.AvailableMemory() is not null)
+                {
+                    AttentionPaths.Forced = AttentionPath.Composed;
+                    using var trace = Kernels.Trace(device.Backend);
+                    using var y = Tensor.AttentionFastest(q, k, v, starts, ends, scale, everyKey, withMask);
+                    AssertClose(expected.ToArray(), y.ToArray(), 1e-4f, $"{name}, composed while recording on {device}");
+                    Check(trace.Calls(Ops.Softmax) == 1 && trace.Calls(Ops.ScaleMaskSoftmax) == 0 && trace.Calls(Ops.AttentionSpans) == 0,
+                        $"{name}: forced composed while recording composes with the recording operations (softmax {trace.Calls(Ops.Softmax)}, fused {trace.Calls(Ops.ScaleMaskSoftmax)}, key ranges {trace.Calls(Ops.AttentionSpans)})");
                 }
 
                 // Without a mask or every key, only the key ranges can run.
