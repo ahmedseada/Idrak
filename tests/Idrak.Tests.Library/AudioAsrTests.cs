@@ -22,7 +22,7 @@ internal abstract partial class Tests
         ("audio asr: Transcribe on pcm16.wav gives the greedy reference's tokens and text, the language detected; chunks of 0.75 s equal two calls on the halves joined, TranscribeStream equals the chunked call, stereo and 44.1 kHz sound mixed and resampled; the timestamps' segment; the stats and progress; device bytes after any call from the third no more than after the second; cold and warm times", AudioAsrTranscribe),
         ("audio asr: BeamSearch.Sample draws the first token by softmax(logits / T) (6000 draws within 0.025), rows sample apart and end at the end token, best first, suppressed tokens never drawn, a temperature of 0 refused", AudioAsrSampling),
         ("audio asr: Whisper's guards (OpenAI's transcribe): the no-speech check leaves out a segment taken for silence (threshold 1 keeps all, 0 with an unsure decoding drops all) from the step after <|startoftranscript|>; the temperature fallback decodes an unsure segment again at the next temperature; the compression ratio of a loop above 2.4", AudioAsrGuards),
-        ("audio asr: three segments through the encoder at once give each segment's output alone within 1e-5", AudioAsrBatch),
+        ("audio asr: three segments through the encoder at once give each segment's output alone within 1e-5 on the CPU (one order whatever the batch), within the encoder's float32 bound of 1e-4 on a device (its kernels chosen by shape)", AudioAsrBatch),
         ("audio asr: CrossAttention equals a loop over the heads (softmax over every memory position), the cached path (SetMemory, ForwardCached) equals Forward, one memory serves several rows, a padded batch of memories (per-sequence lengths) equals each sequence alone and its padding gets no gradient; gradients to the input, the memory and every projection by finite differences on the CPU", AudioAsrCrossAttention),
         ("audio asr: BeamSearch on the tiny Llama gives a reference beam search's hypotheses and scores (the whole sequences re-run, no cache): greedy, an end token, length penalties 0, 1 and 2, the least length, no repeated bigrams, without early stopping; the kit's speech recognizer suite passes on the Whisper plug-in", AudioAsrBeamSearch),
     ];
@@ -257,9 +257,15 @@ internal abstract partial class Tests
             using var batch = recognizer.Encode(stacked);
             var values = batch.ToArray();
             Check(batch.Shape.SequenceEqual([3, 1500, 32]), $"the batch gives {Tensor.FormatShape(batch.Shape)}");
+            // The CPU sums a segment's values in one order whatever the batch, so its batch is its segments alone within
+            // 1e-5. A device chooses its products' kernels by their shapes (rule 86: an order fixed by the sizes), and the
+            // batch's are three times the rows: two float32 orders, each within its own rounding of the exact values (a
+            // float64 encoder over the same mel puts one pass's largest error past 1e-5 of the largest value on its own),
+            // so the device is held to the bound each pass meets against transformers' (AudioAsrFixture: 1e-4).
+            float bound = device == Device.Cpu ? 1e-5f : 1e-4f;
             for (int i = 0; i < 3; i++)
             {
-                AssertClose(singles[i], values[(i * singles[i].Length)..((i + 1) * singles[i].Length)], 1e-5f * Largest(singles[i]), $"segment {i} in the batch on {device}");
+                AssertClose(singles[i], values[(i * singles[i].Length)..((i + 1) * singles[i].Length)], bound * Largest(singles[i]), $"segment {i} in the batch on {device}");
             }
         }
         finally
