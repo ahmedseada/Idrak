@@ -312,12 +312,21 @@ public sealed partial class Tensor
         var backend = hidden.Backend;
         bool record = WillRecord(hidden);
         // The gradient of the listed rows only ([count, dim], not [total, dim]): scattered into the hidden gradient in the
-        // backward pass, with the positions they came from.
+        // backward pass, with the positions they came from, kept as int32 words, the form a device's scatter reads (float
+        // positions made words on the device, as the CPU reads an index): a scatter over float positions takes the host's
+        // path, a round trip every step that a recorded graph cannot hold.
         var gradient = record ? Empty([count, dim], device, zeroed: true) : null;
-        var gradientRows = record ? Empty([count], device) : null;
+        var gradientRows = record ? Empty([count], Types.I32.Type, device) : null;
         if (gradientRows is not null)
         {
-            backend.Copy2D(rows.Storage, 0, count, gradientRows.Storage, 0, count, 1, count, accumulate: false);
+            if (rows.Storage.Typed && rows.Storage.Type.Native == NativeKind.Int32)
+            {
+                backend.Copy2D(rows.Storage, 0, count, gradientRows.Storage, 0, count, 1, count, accumulate: false);   // the words as they are
+            }
+            else
+            {
+                backend.MakeIndexWords(rows.Storage, gradientRows.Storage, count);
+            }
         }
 
         var losses = Empty([count], device, zeroed: true);
