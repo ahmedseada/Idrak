@@ -35,10 +35,26 @@ internal abstract partial class Tests
 
         public long FailAfter { get; set; } = long.MaxValue;
 
-        // Bytes the playing thread allocated in its takes after the first few (the steady per-block path).
+        // Whether the takes are measured: set once a stream has warmed every path (the converter, the ring, the writer's
+        // wake through the thread pool), so what follows is the steady per-block path.
+        private volatile bool _measuring;
+
+        public bool Measuring
+        {
+            get => _measuring;
+            set => _measuring = value;
+        }
+
+        // Bytes the playing thread allocated in the measured takes that gave samples.
         public long TakeAllocated { get; private set; }
 
         public int Takes { get; private set; }
+
+        // Of the measured takes that allocated, those during which the thread pool added a worker (the runtime makes a new
+        // worker on the thread that queues work, here the writer's wake), and their bytes: named apart in a failure.
+        public int PoolGrewTakes { get; private set; }
+
+        public long PoolGrewBytes { get; private set; }
 
         public string Name => name;
 
@@ -70,9 +86,11 @@ internal abstract partial class Tests
                     continue;
                 }
 
+                int threads = ThreadPool.ThreadCount;
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 int got = queue.Take(buffer, 100);
                 long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                bool poolGrew = ThreadPool.ThreadCount > threads;
                 if (got == 0)
                 {
                     if (queue.DrainPending && !queue.Stopping)
@@ -89,9 +107,15 @@ internal abstract partial class Tests
                     continue;
                 }
 
-                if (++Takes > 5)
+                if (_measuring)
                 {
+                    Takes++;
                     TakeAllocated += allocated;
+                    if (allocated > 0 && poolGrew)
+                    {
+                        PoolGrewTakes++;
+                        PoolGrewBytes += allocated;
+                    }
                 }
 
                 lock (Played)
@@ -352,19 +376,31 @@ internal abstract partial class Tests
         try
         {
             using var output = speaker.Open(new AudioPlaybackOptions { SampleRate = 48000, Channels = 1, BufferSeconds = 0.1 });
-            Finish(Task.Run(async () =>
-            {
-                await foreach (var block in SpokenBlocks(voice))
-                {
-                    await output.WriteAsync(block);
-                }
-
-                await output.DrainAsync();
-            }), "the stream through the test speaker");
             var expected = Interleaved16(Resampler.Resample(voice, 48000).Samples, 1);
-            Check(speaker.Bytes().AsSpan().SequenceEqual(expected) && output.SampleRate == 48000 && output.Channels == 1 && output.Description.Contains("test-pipeline", StringComparison.Ordinal),
-                $"a second of a 24 kHz voice at 48 kHz: {FirstDifference(speaker.Bytes(), expected, 1)}; {output.Description}");
-            Check(speaker.Takes > 10 && speaker.TakeAllocated == 0, $"the playing thread allocated {speaker.TakeAllocated} bytes over {speaker.Takes - 5} steady takes");
+            // The second twice, each stream ended by its drain: the first warms every path the playing thread takes (the
+            // thread pool's workers among them), the second's takes are measured.
+            for (int pass = 0; pass < 2; pass++)
+            {
+                speaker.Measuring = pass == 1;
+                Finish(Task.Run(async () =>
+                {
+                    await foreach (var block in SpokenBlocks(voice))
+                    {
+                        await output.WriteAsync(block);
+                    }
+
+                    await output.DrainAsync();
+                }), $"the stream through the test speaker (pass {pass + 1})");
+                speaker.Measuring = false;
+                byte[] played = speaker.Bytes();
+                byte[] stream = played.AsSpan(Math.Min(played.Length, pass * expected.Length)).ToArray();
+                Check(stream.AsSpan().SequenceEqual(expected) && output.SampleRate == 48000 && output.Channels == 1 && output.Description.Contains("test-pipeline", StringComparison.Ordinal),
+                    $"a second of a 24 kHz voice at 48 kHz (pass {pass + 1}): {FirstDifference(stream, expected, 1)}; {output.Description}");
+            }
+
+            Check(speaker.Takes > 10 && speaker.TakeAllocated == 0,
+                $"the playing thread allocated {speaker.TakeAllocated} bytes over {speaker.Takes} steady takes (after a warm stream)"
+                + (speaker.PoolGrewTakes > 0 ? $"; {speaker.PoolGrewBytes} of them in {speaker.PoolGrewTakes} takes during which the thread pool added a worker" : ""));
         }
         finally
         {
