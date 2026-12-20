@@ -212,8 +212,26 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
+    // One-hot rows over int32 index words; float32 ids (a float tensor's labels) made words on the device first, as the CPU
+    // reads an index (index_words_f32). An id outside the classes gives a zero row, as the CPU's. Another index type, the host's.
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
+        if (!IndexWords(indices) && FloatIds(indices) && count > 0)
+        {
+            var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
+            try
+            {
+                MakeIndexWords(indices, words, count);
+                OneHotKernel(words, y, count, classes);
+            }
+            finally
+            {
+                words.Release();                                              // reused in stream order
+            }
+
+            return;
+        }
+
         if (!IndexWords(indices))
         {
             base.OneHotKernel(indices, y, count, classes);

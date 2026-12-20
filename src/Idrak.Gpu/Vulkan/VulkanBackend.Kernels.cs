@@ -854,9 +854,28 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         Grid(VulkanKernels.BroadcastAxisKernel, (long)outer * dim * inner, [dy, dx], new Push(b).I(outer).I(dim).I(inner).F(scale).Bytes);
     }
 
+    // One-hot rows over int32 index words; float32 ids (a float tensor's labels) made words on the device first, as the CPU
+    // reads an index (index_words: truncated toward zero, NaN as -1, saturating). An id outside the classes gives a zero row,
+    // as the CPU's. Another index type, the host's.
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
-        if (!Fit(indices, y))
+        if (!IndexWords(indices) && FloatIds(indices) && count > 0 && Fit(indices, y))
+        {
+            var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
+            try
+            {
+                MakeIndexWords(indices, words, count);
+                OneHotKernel(words, y, count, classes);
+            }
+            finally
+            {
+                words.Release();                                              // reused in queue order
+            }
+
+            return;
+        }
+
+        if (!IndexWords(indices) || !Fit(indices, y))
         {
             base.OneHotKernel(indices, y, count, classes);
             return;

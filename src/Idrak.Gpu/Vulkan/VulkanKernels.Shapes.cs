@@ -100,7 +100,8 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-    // y[i, :] = one-hot of indices[i] over classes columns (indices clamped into range; the CPU throws).
+    // y[i, :] = one-hot of the int32 word indices[i] over classes columns; an index outside them gives a zero row, as the
+    // CPU's.
     internal static readonly VulkanKernelSpec OneHotKernel = new("one_hot", () =>
         {
             var k = new KernelBuilder("one_hot", Block);
@@ -109,8 +110,7 @@ internal static partial class VulkanKernels
             Grid(k, count * classes, idx =>
             {
                 var (i, j) = (idx / classes, idx % classes);
-                var hot = k.Clamp(indices.Int(i), k.Int(0), classes - 1);
-                y[idx] = k.Select(j.Eq(hot), k.Float(1f), k.Float(0f));
+                y[idx] = k.Select(j.Eq(indices.Int(i)), k.Float(1f), k.Float(0f));
             });
             return k.Build();
         });

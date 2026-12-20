@@ -1063,16 +1063,15 @@ internal static partial class PtxKernels
             @!%p3 st.global.f32 [%a_y], 0f00000000;
             """);
 
-        // One-hot rows: element i is 1 where its column equals its row's index (clamped as in gather_f32), else 0.
+        // One-hot rows: element i is 1 where its column equals its row's int32 index, else 0 (an index outside the columns
+        // gives a zero row, as the CPU's; maxindex is not read).
         Elementwise(sb, "one_hot_f32", ["indices", "y"], [("u32", "dim"), ("u32", "maxindex")], """
             div.u32 %r5, %i, %s_dim;
             rem.u32 %r6, %i, %s_dim;
             mul.wide.u32 %rd1, %r5, 4;
             add.u64 %rd2, %b_indices, %rd1;
             ld.global.s32 %r7, [%rd2];
-            max.s32 %r7, %r7, 0;
-            min.u32 %r7, %r7, %s_maxindex;
-            setp.eq.u32 %p1, %r7, %r6;
+            setp.eq.s32 %p1, %r7, %r6;
             selp.f32 %f2, 0f3F800000, 0f00000000, %p1;
             st.global.f32 [%a_y], %f2;
             """);

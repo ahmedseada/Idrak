@@ -96,6 +96,7 @@ internal abstract partial class Tests
         ("index words from float32 values: Gather's ids (whole, between whole numbers, -0.5, -1, NaN, infinities, the vocabulary and past it) over a float32 table and a stored one, bit for bit, and the penalties' history (repeats, ids outside the vocabulary, NaN, a fraction), read on every device as the CPU reads them (truncated toward zero, NaN as -1; a zero row outside the table), with no host fallback on a device", GatherFloatIds),
         ("index words: an embedding's float ids between whole numbers (2.7, 0.5, -0.5, 4.99) read the rows the CPU reads, truncated toward zero, forward and in the gradient on every device", EmbeddingFractionalIds),
         ("index words: a history push across index types (int32 ids into a float32 history, float32 ids with a fraction and NaN into an int32 one) writes the CPU's values on every device, with no host fallback on a device", HistoryPushAcrossTypes),
+        ("index words: one-hot rows over float32 ids (whole, 2.7, -0.5, 4.99, -1, NaN, infinities, the classes and past them) and over int32 ids outside the classes give the CPU's rows (truncated toward zero, a zero row outside) on every device, bit for bit, with no host fallback on a device", OneHotIdForms),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
         {
@@ -374,6 +375,45 @@ internal abstract partial class Tests
         {
             AssertClose(penalized, Penalized(device, out long penaltyCalls), 1e-6f, $"{device}'s penalties over a float32 history against the CPU's");
             Check(penaltyCalls == 0, $"{device}'s penalties over a float32 history took the host fallback ({penaltyCalls} host calls)");
+        }
+    }
+
+    internal static void OneHotIdForms(Device device)
+    {
+        const int Classes = 5;
+        float[] floatIds = [0f, 2.7f, -0.5f, 4.99f, -1f, float.NaN, float.PositiveInfinity, float.NegativeInfinity, 5f, 1e10f];
+        int[] floatRows = [0, 2, 0, 4, -1, -1, -1, -1, -1, -1];               // the CPU's reading: -1 a zero row
+        int[] intIds = [0, 4, -1, 5, 70000, 3];
+        foreach (bool asFloats in new[] { true, false })
+        {
+            string what = asFloats ? "float32 ids" : "int32 ids";
+            int[] rows = asFloats ? floatRows : [.. intIds.Select(id => id is >= 0 and < Classes ? id : -1)];
+            float[] Hot(Device on, out long hostCalls)
+            {
+                using var ids = asFloats ? Tensor.From(floatIds, [floatIds.Length], on) : Tensor.Indices(intIds, on);
+                var backend = on.Backend;
+                long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+                using var y = Tensor.OneHot(ids, Classes);
+                hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+                return y.ToArray();
+            }
+
+            var rule = new float[rows.Length * Classes];
+            for (int r = 0; r < rows.Length; r++)
+            {
+                if (rows[r] >= 0)
+                {
+                    rule[r * Classes + rows[r]] = 1f;
+                }
+            }
+
+            var cpu = Hot(Device.Cpu, out _);
+            BitsEqual(rule, cpu, $"{what}: the CPU's one-hot rows");
+            if (device.Type != DeviceType.Cpu)
+            {
+                BitsEqual(cpu, Hot(device, out long calls), $"{what}: {device}'s one-hot rows against the CPU's");
+                Check(calls == 0, $"{what}: {device}'s one-hot took the host fallback ({calls} host calls)");
+            }
         }
     }
 
