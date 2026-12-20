@@ -1,0 +1,39 @@
+{
+ "schema": 1,
+ "name": "hostile-flate-bomb",
+ "file": "hostile-flate-bomb.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "A page content stream of 1043644 bytes that inflates to 1 GiB of zero bytes.",
+ "size": 1044298,
+ "sha256": "c10a77b533e72b5867739ff5ae1a54a371c77765e0a77160a40093cb912b4e81",
+ "hostile": {
+  "limit": "MaxStreamBytes",
+  "options": {
+   "MaxStreamBytes": 67108864
+  },
+  "error": "InvalidDataException",
+  "trips": "page 0 read",
+  "decodedBytes": 1073741824
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "opened",
+    "pages": 1,
+    "contentBytes": 1073741824
+   },
+   "pdfminer": {
+    "result": "timeout",
+    "seconds": 30
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 1
+   }
+  }
+ },
+ "files": []
+}

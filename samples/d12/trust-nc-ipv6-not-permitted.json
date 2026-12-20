@@ -1,0 +1,340 @@
+{
+ "schema": 1,
+ "name": "trust-nc-ipv6-not-permitted",
+ "file": "trust-nc-ipv6-not-permitted.pdf",
+ "kind": "signed",
+ "phases": [
+  "D12"
+ ],
+ "description": "Known bad: name constraints (ipv6): the signer's address 3fff::1 is outside the permitted 2001:db8::/32; the chain fails.",
+ "size": 34850,
+ "sha256": "48e9a72e46ecb00ecbb947f15c0ae0a490f336a9b723147007a2754f83f7f2f4",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 679,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 34588,
+    "objects": [
+     4,
+     5,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   985,
+   34850
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 115,
+   "lengthWritten": 115,
+   "decodedLength": 134,
+   "decodedSha256": "d370522e730dcc067e5274602127ce36a1e76348654fb4cc4e39e5897ee288fa",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 1,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 120,
+   "lengthWritten": 120,
+   "decodedLength": 139,
+   "decodedSha256": "f4e685eeee573ce7844316079dcb84aa01b9152d4dab589fd3d3116c14d8bd80",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly report\nRevenue rose by 12 percent.\nApproved by the finance team.",
+   "lines": [
+    {
+     "text": "Quarterly report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Revenue rose by 12 percent.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Approved by the finance team.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly report",
+     "box": [
+      40.0,
+      49.948,
+      98.028,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      60.0
+     ],
+     "end": [
+      138.028,
+      60.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Revenue rose by 12 percent.",
+     "box": [
+      40.0,
+      71.948,
+      179.76,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      82.0
+     ],
+     "end": [
+      219.76,
+      82.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Approved by the finance team.",
+     "box": [
+      40.0,
+      93.948,
+      189.882,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      104.0
+     ],
+     "end": [
+      229.882,
+      104.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "signatures": [
+  {
+   "field": "Signature1",
+   "subFilter": "ETSI.CAdES.detached",
+   "byteRange": [
+    0,
+    1343,
+    34113,
+    737
+   ],
+   "contentsReserved": 16384,
+   "cmsLength": 2633,
+   "revision": 1,
+   "signedRevisionEnd": 34850,
+   "reason": "Approved",
+   "location": "Head office",
+   "claimedSigningTime": "2026-03-02T09:30:00+00:00",
+   "docMdp": null,
+   "kind": "PAdES B-B",
+   "signer": {
+    "subject": "CN=Example Address Signer,O=Example Organisation,C=GB",
+    "issuer": "CN=Example Address Constrained CA,O=Example Organisation,C=GB",
+    "serial": 16400,
+    "certificate": "pki.trust-nc-ipv6-not-permitted.cer",
+    "sha256": "fc6ada2735bf6ccfc621342c6affa960a339cce966bcc020c8b9796df66ea234",
+    "key": "RSA 2048"
+   },
+   "chain": [
+    "pki.trust-nc-address-ca.cer"
+   ],
+   "digestAlgorithm": "sha256",
+   "signatureAlgorithm": "rsa-pkcs1v15-sha256",
+   "timestamp": null,
+   "cmsSigningTime": null,
+   "trust": [
+    "pki.root.cer"
+   ],
+   "validationTime": "2026-03-09T12:00:00+00:00",
+   "coversWholeFile": true,
+   "results": {
+    "digest": "valid",
+    "signature": "valid",
+    "chain": "untrusted",
+    "timestamp": null,
+    "revocation": "not-checked",
+    "modifications": "none",
+    "modificationLevel": "none"
+   },
+   "knownBad": {
+    "case": "name-constraints-ipv6-not-permitted",
+    "step": "chain",
+    "detail": "is outside the names Example Address Constrained CA's name constraints permit",
+    "failsWith": null,
+    "passesWith": null
+   },
+   "referenceDiffers": {
+    "chain": "pyHanko does not evaluate iPAddress name constraints (pyhanko_certvalidator's name_trees has no checker for them): it stops with NotImplementedError on a path whose addresses meet one"
+   }
+  }
+ ],
+ "pki": "pki",
+ "reference": {
+  "dpi": 100,
+  "text": "trust-nc-ipv6-not-permitted.text.json",
+  "pages": [
+   "trust-nc-ipv6-not-permitted.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "validator": {
+   "tool": "pyHanko (pyhanko-certvalidator), trust: pki.root.cer only, no fetching; B-LT also with the DSS alone, revocation required, at the timestamp's time",
+   "signatures": [
+    {
+     "field": "Signature1",
+     "error": "NotImplementedError: No containment checker available for GeneralNameType.IP_ADDRESS",
+     "differsByDesign": {
+      "chain": "pyHanko does not evaluate iPAddress name constraints (pyhanko_certvalidator's name_trees has no checker for them): it stops with NotImplementedError on a path whose addresses meet one"
+     }
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "pki.trust-nc-address-ca.cer",
+  "pki.trust-nc-ipv6-not-permitted.cer",
+  "trust-nc-ipv6-not-permitted.p1.png",
+  "trust-nc-ipv6-not-permitted.text.json"
+ ]
+}

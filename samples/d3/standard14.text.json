@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Helvetica: the meeting starts at 10:30.\nHelvetica Bold: total sales 1,250 units.\nHelvetica Oblique: draft for review.\nHelvetica Bold Oblique: urgent.\nTimes Roman: the annual report is ready.\nTimes Bold: budget approved.\nTimes Italic: see the appendix.\nTimes Bold Italic: final version.\nCourier: order 4711 shipped.\nCourier Bold: status = OK\nCourier Oblique: path /var/log\nCourier Bold Oblique: done\ng d\nSymbol: a\ns = 1 + 2\nZapfDingbats: 4 8 H l n u\nb\np\n"
+ ],
+ "pdfium": [
+  "Helvetica: the meeting starts at 10:30.\r\nHelvetica Bold: total sales 1,250 units.\r\nHelvetica Oblique: draft for review.\r\nHelvetica Bold Oblique: urgent.\r\nTimes Roman: the annual report is ready.\r\nTimes Bold: budget approved.\r\nTimes Italic: see the appendix.\r\nTimes Bold Italic: final version.\r\nCourier: order 4711 shipped.\r\nCourier Bold: status = OK\r\nCourier Oblique: path /var/log\r\nCourier Bold Oblique: done\r\nSymbol: αβγ δπσ = 1 + 2\r\nZapfDingbats: ✔ ✘ ★ ● ■ ◆"
+ ]
+}

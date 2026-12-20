@@ -1,0 +1,692 @@
+{
+ "schema": 1,
+ "name": "page-tree",
+ "file": "page-tree.pdf",
+ "kind": "page-tree",
+ "phases": [
+  "D1",
+  "D3"
+ ],
+ "description": "A nested page tree: an intermediate node gives two pages their MediaBox, Resources and /Rotate 90 (the second overrides it with 0); the root's /Count says 5 where its kids hold 3 (the kids win).",
+ "size": 1584,
+ "sha256": "c610e2a0a00b0e7895cee2b318c0e644175bbc97904d2b4ac3510565800c18e8",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 3
+ },
+ "info": {
+  "title": "Quarterly report",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1194,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "countWritten": 5
+ },
+ "streams": [
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 114,
+   "lengthWritten": 114,
+   "decodedLength": 123,
+   "decodedSha256": "d301489e7aa98941a34d35a1b1b82f855eaf6c22243fb1a859208c64be2b6753",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 104,
+   "lengthWritten": 104,
+   "decodedLength": 109,
+   "decodedSha256": "1197ee343d5f71a3800fb884a75363ae607976a8b593799b28b1844010d870fb",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 94,
+   "lengthWritten": 94,
+   "decodedLength": 97,
+   "decodedSha256": "cdcc800eb3af513a7e010f3217780ddcb3cc8346814ba90196f563d5b35ccfd2",
+   "note": null
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        7,
+        0
+       ]
+      },
+      {
+       "ref": [
+        6,
+        0
+       ]
+      }
+     ],
+     "Count": 5
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       7,
+       0
+      ]
+     },
+     "Contents": {
+      "ref": [
+       8,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 5,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       7,
+       0
+      ]
+     },
+     "Contents": {
+      "ref": [
+       9,
+       0
+      ]
+     },
+     "Rotate": 0
+    }
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      300,
+      420
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       10,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 7,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      },
+      {
+       "ref": [
+        5,
+        0
+       ]
+      }
+     ],
+     "Count": 2,
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Rotate": 90,
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "num": 8,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 114
+    },
+    "decodedLength": 123,
+    "decodedSha256": "d301489e7aa98941a34d35a1b1b82f855eaf6c22243fb1a859208c64be2b6753"
+   }
+  },
+  {
+   "num": 9,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 104
+    },
+    "decodedLength": 109,
+    "decodedSha256": "1197ee343d5f71a3800fb884a75363ae607976a8b593799b28b1844010d870fb"
+   }
+  },
+  {
+   "num": 10,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 94
+    },
+    "decodedLength": 97,
+    "decodedSha256": "cdcc800eb3af513a7e010f3217780ddcb3cc8346814ba90196f563d5b35ccfd2"
+   }
+  },
+  {
+   "num": 11,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "517561727465726c79207265706f7274"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     }
+    }
+   }
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 300,
+   "height": 420,
+   "rotation": 90,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Inherited box and rotation\nThis page takes its size and turn from its parent.",
+   "lines": [
+    {
+     "text": "Inherited box and rotation",
+     "direction": "ltr"
+    },
+    {
+     "text": "This page takes its size and turn from its parent.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Inherited box and rotation",
+     "box": [
+      249.516,
+      36.0,
+      11.1,
+      136.08
+     ],
+     "origin": [
+      252.0,
+      36.0
+     ],
+     "end": [
+      252.0,
+      172.08
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    },
+    {
+     "order": 1,
+     "text": "This page takes its size and turn from its parent.",
+     "box": [
+      231.516,
+      36.0,
+      11.1,
+      255.444
+     ],
+     "origin": [
+      234.0,
+      36.0
+     ],
+     "end": [
+      234.0,
+      291.444
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Its own rotation\nThis page sets /Rotate 0 over its parent's 90.",
+   "lines": [
+    {
+     "text": "Its own rotation",
+     "direction": "ltr"
+    },
+    {
+     "text": "This page sets /Rotate 0 over its parent's 90.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Its own rotation",
+     "box": [
+      36.0,
+      39.384,
+      81.372,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      117.372,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "This page sets /Rotate 0 over its parent's 90.",
+     "box": [
+      36.0,
+      57.384,
+      237.744,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      273.744,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 300,
+   "height": 420,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    300,
+    420
+   ],
+   "cropBox": [
+    0,
+    0,
+    300,
+    420
+   ],
+   "text": "Under the root\nA page beside the intermediate node.",
+   "lines": [
+    {
+     "text": "Under the root",
+     "direction": "ltr"
+    },
+    {
+     "text": "A page beside the intermediate node.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Under the root",
+     "box": [
+      36.0,
+      39.384,
+      76.704,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      112.704,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "A page beside the intermediate node.",
+     "box": [
+      36.0,
+      57.384,
+      199.452,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      235.452,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "page-tree.text.json",
+  "pages": [
+   "page-tree.p1.png",
+   "page-tree.p2.png",
+   "page-tree.p3.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 3,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 3
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 5,
+   "rendered": 3,
+   "pageErrors": [
+    {
+     "page": 3,
+     "error": "PdfiumError: Failed to load page."
+    },
+    {
+     "page": 4,
+     "error": "PdfiumError: Failed to load page."
+    }
+   ],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 2.244,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 1,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 2,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "page-tree.p1.png",
+  "page-tree.p2.png",
+  "page-tree.p3.png",
+  "page-tree.text.json"
+ ]
+}

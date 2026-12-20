@@ -1,0 +1,603 @@
+{
+ "schema": 1,
+ "name": "forms-held",
+ "file": "forms-held.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "Fields held inside other objects: every object but the streams in object streams; applicant.name a dictionary in its parent's /Kids (its widget an object of its own without /Parent), remarks a dictionary in /Fields, applicant.email and city ordinary. All empty, with appearances. pdfium names a widget by its /Parent, which no dictionary held inside another object can be: it reads those two widgets with no name (`reference.fields`); a writer that moves them to objects of their own gives them one.",
+ "size": 2173,
+ "sha256": "0cbe71457c0e52f213fe7e6640a47361a933de3dc8de12ce7e2dff0f6162e872",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "objstm",
+    "offset": 1846,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "objectStreams": [
+     17
+    ],
+    "compressed": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     8,
+     10,
+     12,
+     14,
+     15
+    ],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 126,
+   "lengthWritten": 126,
+   "decodedLength": 148,
+   "decodedSha256": "9786d2d28d31fc3d1f8e426c512d8b28c4a0280d6ea40b220965b198516598c1",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 126,
+   "lengthWritten": 126,
+   "decodedLength": 148,
+   "decodedSha256": "9786d2d28d31fc3d1f8e426c512d8b28c4a0280d6ea40b220965b198516598c1",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 127,
+   "lengthWritten": 127,
+   "decodedLength": 148,
+   "decodedSha256": "757a2393c4f39703807002e4e447aaa976f42fe823d2bd19d18790b3fef98349",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 126,
+   "lengthWritten": 126,
+   "decodedLength": 148,
+   "decodedSha256": "9786d2d28d31fc3d1f8e426c512d8b28c4a0280d6ea40b220965b198516598c1",
+   "note": null
+  },
+  {
+   "object": [
+    16,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 100,
+   "lengthWritten": 100,
+   "decodedLength": 140,
+   "decodedSha256": "4b5f8eeb257dc0dad045eaa1f88bd3ab1261e278bdd048f75f62e6af2bb292af",
+   "note": null
+  },
+  {
+   "object": [
+    17,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 453,
+   "lengthWritten": 453,
+   "decodedLength": 1105,
+   "decodedSha256": "d2b2119a9363175ba4759108e1d021d79469d054270c11c0037ac76d23e78e37",
+   "note": null
+  },
+  {
+   "object": [
+    18,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 82,
+   "lengthWritten": 82,
+   "decodedLength": 95,
+   "decodedSha256": "41a19b32b1e85134d5e810430b561d7561381ea3d6e507dda636882793250a04",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Application\nName\nEmail\nRemarks\nCity",
+   "lines": [
+    {
+     "text": "Application",
+     "direction": "ltr"
+    },
+    {
+     "text": "Name",
+     "direction": "ltr"
+    },
+    {
+     "text": "Email",
+     "direction": "ltr"
+    },
+    {
+     "text": "Remarks",
+     "direction": "ltr"
+    },
+    {
+     "text": "City",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Application",
+     "box": [
+      30.0,
+      26.666,
+      63.583,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      93.583,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Name",
+     "box": [
+      30.0,
+      68.82,
+      26.67,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      76.0
+     ],
+     "end": [
+      56.67,
+      76.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Email",
+     "box": [
+      30.0,
+      98.82,
+      25.0,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      106.0
+     ],
+     "end": [
+      55.0,
+      106.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Remarks",
+     "box": [
+      30.0,
+      138.82,
+      40.0,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      146.0
+     ],
+     "end": [
+      70.0,
+      146.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "City",
+     "box": [
+      30.0,
+      208.82,
+      17.22,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      216.0
+     ],
+     "end": [
+      47.22,
+      216.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [
+  {
+   "name": "applicant.name",
+   "partialName": "name",
+   "kind": "text",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      120,
+      60,
+      260,
+      20
+     ],
+     "rect": [
+      120,
+      220,
+      380,
+      240
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": ""
+    }
+   ]
+  },
+  {
+   "name": "applicant.email",
+   "partialName": "email",
+   "kind": "text",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      120,
+      90,
+      260,
+      20
+     ],
+     "rect": [
+      120,
+      190,
+      380,
+      210
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": ""
+    }
+   ]
+  },
+  {
+   "name": "remarks",
+   "partialName": "remarks",
+   "kind": "text",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "multiline"
+   ],
+   "flagsValue": 4096,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      120,
+      130,
+      260,
+      50
+     ],
+     "rect": [
+      120,
+      120,
+      380,
+      170
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": ""
+    }
+   ]
+  },
+  {
+   "name": "city",
+   "partialName": "city",
+   "kind": "text",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      120,
+      200,
+      260,
+      20
+     ],
+     "rect": [
+      120,
+      80,
+      380,
+      100
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": ""
+    }
+   ]
+  }
+ ],
+ "form": {
+  "needAppearances": false,
+  "appearances": true,
+  "xfa": null,
+  "objectStreams": true,
+  "held": [
+   "applicant.name",
+   "remarks"
+  ]
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-held.text.json",
+  "pages": [
+   "forms-held.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 5,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 5,
+     "runs": 5,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 4,
+   "problems": [
+    {
+     "field": "applicant.name",
+     "widgets": 1,
+     "pdfium": 0
+    },
+    {
+     "field": "remarks",
+     "widgets": 1,
+     "pdfium": 0
+    },
+    {
+     "pdfiumOnly": [
+      ""
+     ]
+    }
+   ]
+  }
+ },
+ "files": [
+  "forms-held.p1.png",
+  "forms-held.text.json"
+ ]
+}

@@ -1,0 +1,340 @@
+{
+ "schema": 1,
+ "name": "trust-nc-othername",
+ "file": "trust-nc-othername.pdf",
+ "kind": "signed",
+ "phases": [
+  "D12"
+ ],
+ "description": "Known bad: name constraints on otherName names, a form a check does not compare, and a signer holding one: the chain fails, naming the form (RFC 5280: a constraint on a form a validator cannot process refuses a certificate holding a name of it).",
+ "size": 34854,
+ "sha256": "6e7b400a5578628c489fe17b2db45b67813fbfe28e8318fa22dc8d8c923c2e1e",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 679,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 34592,
+    "objects": [
+     4,
+     5,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   985,
+   34854
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 115,
+   "lengthWritten": 115,
+   "decodedLength": 134,
+   "decodedSha256": "d370522e730dcc067e5274602127ce36a1e76348654fb4cc4e39e5897ee288fa",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 1,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 124,
+   "lengthWritten": 124,
+   "decodedLength": 142,
+   "decodedSha256": "f5af0c0463515e694dde9b9e6c4a8b9eacfae81de199cf92ce79b98854e75290",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly report\nRevenue rose by 12 percent.\nApproved by the finance team.",
+   "lines": [
+    {
+     "text": "Quarterly report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Revenue rose by 12 percent.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Approved by the finance team.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly report",
+     "box": [
+      40.0,
+      49.948,
+      98.028,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      60.0
+     ],
+     "end": [
+      138.028,
+      60.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Revenue rose by 12 percent.",
+     "box": [
+      40.0,
+      71.948,
+      179.76,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      82.0
+     ],
+     "end": [
+      219.76,
+      82.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Approved by the finance team.",
+     "box": [
+      40.0,
+      93.948,
+      189.882,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      104.0
+     ],
+     "end": [
+      229.882,
+      104.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "signatures": [
+  {
+   "field": "Signature1",
+   "subFilter": "ETSI.CAdES.detached",
+   "byteRange": [
+    0,
+    1343,
+    34113,
+    741
+   ],
+   "contentsReserved": 16384,
+   "cmsLength": 2612,
+   "revision": 1,
+   "signedRevisionEnd": 34854,
+   "reason": "Approved",
+   "location": "Head office",
+   "claimedSigningTime": "2026-03-02T09:30:00+00:00",
+   "docMdp": null,
+   "kind": "PAdES B-B",
+   "signer": {
+    "subject": "CN=Example Other Name Signer,O=Example Organisation,C=GB",
+    "issuer": "CN=Example Other Name Constrained CA,O=Example Organisation,C=GB",
+    "serial": 16403,
+    "certificate": "pki.trust-nc-othername.cer",
+    "sha256": "2c650907434c2e4b6d6d651ead8cf52b206c87ebad7dc1683fbde6796e477f74",
+    "key": "RSA 2048"
+   },
+   "chain": [
+    "pki.trust-nc-other-ca.cer"
+   ],
+   "digestAlgorithm": "sha256",
+   "signatureAlgorithm": "rsa-pkcs1v15-sha256",
+   "timestamp": null,
+   "cmsSigningTime": null,
+   "trust": [
+    "pki.root.cer"
+   ],
+   "validationTime": "2026-03-09T12:00:00+00:00",
+   "coversWholeFile": true,
+   "results": {
+    "digest": "valid",
+    "signature": "valid",
+    "chain": "untrusted",
+    "timestamp": null,
+    "revocation": "not-checked",
+    "modifications": "none",
+    "modificationLevel": "none"
+   },
+   "knownBad": {
+    "case": "name-constraints-unsupported-form",
+    "step": "chain",
+    "detail": "limit otherName names, which this check does not evaluate",
+    "failsWith": null,
+    "passesWith": null
+   },
+   "referenceDiffers": {
+    "chain": "pyHanko cannot read an otherName name constraint (pyhanko_certvalidator hashes its value, which it cannot: TypeError), whether or not a name below holds one"
+   }
+  }
+ ],
+ "pki": "pki",
+ "reference": {
+  "dpi": 100,
+  "text": "trust-nc-othername.text.json",
+  "pages": [
+   "trust-nc-othername.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "validator": {
+   "tool": "pyHanko (pyhanko-certvalidator), trust: pki.root.cer only, no fetching; B-LT also with the DSS alone, revocation required, at the timestamp's time",
+   "signatures": [
+    {
+     "field": "Signature1",
+     "error": "TypeError: cannot use 'pyhanko_certvalidator.name_trees.NameSubtree' as a set element (unhashable type: 'collections.OrderedDict')",
+     "differsByDesign": {
+      "chain": "pyHanko cannot read an otherName name constraint (pyhanko_certvalidator hashes its value, which it cannot: TypeError), whether or not a name below holds one"
+     }
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "pki.trust-nc-other-ca.cer",
+  "pki.trust-nc-othername.cer",
+  "trust-nc-othername.p1.png",
+  "trust-nc-othername.text.json"
+ ]
+}

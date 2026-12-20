@@ -1,0 +1,805 @@
+{
+ "schema": 1,
+ "name": "bit-depths",
+ "file": "bit-depths.pdf",
+ "kind": "images",
+ "phases": [
+  "D4"
+ ],
+ "description": "Grey and RGB images at 1, 2, 4, 8 and 16 bits a component, 13 pixels wide so rows end mid-byte.",
+ "size": 4094,
+ "sha256": "f658757aae434486783889704121797ebda7ffa4412f9b0454aa66258bee1575",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 3636,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    3,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 26,
+   "lengthWritten": 26,
+   "decodedLength": 18,
+   "decodedSha256": "80e7eef760d2117d4157400af60bdbb95c78d13106c3c9a9ebf7d594d701d30c",
+   "note": null
+  },
+  {
+   "object": [
+    4,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 47,
+   "lengthWritten": 47,
+   "decodedLength": 36,
+   "decodedSha256": "ebf2db1692124068b1b2c447823cdafdc20e6d10617c58384967680b9cc4d835",
+   "note": null
+  },
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 74,
+   "lengthWritten": 74,
+   "decodedLength": 63,
+   "decodedSha256": "c88779e3f59acc5beb5a4cce63161a9c46f43b79ab7969519f157f0b3e6c25e3",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 113,
+   "lengthWritten": 113,
+   "decodedLength": 117,
+   "decodedSha256": "275d0c7463ec5163e8836076e415fd5ea0712950b1e35e4e6e697f24f93bab51",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 144,
+   "lengthWritten": 144,
+   "decodedLength": 234,
+   "decodedSha256": "6f128a1ce2667c5d5ae1fa38c27f395c061a33730bfd651838e1bf6419f25d44",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 56,
+   "lengthWritten": 56,
+   "decodedLength": 45,
+   "decodedSha256": "22ee911cc48962157461f2ad404afeed71955d5fe60420752a23303c7e95686e",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 72,
+   "lengthWritten": 72,
+   "decodedLength": 90,
+   "decodedSha256": "da4e53e8017c73df6ea4809503cf72bdc60f0feb5a5b1abbd693d0e6294eca0f",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 179,
+   "lengthWritten": 179,
+   "decodedLength": 180,
+   "decodedSha256": "173f3dcf4e11bfb6a881a636bb94f9a262cd35032d4e50d19d828db6bc582197",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 294,
+   "lengthWritten": 294,
+   "decodedLength": 351,
+   "decodedSha256": "ce98736246c6d15240c8be1029f1e96e0ecc135b0b14ec9525b40f805eedaf57",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 395,
+   "lengthWritten": 395,
+   "decodedLength": 702,
+   "decodedSha256": "8d6d49219d9f3d048a8542371081d3fbe3aaf0dd2513e70e69bc8a4fdb9dab4e",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 147,
+   "lengthWritten": 147,
+   "decodedLength": 394,
+   "decodedSha256": "f76f8c8c8a9011309ba3fb9b7e10e4820cdb53d62b350a7b9e07dde75b574e60",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Bits per component 1, 2, 4, 8, 16",
+   "lines": [
+    {
+     "text": "Bits per component 1, 2, 4, 8, 16",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Bits per component 1, 2, 4, 8, 16",
+     "box": [
+      20.0,
+      12.102,
+      158.983,
+      10.175
+     ],
+     "origin": [
+      20.0,
+      20.0
+     ],
+     "end": [
+      178.983,
+      20.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "DeviceGray 1-bit, width 13 (rows padded)",
+     "object": [
+      3,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 1,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 18,
+     "samplesSha256": "80e7eef760d2117d4157400af60bdbb95c78d13106c3c9a9ebf7d594d701d30c",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "81c321e0959e5967f073e971d4646e7609b34e60bce484631b78894beb0a6402",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im1.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      20.0,
+      220.0
+     ],
+     "order": 1,
+     "box": [
+      20.0,
+      40.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im2",
+     "label": "DeviceGray 2-bit, width 13 (rows padded)",
+     "object": [
+      4,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 2,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 36,
+     "samplesSha256": "ebf2db1692124068b1b2c447823cdafdc20e6d10617c58384967680b9cc4d835",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "436d279e7581c802a2cc1ebf090fb8b935b63585175fac183bd51ad3f849ad6d",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im2.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      120.0,
+      220.0
+     ],
+     "order": 2,
+     "box": [
+      120.0,
+      40.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im3",
+     "label": "DeviceGray 4-bit, width 13 (rows padded)",
+     "object": [
+      5,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 4,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 63,
+     "samplesSha256": "c88779e3f59acc5beb5a4cce63161a9c46f43b79ab7969519f157f0b3e6c25e3",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "78eed4a84a0400c15838d34af778ba827b000482ec371ae5859d91c89fa31dfa",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im3.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      220.0,
+      220.0
+     ],
+     "order": 3,
+     "box": [
+      220.0,
+      40.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im4",
+     "label": "DeviceGray 8-bit, width 13 (rows padded)",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 117,
+     "samplesSha256": "275d0c7463ec5163e8836076e415fd5ea0712950b1e35e4e6e697f24f93bab51",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "275d0c7463ec5163e8836076e415fd5ea0712950b1e35e4e6e697f24f93bab51",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im4.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      320.0,
+      220.0
+     ],
+     "order": 4,
+     "box": [
+      320.0,
+      40.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im5",
+     "label": "DeviceGray 16-bit, width 13 (rows padded)",
+     "object": [
+      7,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 16,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 234,
+     "samplesSha256": "6f128a1ce2667c5d5ae1fa38c27f395c061a33730bfd651838e1bf6419f25d44",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 16,
+      "sha256": "6f128a1ce2667c5d5ae1fa38c27f395c061a33730bfd651838e1bf6419f25d44",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im5.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      420.0,
+      220.0
+     ],
+     "order": 5,
+     "box": [
+      420.0,
+      40.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im6",
+     "label": "DeviceRGB 1-bit, width 13 (rows padded)",
+     "object": [
+      8,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 1,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 45,
+     "samplesSha256": "22ee911cc48962157461f2ad404afeed71955d5fe60420752a23303c7e95686e",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "5e608d7d39c18d28897c5be55af9c301ca855a5b293ad11fad82e7e45582d44f",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im6.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      20.0,
+      155.0
+     ],
+     "order": 6,
+     "box": [
+      20.0,
+      105.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im7",
+     "label": "DeviceRGB 2-bit, width 13 (rows padded)",
+     "object": [
+      9,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 2,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 90,
+     "samplesSha256": "da4e53e8017c73df6ea4809503cf72bdc60f0feb5a5b1abbd693d0e6294eca0f",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "113691be0eb2df91dd875e8a7d40511c8363c15525ab8b632c2e23392a86efe9",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im7.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      120.0,
+      155.0
+     ],
+     "order": 7,
+     "box": [
+      120.0,
+      105.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im8",
+     "label": "DeviceRGB 4-bit, width 13 (rows padded)",
+     "object": [
+      10,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 4,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 180,
+     "samplesSha256": "173f3dcf4e11bfb6a881a636bb94f9a262cd35032d4e50d19d828db6bc582197",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "6c12e098d86181f5d42cdd3da93bbe9f9d7844289e92b1cf2066077538d03bd2",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im8.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      220.0,
+      155.0
+     ],
+     "order": 8,
+     "box": [
+      220.0,
+      105.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im9",
+     "label": "DeviceRGB 8-bit, width 13 (rows padded)",
+     "object": [
+      11,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 351,
+     "samplesSha256": "ce98736246c6d15240c8be1029f1e96e0ecc135b0b14ec9525b40f805eedaf57",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "ce98736246c6d15240c8be1029f1e96e0ecc135b0b14ec9525b40f805eedaf57",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im9.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      320.0,
+      155.0
+     ],
+     "order": 9,
+     "box": [
+      320.0,
+      105.0,
+      60.0,
+      40.0
+     ]
+    },
+    {
+     "resource": "Im10",
+     "label": "DeviceRGB 16-bit, width 13 (rows padded)",
+     "object": [
+      12,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 13,
+     "pixelHeight": 9,
+     "bitsPerComponent": 16,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 702,
+     "samplesSha256": "8d6d49219d9f3d048a8542371081d3fbe3aaf0dd2513e70e69bc8a4fdb9dab4e",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 16,
+      "sha256": "8d6d49219d9f3d048a8542371081d3fbe3aaf0dd2513e70e69bc8a4fdb9dab4e",
+      "tolerance": 0,
+      "file": "bit-depths.p1.im10.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      40.0,
+      420.0,
+      155.0
+     ],
+     "order": 10,
+     "box": [
+      420.0,
+      105.0,
+      60.0,
+      40.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "bit-depths.text.json",
+  "pages": [
+   "bit-depths.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 11,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "bit-depths.p1.im1.png",
+  "bit-depths.p1.im10.png",
+  "bit-depths.p1.im2.png",
+  "bit-depths.p1.im3.png",
+  "bit-depths.p1.im4.png",
+  "bit-depths.p1.im5.png",
+  "bit-depths.p1.im6.png",
+  "bit-depths.p1.im7.png",
+  "bit-depths.p1.im8.png",
+  "bit-depths.p1.im9.png",
+  "bit-depths.p1.png",
+  "bit-depths.text.json"
+ ]
+}

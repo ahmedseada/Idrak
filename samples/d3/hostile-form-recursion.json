@@ -1,0 +1,38 @@
+{
+ "schema": 1,
+ "name": "hostile-form-recursion",
+ "file": "hostile-form-recursion.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D3"
+ ],
+ "description": "A form XObject that draws itself (its resources name it).",
+ "size": 924,
+ "sha256": "c5956dd6573dc665f9dd61619a6680787c1d5c8f564ede6747757f354257e9ba",
+ "hostile": {
+  "limit": "MaxDepth",
+  "options": {
+   "MaxDepth": 64
+  },
+  "error": "InvalidDataException",
+  "trips": "page 0 read (text)"
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "opened",
+    "pages": 1,
+    "contentBytes": 8
+   },
+   "pdfminer": {
+    "result": "opened",
+    "pages": 1
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 1
+   }
+  }
+ },
+ "files": []
+}

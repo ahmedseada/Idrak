@@ -1,0 +1,358 @@
+{
+ "schema": 1,
+ "name": "scan-ocr",
+ "file": "scan-ocr.pdf",
+ "kind": "scan",
+ "phases": [
+  "D3",
+  "D4"
+ ],
+ "description": "A scan-like page: one grey JPEG covering an A4 page (100 dpi, printed lines on noisy paper) and a hidden OCR text layer (render mode 3, Helvetica, each line scaled by Tz to its width in the image).",
+ "size": 58161,
+ "sha256": "2ebb4853eff71eecd3d92ee56e4f9f9da574eda6c4fb1e5c9da40a4d7906ed71",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 57884,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    3,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 57010,
+   "lengthWritten": 57010,
+   "decodedLength": 57010,
+   "decodedSha256": "776797270a5f6cb6e05efa06965a41b985daf8c2281d0e3eafcebd7aea4a3ea2",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 298,
+   "lengthWritten": 298,
+   "decodedLength": 553,
+   "decodedSha256": "60540f8f50160f8bc37f8ddee60a4c2b23fec44aa338465000b4262285fa356a",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 595,
+   "height": 842,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "cropBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "text": "Company newsletter, March\nOur new office in the city centre opens next month.\nThe support team answered 1,200 requests in February.\nPlease send your project updates by Friday.\nThank you all for a strong first quarter.",
+   "lines": [
+    {
+     "text": "Company newsletter, March",
+     "direction": "ltr"
+    },
+    {
+     "text": "Our new office in the city centre opens next month.",
+     "direction": "ltr"
+    },
+    {
+     "text": "The support team answered 1,200 requests in February.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Please send your project updates by Friday.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Thank you all for a strong first quarter.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 1,
+     "text": "Company newsletter, March",
+     "box": [
+      64.8,
+      91.0512,
+      310.3107,
+      19.98
+     ],
+     "origin": [
+      64.8,
+      106.56
+     ],
+     "end": [
+      375.1107,
+      106.56
+     ],
+     "fontSize": 21.6,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Our new office in the city centre opens next month.",
+     "box": [
+      64.8,
+      143.7408,
+      378.0011,
+      13.32
+     ],
+     "origin": [
+      64.8,
+      154.08
+     ],
+     "end": [
+      442.8011,
+      154.08
+     ],
+     "fontSize": 14.4,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "The support team answered 1,200 requests in February.",
+     "box": [
+      64.8,
+      183.3408,
+      411.1152,
+      13.32
+     ],
+     "origin": [
+      64.8,
+      193.68
+     ],
+     "end": [
+      475.9152,
+      193.68
+     ],
+     "fontSize": 14.4,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Please send your project updates by Friday.",
+     "box": [
+      64.8,
+      222.9408,
+      318.9675,
+      13.32
+     ],
+     "origin": [
+      64.8,
+      233.28
+     ],
+     "end": [
+      383.7675,
+      233.28
+     ],
+     "fontSize": 14.4,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "Thank you all for a strong first quarter.",
+     "box": [
+      64.8,
+      262.5408,
+      285.8317,
+      13.32
+     ],
+     "origin": [
+      64.8,
+      272.88
+     ],
+     "end": [
+      350.6317,
+      272.88
+     ],
+     "fontSize": 14.4,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "scanned page, grey JPEG, 100 dpi",
+     "object": [
+      3,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 826,
+     "pixelHeight": 1169,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "776797270a5f6cb6e05efa06965a41b985daf8c2281d0e3eafcebd7aea4a3ea2",
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "4c90b0756b79f79f78cda7f970257c50f6af5b91879fcdd7820349178df6e96b",
+      "tolerance": 0,
+      "file": "scan-ocr.p1.im1.png"
+     },
+     "ctm": [
+      595.0,
+      0.0,
+      0.0,
+      842.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      595.0,
+      842.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "scan-ocr.text.json",
+  "pages": [
+   "scan-ocr.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 5,
+     "runs": 5,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 4.039
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "scan-ocr.p1.im1.png",
+  "scan-ocr.p1.png",
+  "scan-ocr.text.json"
+ ]
+}

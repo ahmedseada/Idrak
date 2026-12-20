@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Application\nName\nEmail\nRemarks\nCity\n"
+ ],
+ "pdfium": [
+  "Application\r\nName\r\nEmail\r\nRemarks\r\nCity"
+ ]
+}

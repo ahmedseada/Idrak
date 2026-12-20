@@ -1,0 +1,528 @@
+{
+ "schema": 1,
+ "name": "forms-styled",
+ "file": "forms-styled.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "Text fields turned a quarter, a half and three quarters (/MK /R) and bordered dashed ([3 2]), beveled, inset, underlined and solid (2 points) by /BS, filled, under /NeedAppearances with no appearance streams: pdfium makes the appearances its drawing shows.",
+ "size": 2726,
+ "sha256": "950684fe167751a56250d256f0c91bd89e6999ad9a101b7106caa7d36f508a44",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2268,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 53,
+   "lengthWritten": 53,
+   "decodedLength": 45,
+   "decodedSha256": "4a1477e0f2d66940829a34c9e48a6597ed1ebe8809c791c2b7f518c58f908110",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 500,
+   "height": 400,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    500,
+    400
+   ],
+   "cropBox": [
+    0,
+    0,
+    500,
+    400
+   ],
+   "text": "Styled fields",
+   "lines": [
+    {
+     "text": "Styled fields",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Styled fields",
+     "box": [
+      30.0,
+      26.666,
+      70.083,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      100.083,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [
+  {
+   "name": "vertical",
+   "partialName": "vertical",
+   "kind": "text",
+   "value": "Turned a quarter",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      40,
+      100,
+      30,
+      240
+     ],
+     "rect": [
+      40,
+      60,
+      70,
+      300
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Turned a quarter",
+     "rotation": 90
+    }
+   ]
+  },
+  {
+   "name": "upside",
+   "partialName": "upside",
+   "kind": "text",
+   "value": "Upside down",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      335,
+      200,
+      25
+     ],
+     "rect": [
+      100,
+      40,
+      300,
+      65
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Upside down",
+     "rotation": 180
+    }
+   ]
+  },
+  {
+   "name": "downward",
+   "partialName": "downward",
+   "kind": "text",
+   "value": "Turned three quarters",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      440,
+      100,
+      30,
+      240
+     ],
+     "rect": [
+      440,
+      60,
+      470,
+      300
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Turned three quarters",
+     "rotation": 270
+    }
+   ]
+  },
+  {
+   "name": "dashed",
+   "partialName": "dashed",
+   "kind": "text",
+   "value": "Dashed border",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      35,
+      200,
+      25
+     ],
+     "rect": [
+      100,
+      340,
+      300,
+      365
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Dashed border"
+    }
+   ],
+   "border": {
+    "style": "dashed",
+    "width": 1,
+    "dashes": [
+     3,
+     2
+    ]
+   }
+  },
+  {
+   "name": "beveled",
+   "partialName": "beveled",
+   "kind": "text",
+   "value": "Beveled box",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      85,
+      200,
+      25
+     ],
+     "rect": [
+      100,
+      290,
+      300,
+      315
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Beveled box"
+    }
+   ],
+   "border": {
+    "style": "beveled",
+    "width": 1,
+    "dashes": []
+   }
+  },
+  {
+   "name": "inset",
+   "partialName": "inset",
+   "kind": "text",
+   "value": "Inset box",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      135,
+      200,
+      25
+     ],
+     "rect": [
+      100,
+      240,
+      300,
+      265
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Inset box"
+    }
+   ],
+   "border": {
+    "style": "inset",
+    "width": 1,
+    "dashes": []
+   }
+  },
+  {
+   "name": "underline",
+   "partialName": "underline",
+   "kind": "text",
+   "value": "Underlined",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      185,
+      200,
+      25
+     ],
+     "rect": [
+      100,
+      190,
+      300,
+      215
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Underlined"
+    }
+   ],
+   "border": {
+    "style": "underline",
+    "width": 1,
+    "dashes": []
+   }
+  },
+  {
+   "name": "solid",
+   "partialName": "solid",
+   "kind": "text",
+   "value": "Solid thick border",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      235,
+      200,
+      25
+     ],
+     "rect": [
+      100,
+      140,
+      300,
+      165
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Solid thick border"
+    }
+   ],
+   "border": {
+    "style": "solid",
+    "width": 2,
+    "dashes": []
+   }
+  }
+ ],
+ "form": {
+  "needAppearances": true,
+  "appearances": false,
+  "xfa": null
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-styled.text.json",
+  "pages": [
+   "forms-styled.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 8,
+   "problems": []
+  }
+ },
+ "files": [
+  "forms-styled.p1.png",
+  "forms-styled.text.json"
+ ]
+}

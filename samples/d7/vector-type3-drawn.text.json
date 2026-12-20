@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "ABCDE EDCBA\nABCDE\nBADCE\n"
+ ],
+ "pdfium": [
+  "ABCDE EDCBA\r\nABCDE\r\nBADCE"
+ ]
+}

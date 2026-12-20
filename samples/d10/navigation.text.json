@@ -1,0 +1,24 @@
+{
+ "pdfminer": [
+  "Contents\nIntroduction\nOverview\nSales\nCosts\nFigures\nGlossary\nCompany website\n",
+  "Introduction\n",
+  "Overview\n",
+  "Sales\n",
+  "Costs\n",
+  "Appendix: figures\n",
+  "Appendix: notes\n",
+  "Glossary\n",
+  "Cover\n"
+ ],
+ "pdfium": [
+  "Contents\r\nIntroduction\r\nOverview\r\nSales\r\nCosts\r\nFigures\r\nGlossary\r\nCompany website",
+  "Introduction",
+  "Overview",
+  "Sales",
+  "Costs",
+  "Appendix: figures",
+  "Appendix: notes",
+  "Glossary",
+  "Cover"
+ ]
+}

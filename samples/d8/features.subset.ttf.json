@@ -1,0 +1,125 @@
+{
+ "schema": 1,
+ "name": "features.subset.ttf",
+ "file": "features.subset.ttf",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "features.ttf cut to a fixed glyph list (9 glyphs, the characters 'bacdquiet') and their composite parts, the layout tables dropped (what a PDF embedding needs); glyphs renumbered, hinting dropped, names kept.",
+ "size": 1880,
+ "sha256": "75bc4b134d82aa0f951a375d6a8d6dc16b6ef94b1ac9e9b50ed6b952ea3a0e91",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/features.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "ba ca da",
+   "quiet qu",
+   "basket pitch",
+   "cat dog catdog",
+   "mem nen menem",
+   "AVATAR To xx",
+   "oowwo vvzv"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/features.ttf",
+  "format": "truetype",
+  "derivation": "subset",
+  "outlines": "truetype",
+  "glyphs": {
+   "requested": [
+    66,
+    67,
+    68,
+    69,
+    70,
+    74,
+    82,
+    85,
+    86
+   ],
+   "requestedNames": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "i",
+    "q",
+    "t",
+    "u"
+   ],
+   "characters": "bacdquiet",
+   "kept": [
+    0,
+    66,
+    67,
+    68,
+    69,
+    70,
+    74,
+    82,
+    85,
+    86
+   ],
+   "keptNames": [
+    ".notdef",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "i",
+    "q",
+    "t",
+    "u"
+   ]
+  },
+  "layout": "dropped"
+ },
+ "dump": "features.subset.ttf.dump.json",
+ "shaping": "features.subset.ttf.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "OS/2",
+    "cmap",
+    "gasp",
+    "glyf",
+    "head",
+    "hhea",
+    "hmtx",
+    "loca",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": true,
+   "tolerance": 0.0,
+   "glyphsCompared": 10,
+   "comparedBy": "outline commands, exactly",
+   "largestOutlineDistance": 0.0,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 9,
+   "shapingDifferences": [],
+   "linesShaped": 0,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "features.subset.ttf.dump.json",
+  "features.subset.ttf.shaping.json"
+ ]
+}

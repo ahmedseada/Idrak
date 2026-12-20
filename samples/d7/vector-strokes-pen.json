@@ -1,0 +1,667 @@
+{
+ "schema": 1,
+ "name": "vector-strokes-pen",
+ "file": "vector-strokes-pen.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Strokes under matrices that are not uniform (ISO 32000-2, 8.5.3.1: the line width is in user space, so the pen is stretched and sheared with it): a polyline stretched 3 across with round caps and joins, a circle squashed to a third, a skewed square with miter joins, dashes under 0.5 by 2, a stroke turned and stretched with bevel joins and square caps, and one under a uniform scale of 2 to compare.",
+ "size": 789,
+ "sha256": "91cf4efb2ba8d00e0113fc45cb0250b4197936508742489b98b5f7b19780cf9c",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 554,
+    "objects": [
+     1,
+     2,
+     3,
+     4
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    4,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 274,
+   "lengthWritten": 274,
+   "decodedLength": 565,
+   "decodedSha256": "b578453fa806b51616a054dc9d27dffda67d3c77437291d27e21c517eadca87c",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 0,
+     "operators": [
+      "m",
+      "l",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       24.0,
+       65.0
+      ],
+      [
+       75.0,
+       20.0
+      ],
+      [
+       126.0,
+       65.0
+      ],
+      [
+       177.0,
+       20.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 6.9282,
+      "lineWidth": 4.0,
+      "cap": "round",
+      "join": "round",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.3,
+       0.7
+      ],
+      "rgb": [
+       38,
+       76,
+       178
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      3.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      24.0,
+      20.0,
+      153.0,
+      45.0
+     ]
+    },
+    {
+     "order": 1,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       360.0,
+       55.0
+      ],
+      [
+       360.0,
+       43.4017
+      ],
+      [
+       333.138,
+       34.0
+      ],
+      [
+       300.0,
+       34.0
+      ],
+      [
+       266.862,
+       34.0
+      ],
+      [
+       240.0,
+       43.4017
+      ],
+      [
+       240.0,
+       55.0
+      ],
+      [
+       240.0,
+       66.5983
+      ],
+      [
+       266.862,
+       76.0
+      ],
+      [
+       300.0,
+       76.0
+      ],
+      [
+       333.138,
+       76.0
+      ],
+      [
+       360.0,
+       66.5983
+      ],
+      [
+       360.0,
+       55.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 7.0993,
+      "lineWidth": 12.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.75,
+       0.2,
+       0.25
+      ],
+      "rgb": [
+       191,
+       51,
+       64
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      0.35,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      240.0,
+      34.0,
+      120.0,
+      42.0
+     ]
+    },
+    {
+     "order": 2,
+     "operators": [
+      "re"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       13.0,
+       165.0
+      ],
+      [
+       73.0,
+       165.0
+      ],
+      [
+       113.0,
+       115.0
+      ],
+      [
+       53.0,
+       115.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 6.0,
+      "lineWidth": 6.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.55,
+       0.3
+      ],
+      "rgb": [
+       26,
+       140,
+       76
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.8,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      13.0,
+      115.0,
+      100.0,
+      50.0
+     ]
+    },
+    {
+     "order": 3,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       200.0,
+       260.0
+      ],
+      [
+       380.0,
+       160.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        10.0,
+        6.0
+       ],
+       "phase": 0.0,
+       "patternWritten": [
+        10,
+        6
+       ],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.45,
+       0.25,
+       0.6
+      ],
+      "rgb": [
+       115,
+       64,
+       153
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      0.5,
+      0.0,
+      0.0,
+      2.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      200.0,
+      160.0,
+      180.0,
+      100.0
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "m",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       180.0,
+       280.0
+      ],
+      [
+       224.601,
+       219.478
+      ],
+      [
+       299.634,
+       224.212
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 8.0426,
+      "lineWidth": 7.0,
+      "cap": "square",
+      "join": "bevel",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.85,
+       0.5,
+       0.1
+      ],
+      "rgb": [
+       217,
+       128,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.9939,
+      0.9298,
+      -0.2536,
+      0.5438,
+      180.0,
+      20.0
+     ],
+     "bbox": [
+      180.0,
+      219.478,
+      119.634,
+      60.522
+     ]
+    },
+    {
+     "order": 5,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       270.0
+      ],
+      [
+       90.0,
+       220.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 4.0,
+      "lineWidth": 2.0,
+      "cap": "round",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.2,
+       0.2,
+       0.2
+      ],
+      "rgb": [
+       51,
+       51,
+       51
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      2.0,
+      0.0,
+      0.0,
+      2.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      220.0,
+      60.0,
+      50.0
+     ]
+    }
+   ],
+   "clips": [],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-strokes-pen.text.json",
+  "pages": [
+   "vector-strokes-pen.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 6,
+     "pdfiumPaths": 6,
+     "matched": 6,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  }
+ },
+ "files": [
+  "vector-strokes-pen.p1.png",
+  "vector-strokes-pen.text.json"
+ ]
+}

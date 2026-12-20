@@ -1,0 +1,327 @@
+{
+ "schema": 1,
+ "name": "flate-page",
+ "file": "flate-page.pdf",
+ "kind": "image-pdf",
+ "phases": [
+  "D6"
+ ],
+ "description": "Image pages written exactly: a two-level grey page and an RGB diagram, Flate with PNG predictors, as the writer's Flate encoding writes line art (a cross-reference stream).",
+ "size": 5421,
+ "sha256": "bdceb134a0101e16fb9a6220a2e4687b07b2d7f32457e7b8ecdf6d7e3a93c6bf",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "stream",
+    "offset": 5127,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    3,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 2576,
+   "lengthWritten": 2576,
+   "decodedLength": 384000,
+   "decodedSha256": "478603151e8c4e247df8c55a477cc87b9262138fd9a6616cd199871f93e4da95",
+   "note": null
+  },
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1526,
+   "lengthWritten": 1526,
+   "decodedLength": 518400,
+   "decodedSha256": "c2e553662ec96dbc7d3a3113abbb34a1f9d7d8e5949dc59fa5deab6c93831ac0",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 34,
+   "lengthWritten": 34,
+   "decodedLength": 31,
+   "decodedSha256": "6f38d22df33f34bc4cbb3de4d88b6280fb44bc7fa9432ab54b3ea0ef587fffb1",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 32,
+   "lengthWritten": 32,
+   "decodedLength": 31,
+   "decodedSha256": "4635a76b0bbde5e51dd2610ad66b18cd56f990b0b89006b2f8a8be986cacd9d1",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 50,
+   "lengthWritten": 50,
+   "decodedLength": 50,
+   "decodedSha256": "bd609fc57ca61bb10dcbf92cf2b37228f7520340e19efdfa15b81cd0b81c72cf",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 576,
+   "height": 240,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    576,
+    240
+   ],
+   "cropBox": [
+    0,
+    0,
+    576,
+    240
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "line art, Flate with PNG predictors (per-row filter types 0-4)",
+     "object": [
+      3,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 960,
+     "pixelHeight": 400,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 384000,
+     "samplesSha256": "478603151e8c4e247df8c55a477cc87b9262138fd9a6616cd199871f93e4da95",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "478603151e8c4e247df8c55a477cc87b9262138fd9a6616cd199871f93e4da95",
+      "tolerance": 0,
+      "file": "flate-page.p1.im1.png"
+     },
+     "ctm": [
+      576.0,
+      0.0,
+      0.0,
+      240.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      576.0,
+      240.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 480,
+   "height": 360,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    480,
+    360
+   ],
+   "cropBox": [
+    0,
+    0,
+    480,
+    360
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "diagram, Flate, Paeth",
+     "object": [
+      5,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 480,
+     "pixelHeight": 360,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 518400,
+     "samplesSha256": "c2e553662ec96dbc7d3a3113abbb34a1f9d7d8e5949dc59fa5deab6c93831ac0",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "c2e553662ec96dbc7d3a3113abbb34a1f9d7d8e5949dc59fa5deab6c93831ac0",
+      "tolerance": 0,
+      "file": "flate-page.p2.im1.png"
+     },
+     "ctm": [
+      480.0,
+      0.0,
+      0.0,
+      360.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      480.0,
+      360.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "flate-page.text.json",
+  "pages": [
+   "flate-page.p1.png",
+   "flate-page.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 4,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 1,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "flate-page.p1.im1.png",
+  "flate-page.p1.png",
+  "flate-page.p2.im1.png",
+  "flate-page.p2.png",
+  "flate-page.text.json"
+ ]
+}

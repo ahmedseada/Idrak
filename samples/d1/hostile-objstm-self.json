@@ -1,0 +1,35 @@
+{
+ "schema": 1,
+ "name": "hostile-objstm-self",
+ "file": "hostile-objstm-self.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "Object 8, the object stream, is listed in the cross-reference stream as object 0 of itself.",
+ "size": 994,
+ "sha256": "7df52e21294190abea7ba8f2b9141626323f6f1108ee6dd22e1b698256f85ede",
+ "hostile": {
+  "limit": "cycle",
+  "options": {},
+  "error": "InvalidDataException",
+  "trips": "open"
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "error",
+    "message": "PdfError: hostile-objstm-self.pdf: unable to find /Root dictionary"
+   },
+   "pdfminer": {
+    "result": "error",
+    "message": "RecursionError"
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 2
+   }
+  }
+ },
+ "files": []
+}

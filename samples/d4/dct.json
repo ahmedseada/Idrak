@@ -1,0 +1,430 @@
+{
+ "schema": 1,
+ "name": "dct",
+ "file": "dct.pdf",
+ "kind": "images",
+ "phases": [
+  "D4"
+ ],
+ "description": "DCTDecode images (Pillow, libjpeg-turbo): grey, RGB 4:2:0, RGB 4:4:4 progressive, and an Adobe CMYK JPEG (stored inverted) with /Decode [1 0 1 0 1 0 1 0]. Expected pixels: the JPEG codec's own decode of the stream's bytes (the codec already reads Adobe CMYK as inverted, so the /Decode is not applied again).",
+ "size": 7489,
+ "sha256": "92782ef320957cce3a7c5367794357114fd3a9b65ed3844e8beaaae829940e16",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 7151,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    3,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 1049,
+   "lengthWritten": 1049,
+   "decodedLength": 1049,
+   "decodedSha256": "8704e062c602bd68e8146c6becc02b09bca9973c17dc4a9b16ab47f32c9fc74e",
+   "note": null
+  },
+  {
+   "object": [
+    4,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 1679,
+   "lengthWritten": 1679,
+   "decodedLength": 1679,
+   "decodedSha256": "08214bd0d4a1bee9aee39e6c1d1daf3fa739813e32ad84a5e61b245d4060f448",
+   "note": null
+  },
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 2101,
+   "lengthWritten": 2101,
+   "decodedLength": 2101,
+   "decodedSha256": "7a3f9b771be18b837b920a1064cebc13e9851e5f935342db07e3919ae4fac893",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 1129,
+   "lengthWritten": 1129,
+   "decodedLength": 1129,
+   "decodedSha256": "46c0e50c7978ddcdb60a7cd48ea4d0c784809c31c79a30fd9cfab5d4ac0f350c",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 95,
+   "lengthWritten": 95,
+   "decodedLength": 174,
+   "decodedSha256": "6ce003180522dae9799928a90c6d3f668f0caaef991f84e2b3827c30c7b459e8",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "JPEG images",
+   "lines": [
+    {
+     "text": "JPEG images",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "JPEG images",
+     "box": [
+      20.0,
+      12.102,
+      67.243,
+      10.175
+     ],
+     "origin": [
+      20.0,
+      20.0
+     ],
+     "end": [
+      87.243,
+      20.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "grey JPEG",
+     "object": [
+      3,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 64,
+     "pixelHeight": 48,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "8704e062c602bd68e8146c6becc02b09bca9973c17dc4a9b16ab47f32c9fc74e",
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "7fafbe2185a7a22cf4ad73cffb2e2bb157da1b6cc1e51fc536c545f8a0d02c59",
+      "tolerance": 0,
+      "file": "dct.p1.im1.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      20.0,
+      200.0
+     ],
+     "order": 1,
+     "box": [
+      20.0,
+      40.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im2",
+     "label": "RGB JPEG 4:2:0",
+     "object": [
+      4,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 64,
+     "pixelHeight": 48,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "08214bd0d4a1bee9aee39e6c1d1daf3fa739813e32ad84a5e61b245d4060f448",
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "3fd8197e68d61621996c9a662f4ff2fb46a5c0f28c5054c687d51874c7caea12",
+      "tolerance": 0,
+      "file": "dct.p1.im2.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      120.0,
+      200.0
+     ],
+     "order": 2,
+     "box": [
+      120.0,
+      40.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im3",
+     "label": "RGB JPEG 4:4:4 progressive",
+     "object": [
+      5,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 64,
+     "pixelHeight": 48,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "7a3f9b771be18b837b920a1064cebc13e9851e5f935342db07e3919ae4fac893",
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "26eb1b330c087aeb609d807f01737e2e803c85235b031af774b808f3042a735c",
+      "tolerance": 0,
+      "file": "dct.p1.im3.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      220.0,
+      200.0
+     ],
+     "order": 3,
+     "box": [
+      220.0,
+      40.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im4",
+     "label": "CMYK JPEG (Adobe, inverted), /Decode [1 0 1 0 1 0 1 0]",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 48,
+     "pixelHeight": 32,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceCMYK",
+     "components": 4,
+     "decode": [
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0
+     ],
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "46c0e50c7978ddcdb60a7cd48ea4d0c784809c31c79a30fd9cfab5d4ac0f350c",
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "36e2b490634c056e7ce3e0ea432f4ea5a445230f7df6328f7d61841491fdf9b1",
+      "tolerance": 0,
+      "file": "dct.p1.im4.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      320.0,
+      200.0
+     ],
+     "order": 4,
+     "box": [
+      320.0,
+      40.0,
+      80.0,
+      60.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "dct.text.json",
+  "pages": [
+   "dct.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 5,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "dct.p1.im1.png",
+  "dct.p1.im2.png",
+  "dct.p1.im3.png",
+  "dct.p1.im4.png",
+  "dct.p1.png",
+  "dct.text.json"
+ ]
+}

@@ -1,0 +1,336 @@
+{
+ "schema": 1,
+ "name": "edit-incremental-stream",
+ "file": "edit-incremental-stream.pdf",
+ "kind": "incremental",
+ "phases": [
+  "D11"
+ ],
+ "description": "A base written with object streams and a cross-reference stream, then two incremental updates as cross-reference streams: page 2's content replaced, and a bookmark added in a new object stream (the catalog, which the base holds compressed, replaced).",
+ "size": 1981,
+ "sha256": "e67069bc8f8e0b50ffaf11fdefba3f8e115b312a4ce9496ca19644abcef8dcd4",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "objstm",
+    "offset": 669,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [
+     9
+    ],
+    "compressed": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     8
+    ],
+    "free": []
+   },
+   {
+    "kind": "stream",
+    "offset": 1136,
+    "objects": [
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "objstm",
+    "offset": 1667,
+    "objects": [
+     1,
+     12,
+     13
+    ],
+    "objectStreams": [
+     14
+    ],
+    "compressed": [
+     1,
+     12,
+     13
+    ],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   974,
+   1436,
+   1981
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 93,
+   "lengthWritten": 93,
+   "decodedLength": 91,
+   "decodedSha256": "b8023a10ebd297635264ddc91689c69c4460ea23bc49f61d67d8dc732a42b12a",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 1,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 94,
+   "lengthWritten": 94,
+   "decodedLength": 94,
+   "decodedSha256": "a85c956205d0a66ee23dafb21180329c3e130ea8cd0de376f7dd5dab2aa2d327",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 246,
+   "lengthWritten": 246,
+   "decodedLength": 447,
+   "decodedSha256": "526b68d4090d4be36aae9a6e628b2ec991949ac975d4593d87f799f9bbe86dde",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 50,
+   "lengthWritten": 50,
+   "decodedLength": 55,
+   "decodedSha256": "fec5e3f26aa8d61bcc31bc9b9108c48865d1b0327f59a42d50528bbe1a10dd51",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 1,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 18,
+   "lengthWritten": 18,
+   "decodedLength": 8,
+   "decodedSha256": "7b556659b527e4c1da8f3ff21567625a568c2b0be79c605f2a4161730378d302",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 2,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 135,
+   "lengthWritten": 135,
+   "decodedLength": 175,
+   "decodedSha256": "ed88fbf5e4856b72b54803f8a11e662e4a7fd41225e519e02356379cd6bf79c4",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 2,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 31,
+   "lengthWritten": 31,
+   "decodedLength": 20,
+   "decodedSha256": "c95c0cc5ddee4d5e05492d21115eed8f0052c947451b8083507fcb866eac4dd7",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [],
+ "attachments": [],
+ "revisions": [
+  {
+   "kind": "objstm",
+   "offset": 669,
+   "objects": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+   ],
+   "objectStreams": [
+    9
+   ],
+   "compressed": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    8
+   ],
+   "free": [],
+   "end": 974,
+   "changes": [
+    "the base: object streams and a cross-reference stream"
+   ]
+  },
+  {
+   "kind": "stream",
+   "offset": 1136,
+   "objects": [
+    7
+   ],
+   "objectStreams": [],
+   "compressed": [],
+   "free": [],
+   "end": 1436,
+   "changes": [
+    "page 2's content replaced"
+   ]
+  },
+  {
+   "kind": "objstm",
+   "offset": 1667,
+   "objects": [
+    1,
+    12,
+    13
+   ],
+   "objectStreams": [
+    14
+   ],
+   "compressed": [
+    1,
+    12,
+    13
+   ],
+   "free": [],
+   "end": 1981,
+   "changes": [
+    "a bookmark added (in a new object stream)"
+   ]
+  }
+ ],
+ "final": {
+  "pageCount": 2,
+  "rotations": [
+   0,
+   0
+  ],
+  "title": "Release notes",
+  "fields": {},
+  "outline": [
+   "Known issues"
+  ],
+  "pageText": [
+   "Release notes\nVersion 3.0 adds export to CSV.",
+   "Known issues\nLarge imports are fast since 3.0.1."
+  ]
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "edit-incremental-stream.text.json",
+  "pages": [
+   "edit-incremental-stream.p1.png",
+   "edit-incremental-stream.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [],
+   "formsDrawn": false
+  },
+  "final": {
+   "rotations": [
+    0,
+    0
+   ],
+   "title": "Release notes",
+   "pdfminerText": [
+    "Release notes Version 3.0 adds export to CSV.",
+    "Known issues Large imports are fast since 3.0.1."
+   ],
+   "revisionEndsAfterEof": true,
+   "problems": []
+  }
+ },
+ "files": [
+  "edit-incremental-stream.p1.png",
+  "edit-incremental-stream.p2.png",
+  "edit-incremental-stream.text.json"
+ ]
+}

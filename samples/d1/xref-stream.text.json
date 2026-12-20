@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Quarterly report\nSales rose in the third quarter.\nCosts stayed within the plan.\nThe new warehouse opens in May.\n",
+  "Next steps\nHire two engineers for the platform team.\nReview the supplier contracts.\n"
+ ],
+ "pdfium": [
+  "Quarterly report\r\nSales rose in the third quarter.\r\nCosts stayed within the plan.\r\nThe new warehouse opens in May.",
+  "Next steps\r\nHire two engineers for the platform team.\r\nReview the supplier contracts."
+ ]
+}

@@ -1,0 +1,651 @@
+{
+ "schema": 1,
+ "name": "object-streams",
+ "file": "object-streams.pdf",
+ "kind": "object-streams",
+ "phases": [
+  "D1"
+ ],
+ "description": "Object streams (four objects each, the later ones /Extends the first) and a cross-reference stream.",
+ "size": 1266,
+ "sha256": "977c6a69ad78f7ac255b70bcf00e1afa8287d740ad8bf96881b29f032e4b189c",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 2
+ },
+ "info": {
+  "title": "Quarterly report",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "objstm",
+    "offset": 957,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [
+     9,
+     10
+    ],
+    "compressed": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     8
+    ],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 137,
+   "lengthWritten": 137,
+   "decodedLength": 185,
+   "decodedSha256": "355a08d195c0794c3fa1d9c8facc6b9a1d731e2edf115f22b5cafd8f83ce1629",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 122,
+   "lengthWritten": 122,
+   "decodedLength": 143,
+   "decodedSha256": "5243d0bd6f2682e6fb942959be510e1b70b8ce359b27e5f69058e9404d8dbceb",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 187,
+   "lengthWritten": 187,
+   "decodedLength": 273,
+   "decodedSha256": "116050d0011cb681b7a12803d3b880404e49c32e6e47afdf417819f8968482b8",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 153,
+   "lengthWritten": 153,
+   "decodedLength": 175,
+   "decodedSha256": "a0d080d899da180299d24fdc222e20d839ceb911e6f54d7d96d1ec30e3223a74",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 60,
+   "decodedSha256": "1682ca2e0cb51bcb36b45d19f6a997ce0117c592f837aeca0ce4c1aa02eaa8c4",
+   "note": null
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      },
+      {
+       "ref": [
+        5,
+        0
+       ]
+      }
+     ],
+     "Count": 2
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       6,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 5,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       7,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 137
+    },
+    "decodedLength": 185,
+    "decodedSha256": "355a08d195c0794c3fa1d9c8facc6b9a1d731e2edf115f22b5cafd8f83ce1629"
+   }
+  },
+  {
+   "num": 7,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 122
+    },
+    "decodedLength": 143,
+    "decodedSha256": "5243d0bd6f2682e6fb942959be510e1b70b8ce359b27e5f69058e9404d8dbceb"
+   }
+  },
+  {
+   "num": 8,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "517561727465726c79207265706f7274"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     }
+    }
+   }
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly report\nSales rose in the third quarter.\nCosts stayed within the plan.\nThe new warehouse opens in May.",
+   "lines": [
+    {
+     "text": "Quarterly report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Costs stayed within the plan.",
+     "direction": "ltr"
+    },
+    {
+     "text": "The new warehouse opens in May.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly report",
+     "box": [
+      36.0,
+      39.384,
+      84.024,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      120.024,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Costs stayed within the plan.",
+     "box": [
+      36.0,
+      75.384,
+      152.736,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      188.736,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "The new warehouse opens in May.",
+     "box": [
+      36.0,
+      93.384,
+      186.084,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      102.0
+     ],
+     "end": [
+      222.084,
+      102.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Next steps\nHire two engineers for the platform team.\nReview the supplier contracts.",
+   "lines": [
+    {
+     "text": "Next steps",
+     "direction": "ltr"
+    },
+    {
+     "text": "Hire two engineers for the platform team.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Review the supplier contracts.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Next steps",
+     "box": [
+      36.0,
+      39.384,
+      56.688,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      92.688,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Hire two engineers for the platform team.",
+     "box": [
+      36.0,
+      57.384,
+      217.416,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      253.416,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Review the supplier contracts.",
+     "box": [
+      36.0,
+      75.384,
+      160.056,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      196.056,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "object-streams.text.json",
+  "pages": [
+   "object-streams.p1.png",
+   "object-streams.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 4,
+     "runs": 4,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 1,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "object-streams.p1.png",
+  "object-streams.p2.png",
+  "object-streams.text.json"
+ ]
+}

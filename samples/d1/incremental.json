@@ -1,0 +1,533 @@
+{
+ "schema": 1,
+ "name": "incremental",
+ "file": "incremental.pdf",
+ "kind": "incremental",
+ "phases": [
+  "D1"
+ ],
+ "description": "A base revision and two incremental updates (classic tables, /Prev): the first replaces page 1's content and adds a page, the second changes the title and frees an object (the newest revision wins).",
+ "size": 1998,
+ "sha256": "1f89889824b1c56f482745c3ece9b250353f325d3264c1f5b7766cdc5b222a39",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 2
+ },
+ "info": {
+  "title": "Approved plan",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 605,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 1385,
+    "objects": [
+     2,
+     6,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 1752,
+    "objects": [
+     1,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": [
+     5
+    ]
+   }
+  ],
+  "revisionEnds": [
+   911,
+   1630,
+   1998
+  ],
+  "freed": [
+   [
+    5,
+    1
+   ]
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 1,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 81,
+   "lengthWritten": 81,
+   "decodedLength": 81,
+   "decodedSha256": "5394c44e33f8fe8f4792e1c043efaea1acb1adea35a6b8f71e24919c0cae7a4a",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 1,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 82,
+   "lengthWritten": 82,
+   "decodedLength": 82,
+   "decodedSha256": "63a9975429be98d2b543ccd2ca794671aec0fc60762a6633927d82271e1bd978",
+   "note": null
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      },
+      {
+       "ref": [
+        9,
+        0
+       ]
+      }
+     ],
+     "Count": 2
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       6,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 81
+    },
+    "decodedLength": 81,
+    "decodedSha256": "5394c44e33f8fe8f4792e1c043efaea1acb1adea35a6b8f71e24919c0cae7a4a"
+   }
+  },
+  {
+   "num": 7,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "417070726f76656420706c616e"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     }
+    }
+   }
+  },
+  {
+   "num": 8,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 82
+    },
+    "decodedLength": 82,
+    "decodedSha256": "63a9975429be98d2b543ccd2ca794671aec0fc60762a6633927d82271e1bd978"
+   }
+  },
+  {
+   "num": 9,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       8,
+       0
+      ]
+     }
+    }
+   }
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Revised plan\nShip the beta in July.",
+   "lines": [
+    {
+     "text": "Revised plan",
+     "direction": "ltr"
+    },
+    {
+     "text": "Ship the beta in July.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Revised plan",
+     "box": [
+      36,
+      39.384,
+      69.36,
+      11.1
+     ],
+     "origin": [
+      36,
+      48
+     ],
+     "end": [
+      105.36,
+      48
+     ],
+     "fontSize": 12,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Ship the beta in July.",
+     "box": [
+      36,
+      57.384,
+      111.396,
+      11.1
+     ],
+     "origin": [
+      36,
+      66
+     ],
+     "end": [
+      147.396,
+      66
+     ],
+     "fontSize": 12,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Budget\nTravel costs fall by a tenth.",
+   "lines": [
+    {
+     "text": "Budget",
+     "direction": "ltr"
+    },
+    {
+     "text": "Travel costs fall by a tenth.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Budget",
+     "box": [
+      36,
+      39.384,
+      38.028,
+      11.1
+     ],
+     "origin": [
+      36,
+      48
+     ],
+     "end": [
+      74.028,
+      48
+     ],
+     "fontSize": 12,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Travel costs fall by a tenth.",
+     "box": [
+      36,
+      57.384,
+      142.728,
+      11.1
+     ],
+     "origin": [
+      36,
+      66
+     ],
+     "end": [
+      178.728,
+      66
+     ],
+     "fontSize": 12,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "incremental.text.json",
+  "pages": [
+   "incremental.p1.png",
+   "incremental.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 1,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "incremental.p1.png",
+  "incremental.p2.png",
+  "incremental.text.json"
+ ]
+}

@@ -1,0 +1,1728 @@
+{
+ "schema": 1,
+ "name": "navigation",
+ "file": "navigation.pdf",
+ "kind": "navigation",
+ "phases": [
+  "D10"
+ ],
+ "description": "Nine pages: links on the first (explicit destinations XYZ with nulls and FitV, named destinations through a GoTo action and a /Dest string into the Names /Dests tree, a /Dest name into the catalog's /Dests, a URI); bookmarks nested two deep, coloured, bold, italic, one closed (negative /Count), one reaching a named destination, one with no destination; page labels i ii 1 2 3 A-1 A-2 A Cover (lower roman, decimal, prefixed and restarted, upper letters, a prefix alone).",
+ "size": 6043,
+ "sha256": "5a97140cfe9b2ad3794cce986d2a50416f8a6caa7b9f3c50b26d116d904c69a5",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 9
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 5045,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    34,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 147,
+   "lengthWritten": 147,
+   "decodedLength": 323,
+   "decodedSha256": "35752c013b557b79df2797e335bd69c57f2703e11e4c24298717f026521438ec",
+   "note": null
+  },
+  {
+   "object": [
+    35,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 52,
+   "lengthWritten": 52,
+   "decodedLength": 44,
+   "decodedSha256": "3f6253925c7959d306eee929611d5f7e2e8b0054d6c4e0567c36f5f24bfc3587",
+   "note": null
+  },
+  {
+   "object": [
+    36,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 48,
+   "lengthWritten": 48,
+   "decodedLength": 40,
+   "decodedSha256": "c8bfead6281b28ba6cea5573256e6ebc84b67e7bfc52f8a942b54d33ef06755d",
+   "note": null
+  },
+  {
+   "object": [
+    37,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 45,
+   "lengthWritten": 45,
+   "decodedLength": 37,
+   "decodedSha256": "3f4279a1ed9aa69d67a388e12e64f9962bc848f2fbc205566afb81fddbd4311e",
+   "note": null
+  },
+  {
+   "object": [
+    38,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 45,
+   "lengthWritten": 45,
+   "decodedLength": 37,
+   "decodedSha256": "a640ff587fc1e8ccf7a49f3f9f9b11c4d761826aaf19e8172efaf70aab1986cc",
+   "note": null
+  },
+  {
+   "object": [
+    39,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 57,
+   "lengthWritten": 57,
+   "decodedLength": 49,
+   "decodedSha256": "543efb79092b0d3fd662d6ccbf0c5be7dbceb8e8145e0126195063a8923892e8",
+   "note": null
+  },
+  {
+   "object": [
+    40,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 55,
+   "lengthWritten": 55,
+   "decodedLength": 47,
+   "decodedSha256": "42ffa997da69747f7acef7e7faf7607a6cb7dd624c19d49f64e8620c9b7bb4c4",
+   "note": null
+  },
+  {
+   "object": [
+    41,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 48,
+   "lengthWritten": 48,
+   "decodedLength": 40,
+   "decodedSha256": "8d61d62e2dfd4978b442b301ce4698f4c62e6b0e94dbc040431c251d1a4e99d3",
+   "note": null
+  },
+  {
+   "object": [
+    42,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 45,
+   "lengthWritten": 45,
+   "decodedLength": 37,
+   "decodedSha256": "70251ff21cb75870eccf4f191b3e4cddd8cb8370904a6ebeb202179a8cf9b0b1",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Contents\nIntroduction\nOverview\nSales\nCosts\nFigures\nGlossary\nCompany website",
+   "lines": [
+    {
+     "text": "Contents",
+     "direction": "ltr"
+    },
+    {
+     "text": "Introduction",
+     "direction": "ltr"
+    },
+    {
+     "text": "Overview",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales",
+     "direction": "ltr"
+    },
+    {
+     "text": "Costs",
+     "direction": "ltr"
+    },
+    {
+     "text": "Figures",
+     "direction": "ltr"
+    },
+    {
+     "text": "Glossary",
+     "direction": "ltr"
+    },
+    {
+     "text": "Company website",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Contents",
+     "box": [
+      40.0,
+      38.512,
+      64.032,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      104.032,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Introduction",
+     "box": [
+      60.0,
+      81.384,
+      62.7,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      90.0
+     ],
+     "end": [
+      122.7,
+      90.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Overview",
+     "box": [
+      60.0,
+      103.384,
+      50.004,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      112.0
+     ],
+     "end": [
+      110.004,
+      112.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Sales",
+     "box": [
+      60.0,
+      125.384,
+      30.012,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      134.0
+     ],
+     "end": [
+      90.012,
+      134.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Costs",
+     "box": [
+      60.0,
+      147.384,
+      30.672,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      156.0
+     ],
+     "end": [
+      90.672,
+      156.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "Figures",
+     "box": [
+      60.0,
+      169.384,
+      40.008,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      178.0
+     ],
+     "end": [
+      100.008,
+      178.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 6,
+     "text": "Glossary",
+     "box": [
+      60.0,
+      191.384,
+      47.34,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      200.0
+     ],
+     "end": [
+      107.34,
+      200.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 7,
+     "text": "Company website",
+     "box": [
+      60.0,
+      213.384,
+      95.364,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      222.0
+     ],
+     "end": [
+      155.364,
+      222.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Introduction",
+   "lines": [
+    {
+     "text": "Introduction",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Introduction",
+     "box": [
+      40.0,
+      38.512,
+      83.6,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      123.6,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Overview",
+   "lines": [
+    {
+     "text": "Overview",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Overview",
+     "box": [
+      40.0,
+      38.512,
+      66.672,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      106.672,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 3,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Sales",
+   "lines": [
+    {
+     "text": "Sales",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Sales",
+     "box": [
+      40.0,
+      38.512,
+      40.016,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      80.016,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 4,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Costs",
+   "lines": [
+    {
+     "text": "Costs",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Costs",
+     "box": [
+      40.0,
+      38.512,
+      40.896,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      80.896,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 5,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Appendix: figures",
+   "lines": [
+    {
+     "text": "Appendix: figures",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Appendix: figures",
+     "box": [
+      40.0,
+      38.512,
+      123.616,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      163.616,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 6,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Appendix: notes",
+   "lines": [
+    {
+     "text": "Appendix: notes",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Appendix: notes",
+     "box": [
+      40.0,
+      38.512,
+      114.736,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      154.736,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 7,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Glossary",
+   "lines": [
+    {
+     "text": "Glossary",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Glossary",
+     "box": [
+      40.0,
+      38.512,
+      63.12,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      103.12,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 8,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Cover",
+   "lines": [
+    {
+     "text": "Cover",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Cover",
+     "box": [
+      40.0,
+      38.512,
+      42.672,
+      14.8
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      82.672,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "annotations": [
+  {
+   "id": "link-1",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    58,
+    77,
+    66.7,
+    17
+   ],
+   "rect": [
+    58,
+    206,
+    124.7,
+    223
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "page": 1,
+    "fit": "XYZ",
+    "values": [
+     null,
+     null,
+     null
+    ]
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "link-2",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    58,
+    99,
+    54.004,
+    17
+   ],
+   "rect": [
+    58,
+    184,
+    112.004,
+    201
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "page": 2,
+    "fit": "FitV",
+    "values": [
+     50
+    ]
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "link-3",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    58,
+    121,
+    34.012,
+    17
+   ],
+   "rect": [
+    58,
+    162,
+    92.012,
+    179
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "name": "sales"
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "link-4",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    58,
+    143,
+    34.672,
+    17
+   ],
+   "rect": [
+    58,
+    140,
+    92.672,
+    157
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "name": "costs"
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "link-5",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    58,
+    165,
+    44.008,
+    17
+   ],
+   "rect": [
+    58,
+    118,
+    102.008,
+    135
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "name": "figures"
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "link-6",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    58,
+    187,
+    51.34,
+    17
+   ],
+   "rect": [
+    58,
+    96,
+    109.34,
+    113
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "name": "glossary",
+    "source": "catalog Dests"
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "link-7",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    58,
+    209,
+    99.364,
+    17
+   ],
+   "rect": [
+    58,
+    74,
+    157.364,
+    91
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "uri": "https://www.example.com/"
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  }
+ ],
+ "outline": [
+  {
+   "title": "Contents",
+   "target": {
+    "page": 0,
+    "fit": "Fit",
+    "values": []
+   },
+   "colour": null,
+   "italic": false,
+   "bold": false,
+   "open": false,
+   "children": []
+  },
+  {
+   "title": "Overview",
+   "target": {
+    "page": 2,
+    "fit": "Fit",
+    "values": []
+   },
+   "colour": {
+    "components": [
+     0,
+     0,
+     0.8
+    ],
+    "rgb": [
+     0,
+     0,
+     204
+    ]
+   },
+   "italic": false,
+   "bold": true,
+   "open": false,
+   "children": []
+  },
+  {
+   "title": "Sales",
+   "target": {
+    "page": 3,
+    "fit": "Fit",
+    "values": []
+   },
+   "colour": null,
+   "italic": false,
+   "bold": false,
+   "open": true,
+   "children": [
+    {
+     "title": "North",
+     "target": {
+      "page": 3,
+      "fit": "Fit",
+      "values": []
+     },
+     "colour": null,
+     "italic": true,
+     "bold": false,
+     "open": false,
+     "children": []
+    },
+    {
+     "title": "South",
+     "target": {
+      "page": 3,
+      "fit": "Fit",
+      "values": []
+     },
+     "colour": null,
+     "italic": true,
+     "bold": false,
+     "open": false,
+     "children": []
+    }
+   ]
+  },
+  {
+   "title": "Costs",
+   "target": {
+    "page": 4,
+    "fit": "Fit",
+    "values": []
+   },
+   "colour": {
+    "components": [
+     0.7,
+     0.1,
+     0.1
+    ],
+    "rgb": [
+     178,
+     26,
+     26
+    ]
+   },
+   "italic": true,
+   "bold": true,
+   "open": false,
+   "children": [
+    {
+     "title": "Travel",
+     "target": {
+      "page": 4,
+      "fit": "Fit",
+      "values": []
+     },
+     "colour": null,
+     "italic": false,
+     "bold": false,
+     "open": false,
+     "children": []
+    },
+    {
+     "title": "Office",
+     "target": {
+      "page": 4,
+      "fit": "Fit",
+      "values": []
+     },
+     "colour": null,
+     "italic": false,
+     "bold": false,
+     "open": false,
+     "children": []
+    }
+   ]
+  },
+  {
+   "title": "Appendix",
+   "target": null,
+   "colour": null,
+   "italic": false,
+   "bold": false,
+   "open": true,
+   "children": [
+    {
+     "title": "Figures",
+     "target": {
+      "name": "figures"
+     },
+     "colour": null,
+     "italic": false,
+     "bold": false,
+     "open": false,
+     "children": []
+    },
+    {
+     "title": "Notes",
+     "target": {
+      "page": 6,
+      "fit": "Fit",
+      "values": []
+     },
+     "colour": null,
+     "italic": false,
+     "bold": false,
+     "open": false,
+     "children": []
+    }
+   ]
+  }
+ ],
+ "outlineVisibleCount": 9,
+ "namedDestinations": {
+  "sales": {
+   "page": 3,
+   "fit": "FitH",
+   "values": [
+    280
+   ]
+  },
+  "costs": {
+   "page": 4,
+   "fit": "Fit",
+   "values": []
+  },
+  "figures": {
+   "page": 5,
+   "fit": "XYZ",
+   "values": [
+    40,
+    270,
+    1.5
+   ]
+  },
+  "glossary": {
+   "page": 7,
+   "fit": "FitR",
+   "values": [
+    20,
+    20,
+    400,
+    280
+   ],
+   "source": "catalog Dests"
+  }
+ },
+ "pageLabels": [
+  "i",
+  "ii",
+  "1",
+  "2",
+  "3",
+  "A-1",
+  "A-2",
+  "A",
+  "Cover"
+ ],
+ "pageLabelRanges": [
+  {
+   "start": 0,
+   "S": "r"
+  },
+  {
+   "start": 2,
+   "S": "D"
+  },
+  {
+   "start": 5,
+   "S": "D",
+   "P": "A-",
+   "St": 1
+  },
+  {
+   "start": 7,
+   "S": "A"
+  },
+  {
+   "start": 8,
+   "P": "Cover"
+  }
+ ],
+ "reference": {
+  "dpi": 100,
+  "text": "navigation.text.json",
+  "pages": [
+   "navigation.p1.png",
+   "navigation.p2.png",
+   "navigation.p3.png",
+   "navigation.p4.png",
+   "navigation.p5.png",
+   "navigation.p6.png",
+   "navigation.p7.png",
+   "navigation.p8.png",
+   "navigation.p9.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 9,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 9,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 9
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 9,
+   "rendered": 9,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 8,
+     "runs": 8,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 1,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 2,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 3,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 4,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 5,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 6,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 7,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    },
+    {
+     "page": 8,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.224,
+     "largestDifferenceY": 2.992
+    }
+   ],
+   "formsDrawn": false
+  },
+  "annotations": {
+   "listed": 7,
+   "expected": 7,
+   "problems": []
+  },
+  "navigation": {
+   "outline": [
+    {
+     "title": "Contents",
+     "page": 0,
+     "count": 0,
+     "children": []
+    },
+    {
+     "title": "Overview",
+     "page": 2,
+     "count": 0,
+     "children": []
+    },
+    {
+     "title": "Sales",
+     "page": 3,
+     "count": 2,
+     "children": [
+      {
+       "title": "North",
+       "page": 3,
+       "count": 0,
+       "children": []
+      },
+      {
+       "title": "South",
+       "page": 3,
+       "count": 0,
+       "children": []
+      }
+     ]
+    },
+    {
+     "title": "Costs",
+     "page": 4,
+     "count": -2,
+     "children": [
+      {
+       "title": "Travel",
+       "page": 4,
+       "count": 0,
+       "children": []
+      },
+      {
+       "title": "Office",
+       "page": 4,
+       "count": 0,
+       "children": []
+      }
+     ]
+    },
+    {
+     "title": "Appendix",
+     "page": null,
+     "count": 2,
+     "children": [
+      {
+       "title": "Figures",
+       "page": 5,
+       "count": 0,
+       "children": []
+      },
+      {
+       "title": "Notes",
+       "page": 6,
+       "count": 0,
+       "children": []
+      }
+     ]
+    }
+   ],
+   "pageLabels": [
+    "i",
+    "ii",
+    "1",
+    "2",
+    "3",
+    "A-1",
+    "A-2",
+    "A",
+    "Cover"
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "navigation.p1.png",
+  "navigation.p2.png",
+  "navigation.p3.png",
+  "navigation.p4.png",
+  "navigation.p5.png",
+  "navigation.p6.png",
+  "navigation.p7.png",
+  "navigation.p8.png",
+  "navigation.p9.png",
+  "navigation.text.json"
+ ]
+}

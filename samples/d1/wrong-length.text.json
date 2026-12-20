@@ -1,0 +1,12 @@
+{
+ "pdfminer": [
+  "Length too short\n",
+  "Length too long\nThe stream ends before its /Length says.\n",
+  "Length indirect\nThe /Length is an object written after the stream.\n"
+ ],
+ "pdfium": [
+  "Length too short\r\nThe stream is longer than its /Length says.",
+  "Length too long\r\nThe stream ends before its /Length says.",
+  "Length indirect\r\nThe /Length is an object written after the stream."
+ ]
+}

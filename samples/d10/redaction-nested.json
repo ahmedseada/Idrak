@@ -1,0 +1,412 @@
+{
+ "schema": 1,
+ "name": "redaction-nested",
+ "file": "redaction-nested.pdf",
+ "kind": "redaction",
+ "phases": [
+  "D10"
+ ],
+ "description": "Three areas over images a redaction must follow in: a tiling pattern's one cell (an RGB image) filling a rectangle half under the first; a soft mask's group (a grey image) a rectangle is drawn through, half under the second; a Type 3 font whose glyph A draws an image mask twice its advance wide (one A with its drawing's right part under the third, its own box clear; another clear) and whose glyph B lies wholly under the third. The pattern's and the mask's pixels under the areas turn black, the first A is drawn from a copy unpainted under the area, B leaves the text and its description the file.",
+ "size": 3750,
+ "sha256": "6713faf11b4347203f1869512064085d8ca02890c17986106dcff65a0500671a",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 3272,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 642,
+   "lengthWritten": 642,
+   "decodedLength": 720,
+   "decodedSha256": "262b336bf97491cd97e3c08aad6d536b49c6596d08fbefab4f52a89c27796065",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 31,
+   "lengthWritten": 31,
+   "decodedLength": 30,
+   "decodedSha256": "8982635e7c1731c65ba7dda36100e94b4c688e94181d8e12ac6a019ac1172137",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 177,
+   "lengthWritten": 177,
+   "decodedLength": 240,
+   "decodedSha256": "3faae14ef72d532ff1d865b2cb1ff50c62eaaaab8345566b1c3edb2910814855",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 31,
+   "lengthWritten": 31,
+   "decodedLength": 30,
+   "decodedSha256": "ae4e5a555d8d96816207e051395c5027b77e8955a78200972cae3be004fabee2",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 107,
+   "lengthWritten": 107,
+   "decodedLength": 107,
+   "decodedSha256": "06e2a65bccce115876f370f2ac4f7668a460177642d82ce5ac595fe299ef72aa",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 107,
+   "lengthWritten": 107,
+   "decodedLength": 107,
+   "decodedSha256": "57683f61b0dacb024c6b18e5efaa836c891f1d318ed033797c3f47ed24361f95",
+   "note": null
+  },
+  {
+   "object": [
+    16,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 181,
+   "lengthWritten": 181,
+   "decodedLength": 257,
+   "decodedSha256": "c30327b50a70825ebb2807884a29998b7c31af61a35ae219b4c1562c688ecb07",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Images inside a pattern, a soft mask and glyphs\nA B A",
+   "lines": [
+    {
+     "text": "Images inside a pattern, a soft mask and glyphs",
+     "direction": "ltr"
+    },
+    {
+     "text": "A B A",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Images inside a pattern, a soft mask and glyphs",
+     "box": [
+      30.0,
+      21.384,
+      254.124,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      30.0
+     ],
+     "end": [
+      284.124,
+      30.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "AB",
+     "box": [
+      30.0,
+      208.0,
+      130.0,
+      40.0
+     ],
+     "origin": [
+      30.0,
+      240.0
+     ],
+     "end": [
+      160.0,
+      240.0
+     ],
+     "fontSize": 40.0,
+     "font": null,
+     "fontResource": "F2",
+     "fontKind": "type3",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "A",
+     "box": [
+      250.0,
+      208.0,
+      40.0,
+      40.0
+     ],
+     "origin": [
+      250.0,
+      240.0
+     ],
+     "end": [
+      290.0,
+      240.0
+     ],
+     "fontSize": 40.0,
+     "font": null,
+     "fontResource": "F2",
+     "fontKind": "type3",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "redaction": {
+  "areas": [
+   {
+    "id": "redact-1",
+    "page": 0,
+    "rect": [
+     80,
+     150,
+     140,
+     230
+    ],
+    "box": [
+     80,
+     70,
+     60,
+     80
+    ]
+   },
+   {
+    "id": "redact-2",
+    "page": 0,
+    "rect": [
+     300,
+     150,
+     360,
+     230
+    ],
+    "box": [
+     300,
+     70,
+     60,
+     80
+    ]
+   },
+   {
+    "id": "redact-3",
+    "page": 0,
+    "rect": [
+     75,
+     40,
+     170,
+     110
+    ],
+    "box": [
+     75,
+     190,
+     95,
+     70
+    ]
+   }
+  ],
+  "afterApplying": {
+   "removedText": [],
+   "keptText": [
+    "Images inside a pattern, a soft mask and glyphs"
+   ],
+   "patternImage": {
+    "pixels": "redaction-nested.pattern.redacted.png",
+    "sha256": "76eeb31fe9e5072fbc6e3752ac498ab0d88cd0bcc4a57c4aaf66aa78eda8e385",
+    "changedPixels": 120,
+    "original": "262b336bf97491cd97e3c08aad6d536b49c6596d08fbefab4f52a89c27796065"
+   },
+   "maskImage": {
+    "pixels": "redaction-nested.mask.redacted.png",
+    "sha256": "d172f9a6331db86d4b3f68ac45a1239c2ddd4f51fa616f2caf5f2fee480e1891",
+    "changedPixels": 120,
+    "original": "3faae14ef72d532ff1d865b2cb1ff50c62eaaaab8345566b1c3edb2910814855"
+   },
+   "glyph": {
+    "pixels": "redaction-nested.glyph.redacted.png",
+    "sha256": "703851af38731731e892affbc7cd0b56f54a68e93cef9ca364b5586bfd23ab0a",
+    "changedPixels": 56,
+    "text": "A A"
+   },
+   "removedBytes": [
+    "93264c993264c993264c993264c99326"
+   ],
+   "keptBytes": [
+    "92492492492492492492492492492492"
+   ]
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "redaction-nested.text.json",
+  "pages": [
+   "redaction-nested.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 7,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 40.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "redaction-nested.glyph.redacted.png",
+  "redaction-nested.mask.redacted.png",
+  "redaction-nested.p1.png",
+  "redaction-nested.pattern.redacted.png",
+  "redaction-nested.text.json"
+ ]
+}

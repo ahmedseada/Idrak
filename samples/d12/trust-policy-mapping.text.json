@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Quarterly report\nRevenue rose by 12 percent.\nApproved by the finance team.\n"
+ ],
+ "pdfium": [
+  "Quarterly report\r\nRevenue rose by 12 percent.\r\nApproved by the finance team."
+ ]
+}

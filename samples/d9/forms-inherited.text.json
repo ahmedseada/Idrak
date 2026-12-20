@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Shipping address\nStreet\nCity\nZip\nEmail\n",
+  "Contact\nEmail\nTerms\n"
+ ],
+ "pdfium": [
+  "Shipping address\r\nStreet\r\nCity\r\nZip\r\nEmail",
+  "Contact\r\nEmail\r\nTerms"
+ ]
+}

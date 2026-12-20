@@ -1,0 +1,404 @@
+{
+ "schema": 1,
+ "name": "tagged",
+ "file": "tagged.pdf",
+ "kind": "tagged",
+ "phases": [
+  "D10"
+ ],
+ "description": "A tagged page (MarkInfo, StructTreeRoot, MCIDs, a ParentTree) in two columns: the content draws the right column, then the left, then the heading; the structure gives heading, left column, right column. The page number is an /Artifact, left out of the tagged text.",
+ "size": 1475,
+ "sha256": "d4cb508c2c8377cfdd46eda2bf25cd5e0b62761167b28d8503bbf49677904702",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1097,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 225,
+   "lengthWritten": 225,
+   "decodedLength": 401,
+   "decodedSha256": "81c264c043fb8cbc0ce1a3dffbd2c6321905804127c4f48df384209ce4ef4ca0",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 500,
+   "height": 400,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    500,
+    400
+   ],
+   "cropBox": [
+    0,
+    0,
+    500,
+    400
+   ],
+   "text": "The second column covers costs.\nTravel fell by a tenth.\nThe first column covers sales.\nRevenue rose in every region.\nAnnual summary\nPage 1",
+   "lines": [
+    {
+     "text": "The second column covers costs.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Travel fell by a tenth.",
+     "direction": "ltr"
+    },
+    {
+     "text": "The first column covers sales.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Revenue rose in every region.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Annual summary",
+     "direction": "ltr"
+    },
+    {
+     "text": "Page 1",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "The second column covers costs.",
+     "box": [
+      260.0,
+      92.102,
+      163.229,
+      10.175
+     ],
+     "origin": [
+      260.0,
+      100.0
+     ],
+     "end": [
+      423.229,
+      100.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Travel fell by a tenth.",
+     "box": [
+      260.0,
+      108.102,
+      102.102,
+      10.175
+     ],
+     "origin": [
+      260.0,
+      116.0
+     ],
+     "end": [
+      362.102,
+      116.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "The first column covers sales.",
+     "box": [
+      30.0,
+      92.102,
+      145.486,
+      10.175
+     ],
+     "origin": [
+      30.0,
+      100.0
+     ],
+     "end": [
+      175.486,
+      100.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Revenue rose in every region.",
+     "box": [
+      30.0,
+      108.102,
+      146.729,
+      10.175
+     ],
+     "origin": [
+      30.0,
+      116.0
+     ],
+     "end": [
+      176.729,
+      116.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Annual summary",
+     "box": [
+      30.0,
+      38.512,
+      120.032,
+      14.8
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      150.032,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "Page 1",
+     "box": [
+      240.0,
+      373.538,
+      28.521,
+      8.325
+     ],
+     "origin": [
+      240.0,
+      380.0
+     ],
+     "end": [
+      268.521,
+      380.0
+     ],
+     "fontSize": 9.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "tagged": {
+  "structure": [
+   {
+    "type": "Document",
+    "children": [
+     {
+      "type": "H1",
+      "mcids": [
+       2
+      ],
+      "page": 0,
+      "text": "Annual summary"
+     },
+     {
+      "type": "P",
+      "mcids": [
+       1
+      ],
+      "page": 0,
+      "text": "The first column covers sales.\nRevenue rose in every region."
+     },
+     {
+      "type": "P",
+      "mcids": [
+       0
+      ],
+      "page": 0,
+      "text": "The second column covers costs.\nTravel fell by a tenth."
+     }
+    ]
+   }
+  ],
+  "text": "Annual summary\nThe first column covers sales.\nRevenue rose in every region.\nThe second column covers costs.\nTravel fell by a tenth.",
+  "contentOrderText": "The second column covers costs.\nTravel fell by a tenth.\nThe first column covers sales.\nRevenue rose in every region.\nAnnual summary",
+  "artifacts": [
+   "Page 1"
+  ]
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "tagged.text.json",
+  "pages": [
+   "tagged.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 6,
+     "runs": 6,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.992
+    }
+   ],
+   "formsDrawn": false
+  },
+  "structure": {
+   "pdfium": [
+    {
+     "type": "Document",
+     "mcids": [
+      -1,
+      -1,
+      -1
+     ],
+     "children": [
+      {
+       "type": "H1",
+       "mcids": [
+        2
+       ],
+       "children": []
+      },
+      {
+       "type": "P",
+       "mcids": [
+        1
+       ],
+       "children": []
+      },
+      {
+       "type": "P",
+       "mcids": [
+        0
+       ],
+       "children": []
+      }
+     ]
+    }
+   ],
+   "matches": true
+  }
+ },
+ "files": [
+  "tagged.p1.png",
+  "tagged.text.json"
+ ]
+}

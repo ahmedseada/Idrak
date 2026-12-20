@@ -1,0 +1,921 @@
+{
+ "schema": 1,
+ "name": "colour-spaces",
+ "file": "colour-spaces.pdf",
+ "kind": "images",
+ "phases": [
+  "D4"
+ ],
+ "description": "Image XObjects in DeviceGray, DeviceRGB, DeviceCMYK, Indexed (RGB, grey with an index past hival, CMYK bases), ICCBased (N 3 and 1), CalGray, CalRGB and Lab.",
+ "size": 10492,
+ "sha256": "c106f187f440b1cc3a3e75c45298cc32be9dfc6fc1b68b79cdd2e11e94b720b2",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 9974,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    3,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 352,
+   "lengthWritten": 352,
+   "decodedLength": 588,
+   "decodedSha256": "215d9fadbfc938862a82f2633b51fee128b58767f7d7ac55d32cb7e00031bb0d",
+   "note": null
+  },
+  {
+   "object": [
+    4,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 167,
+   "lengthWritten": 167,
+   "decodedLength": 366,
+   "decodedSha256": "dce50902d4446f26f65c5ed8d1020691ada30a61f2b88a96eb3b3bedc4d286bc",
+   "note": null
+  },
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 265,
+   "lengthWritten": 265,
+   "decodedLength": 384,
+   "decodedSha256": "8ecc72accdebd6912447967500e11bf83ddfc7464cdc0c5851e5b027bf975d50",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 998,
+   "lengthWritten": 998,
+   "decodedLength": 1152,
+   "decodedSha256": "f704fd9b1a7c31f8492c3499e16d1a42fd7f92b6cea22c8217ba4798aa21a1e0",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1289,
+   "lengthWritten": 1289,
+   "decodedLength": 1536,
+   "decodedSha256": "914eb09bd85427c1fad1a8e5d3c3fbab0a2611dce51deaa13b242261ec518f68",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 172,
+   "lengthWritten": 172,
+   "decodedLength": 192,
+   "decodedSha256": "47163279dd21733196ffcc16e0f93e1bca0a44b494e0183b3ae6673e4280e815",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 62,
+   "lengthWritten": 62,
+   "decodedLength": 96,
+   "decodedSha256": "8f2cb8a24ec9d80a751ada71789c7e447220608df0d648ce3ef23c5cbf0b93f6",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 123,
+   "lengthWritten": 123,
+   "decodedLength": 384,
+   "decodedSha256": "6eb59bd0b667982f5702dbfd9367605209d40434056f56f4fd26ae4d6eb5fd04",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 969,
+   "lengthWritten": 969,
+   "decodedLength": 1152,
+   "decodedSha256": "facb6fb06024f0a9a0a6c81d214a4fb162e0dc7ae72f613c9f1861b70540ac37",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 268,
+   "lengthWritten": 268,
+   "decodedLength": 384,
+   "decodedSha256": "683e0892bcd30c639df7f8a5c3dc35556b3523f49f284fd3cc73298690a62e5c",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 267,
+   "lengthWritten": 267,
+   "decodedLength": 384,
+   "decodedSha256": "016ec39892f9112af8b8ba498ec888ef3d3266f135e3494c0001d9a6800aee2a",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 975,
+   "lengthWritten": 975,
+   "decodedLength": 1152,
+   "decodedSha256": "a65422ecd1573991654995f5b3ff36d1ec74e799bc9fc09d5522342fed8ec069",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 987,
+   "lengthWritten": 987,
+   "decodedLength": 1152,
+   "decodedSha256": "96437402c487fd88d434faf142a4eb3ddab4438190df55bc81a5ed1c1340ab2d",
+   "note": null
+  },
+  {
+   "object": [
+    18,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 142,
+   "lengthWritten": 142,
+   "decodedLength": 404,
+   "decodedSha256": "55b892dc75bbda3c25f2bfd4e4256a253b3aad6ef4542e7cd3c92a90cdd022ca",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Colour spaces",
+   "lines": [
+    {
+     "text": "Colour spaces",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Colour spaces",
+     "box": [
+      20.0,
+      12.102,
+      70.301,
+      10.175
+     ],
+     "origin": [
+      20.0,
+      20.0
+     ],
+     "end": [
+      90.301,
+      20.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "DeviceGray 8",
+     "object": [
+      5,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 384,
+     "samplesSha256": "8ecc72accdebd6912447967500e11bf83ddfc7464cdc0c5851e5b027bf975d50",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "8ecc72accdebd6912447967500e11bf83ddfc7464cdc0c5851e5b027bf975d50",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im1.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      20.0,
+      210.0
+     ],
+     "order": 1,
+     "box": [
+      20.0,
+      40.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im2",
+     "label": "DeviceRGB 8",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 1152,
+     "samplesSha256": "f704fd9b1a7c31f8492c3499e16d1a42fd7f92b6cea22c8217ba4798aa21a1e0",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "f704fd9b1a7c31f8492c3499e16d1a42fd7f92b6cea22c8217ba4798aa21a1e0",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im2.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      120.0,
+      210.0
+     ],
+     "order": 2,
+     "box": [
+      120.0,
+      40.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im3",
+     "label": "DeviceCMYK 8",
+     "object": [
+      7,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceCMYK",
+     "components": 4,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 1536,
+     "samplesSha256": "914eb09bd85427c1fad1a8e5d3c3fbab0a2611dce51deaa13b242261ec518f68",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "cfabe37478800bdb2d785f1062975b83a90d13025905d88ca40a6fd42ea841b5",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im3.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      220.0,
+      210.0
+     ],
+     "order": 3,
+     "box": [
+      220.0,
+      40.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im4",
+     "label": "Indexed RGB 4-bit",
+     "object": [
+      8,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 4,
+     "colourSpace": [
+      "Indexed",
+      "DeviceRGB",
+      15
+     ],
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 192,
+     "samplesSha256": "47163279dd21733196ffcc16e0f93e1bca0a44b494e0183b3ae6673e4280e815",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "78acc4010cdc53ff0d6733f51f9885802f5c7ace4bdd74691ba666a82d03575a",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im4.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      320.0,
+      210.0
+     ],
+     "order": 4,
+     "box": [
+      320.0,
+      40.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im5",
+     "label": "Indexed grey 2-bit, hival 2 (index 3 clamps)",
+     "object": [
+      9,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 2,
+     "colourSpace": [
+      "Indexed",
+      "DeviceGray",
+      2
+     ],
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 96,
+     "samplesSha256": "8f2cb8a24ec9d80a751ada71789c7e447220608df0d648ce3ef23c5cbf0b93f6",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "db057cf33088bdd115570af804b1aeda8c0f4491b17651fdfa4e48629c6a17d9",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im5.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      20.0,
+      135.0
+     ],
+     "order": 5,
+     "box": [
+      20.0,
+      115.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im6",
+     "label": "Indexed CMYK 8-bit",
+     "object": [
+      10,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": [
+      "Indexed",
+      "DeviceCMYK",
+      9
+     ],
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 384,
+     "samplesSha256": "6eb59bd0b667982f5702dbfd9367605209d40434056f56f4fd26ae4d6eb5fd04",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "e59b45dbabcf16749b4acfc15febe0af9ecdee86207d389972c2268235cb9c01",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im6.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      120.0,
+      135.0
+     ],
+     "order": 6,
+     "box": [
+      120.0,
+      115.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im7",
+     "label": "ICCBased N 3 (sRGB)",
+     "object": [
+      11,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": [
+      "ICCBased",
+      3
+     ],
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 1152,
+     "samplesSha256": "facb6fb06024f0a9a0a6c81d214a4fb162e0dc7ae72f613c9f1861b70540ac37",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "facb6fb06024f0a9a0a6c81d214a4fb162e0dc7ae72f613c9f1861b70540ac37",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im7.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      220.0,
+      135.0
+     ],
+     "order": 7,
+     "box": [
+      220.0,
+      115.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im8",
+     "label": "ICCBased N 1 (grey)",
+     "object": [
+      12,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": [
+      "ICCBased",
+      1
+     ],
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 384,
+     "samplesSha256": "683e0892bcd30c639df7f8a5c3dc35556b3523f49f284fd3cc73298690a62e5c",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "683e0892bcd30c639df7f8a5c3dc35556b3523f49f284fd3cc73298690a62e5c",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im8.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      320.0,
+      135.0
+     ],
+     "order": 8,
+     "box": [
+      320.0,
+      115.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im9",
+     "label": "CalGray",
+     "object": [
+      13,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "CalGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 384,
+     "samplesSha256": "016ec39892f9112af8b8ba498ec888ef3d3266f135e3494c0001d9a6800aee2a",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "016ec39892f9112af8b8ba498ec888ef3d3266f135e3494c0001d9a6800aee2a",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im9.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      20.0,
+      60.0
+     ],
+     "order": 9,
+     "box": [
+      20.0,
+      190.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im10",
+     "label": "CalRGB",
+     "object": [
+      14,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "CalRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 1152,
+     "samplesSha256": "a65422ecd1573991654995f5b3ff36d1ec74e799bc9fc09d5522342fed8ec069",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "a65422ecd1573991654995f5b3ff36d1ec74e799bc9fc09d5522342fed8ec069",
+      "tolerance": 0,
+      "file": "colour-spaces.p1.im10.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      120.0,
+      60.0
+     ],
+     "order": 10,
+     "box": [
+      120.0,
+      190.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im11",
+     "label": "Lab",
+     "object": [
+      15,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "Lab",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 1152,
+     "samplesSha256": "96437402c487fd88d434faf142a4eb3ddab4438190df55bc81a5ed1c1340ab2d",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "d95adcae7ba68abe34d38044349de1d90e9d5e0c186b38a3227ed9a2d0fb6d50",
+      "tolerance": 2,
+      "file": "colour-spaces.p1.im11.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      220.0,
+      60.0
+     ],
+     "order": 11,
+     "box": [
+      220.0,
+      190.0,
+      80.0,
+      50.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "colour-spaces.text.json",
+  "pages": [
+   "colour-spaces.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 14,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "colour-spaces.p1.im1.png",
+  "colour-spaces.p1.im10.png",
+  "colour-spaces.p1.im11.png",
+  "colour-spaces.p1.im2.png",
+  "colour-spaces.p1.im3.png",
+  "colour-spaces.p1.im4.png",
+  "colour-spaces.p1.im5.png",
+  "colour-spaces.p1.im6.png",
+  "colour-spaces.p1.im7.png",
+  "colour-spaces.p1.im8.png",
+  "colour-spaces.p1.im9.png",
+  "colour-spaces.p1.png",
+  "colour-spaces.text.json"
+ ]
+}

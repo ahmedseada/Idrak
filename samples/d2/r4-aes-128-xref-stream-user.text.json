@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Supplier review\nDelivery times improved by two days.\nPrices for steel parts rose by 4 percent.\n",
+  "Actions\nAsk two suppliers for new quotes.\nReport back at the next meeting.\n"
+ ],
+ "pdfium": [
+  "Supplier review\r\nDelivery times improved by two days.\r\nPrices for steel parts rose by 4 percent.",
+  "Actions\r\nAsk two suppliers for new quotes.\r\nReport back at the next meeting."
+ ]
+}

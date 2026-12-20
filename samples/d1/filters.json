@@ -1,0 +1,2663 @@
+{
+ "schema": 1,
+ "name": "filters",
+ "file": "filters.pdf",
+ "kind": "filters",
+ "phases": [
+  "D1"
+ ],
+ "description": "One page a filter chain for its content: Flate with and without the zlib header, ASCIIHex (and an odd last digit), ASCII85 (with z groups), LZW with and without early change, RunLength, three chains, none.",
+ "size": 5671,
+ "sha256": "ce01de7890394567084e26f2beb87b02f1302973326d70e2d84bcfaddd7b66d9",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 12
+ },
+ "info": {
+  "title": "Quarterly report",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 4941,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    16,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 104,
+   "lengthWritten": 104,
+   "decodedLength": 162,
+   "decodedSha256": "f83909763557e6e64aab21cb290284886038d730633a911b6363c950d11cf284",
+   "note": null
+  },
+  {
+   "object": [
+    17,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 118,
+   "lengthWritten": 118,
+   "decodedLength": 186,
+   "decodedSha256": "1e9a773804a12280e95a3512688e1d18802a9f9856371d7b547eab8d51bbcb72",
+   "note": null
+  },
+  {
+   "object": [
+    18,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "ASCIIHexDecode"
+   ],
+   "storedLength": 336,
+   "lengthWritten": 336,
+   "decodedLength": 165,
+   "decodedSha256": "37c6a0d676f17e99136ae84396a21484e0cf74ccd22f7e7f927ab3f228dd6727",
+   "note": null
+  },
+  {
+   "object": [
+    19,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "ASCIIHexDecode"
+   ],
+   "storedLength": 383,
+   "lengthWritten": 383,
+   "decodedLength": 189,
+   "decodedSha256": "775b66b922ae2e6d8978c7a5bfaca6ae7676ee8244277c269d494504830c5e32",
+   "note": null
+  },
+  {
+   "object": [
+    20,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "ASCII85Decode"
+   ],
+   "storedLength": 211,
+   "lengthWritten": 211,
+   "decodedLength": 172,
+   "decodedSha256": "89e2a23a1e6cd301225f7072b2e0a84627bf23e9cd0d84153c21d97ea45c55dd",
+   "note": null
+  },
+  {
+   "object": [
+    21,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "LZWDecode"
+   ],
+   "storedLength": 124,
+   "lengthWritten": 124,
+   "decodedLength": 160,
+   "decodedSha256": "46ffc922b98918bf552be4bab763cdce27e2769901f969f989121967fa383ffc",
+   "note": null
+  },
+  {
+   "object": [
+    22,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "LZWDecode"
+   ],
+   "storedLength": 141,
+   "lengthWritten": 141,
+   "decodedLength": 179,
+   "decodedSha256": "883c44be0b4ab5c36445a3ebae8eaf6bec75700d976fe838e9eab9a7185adc92",
+   "note": null
+  },
+  {
+   "object": [
+    23,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "RunLengthDecode"
+   ],
+   "storedLength": 126,
+   "lengthWritten": 126,
+   "decodedLength": 166,
+   "decodedSha256": "a0ba5b941e08ff1fe7f33dcd4cff3b9f76f37edbc23200c7ad90ab9089cb2ba2",
+   "note": null
+  },
+  {
+   "object": [
+    24,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "ASCII85Decode",
+    "FlateDecode"
+   ],
+   "storedLength": 151,
+   "lengthWritten": 151,
+   "decodedLength": 181,
+   "decodedSha256": "cc97cbb617f573283c4c4f4ac30a41b68ad29309e093dd4c28e2c75199588238",
+   "note": null
+  },
+  {
+   "object": [
+    25,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "ASCIIHexDecode",
+    "LZWDecode"
+   ],
+   "storedLength": 285,
+   "lengthWritten": 285,
+   "decodedLength": 180,
+   "decodedSha256": "7a9fdc5fe70285666bfc4b4629abbd8856e1ae1040aa368b915f04a8fa5f3e76",
+   "note": null
+  },
+  {
+   "object": [
+    26,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode",
+    "RunLengthDecode"
+   ],
+   "storedLength": 122,
+   "lengthWritten": 122,
+   "decodedLength": 183,
+   "decodedSha256": "66771321e2431b442d803497f7a4821d7f834e537f970721620292896cc66761",
+   "note": null
+  },
+  {
+   "object": [
+    27,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 160,
+   "lengthWritten": 160,
+   "decodedLength": 160,
+   "decodedSha256": "09f7ae995d948f9a7053db84dcb856b2bba908e7368203e887b4628ae1b59f78",
+   "note": null
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      },
+      {
+       "ref": [
+        5,
+        0
+       ]
+      },
+      {
+       "ref": [
+        6,
+        0
+       ]
+      },
+      {
+       "ref": [
+        7,
+        0
+       ]
+      },
+      {
+       "ref": [
+        8,
+        0
+       ]
+      },
+      {
+       "ref": [
+        9,
+        0
+       ]
+      },
+      {
+       "ref": [
+        10,
+        0
+       ]
+      },
+      {
+       "ref": [
+        11,
+        0
+       ]
+      },
+      {
+       "ref": [
+        12,
+        0
+       ]
+      },
+      {
+       "ref": [
+        13,
+        0
+       ]
+      },
+      {
+       "ref": [
+        14,
+        0
+       ]
+      },
+      {
+       "ref": [
+        15,
+        0
+       ]
+      }
+     ],
+     "Count": 12
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       16,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 5,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       17,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       18,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 7,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       19,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 8,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       20,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 9,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       21,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 10,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       22,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 11,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       23,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 12,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       24,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 13,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       25,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 14,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       26,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 15,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       27,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 16,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 104
+    },
+    "decodedLength": 162,
+    "decodedSha256": "f83909763557e6e64aab21cb290284886038d730633a911b6363c950d11cf284"
+   }
+  },
+  {
+   "num": 17,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 118
+    },
+    "decodedLength": 186,
+    "decodedSha256": "1e9a773804a12280e95a3512688e1d18802a9f9856371d7b547eab8d51bbcb72"
+   }
+  },
+  {
+   "num": 18,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/ASCIIHexDecode",
+     "Length": 336
+    },
+    "decodedLength": 165,
+    "decodedSha256": "37c6a0d676f17e99136ae84396a21484e0cf74ccd22f7e7f927ab3f228dd6727"
+   }
+  },
+  {
+   "num": 19,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/ASCIIHexDecode",
+     "Length": 383
+    },
+    "decodedLength": 189,
+    "decodedSha256": "775b66b922ae2e6d8978c7a5bfaca6ae7676ee8244277c269d494504830c5e32"
+   }
+  },
+  {
+   "num": 20,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/ASCII85Decode",
+     "Length": 211
+    },
+    "decodedLength": 172,
+    "decodedSha256": "89e2a23a1e6cd301225f7072b2e0a84627bf23e9cd0d84153c21d97ea45c55dd"
+   }
+  },
+  {
+   "num": 21,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/LZWDecode",
+     "Length": 124
+    },
+    "decodedLength": 160,
+    "decodedSha256": "46ffc922b98918bf552be4bab763cdce27e2769901f969f989121967fa383ffc"
+   }
+  },
+  {
+   "num": 22,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/LZWDecode",
+     "DecodeParms": {
+      "dict": {
+       "EarlyChange": 0
+      }
+     },
+     "Length": 141
+    },
+    "decodedLength": 179,
+    "decodedSha256": "883c44be0b4ab5c36445a3ebae8eaf6bec75700d976fe838e9eab9a7185adc92"
+   }
+  },
+  {
+   "num": 23,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/RunLengthDecode",
+     "Length": 126
+    },
+    "decodedLength": 166,
+    "decodedSha256": "a0ba5b941e08ff1fe7f33dcd4cff3b9f76f37edbc23200c7ad90ab9089cb2ba2"
+   }
+  },
+  {
+   "num": 24,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": [
+      "/ASCII85Decode",
+      "/FlateDecode"
+     ],
+     "Length": 151
+    },
+    "decodedLength": 181,
+    "decodedSha256": "cc97cbb617f573283c4c4f4ac30a41b68ad29309e093dd4c28e2c75199588238"
+   }
+  },
+  {
+   "num": 25,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": [
+      "/ASCIIHexDecode",
+      "/LZWDecode"
+     ],
+     "Length": 285
+    },
+    "decodedLength": 180,
+    "decodedSha256": "7a9fdc5fe70285666bfc4b4629abbd8856e1ae1040aa368b915f04a8fa5f3e76"
+   }
+  },
+  {
+   "num": 26,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": [
+      "/FlateDecode",
+      "/RunLengthDecode"
+     ],
+     "Length": 122
+    },
+    "decodedLength": 183,
+    "decodedSha256": "66771321e2431b442d803497f7a4821d7f834e537f970721620292896cc66761"
+   }
+  },
+  {
+   "num": 27,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Length": 160
+    },
+    "decodedLength": 160,
+    "decodedSha256": "09f7ae995d948f9a7053db84dcb856b2bba908e7368203e887b4628ae1b59f78"
+   }
+  },
+  {
+   "num": 28,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "517561727465726c79207265706f7274"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     }
+    }
+   }
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: FlateDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: FlateDecode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: FlateDecode",
+     "box": [
+      36.0,
+      39.384,
+      101.364,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      137.364,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: FlateDecode without the zlib header\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: FlateDecode without the zlib header",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: FlateDecode without the zlib header",
+     "box": [
+      36.0,
+      39.384,
+      224.76,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      260.76,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: ASCIIHexDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: ASCIIHexDecode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: ASCIIHexDecode",
+     "box": [
+      36.0,
+      39.384,
+      127.368,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      163.368,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 3,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: ASCIIHexDecode with an odd last digit\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: ASCIIHexDecode with an odd last digit",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: ASCIIHexDecode with an odd last digit",
+     "box": [
+      36.0,
+      39.384,
+      239.424,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      275.424,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 4,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: ASCII85Decode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: ASCII85Decode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: ASCII85Decode",
+     "box": [
+      36.0,
+      39.384,
+      119.376,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      155.376,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 5,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: LZWDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: LZWDecode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: LZWDecode",
+     "box": [
+      36.0,
+      39.384,
+      100.02,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      136.02,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 6,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: LZWDecode with EarlyChange 0\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: LZWDecode with EarlyChange 0",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: LZWDecode with EarlyChange 0",
+     "box": [
+      36.0,
+      39.384,
+      207.396,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      243.396,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 7,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: RunLengthDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: RunLengthDecode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: RunLengthDecode",
+     "box": [
+      36.0,
+      39.384,
+      133.392,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      169.392,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 8,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: ASCII85Decode then FlateDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: ASCII85Decode then FlateDecode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: ASCII85Decode then FlateDecode",
+     "box": [
+      36.0,
+      39.384,
+      217.428,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      253.428,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 9,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: ASCIIHexDecode then LZWDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: ASCIIHexDecode then LZWDecode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: ASCIIHexDecode then LZWDecode",
+     "box": [
+      36.0,
+      39.384,
+      224.076,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      260.076,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 10,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: FlateDecode then RunLengthDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: FlateDecode then RunLengthDecode",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: FlateDecode then RunLengthDecode",
+     "box": [
+      36.0,
+      39.384,
+      231.444,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      267.444,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 11,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Filter: No filter\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+   "lines": [
+    {
+     "text": "Filter: No filter",
+     "direction": "ltr"
+    },
+    {
+     "text": "Sales rose in the third quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Filter: No filter",
+     "box": [
+      36.0,
+      39.384,
+      74.676,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      110.676,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Sales rose in the third quarter.",
+     "box": [
+      36.0,
+      57.384,
+      160.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      196.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+     "box": [
+      36.0,
+      75.384,
+      323.592,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      359.592,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "filters.text.json",
+  "pages": [
+   "filters.p1.png",
+   "filters.p2.png",
+   "filters.p3.png",
+   "filters.p4.png",
+   "filters.p5.png",
+   "filters.p6.png",
+   "filters.p7.png",
+   "filters.p8.png",
+   "filters.p9.png",
+   "filters.p10.png",
+   "filters.p11.png",
+   "filters.p12.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 12,
+   "encrypted": false,
+   "error": "PdfError: content stream (content stream object 17 0): errors while decoding content stream"
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 12
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 12,
+   "rendered": 12,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 1,
+     "runsMatched": 0,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 2,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 3,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 4,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 5,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 6,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 7,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 8,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 9,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 10,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 11,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.168,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "filters.p1.png",
+  "filters.p10.png",
+  "filters.p11.png",
+  "filters.p12.png",
+  "filters.p2.png",
+  "filters.p3.png",
+  "filters.p4.png",
+  "filters.p5.png",
+  "filters.p6.png",
+  "filters.p7.png",
+  "filters.p8.png",
+  "filters.p9.png",
+  "filters.text.json"
+ ]
+}

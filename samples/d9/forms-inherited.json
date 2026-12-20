@@ -1,0 +1,818 @@
+{
+ "schema": 1,
+ "name": "forms-inherited",
+ "file": "forms-inherited.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "A field tree: address.street, address.city and address.zip take FT, DA and Ff from 'address' (zip overrides Ff with comb and adds MaxLen 5); 'contact' is one field with two widgets on two pages (pure kids, no /T); terms.agree takes FT, V and DA from 'terms'. `inherited` names the keys taken from an ancestor.",
+ "size": 4691,
+ "sha256": "f4ad94f261900b34a992d43bc5d2d7743a2e6a5e1209a04d49ef929f72cb8602",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 4033,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 138,
+   "lengthWritten": 138,
+   "decodedLength": 170,
+   "decodedSha256": "5f44d37733888f06d6489988ae157dc1ac2eff600cfe4ed8b4539ddb2313dfd4",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 137,
+   "lengthWritten": 137,
+   "decodedLength": 167,
+   "decodedSha256": "dc62b418b976c1a16007bc296e8937ece0b2459687b92a62a63c6fcef59608c0",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 145,
+   "lengthWritten": 145,
+   "decodedLength": 221,
+   "decodedSha256": "6f6a616ba2d1dc937fae34dfc1c26b43a401521701d7b821c5d78a1112b0705f",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 138,
+   "lengthWritten": 138,
+   "decodedLength": 165,
+   "decodedSha256": "97685d3ca1206990eca24e52c1e2dc76852459b989f860ef3b7dff6a6f3ae986",
+   "note": null
+  },
+  {
+   "object": [
+    17,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 138,
+   "lengthWritten": 138,
+   "decodedLength": 165,
+   "decodedSha256": "97685d3ca1206990eca24e52c1e2dc76852459b989f860ef3b7dff6a6f3ae986",
+   "note": null
+  },
+  {
+   "object": [
+    20,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "47a30710b404660cea5d5b6b9c179d3f065c5145d427035799ca16fc594762ce",
+   "note": null
+  },
+  {
+   "object": [
+    21,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    24,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 100,
+   "lengthWritten": 100,
+   "decodedLength": 143,
+   "decodedSha256": "63f410ee49c161e1026b7bdfe43c96afde7095c9745292b855adcc0bf0b22528",
+   "note": null
+  },
+  {
+   "object": [
+    25,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 76,
+   "lengthWritten": 76,
+   "decodedLength": 96,
+   "decodedSha256": "25e2756f10d5ba718d3e8732a5b864d2ba9de452acfd953f77693d60e8545729",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Shipping address\nStreet\nCity\nZip\nEmail",
+   "lines": [
+    {
+     "text": "Shipping address",
+     "direction": "ltr"
+    },
+    {
+     "text": "Street",
+     "direction": "ltr"
+    },
+    {
+     "text": "City",
+     "direction": "ltr"
+    },
+    {
+     "text": "Zip",
+     "direction": "ltr"
+    },
+    {
+     "text": "Email",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Shipping address",
+     "box": [
+      30.0,
+      26.666,
+      100.438,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      130.438,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Street",
+     "box": [
+      30.0,
+      64.82,
+      26.68,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      72.0
+     ],
+     "end": [
+      56.68,
+      72.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "City",
+     "box": [
+      30.0,
+      98.82,
+      17.22,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      106.0
+     ],
+     "end": [
+      47.22,
+      106.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Zip",
+     "box": [
+      30.0,
+      132.82,
+      13.89,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      140.0
+     ],
+     "end": [
+      43.89,
+      140.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Email",
+     "box": [
+      30.0,
+      210.82,
+      25.0,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      218.0
+     ],
+     "end": [
+      55.0,
+      218.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Contact\nEmail\nTerms",
+   "lines": [
+    {
+     "text": "Contact",
+     "direction": "ltr"
+    },
+    {
+     "text": "Email",
+     "direction": "ltr"
+    },
+    {
+     "text": "Terms",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Contact",
+     "box": [
+      30.0,
+      26.666,
+      44.798,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      74.798,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Email",
+     "box": [
+      30.0,
+      64.82,
+      25.0,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      72.0
+     ],
+     "end": [
+      55.0,
+      72.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Terms",
+     "box": [
+      30.0,
+      128.82,
+      28.33,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      136.0
+     ],
+     "end": [
+      58.33,
+      136.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [
+  {
+   "name": "address.street",
+   "partialName": "street",
+   "kind": "text",
+   "value": "12 Garden Lane",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "required"
+   ],
+   "flagsValue": 2,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [
+    "FT",
+    "DA",
+    "Ff"
+   ],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      60,
+      200,
+      20
+     ],
+     "rect": [
+      100,
+      220,
+      300,
+      240
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "12 Garden Lane"
+    }
+   ]
+  },
+  {
+   "name": "address.city",
+   "partialName": "city",
+   "kind": "text",
+   "value": "Springfield",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "required"
+   ],
+   "flagsValue": 2,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [
+    "FT",
+    "DA",
+    "Ff"
+   ],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      94,
+      200,
+      20
+     ],
+     "rect": [
+      100,
+      186,
+      300,
+      206
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "Springfield"
+    }
+   ]
+  },
+  {
+   "name": "address.zip",
+   "partialName": "zip",
+   "kind": "text",
+   "value": "40213",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "comb"
+   ],
+   "flagsValue": 16777216,
+   "maxLength": 5,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [
+    "FT",
+    "DA"
+   ],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      128,
+      200,
+      20
+     ],
+     "rect": [
+      100,
+      152,
+      300,
+      172
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "40213"
+    }
+   ]
+  },
+  {
+   "name": "contact",
+   "partialName": "contact",
+   "kind": "text",
+   "value": "office@example.com",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      100,
+      180,
+      200,
+      20
+     ],
+     "rect": [
+      100,
+      100,
+      300,
+      120
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "office@example.com"
+    },
+    {
+     "page": 1,
+     "box": [
+      100,
+      60,
+      200,
+      20
+     ],
+     "rect": [
+      100,
+      220,
+      300,
+      240
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "office@example.com"
+    }
+   ]
+  },
+  {
+   "name": "terms.agree",
+   "partialName": "agree",
+   "kind": "checkbox",
+   "value": "Agreed",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": null,
+   "font": "ZaDb",
+   "fontSize": 0,
+   "tooltip": null,
+   "inherited": [
+    "FT",
+    "V",
+    "DA"
+   ],
+   "widgets": [
+    {
+     "page": 1,
+     "box": [
+      100,
+      124,
+      16,
+      16
+     ],
+     "rect": [
+      100,
+      160,
+      116,
+      176
+     ],
+     "state": "Agreed",
+     "onState": "Agreed",
+     "hasAppearance": true,
+     "appearanceText": null
+    }
+   ]
+  }
+ ],
+ "form": {
+  "needAppearances": false,
+  "appearances": true,
+  "xfa": null
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-inherited.text.json",
+  "pages": [
+   "forms-inherited.p1.png",
+   "forms-inherited.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 9,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 5,
+     "runs": 5,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    },
+    {
+     "page": 1,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 6,
+   "problems": []
+  }
+ },
+ "files": [
+  "forms-inherited.p1.png",
+  "forms-inherited.p2.png",
+  "forms-inherited.text.json"
+ ]
+}

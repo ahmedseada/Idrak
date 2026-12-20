@@ -1,0 +1,165 @@
+{
+ "schema": 1,
+ "name": "stamp",
+ "file": "stamp.pdf",
+ "kind": "merge",
+ "phases": [
+  "D11"
+ ],
+ "description": "A stamp to lay over pages (turned 'DRAFT' at ca 0.3) whose resources are named /F1 and /GS1 again: laid over merge-a's pages, its names must not take the page's objects, nor the page's its.",
+ "size": 816,
+ "sha256": "28f8a82c6a420c4249d65349126385ff223e5538ee83f19d92eb467e9b008754",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 541,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 78,
+   "lengthWritten": 78,
+   "decodedLength": 85,
+   "decodedSha256": "91985ecc65cc0a6621282c074dd7e3c224e7efeafca5f9c824c6f43f8f6f8522",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "DRAFT",
+   "lines": [
+    {
+     "text": "DRAFT",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "DRAFT",
+     "box": [
+      88.46,
+      91.0527,
+      203.7905,
+      149.703
+     ],
+     "origin": [
+      110.0,
+      230.0
+     ],
+     "end": [
+      286.0405,
+      128.36
+     ],
+     "fontSize": 59.9987,
+     "font": "Helvetica-Bold",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -30.0007
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "stamp.text.json",
+  "pages": [
+   "stamp.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 5.61,
+     "largestDifferenceY": 9.716
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "stamp.p1.png",
+  "stamp.text.json"
+ ]
+}

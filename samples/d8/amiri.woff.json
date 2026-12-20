@@ -1,0 +1,74 @@
+{
+ "schema": 1,
+ "name": "amiri.woff",
+ "file": "amiri.woff",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "arabic/amiri.ttf as WOFF 1.0 (each table zlib-compressed).",
+ "size": 58592,
+ "sha256": "504c160e324f22fb7e1be193a97459fe34d2e50a62ca19f02d8506fdcc208e74",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/arabic/amiri.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/arabic/OFL-amiri.txt",
+  "lines": [
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء",
+   "لا ١٢٣ سعر"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/arabic/amiri.ttf",
+  "format": "woff",
+  "derivation": "whole",
+  "outlines": "truetype"
+ },
+ "dump": "amiri.woff.dump.json",
+ "shaping": "amiri.woff.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "GDEF",
+    "GPOS",
+    "GSUB",
+    "OS/2",
+    "cmap",
+    "gasp",
+    "glyf",
+    "head",
+    "hhea",
+    "hmtx",
+    "loca",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": true,
+   "tolerance": 0.0,
+   "glyphsCompared": 1282,
+   "comparedBy": "outline commands, exactly",
+   "largestOutlineDistance": 0.0,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 60,
+   "shapingDifferences": [],
+   "linesShaped": 3,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "amiri.woff.dump.json",
+  "amiri.woff.shaping.json"
+ ]
+}

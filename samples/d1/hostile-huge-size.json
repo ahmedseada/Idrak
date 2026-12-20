@@ -1,0 +1,39 @@
+{
+ "schema": 1,
+ "name": "hostile-huge-size",
+ "file": "hostile-huge-size.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "A cross-reference stream whose /Size claims two billion objects.",
+ "size": 1137,
+ "sha256": "72a0878299f6823ac33305266a0bf6e159aadbcf7c9a943c24b14928d498e546",
+ "hostile": {
+  "limit": "MaxObjects",
+  "options": {
+   "MaxObjects": 1000000
+  },
+  "error": "InvalidDataException",
+  "trips": "open",
+  "claimedObjects": 2000000000
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "opened",
+    "pages": 2,
+    "contentBytes": 328
+   },
+   "pdfminer": {
+    "result": "opened",
+    "pages": 2
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 2
+   }
+  }
+ },
+ "files": []
+}

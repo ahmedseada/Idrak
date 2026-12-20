@@ -1,0 +1,342 @@
+{
+ "schema": 1,
+ "name": "bad-issuer-name",
+ "file": "bad-issuer-name.pdf",
+ "kind": "signed",
+ "phases": [
+  "D12"
+ ],
+ "description": "Known bad: the signer's certificate is signed by the intermediate's key but names another issuer (O=Example Organisation Branch): no certificate's subject is its issuer.",
+ "size": 34853,
+ "sha256": "88179d3f1e7c2dbe8d7640d6e20985bd1a30efadd7bb09c2349345431b0f21c4",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 679,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 34591,
+    "objects": [
+     4,
+     5,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   985,
+   34853
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 115,
+   "lengthWritten": 115,
+   "decodedLength": 134,
+   "decodedSha256": "d370522e730dcc067e5274602127ce36a1e76348654fb4cc4e39e5897ee288fa",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 1,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 123,
+   "lengthWritten": 123,
+   "decodedLength": 140,
+   "decodedSha256": "ddcb7a795f03e1ebcaf6fe4b221b3a0aca5706e37ce30c396cbd4f75ebec963c",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly report\nRevenue rose by 12 percent.\nApproved by the finance team.",
+   "lines": [
+    {
+     "text": "Quarterly report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Revenue rose by 12 percent.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Approved by the finance team.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly report",
+     "box": [
+      40.0,
+      49.948,
+      98.028,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      60.0
+     ],
+     "end": [
+      138.028,
+      60.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Revenue rose by 12 percent.",
+     "box": [
+      40.0,
+      71.948,
+      179.76,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      82.0
+     ],
+     "end": [
+      219.76,
+      82.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Approved by the finance team.",
+     "box": [
+      40.0,
+      93.948,
+      189.882,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      104.0
+     ],
+     "end": [
+      229.882,
+      104.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "signatures": [
+  {
+   "field": "Signature1",
+   "subFilter": "ETSI.CAdES.detached",
+   "byteRange": [
+    0,
+    1343,
+    34113,
+    740
+   ],
+   "contentsReserved": 16384,
+   "cmsLength": 2670,
+   "revision": 1,
+   "signedRevisionEnd": 34853,
+   "reason": "Approved",
+   "location": "Head office",
+   "claimedSigningTime": "2026-03-02T09:30:00+00:00",
+   "docMdp": null,
+   "kind": "PAdES B-B",
+   "signer": {
+    "subject": "CN=Example Misnamed Signer,O=Example Organisation,C=GB",
+    "issuer": "CN=Example Test Intermediate CA,O=Example Organisation Branch,C=GB",
+    "serial": 12300,
+    "certificate": "pki.bad-issuer-name.cer",
+    "sha256": "7d74a20adc55f4f73fa19a04e51fd4638dbe322f30a6a49daabef4189b657a70",
+    "key": "RSA 2048"
+   },
+   "chain": [
+    "pki.intermediate.cer"
+   ],
+   "digestAlgorithm": "sha256",
+   "signatureAlgorithm": "rsa-pkcs1v15-sha256",
+   "timestamp": null,
+   "cmsSigningTime": null,
+   "trust": [
+    "pki.root.cer"
+   ],
+   "validationTime": "2026-03-09T12:00:00+00:00",
+   "coversWholeFile": true,
+   "results": {
+    "digest": "valid",
+    "signature": "valid",
+    "chain": "untrusted",
+    "timestamp": null,
+    "revocation": "not-checked",
+    "modifications": "none",
+    "modificationLevel": "none"
+   },
+   "knownBad": {
+    "case": "names-do-not-chain",
+    "step": "chain",
+    "detail": "is neither trusted nor among",
+    "failsWith": null,
+    "passesWith": null
+   }
+  }
+ ],
+ "pki": "pki",
+ "reference": {
+  "dpi": 100,
+  "text": "bad-issuer-name.text.json",
+  "pages": [
+   "bad-issuer-name.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "validator": {
+   "tool": "pyHanko (pyhanko-certvalidator), trust: pki.root.cer only, no fetching; B-LT also with the DSS alone, revocation required, at the timestamp's time",
+   "signatures": [
+    {
+     "field": "Signature1",
+     "intact": true,
+     "valid": true,
+     "trusted": false,
+     "coverage": "ENTIRE_FILE",
+     "modificationLevel": "none",
+     "docmdpOk": true,
+     "bottomLine": false,
+     "timestamp": null,
+     "mechanism": "rsassa_pkcs1v15",
+     "digest": "sha256"
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "bad-issuer-name.p1.png",
+  "bad-issuer-name.text.json",
+  "pki.bad-issuer-name.cer"
+ ]
+}

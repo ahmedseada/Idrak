@@ -1,0 +1,722 @@
+{
+ "schema": 1,
+ "name": "rotated-pages",
+ "file": "rotated-pages.pdf",
+ "kind": "rotation",
+ "phases": [
+  "D3"
+ ],
+ "description": "Four pages with /Rotate 0, 90, 180 and 270 (boxes given as the page is shown, top-left origin), then a line turned 30 degrees by Tm and one turned 90 degrees by cm, each on its own page.",
+ "size": 2350,
+ "sha256": "0775f9744f1eb4cef9222c912ae7c49403608a7982f8f2d5556d3c173ec004ac",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 6
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1892,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 89,
+   "lengthWritten": 89,
+   "decodedLength": 91,
+   "decodedSha256": "961ed182cdf2ed281e1a6027e097a4d9c3875e0d29438e7b82abbd1fc70a3279",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 90,
+   "lengthWritten": 90,
+   "decodedLength": 92,
+   "decodedSha256": "c8aa93f5c9ca7b613817eec27cccc86b218d70f151cd0a376a3105f3ce934c0b",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 92,
+   "lengthWritten": 92,
+   "decodedLength": 93,
+   "decodedSha256": "54edff843fe7952f93913b7b11affb64abeeee02036d49bc2d68d0f0318c031e",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 91,
+   "lengthWritten": 91,
+   "decodedLength": 93,
+   "decodedSha256": "d495e8def3faad8e78614cd927b4045bd04c7929eabb9fbe971a3d0c4110e44a",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 73,
+   "lengthWritten": 73,
+   "decodedLength": 74,
+   "decodedSha256": "04543b1ea4e802d586df677028ab43ac6af1663538fbb4581341eeefb7bf7eda",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 73,
+   "lengthWritten": 73,
+   "decodedLength": 69,
+   "decodedSha256": "cc25e5d50802b6b7dc25de1fe2f18c5741eacbeff754e1eda0c0a777d118c305",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page turned 0 degrees\nSecond line of the page",
+   "lines": [
+    {
+     "text": "Page turned 0 degrees",
+     "direction": "ltr"
+    },
+    {
+     "text": "Second line of the page",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page turned 0 degrees",
+     "box": [
+      30.0,
+      39.948,
+      142.422,
+      12.95
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      172.422,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Second line of the page",
+     "box": [
+      30.0,
+      69.948,
+      147.098,
+      12.95
+     ],
+     "origin": [
+      30.0,
+      80.0
+     ],
+     "end": [
+      177.098,
+      80.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 300,
+   "height": 420,
+   "rotation": 90,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page turned 90 degrees\nSecond line of the page",
+   "lines": [
+    {
+     "text": "Page turned 90 degrees",
+     "direction": "ltr"
+    },
+    {
+     "text": "Second line of the page",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page turned 90 degrees",
+     "box": [
+      247.102,
+      30.0,
+      12.95,
+      150.206
+     ],
+     "origin": [
+      250.0,
+      30.0
+     ],
+     "end": [
+      250.0,
+      180.206
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    },
+    {
+     "order": 1,
+     "text": "Second line of the page",
+     "box": [
+      217.102,
+      30.0,
+      12.95,
+      147.098
+     ],
+     "origin": [
+      220.0,
+      30.0
+     ],
+     "end": [
+      220.0,
+      177.098
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 420,
+   "height": 300,
+   "rotation": 180,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page turned 180 degrees\nSecond line of the page",
+   "lines": [
+    {
+     "text": "Page turned 180 degrees",
+     "direction": "ltr"
+    },
+    {
+     "text": "Second line of the page",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page turned 180 degrees",
+     "box": [
+      232.01,
+      247.102,
+      157.99,
+      12.95
+     ],
+     "origin": [
+      390.0,
+      250.0
+     ],
+     "end": [
+      232.01,
+      250.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -180.0
+    },
+    {
+     "order": 1,
+     "text": "Second line of the page",
+     "box": [
+      242.902,
+      217.102,
+      147.098,
+      12.95
+     ],
+     "origin": [
+      390.0,
+      220.0
+     ],
+     "end": [
+      242.902,
+      220.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -180.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 3,
+   "width": 300,
+   "height": 420,
+   "rotation": 270,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page turned 270 degrees\nSecond line of the page",
+   "lines": [
+    {
+     "text": "Page turned 270 degrees",
+     "direction": "ltr"
+    },
+    {
+     "text": "Second line of the page",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page turned 270 degrees",
+     "box": [
+      39.948,
+      232.01,
+      12.95,
+      157.99
+     ],
+     "origin": [
+      50.0,
+      390.0
+     ],
+     "end": [
+      50.0,
+      232.01
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -90.0
+    },
+    {
+     "order": 1,
+     "text": "Second line of the page",
+     "box": [
+      69.948,
+      242.902,
+      12.95,
+      147.098
+     ],
+     "origin": [
+      80.0,
+      390.0
+     ],
+     "end": [
+      80.0,
+      242.902
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -90.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 4,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Text at thirty degrees",
+   "lines": [
+    {
+     "text": "Text at thirty degrees",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Text at thirty degrees",
+     "box": [
+      55.692,
+      176.1805,
+      103.1621,
+      65.9706
+     ],
+     "origin": [
+      60.0,
+      240.0
+     ],
+     "end": [
+      157.6121,
+      183.642
+     ],
+     "fontSize": 11.9997,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -30.0007
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 5,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Up the right edge",
+   "lines": [
+    {
+     "text": "Up the right edge",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Up the right edge",
+     "box": [
+      391.384,
+      167.948,
+      11.1,
+      92.052
+     ],
+     "origin": [
+      400.0,
+      260.0
+     ],
+     "end": [
+      400.0,
+      167.948
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -90.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "rotated-pages.text.json",
+  "pages": [
+   "rotated-pages.p1.png",
+   "rotated-pages.p2.png",
+   "rotated-pages.p3.png",
+   "rotated-pages.p4.png",
+   "rotated-pages.p5.png",
+   "rotated-pages.p6.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 6,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 6
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 6,
+   "rendered": 6,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 1,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 2.618,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 2,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 3,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 2.618,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 4,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 1.122,
+     "largestDifferenceY": 1.943
+    },
+    {
+     "page": 5,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 2.244,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "rotated-pages.p1.png",
+  "rotated-pages.p2.png",
+  "rotated-pages.p3.png",
+  "rotated-pages.p4.png",
+  "rotated-pages.p5.png",
+  "rotated-pages.p6.png",
+  "rotated-pages.text.json"
+ ]
+}

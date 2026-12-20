@@ -1,0 +1,35 @@
+{
+ "schema": 1,
+ "name": "hostile-page-tree-cycle",
+ "file": "hostile-page-tree-cycle.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "An intermediate page-tree node lists the root among its kids.",
+ "size": 634,
+ "sha256": "bef47b8827da05e1a5beb9e4f6ea56a619c300b6c3c90f391762281cf5d45c12",
+ "hostile": {
+  "limit": "cycle",
+  "options": {},
+  "error": "InvalidDataException",
+  "trips": "open (page count)"
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "error",
+    "message": "PdfError: hostile-page-tree-cycle.pdf (object 2 0): Loop detected in /Pages structure (getAllPages)"
+   },
+   "pdfminer": {
+    "result": "opened",
+    "pages": 1
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 2
+   }
+  }
+ },
+ "files": []
+}

@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Company newsletter, March\nOur new office in the city centre opens next month.\nThe support team answered 1,200 requests in February.\nPlease send your project updates by Friday.\nThank you all for a strong first quarter.\n"
+ ],
+ "pdfium": [
+  "Company newsletter, March\r\nOur new office in the city centre opens next month.\r\nThe support team answered 1,200 requests in February.\r\nPlease send your project updates by Friday.\r\nThank you all for a strong first quarter."
+ ]
+}

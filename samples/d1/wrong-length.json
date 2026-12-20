@@ -1,0 +1,692 @@
+{
+ "schema": 1,
+ "name": "wrong-length",
+ "file": "wrong-length.pdf",
+ "kind": "wrong-length",
+ "phases": [
+  "D1"
+ ],
+ "description": "Three content streams: /Length 10 bytes short, 25 bytes too long, and an indirect /Length written after the stream; each recovered by its endstream.",
+ "size": 1567,
+ "sha256": "ddac72831f1e612ab4de98cfa2517ac8f9753b7e500d7da64337d9279b202dea",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 3
+ },
+ "info": {
+  "title": "Quarterly report",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1177,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 101,
+   "lengthWritten": 91,
+   "decodedLength": 106,
+   "decodedSha256": "56ce20417a2e479e8cabec0155228c6bcdac4ef96f7959be02f8f28f367d8105",
+   "note": "/Length 10 bytes short"
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 97,
+   "lengthWritten": 122,
+   "decodedLength": 102,
+   "decodedSha256": "32af10c426b0d6f670acd9e5a8c1b9ad7c8399f4f038b591fbdf291b56a37c52",
+   "note": "/Length 25 bytes past endstream"
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 104,
+   "lengthWritten": "indirect",
+   "decodedLength": 112,
+   "decodedSha256": "49e15b7fcc3c2e2997d8f858f5e4e0afd635077b2fb84f2eb537584cc738b865",
+   "note": "/Length indirect, written after the stream"
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      },
+      {
+       "ref": [
+        5,
+        0
+       ]
+      },
+      {
+       "ref": [
+        6,
+        0
+       ]
+      }
+     ],
+     "Count": 3
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       7,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 5,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       8,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       9,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 7,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 91
+    },
+    "decodedLength": 106,
+    "decodedSha256": "56ce20417a2e479e8cabec0155228c6bcdac4ef96f7959be02f8f28f367d8105"
+   }
+  },
+  {
+   "num": 8,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 122
+    },
+    "decodedLength": 102,
+    "decodedSha256": "32af10c426b0d6f670acd9e5a8c1b9ad7c8399f4f038b591fbdf291b56a37c52"
+   }
+  },
+  {
+   "num": 9,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": {
+      "ref": [
+       11,
+       0
+      ]
+     }
+    },
+    "decodedLength": 112,
+    "decodedSha256": "49e15b7fcc3c2e2997d8f858f5e4e0afd635077b2fb84f2eb537584cc738b865"
+   }
+  },
+  {
+   "num": 10,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "517561727465726c79207265706f7274"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     }
+    }
+   }
+  },
+  {
+   "num": 11,
+   "gen": 0,
+   "value": 104
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Length too short\nThe stream is longer than its /Length says.",
+   "lines": [
+    {
+     "text": "Length too short",
+     "direction": "ltr"
+    },
+    {
+     "text": "The stream is longer than its /Length says.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Length too short",
+     "box": [
+      36.0,
+      39.384,
+      86.724,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      122.724,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "The stream is longer than its /Length says.",
+     "box": [
+      36.0,
+      57.384,
+      226.104,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      262.104,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Length too long\nThe stream ends before its /Length says.",
+   "lines": [
+    {
+     "text": "Length too long",
+     "direction": "ltr"
+    },
+    {
+     "text": "The stream ends before its /Length says.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Length too long",
+     "box": [
+      36.0,
+      39.384,
+      82.728,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      118.728,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "The stream ends before its /Length says.",
+     "box": [
+      36.0,
+      57.384,
+      217.44,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      253.44,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Length indirect\nThe /Length is an object written after the stream.",
+   "lines": [
+    {
+     "text": "Length indirect",
+     "direction": "ltr"
+    },
+    {
+     "text": "The /Length is an object written after the stream.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Length indirect",
+     "box": [
+      36.0,
+      39.384,
+      78.708,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      114.708,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "The /Length is an object written after the stream.",
+     "box": [
+      36.0,
+      57.384,
+      257.46,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      293.46,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "wrong-length.text.json",
+  "pages": [
+   "wrong-length.p1.png",
+   "wrong-length.p2.png",
+   "wrong-length.p3.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 3,
+   "encrypted": false,
+   "problems": [
+    "WARNING: wrong-length.pdf (object 7 0, offset 707): expected endstream",
+    "WARNING: wrong-length.pdf (object 7 0, offset 616): attempting to recover stream length",
+    "WARNING: wrong-length.pdf (object 7 0, offset 616): recovered stream length: 102",
+    "WARNING: wrong-length.pdf (object 8 0, offset 909): expected endstream",
+    "WARNING: wrong-length.pdf (object 8 0, offset 786): attempting to recover stream length",
+    "WARNING: wrong-length.pdf (object 8 0, offset 786): recovered stream length: 98"
+   ],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 3
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 3,
+   "rendered": 3,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 1,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 2,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "wrong-length.p1.png",
+  "wrong-length.p2.png",
+  "wrong-length.p3.png",
+  "wrong-length.text.json"
+ ]
+}

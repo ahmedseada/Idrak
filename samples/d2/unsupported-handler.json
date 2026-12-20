@@ -1,0 +1,34 @@
+{
+ "schema": 1,
+ "name": "unsupported-handler",
+ "file": "unsupported-handler.pdf",
+ "kind": "unsupported",
+ "phases": [
+  "D2"
+ ],
+ "description": "Encrypted for a public-key handler (/Filter /Adobe.PubSec): not the standard handler, so the reader refuses it naming the handler (no recipient key exists: the streams are not really encrypted).",
+ "size": 2279,
+ "sha256": "a11fb408a91511ccf9dad841d55369e96f2a58bd1bbc24dd1cee239dbd693f6f",
+ "hostile": null,
+ "openError": {
+  "error": "NotSupportedException",
+  "handler": "Adobe.PubSec"
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "error",
+    "message": "PdfError: unsupported-handler.pdf (encryption dictionary, offset 1895): unsupported encryption filter"
+   },
+   "pdfminer": {
+    "result": "error",
+    "message": "PDFEncryptionError: Unknown filter: param={'Filter': /'Adobe.PubSec', 'SubFilter': /'adbe.pkcs7.s5', 'V': 4, 'R': 4, 'CF': {'DefaultCryptFilter': {'CFM': /'AESV2', 'Recipients': [b'c\\x84\\x86\\xa7p\\x08\\xe3\\xc07G\\x10c\\n\\x11Rh\\x1deh\\x88P\\xe4\\xf1B\\xfe\\xcf\\xdf4;!\\x80\\r\\xea\\xd2z\\xf8\\xc2\\xb6\\xf6\\xf0\\x9fY)\\x"
+   },
+   "pdfium": {
+    "result": "error",
+    "message": "PdfiumError: Failed to load document (PDFium: Unsupported security scheme error)."
+   }
+  }
+ },
+ "files": []
+}

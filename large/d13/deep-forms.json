@@ -1,0 +1,67 @@
+{
+ "schema": 1,
+ "name": "deep-forms",
+ "file": "deep-forms.pdf",
+ "kind": "large",
+ "phases": [
+  "D13"
+ ],
+ "description": "Form XObjects nested 8, 16 and 24 deep (one page each; the innermost draws a line of text and a rectangle, each level shifted by 2 points), and a page drawing one small form 1,000 times. A reader whose MaxDepth admits the depth reads the text; the depth counts the forms from the page's content.",
+ "size": 12432,
+ "sha256": "02d3fbfd911dab8d52aca7bc7be3eb311c8160ab3f157b7c82a20a19e3aa8616",
+ "hostile": null,
+ "checks": {
+  "pageCount": 4,
+  "pageSize": [
+   420,
+   300
+  ],
+  "depths": [
+   8,
+   16,
+   24,
+   1
+  ],
+  "textPages": [
+   [
+    0,
+    "Nested 8 forms deep"
+   ],
+   [
+    1,
+    "Nested 16 forms deep"
+   ],
+   [
+    2,
+    "Nested 24 forms deep"
+   ],
+   [
+    3,
+    ""
+   ]
+  ],
+  "formDraws": {
+   "3": 1000
+  }
+ },
+ "reference": {
+  "qpdf": {
+   "opened": true,
+   "pages": 4
+  },
+  "pdfium": {
+   "opened": true,
+   "pageCount": 4,
+   "firstPageDrawn": [
+    140,
+    100
+   ]
+  },
+  "pdfminer": {
+   "opened": true,
+   "pagesRead": 4,
+   "mismatches": []
+  }
+ },
+ "files": []
+}

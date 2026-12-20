@@ -1,0 +1,453 @@
+{
+ "schema": 1,
+ "name": "forms-rich",
+ "file": "forms-rich.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "A rich text field (multi-line, the rich text flag): /RV is XHTML (a bold paragraph, then italic red, 14 pt Times New Roman and plain runs) over /DS (11 pt Helvetica, black), /V its plain text; an empty rich text field and an empty plain one to fill.",
+ "size": 2810,
+ "sha256": "4234d0bab6c618f94200f1646286a2f2a2d7a9227ca79f0b7db92bcffd17382a",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2392,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 165,
+   "lengthWritten": 165,
+   "decodedLength": 206,
+   "decodedSha256": "719fa773f0ecd3d6ad85ebd2d7cd552bb6ff44a9453209ee0d594923f763d20e",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 128,
+   "lengthWritten": 128,
+   "decodedLength": 148,
+   "decodedSha256": "2568f45cea645f6885fe529a8513cd590aac33274898a82886f49a561654a12c",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 127,
+   "lengthWritten": 127,
+   "decodedLength": 148,
+   "decodedSha256": "490088c2e4c19388f8c42e1d34e4324ae2607726bf89cbe617d1fd77f45ff770",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 48,
+   "lengthWritten": 48,
+   "decodedLength": 40,
+   "decodedSha256": "2c51aac6326cbe36d5458e4515d19ff8297e8ea9b7c13a56f405bd40a0dab8ef",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Messages",
+   "lines": [
+    {
+     "text": "Messages",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Messages",
+     "box": [
+      30.0,
+      26.666,
+      59.241,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      89.241,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [
+  {
+   "name": "message",
+   "partialName": "message",
+   "kind": "text",
+   "value": "Dear reader,\nThe quarterly report is ready.",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "multiline",
+    "richText"
+   ],
+   "flagsValue": 33558528,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      40,
+      70,
+      340,
+      80
+     ],
+     "rect": [
+      40,
+      150,
+      380,
+      230
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "Dear reader,\nThe quarterly report is ready."
+    }
+   ],
+   "richText": [
+    {
+     "text": "Dear reader,",
+     "bold": true,
+     "italic": false,
+     "underline": false,
+     "strikeOut": false,
+     "size": 11.0,
+     "colour": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "family": "Helvetica"
+    },
+    {
+     "text": "\nThe ",
+     "bold": false,
+     "italic": false,
+     "underline": false,
+     "strikeOut": false,
+     "size": 11.0,
+     "colour": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "family": "Helvetica"
+    },
+    {
+     "text": "quarterly report",
+     "bold": false,
+     "italic": true,
+     "underline": false,
+     "strikeOut": false,
+     "size": 11.0,
+     "colour": [
+      0.8,
+      0.0,
+      0.0
+     ],
+     "family": "Helvetica"
+    },
+    {
+     "text": " is ",
+     "bold": false,
+     "italic": false,
+     "underline": false,
+     "strikeOut": false,
+     "size": 11.0,
+     "colour": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "family": "Helvetica"
+    },
+    {
+     "text": "ready",
+     "bold": false,
+     "italic": false,
+     "underline": false,
+     "strikeOut": false,
+     "size": 14.0,
+     "colour": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "family": "Times New Roman"
+    },
+    {
+     "text": ".",
+     "bold": false,
+     "italic": false,
+     "underline": false,
+     "strikeOut": false,
+     "size": 11.0,
+     "colour": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "family": "Helvetica"
+    }
+   ]
+  },
+  {
+   "name": "note",
+   "partialName": "note",
+   "kind": "text",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "multiline",
+    "richText"
+   ],
+   "flagsValue": 33558528,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      40,
+      170,
+      340,
+      60
+     ],
+     "rect": [
+      40,
+      70,
+      380,
+      130
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": ""
+    }
+   ]
+  },
+  {
+   "name": "title",
+   "partialName": "title",
+   "kind": "text",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      40,
+      248,
+      340,
+      22
+     ],
+     "rect": [
+      40,
+      30,
+      380,
+      52
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": ""
+    }
+   ]
+  }
+ ],
+ "form": {
+  "needAppearances": false,
+  "appearances": true,
+  "xfa": null
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-rich.text.json",
+  "pages": [
+   "forms-rich.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 4,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 3,
+   "problems": []
+  },
+  "plainValues": {
+   "pdfium": {
+    "message": "Dear reader,\nThe quarterly report is ready.",
+    "note": "",
+    "title": ""
+   },
+   "pdfminer": {
+    "message": "Dear reader,\nThe quarterly report is ready.",
+    "note": null,
+    "title": null
+   },
+   "problems": []
+  }
+ },
+ "files": [
+  "forms-rich.p1.png",
+  "forms-rich.text.json"
+ ]
+}

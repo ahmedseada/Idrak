@@ -1,0 +1,38 @@
+{
+ "schema": 1,
+ "name": "hostile-deep-dicts",
+ "file": "hostile-deep-dicts.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "The catalog holds 100000 nested dictionaries.",
+ "size": 701149,
+ "sha256": "366e751d9fe6d634f7a0fe0d0c3a471626580c4f0b3aeb5ebc1e0b19cd05e27f",
+ "hostile": {
+  "limit": "MaxDepth",
+  "options": {
+   "MaxDepth": 64
+  },
+  "error": "InvalidDataException",
+  "trips": "open (the catalog)",
+  "depth": 100000
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "error",
+    "message": "PdfError: hostile-deep-dicts.pdf: unable to find /Root dictionary"
+   },
+   "pdfminer": {
+    "result": "opened",
+    "pages": 2
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 2
+   }
+  }
+ },
+ "files": []
+}

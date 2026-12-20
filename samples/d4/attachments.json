@@ -1,0 +1,287 @@
+{
+ "schema": 1,
+ "name": "attachments",
+ "file": "attachments.pdf",
+ "kind": "attachments",
+ "phases": [
+  "D4"
+ ],
+ "description": "Embedded files: an EmbeddedFiles name tree with two leaves (Kids, Limits) holding a PNG, a UTF-8 text and a CSV (Flate, /Params with /Size and /CheckSum, no dates), and a file-attachment annotation on page 1 holding a JSON file (unfiltered).",
+ "size": 3356,
+ "sha256": "fdb5526d6f7785c7e3d2f73d9cf43bc1c937047d586e41b40e7e568df61738d9",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2858,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "EmbeddedFile",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 171,
+   "lengthWritten": 171,
+   "decodedLength": 165,
+   "decodedSha256": "248b07a3d0e1e0f67d43d18065be8f74434549c0fdde6b0bfc08a7835d41909f",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "EmbeddedFile",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 99,
+   "lengthWritten": 99,
+   "decodedLength": 101,
+   "decodedSha256": "a8b0404bc32f1c76eee020505e4eeb5502aac9cbeb5d9db211c2805041768ed1",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "EmbeddedFile",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 93,
+   "lengthWritten": 93,
+   "decodedLength": 110,
+   "decodedSha256": "ad29a2d8f8e18e5ecabf3f30b26aec351001c9d0ef8a37154f86b9f319a13277",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": "EmbeddedFile",
+   "filters": [],
+   "storedLength": 74,
+   "lengthWritten": 74,
+   "decodedLength": 74,
+   "decodedSha256": "314817e600b3b10f6b38542c6584adc4839c3409de4cac0a4197fb97aa5371fb",
+   "note": null
+  },
+  {
+   "object": [
+    17,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 92,
+   "lengthWritten": 92,
+   "decodedLength": 90,
+   "decodedSha256": "3f75ca2d12f9f7b3a47fb9778755b980448c35b5f7e88cd8c5abe88196914c3c",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Attachments: three files in the document, one on this page",
+   "lines": [
+    {
+     "text": "Attachments: three files in the document, one on this page",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Attachments: three files in the document, one on this page",
+     "box": [
+      20.0,
+      12.102,
+      283.712,
+      10.175
+     ],
+     "origin": [
+      20.0,
+      20.0
+     ],
+     "end": [
+      303.712,
+      20.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [
+  {
+   "name": "logo.png",
+   "fileName": "logo.png",
+   "mediaType": "image/png",
+   "size": 165,
+   "sha256": "248b07a3d0e1e0f67d43d18065be8f74434549c0fdde6b0bfc08a7835d41909f",
+   "description": "Team logo, 8 by 8 pixels",
+   "source": "EmbeddedFiles",
+   "page": null,
+   "file": "attachments.logo.png"
+  },
+  {
+   "name": "meeting-notes.txt",
+   "fileName": "meeting-notes.txt",
+   "mediaType": "text/plain",
+   "size": 101,
+   "sha256": "a8b0404bc32f1c76eee020505e4eeb5502aac9cbeb5d9db211c2805041768ed1",
+   "description": "Notes from the planning meeting",
+   "source": "EmbeddedFiles",
+   "page": null,
+   "file": "attachments.meeting-notes.txt"
+  },
+  {
+   "name": "quarterly-sales.csv",
+   "fileName": "quarterly-sales.csv",
+   "mediaType": "text/csv",
+   "size": 110,
+   "sha256": "ad29a2d8f8e18e5ecabf3f30b26aec351001c9d0ef8a37154f86b9f319a13277",
+   "description": "Units and revenue by region",
+   "source": "EmbeddedFiles",
+   "page": null,
+   "file": "attachments.quarterly-sales.csv"
+  },
+  {
+   "name": "inventory.json",
+   "fileName": "inventory.json",
+   "mediaType": "application/json",
+   "size": 74,
+   "sha256": "314817e600b3b10f6b38542c6584adc4839c3409de4cac0a4197fb97aa5371fb",
+   "description": "Stock counts",
+   "source": "annotation",
+   "page": 0,
+   "file": "attachments.inventory.json"
+  }
+ ],
+ "reference": {
+  "dpi": 100,
+  "text": "attachments.text.json",
+  "pages": [
+   "attachments.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 5,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "attachments.inventory.json",
+  "attachments.logo.png",
+  "attachments.meeting-notes.txt",
+  "attachments.p1.png",
+  "attachments.quarterly-sales.csv",
+  "attachments.text.json"
+ ]
+}

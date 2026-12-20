@@ -1,0 +1,1824 @@
+{
+ "schema": 1,
+ "name": "annotations",
+ "file": "annotations.pdf",
+ "kind": "annotations",
+ "phases": [
+  "D10"
+ ],
+ "description": "Every annotation kind with appearance streams: highlight, underline, squiggly and strike-out over words (quad points), a note with a popup and two replies (a reply and a hidden review state), free text, a line with an arrow, a square with an open popup, a circle, a polygon, a polyline, ink (two strokes), a stamp, a caret, a file attachment, a URI link and a link to a destination.",
+ "size": 10361,
+ "sha256": "b0a2e0f9ee969d002e48428502417e19cc6d396e4633f084e26c6e93e833af9a",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 9323,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 47,
+   "lengthWritten": 47,
+   "decodedLength": 42,
+   "decodedSha256": "ee981c82d3be129b96adba897360cbe611663c299622dadba04c34fe9ddadbe5",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 43,
+   "lengthWritten": 43,
+   "decodedLength": 41,
+   "decodedSha256": "9173c3e8a802a4edc11bb841aa9e14572931c0e123495d59c7ff4983d93ac345",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 91,
+   "lengthWritten": 91,
+   "decodedLength": 179,
+   "decodedSha256": "7347cb6d900667fe5d227fd08b6ec50171873f91ef466874c9511daf2d901609",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 47,
+   "lengthWritten": 47,
+   "decodedLength": 46,
+   "decodedSha256": "bc1e178fb55e018d47ab95ee7e5fe8efcaec038965af1225e28527df4ffc52f2",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 68,
+   "lengthWritten": 68,
+   "decodedLength": 81,
+   "decodedSha256": "dcdcbeb265f2201b94fd66962ba1f51a0dd486d790ca8de0d06cb578ad6d5dc4",
+   "note": null
+  },
+  {
+   "object": [
+    19,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 103,
+   "decodedSha256": "7521f0d4426303f8ad61972d16151441e4d056254b09e69a70bec5a70db6abb1",
+   "note": null
+  },
+  {
+   "object": [
+    21,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 62,
+   "lengthWritten": 62,
+   "decodedLength": 84,
+   "decodedSha256": "4dffff34ee23c2c90d4d3679468f48a17228900f1397c91839aac1df02fcda9d",
+   "note": null
+  },
+  {
+   "object": [
+    23,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 50,
+   "lengthWritten": 50,
+   "decodedLength": 48,
+   "decodedSha256": "a6db6048ce092a1ca5cf9a9f5559b9a2cef24e5ec2e8cf9258e0c1b4cbbe56d9",
+   "note": null
+  },
+  {
+   "object": [
+    25,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 94,
+   "lengthWritten": 94,
+   "decodedLength": 143,
+   "decodedSha256": "69a7a458030268f80cf235e93accae6ba27d93a0f66809fe3ad6204210536499",
+   "note": null
+  },
+  {
+   "object": [
+    28,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 49,
+   "lengthWritten": 49,
+   "decodedLength": 53,
+   "decodedSha256": "bee6a91860015c59a96ad942a0ef8a0551af527a5354d4ae855ee78e73f9c50d",
+   "note": null
+  },
+  {
+   "object": [
+    30,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 49,
+   "lengthWritten": 49,
+   "decodedLength": 53,
+   "decodedSha256": "48a7f4cbbb2ca23a4a7c5d86f641ba9b849c49cc3263f62e0b49339a6cdb7e9d",
+   "note": null
+  },
+  {
+   "object": [
+    32,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 71,
+   "lengthWritten": 71,
+   "decodedLength": 82,
+   "decodedSha256": "bdb30d36a7889a8571237cfe81f36d69dd824ebc51cf5bba48293d31dd6d73f0",
+   "note": null
+  },
+  {
+   "object": [
+    34,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 85,
+   "lengthWritten": 85,
+   "decodedLength": 95,
+   "decodedSha256": "350745dfe4f1d2bc1bb6bfbea6f6479dad321a4955bd4dd4a6bbb7d89d27e572",
+   "note": null
+  },
+  {
+   "object": [
+    36,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 44,
+   "lengthWritten": 44,
+   "decodedLength": 51,
+   "decodedSha256": "48f2199d6ef5673c5433a60dfb568637e60055548e490def2e3309ce120130c6",
+   "note": null
+  },
+  {
+   "object": [
+    38,
+    0
+   ],
+   "revision": 0,
+   "type": "EmbeddedFile",
+   "filters": [],
+   "storedLength": 39,
+   "lengthWritten": 39,
+   "decodedLength": 39,
+   "decodedSha256": "93d6ca7020c3eccf5d2aab5323a1421dfa89927817e56312a91ae56421f082fb",
+   "note": null
+  },
+  {
+   "object": [
+    40,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 28,
+   "lengthWritten": 28,
+   "decodedLength": 20,
+   "decodedSha256": "6a50204e9af68c19051ccd9d0c5d01f019f0c4e3323977426013c04fdfd6d0ad",
+   "note": null
+  },
+  {
+   "object": [
+    44,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 236,
+   "lengthWritten": 236,
+   "decodedLength": 430,
+   "decodedSha256": "b160cbb1c67c52badca5bd20dc4c854852c0c83512eb48cad49416dc00d7521b",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 612,
+   "height": 792,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "cropBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "text": "Quarterly review: revenue rose in every region.\nThe new warehouse cut delivery times by two days.\nSupport answered most requests within a day.\nTravel costs fell by a tenth this quarter.\nRead the full report online\nBack to the top of this page",
+   "lines": [
+    {
+     "text": "Quarterly review: revenue rose in every region.",
+     "direction": "ltr"
+    },
+    {
+     "text": "The new warehouse cut delivery times by two days.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Support answered most requests within a day.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Travel costs fell by a tenth this quarter.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Read the full report online",
+     "direction": "ltr"
+    },
+    {
+     "text": "Back to the top of this page",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly review: revenue rose in every region.",
+     "box": [
+      60.0,
+      83.384,
+      249.42,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      92.0
+     ],
+     "end": [
+      309.42,
+      92.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "The new warehouse cut delivery times by two days.",
+     "box": [
+      60.0,
+      113.384,
+      274.104,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      122.0
+     ],
+     "end": [
+      334.104,
+      122.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Support answered most requests within a day.",
+     "box": [
+      60.0,
+      143.384,
+      246.108,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      152.0
+     ],
+     "end": [
+      306.108,
+      152.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Travel costs fell by a tenth this quarter.",
+     "box": [
+      60.0,
+      173.384,
+      206.088,
+      11.1
+     ],
+     "origin": [
+      60.0,
+      182.0
+     ],
+     "end": [
+      266.088,
+      182.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Read the full report online",
+     "box": [
+      62.0,
+      629.102,
+      125.95,
+      10.175
+     ],
+     "origin": [
+      62.0,
+      637.0
+     ],
+     "end": [
+      187.95,
+      637.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "Back to the top of this page",
+     "box": [
+      322.0,
+      629.102,
+      133.309,
+      10.175
+     ],
+     "origin": [
+      322.0,
+      637.0
+     ],
+     "end": [
+      455.309,
+      637.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "annotations": [
+  {
+   "id": "markup-1",
+   "kind": "highlight",
+   "subtype": "Highlight",
+   "page": 0,
+   "box": [
+    154.02,
+    83.384,
+    43.356,
+    11.1
+   ],
+   "rect": [
+    154.02,
+    697.516,
+    197.376,
+    708.616
+   ],
+   "contents": "Markup: revenue",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     1,
+     0.9,
+     0.2
+    ],
+    "rgb": [
+     255,
+     230,
+     51
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": [
+    [
+     [
+      154.02,
+      83.384
+     ],
+     [
+      197.376,
+      83.384
+     ],
+     [
+      154.02,
+      94.484
+     ],
+     [
+      197.376,
+      94.484
+     ]
+    ]
+   ],
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "markup-2",
+   "kind": "underline",
+   "subtype": "Underline",
+   "page": 0,
+   "box": [
+    190.728,
+    113.384,
+    41.34,
+    11.1
+   ],
+   "rect": [
+    190.728,
+    667.516,
+    232.068,
+    678.616
+   ],
+   "contents": "Markup: delivery",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.1,
+     0.5,
+     0.1
+    ],
+    "rgb": [
+     26,
+     128,
+     26
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": [
+    [
+     [
+      190.728,
+      113.384
+     ],
+     [
+      232.068,
+      113.384
+     ],
+     [
+      190.728,
+      124.484
+     ],
+     [
+      232.068,
+      124.484
+     ]
+    ]
+   ],
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "markup-3",
+   "kind": "squiggly",
+   "subtype": "Squiggly",
+   "page": 0,
+   "box": [
+    190.056,
+    143.384,
+    46.02,
+    11.1
+   ],
+   "rect": [
+    190.056,
+    637.516,
+    236.076,
+    648.616
+   ],
+   "contents": "Markup: requests",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.8,
+     0.1,
+     0.1
+    ],
+    "rgb": [
+     204,
+     26,
+     26
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": [
+    [
+     [
+      190.056,
+      143.384
+     ],
+     [
+      236.076,
+      143.384
+     ],
+     [
+      190.056,
+      154.484
+     ],
+     [
+      236.076,
+      154.484
+     ]
+    ]
+   ],
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "markup-4",
+   "kind": "strikeOut",
+   "subtype": "StrikeOut",
+   "page": 0,
+   "box": [
+    172.704,
+    173.384,
+    26.688,
+    11.1
+   ],
+   "rect": [
+    172.704,
+    607.516,
+    199.392,
+    618.616
+   ],
+   "contents": "Markup: tenth",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.6,
+     0.1,
+     0.6
+    ],
+    "rgb": [
+     153,
+     26,
+     153
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": [
+    [
+     [
+      172.704,
+      173.384
+     ],
+     [
+      199.392,
+      173.384
+     ],
+     [
+      172.704,
+      184.484
+     ],
+     [
+      199.392,
+      184.484
+     ]
+    ]
+   ],
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "note-1",
+   "kind": "note",
+   "subtype": "Text",
+   "page": 0,
+   "box": [
+    540,
+    82,
+    20,
+    20
+   ],
+   "rect": [
+    540,
+    690,
+    560,
+    710
+   ],
+   "contents": "Can we add the regional figures?",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     1,
+     0.8,
+     0
+    ],
+    "rgb": [
+     255,
+     204,
+     0
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": "note-1-popup",
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": "Comment",
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "note-1-popup",
+   "kind": "popup",
+   "subtype": "Popup",
+   "page": 0,
+   "box": [
+    400,
+    152,
+    190,
+    80
+   ],
+   "rect": [
+    400,
+    560,
+    590,
+    640
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 0,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": "note-1",
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "note-2",
+   "kind": "note",
+   "subtype": "Text",
+   "page": 0,
+   "box": [
+    540,
+    82,
+    20,
+    20
+   ],
+   "rect": [
+    540,
+    690,
+    560,
+    710
+   ],
+   "contents": "Added in section 3.",
+   "author": "Sam Reviewer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.2,
+     0.6,
+     1
+    ],
+    "rgb": [
+     51,
+     153,
+     255
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": "note-1",
+   "replyType": "reply",
+   "state": null,
+   "stateModel": null,
+   "icon": "Comment",
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "note-3",
+   "kind": "note",
+   "subtype": "Text",
+   "page": 0,
+   "box": [
+    540,
+    82,
+    20,
+    20
+   ],
+   "rect": [
+    540,
+    690,
+    560,
+    710
+   ],
+   "contents": null,
+   "author": "Sam Reviewer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 6,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": "note-1",
+   "replyType": "reply",
+   "state": "Accepted",
+   "stateModel": "Review",
+   "icon": "Comment",
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "freetext-1",
+   "kind": "freeText",
+   "subtype": "FreeText",
+   "page": 0,
+   "box": [
+    60,
+    247,
+    200,
+    25
+   ],
+   "rect": [
+    60,
+    520,
+    260,
+    545
+   ],
+   "contents": "Figures checked by finance.",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "line-1",
+   "kind": "line",
+   "subtype": "Line",
+   "page": 0,
+   "box": [
+    296,
+    241,
+    130,
+    32
+   ],
+   "rect": [
+    296,
+    519,
+    426,
+    551
+   ],
+   "contents": "Trend",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.8,
+     0.2,
+     0.1
+    ],
+    "rgb": [
+     204,
+     51,
+     26
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": [
+    [
+     300,
+     267
+    ],
+    [
+     420,
+     247
+    ]
+   ],
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": 2,
+   "lineEndings": [
+    "None",
+    "OpenArrow"
+   ],
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "square-1",
+   "kind": "square",
+   "subtype": "Square",
+   "page": 0,
+   "box": [
+    60,
+    302,
+    100,
+    70
+   ],
+   "rect": [
+    60,
+    420,
+    160,
+    490
+   ],
+   "contents": "A square",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.1,
+     0.3,
+     0.8
+    ],
+    "rgb": [
+     26,
+     76,
+     204
+    ]
+   },
+   "interiorColour": {
+    "components": [
+     0.85,
+     0.9,
+     1
+    ],
+    "rgb": [
+     217,
+     230,
+     255
+    ]
+   },
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": "square-1-popup",
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": 2,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "circle-1",
+   "kind": "circle",
+   "subtype": "Circle",
+   "page": 0,
+   "box": [
+    190,
+    302,
+    100,
+    70
+   ],
+   "rect": [
+    190,
+    420,
+    290,
+    490
+   ],
+   "contents": "A circle",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.1,
+     0.6,
+     0.3
+    ],
+    "rgb": [
+     26,
+     153,
+     76
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": 2,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "square-1-popup",
+   "kind": "popup",
+   "subtype": "Popup",
+   "page": 0,
+   "box": [
+    60,
+    412,
+    190,
+    80
+   ],
+   "rect": [
+    60,
+    300,
+    250,
+    380
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 0,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": "square-1",
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "polygon-1",
+   "kind": "polygon",
+   "subtype": "Polygon",
+   "page": 0,
+   "box": [
+    328,
+    300,
+    94,
+    74
+   ],
+   "rect": [
+    328,
+    418,
+    422,
+    492
+   ],
+   "contents": "A polygon",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.5,
+     0.2,
+     0.6
+    ],
+    "rgb": [
+     128,
+     51,
+     153
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": [
+    [
+     330,
+     372
+    ],
+    [
+     420,
+     362
+    ],
+    [
+     400,
+     302
+    ],
+    [
+     340,
+     312
+    ]
+   ],
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": 1.5,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "polyline-1",
+   "kind": "polyline",
+   "subtype": "PolyLine",
+   "page": 0,
+   "box": [
+    448,
+    300,
+    94,
+    74
+   ],
+   "rect": [
+    448,
+    418,
+    542,
+    492
+   ],
+   "contents": "A polyline",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.5,
+     0.2,
+     0.6
+    ],
+    "rgb": [
+     128,
+     51,
+     153
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": [
+    [
+     450,
+     372
+    ],
+    [
+     540,
+     362
+    ],
+    [
+     520,
+     302
+    ],
+    [
+     460,
+     312
+    ]
+   ],
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": 1.5,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "ink-1",
+   "kind": "ink",
+   "subtype": "Ink",
+   "page": 0,
+   "box": [
+    76,
+    518,
+    88,
+    63
+   ],
+   "rect": [
+    76,
+    211,
+    164,
+    274
+   ],
+   "contents": "Signed off",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0,
+     0.2,
+     0.7
+    ],
+    "rgb": [
+     0,
+     51,
+     178
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": [
+    {
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       80,
+       562
+      ],
+      [
+       100,
+       532
+      ],
+      [
+       120,
+       552
+      ],
+      [
+       140,
+       522
+      ],
+      [
+       160,
+       557
+      ]
+     ]
+    },
+    {
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       90,
+       577
+      ],
+      [
+       150,
+       577
+      ]
+     ]
+    }
+   ],
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": 2,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "stamp-1",
+   "kind": "stamp",
+   "subtype": "Stamp",
+   "page": 0,
+   "box": [
+    220,
+    532,
+    160,
+    50
+   ],
+   "rect": [
+    220,
+    210,
+    380,
+    260
+   ],
+   "contents": "Approved for release",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.1,
+     0.5,
+     0.1
+    ],
+    "rgb": [
+     26,
+     128,
+     26
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": "Approved",
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "caret-1",
+   "kind": "caret",
+   "subtype": "Caret",
+   "page": 0,
+   "box": [
+    205,
+    146,
+    10,
+    10
+   ],
+   "rect": [
+    205,
+    636,
+    215,
+    646
+   ],
+   "contents": "Insert 'all'",
+   "author": "Sam Reviewer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0,
+     0,
+     1
+    ],
+    "rgb": [
+     0,
+     0,
+     255
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": null
+  },
+  {
+   "id": "attachment-1",
+   "kind": "fileAttachment",
+   "subtype": "FileAttachment",
+   "page": 0,
+   "box": [
+    420,
+    538,
+    16,
+    24
+   ],
+   "rect": [
+    420,
+    230,
+    436,
+    254
+   ],
+   "contents": "Revenue by region",
+   "author": "Dana Writer",
+   "created": "2026-03-02T10:15:00+00:00",
+   "modified": "2026-03-03T09:10:00+00:00",
+   "colour": {
+    "components": [
+     0.5,
+     0.5,
+     0.5
+    ],
+    "rgb": [
+     128,
+     128,
+     128
+    ]
+   },
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": null,
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": "Paperclip",
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": true,
+   "attachment": {
+    "fileName": "figures.csv",
+    "size": 39,
+    "sha256": "93d6ca7020c3eccf5d2aab5323a1421dfa89927817e56312a91ae56421f082fb"
+   }
+  },
+  {
+   "id": "link-1",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    60,
+    622,
+    240,
+    20
+   ],
+   "rect": [
+    60,
+    150,
+    300,
+    170
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "uri": "https://www.example.com/report"
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": null,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  },
+  {
+   "id": "link-2",
+   "kind": "link",
+   "subtype": "Link",
+   "page": 0,
+   "box": [
+    320,
+    622,
+    240,
+    20
+   ],
+   "rect": [
+    320,
+    150,
+    560,
+    170
+   ],
+   "contents": null,
+   "author": null,
+   "created": null,
+   "modified": null,
+   "colour": null,
+   "interiorColour": null,
+   "opacity": 1.0,
+   "flags": 4,
+   "points": null,
+   "ink": null,
+   "target": {
+    "page": 0,
+    "fit": "XYZ",
+    "values": [
+     60,
+     720,
+     0
+    ]
+   },
+   "popup": null,
+   "parent": null,
+   "inReplyTo": null,
+   "replyType": null,
+   "state": null,
+   "stateModel": null,
+   "icon": null,
+   "borderWidth": 1,
+   "lineEndings": null,
+   "hasAppearance": false,
+   "attachment": null
+  }
+ ],
+ "reference": {
+  "dpi": 100,
+  "text": "annotations.text.json",
+  "pages": [
+   "annotations.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 17,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 6,
+     "runs": 6,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  },
+  "annotations": {
+   "listed": 21,
+   "expected": 21,
+   "problems": []
+  }
+ },
+ "files": [
+  "annotations.p1.png",
+  "annotations.text.json"
+ ]
+}

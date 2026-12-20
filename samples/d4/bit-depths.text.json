@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Bits per component 1, 2, 4, 8, 16\n"
+ ],
+ "pdfium": [
+  "Bits per component 1, 2, 4, 8, 16"
+ ]
+}

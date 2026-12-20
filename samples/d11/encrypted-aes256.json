@@ -1,0 +1,440 @@
+{
+ "schema": 1,
+ "name": "encrypted-aes256",
+ "file": "encrypted-aes256.pdf",
+ "kind": "encrypted",
+ "phases": [
+  "D11"
+ ],
+ "description": "AES-256 (revision 6) with a user password 'reader-2026' and an owner password 'editor-2026', permissions: print, annotate, fill forms, extract for accessibility, print at high quality; not modify, copy or assemble. Object streams and a cross-reference stream.",
+ "size": 1617,
+ "sha256": "6c25f1504fcb2a8d2b44c18929dfac1fd41892469b6624c3c456f7108ecd8bc2",
+ "hostile": null,
+ "open": {
+  "password": "reader-2026",
+  "encrypted": true,
+  "repaired": false,
+  "version": "2.0",
+  "pageCount": 2
+ },
+ "info": {
+  "title": "Salary review",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "objstm",
+    "offset": 1293,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [
+     10
+    ],
+    "compressed": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     8
+    ],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 112,
+   "lengthWritten": 112,
+   "decodedLength": 87,
+   "decodedSha256": "9c0651a24597a13ebc106986dfa6d301e95709eee7e97416ff2e30ff1e4467c1",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 112,
+   "lengthWritten": 112,
+   "decodedLength": 86,
+   "decodedSha256": "9cc96a61e4b359608f8c58cc68c345404a452d4fe624010e108ab5f02c592a7a",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 272,
+   "lengthWritten": 272,
+   "decodedLength": 447,
+   "decodedSha256": "abf5aaa673fd454295f6f2f86f14d826522f86543661983a778c0d15c2421833",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 60,
+   "decodedSha256": "92d227b4e432e8901571d288863c6a1718de3e0ce3407da9dcdb9da473e7b931",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Salary review\nShared with the board only.",
+   "lines": [
+    {
+     "text": "Salary review",
+     "direction": "ltr"
+    },
+    {
+     "text": "Shared with the board only.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Salary review",
+     "box": [
+      40.0,
+      39.948,
+      84.014,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      124.014,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Shared with the board only.",
+     "box": [
+      40.0,
+      60.948,
+      170.422,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      210.422,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Next steps\nDecisions in the May meeting.",
+   "lines": [
+    {
+     "text": "Next steps",
+     "direction": "ltr"
+    },
+    {
+     "text": "Decisions in the May meeting.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Next steps",
+     "box": [
+      40.0,
+      39.948,
+      66.136,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      106.136,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Decisions in the May meeting.",
+     "box": [
+      40.0,
+      60.948,
+      186.732,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      226.732,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "encryption": {
+  "filter": "Standard",
+  "V": 5,
+  "R": 6,
+  "lengthBits": 256,
+  "cipher": "AES-256",
+  "cryptFilter": "AESV3",
+  "stringFilter": "StdCF",
+  "encryptMetadata": true,
+  "userPassword": "reader-2026",
+  "ownerPassword": "editor-2026",
+  "permissions": -1052,
+  "wrongPassword": "not-the-password",
+  "encryptDictionary": 9,
+  "permissionsAllowed": [
+   "print",
+   "annotate",
+   "fillForms",
+   "extractForAccessibility",
+   "printHighQuality"
+  ],
+  "permissionsDenied": [
+   "assemble",
+   "copy",
+   "modify"
+  ],
+  "openWith": {
+   "user": "reader-2026",
+   "owner": "editor-2026",
+   "none": "fails"
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "encrypted-aes256.text.json",
+  "pages": [
+   "encrypted-aes256.p1.png",
+   "encrypted-aes256.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": true,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 1,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "passwords": {
+   "user": {
+    "opened": true,
+    "pages": 2,
+    "ownerPasswordMatched": false,
+    "allow": {
+     "print": true,
+     "printHighQuality": true,
+     "modify": false,
+     "copy": false,
+     "annotate": true,
+     "fillForms": true,
+     "extractForAccessibility": true,
+     "assemble": false
+    }
+   },
+   "owner": {
+    "opened": true,
+    "pages": 2,
+    "ownerPasswordMatched": true,
+    "allow": {
+     "print": true,
+     "printHighQuality": true,
+     "modify": false,
+     "copy": false,
+     "annotate": true,
+     "fillForms": true,
+     "extractForAccessibility": true,
+     "assemble": false
+    }
+   },
+   "none": {
+    "opened": false,
+    "error": "PasswordError"
+   },
+   "pdfminerText": [
+    "Salary review Shared with the board only.",
+    "Next steps Decisions in the May meeting."
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "encrypted-aes256.p1.png",
+  "encrypted-aes256.p2.png",
+  "encrypted-aes256.text.json"
+ ]
+}

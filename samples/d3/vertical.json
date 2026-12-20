@@ -1,0 +1,286 @@
+{
+ "schema": 1,
+ "name": "vertical",
+ "file": "vertical.pdf",
+ "kind": "vertical",
+ "phases": [
+  "D3"
+ ],
+ "description": "Vertical text: a composite font with Identity-V (/DW2 [880 -1000]), one column a page, each column one run going down.",
+ "size": 3607,
+ "sha256": "bac9fa7fc7dc1314d684c48adffe27b2fef1e0df524054ee50bee5f7221c5bc3",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 3229,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1476,
+   "lengthWritten": 1476,
+   "decodedLength": 2348,
+   "decodedSha256": "611248c08a651cac1f6d77cf9e9a734b70839c911cdbd6687fbc18f3533dd217",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 291,
+   "lengthWritten": 291,
+   "decodedLength": 535,
+   "decodedSha256": "5328fe10c7f6df829f4c2796c03f3351ef9815a1628f4f58764ba2f8420ddea6",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 83,
+   "lengthWritten": 83,
+   "decodedLength": 113,
+   "decodedSha256": "992905ac44e6d1e97f1e4454e3c146e22f049279898a4131d56c4793c67c1b22",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 64,
+   "lengthWritten": 64,
+   "decodedLength": 73,
+   "decodedSha256": "84a0bcd3f94a5e9bee40b802b656d8b3d5665814425275ba6e04b26804092244",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 300,
+   "height": 420,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    300,
+    420
+   ],
+   "cropBox": [
+    0,
+    0,
+    300,
+    420
+   ],
+   "text": "ANNUAL REPORT 2024",
+   "lines": [
+    {
+     "text": "ANNUAL REPORT 2024",
+     "direction": "ttb"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "ANNUAL REPORT 2024",
+     "box": [
+      142.917,
+      40.0,
+      14.166,
+      324.0
+     ],
+     "origin": [
+      150.0,
+      40.0
+     ],
+     "end": [
+      150.0,
+      364.0
+     ],
+     "fontSize": 18.0,
+     "font": "TSUKIX+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": true,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 300,
+   "height": 420,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    300,
+    420
+   ],
+   "cropBox": [
+    0,
+    0,
+    300,
+    420
+   ],
+   "text": "PLANNING",
+   "lines": [
+    {
+     "text": "PLANNING",
+     "direction": "ttb"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "PLANNING",
+     "box": [
+      143.025,
+      40.0,
+      13.95,
+      144.0
+     ],
+     "origin": [
+      150.0,
+      40.0
+     ],
+     "end": [
+      150.0,
+      184.0
+     ],
+     "fontSize": 18.0,
+     "font": "TSUKIX+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": true,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vertical.text.json",
+  "pages": [
+   "vertical.p1.png",
+   "vertical.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 4,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 1.917,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 1,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 2.025,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "vertical.p1.png",
+  "vertical.p2.png",
+  "vertical.text.json"
+ ]
+}

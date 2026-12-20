@@ -1,0 +1,745 @@
+{
+ "schema": 1,
+ "name": "page-operations",
+ "file": "page-operations.pdf",
+ "kind": "page-operations",
+ "phases": [
+  "D11"
+ ],
+ "description": "Five pages 'Page A' to 'Page E' (B turned 90, D turned 180), with page operations stated as steps (insert from another sample, remove, move, rotate by a multiple of 90, applied in order; indices into the document as it stands before each step) and the pages and rotations they must give.",
+ "size": 1817,
+ "sha256": "7a213c4bd24626aecf5f603264b4d13b529aa4a1f49fc9c348688f2b8448e55b",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 5
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1399,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 44,
+   "lengthWritten": 44,
+   "decodedLength": 39,
+   "decodedSha256": "7c967c1d5fac9d47c5093c36483a41169406e329c2ccd66c46bf6a46519c7ea8",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 44,
+   "lengthWritten": 44,
+   "decodedLength": 39,
+   "decodedSha256": "16eeb09f1130493bf881d0ef653b70634da576c4113a947b24d10dea934c729e",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 44,
+   "lengthWritten": 44,
+   "decodedLength": 39,
+   "decodedSha256": "2539b4a49cba50d1cf391697bac5a80fa62c3bbb37dda37ad14b7f0a8cac94bf",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 44,
+   "lengthWritten": 44,
+   "decodedLength": 39,
+   "decodedSha256": "674a17a0e772fe8cfa8a70ebae8a1be1b700a79bfccf901fe5d5f2b94e5d483f",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 44,
+   "lengthWritten": 44,
+   "decodedLength": 39,
+   "decodedSha256": "a22186847cffe4555562363f69f89b187236a3d093b13f40005cceaabd0365e1",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page A",
+   "lines": [
+    {
+     "text": "Page A",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page A",
+     "box": [
+      120.0,
+      131.28,
+      131.2,
+      37.0
+     ],
+     "origin": [
+      120.0,
+      160.0
+     ],
+     "end": [
+      251.2,
+      160.0
+     ],
+     "fontSize": 40.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 300,
+   "height": 420,
+   "rotation": 90,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page B",
+   "lines": [
+    {
+     "text": "Page B",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page B",
+     "box": [
+      131.72,
+      120.0,
+      37.0,
+      131.2
+     ],
+     "origin": [
+      140.0,
+      120.0
+     ],
+     "end": [
+      140.0,
+      251.2
+     ],
+     "fontSize": 40.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page C",
+   "lines": [
+    {
+     "text": "Page C",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page C",
+     "box": [
+      120.0,
+      131.28,
+      133.4,
+      37.0
+     ],
+     "origin": [
+      120.0,
+      160.0
+     ],
+     "end": [
+      253.4,
+      160.0
+     ],
+     "fontSize": 40.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 3,
+   "width": 420,
+   "height": 300,
+   "rotation": 180,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page D",
+   "lines": [
+    {
+     "text": "Page D",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page D",
+     "box": [
+      166.6,
+      131.72,
+      133.4,
+      37.0
+     ],
+     "origin": [
+      300.0,
+      140.0
+     ],
+     "end": [
+      166.6,
+      140.0
+     ],
+     "fontSize": 40.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -180.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 4,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Page E",
+   "lines": [
+    {
+     "text": "Page E",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Page E",
+     "box": [
+      120.0,
+      131.28,
+      131.2,
+      37.0
+     ],
+     "origin": [
+      120.0,
+      160.0
+     ],
+     "end": [
+      251.2,
+      160.0
+     ],
+     "fontSize": 40.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "operations": [
+  {
+   "name": "insert",
+   "steps": [
+    {
+     "op": "insert",
+     "at": 2,
+     "from": "merge-b",
+     "pages": [
+      0
+     ]
+    }
+   ],
+   "result": [
+    {
+     "source": "page-operations:0",
+     "text": "Page A",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:1",
+     "text": "Page B",
+     "rotation": 90
+    },
+    {
+     "source": "merge-b:0",
+     "text": "Support report\nPage 1 of merge-b",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:2",
+     "text": "Page C",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:3",
+     "text": "Page D",
+     "rotation": 180
+    },
+    {
+     "source": "page-operations:4",
+     "text": "Page E",
+     "rotation": 0
+    }
+   ]
+  },
+  {
+   "name": "remove",
+   "steps": [
+    {
+     "op": "remove",
+     "pages": [
+      1,
+      3
+     ]
+    }
+   ],
+   "result": [
+    {
+     "source": "page-operations:0",
+     "text": "Page A",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:2",
+     "text": "Page C",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:4",
+     "text": "Page E",
+     "rotation": 0
+    }
+   ]
+  },
+  {
+   "name": "move",
+   "steps": [
+    {
+     "op": "move",
+     "from": 4,
+     "to": 0
+    }
+   ],
+   "result": [
+    {
+     "source": "page-operations:4",
+     "text": "Page E",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:0",
+     "text": "Page A",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:1",
+     "text": "Page B",
+     "rotation": 90
+    },
+    {
+     "source": "page-operations:2",
+     "text": "Page C",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:3",
+     "text": "Page D",
+     "rotation": 180
+    }
+   ]
+  },
+  {
+   "name": "rotate",
+   "steps": [
+    {
+     "op": "rotate",
+     "page": 0,
+     "by": 90
+    },
+    {
+     "op": "rotate",
+     "page": 3,
+     "by": -90
+    }
+   ],
+   "result": [
+    {
+     "source": "page-operations:0",
+     "text": "Page A",
+     "rotation": 90
+    },
+    {
+     "source": "page-operations:1",
+     "text": "Page B",
+     "rotation": 90
+    },
+    {
+     "source": "page-operations:2",
+     "text": "Page C",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:3",
+     "text": "Page D",
+     "rotation": 90
+    },
+    {
+     "source": "page-operations:4",
+     "text": "Page E",
+     "rotation": 0
+    }
+   ]
+  },
+  {
+   "name": "combined",
+   "steps": [
+    {
+     "op": "remove",
+     "pages": [
+      0
+     ]
+    },
+    {
+     "op": "move",
+     "from": 3,
+     "to": 0
+    },
+    {
+     "op": "rotate",
+     "page": 1,
+     "by": 180
+    },
+    {
+     "op": "insert",
+     "at": 4,
+     "from": "merge-a",
+     "pages": [
+      1
+     ]
+    }
+   ],
+   "result": [
+    {
+     "source": "page-operations:4",
+     "text": "Page E",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:1",
+     "text": "Page B",
+     "rotation": 270
+    },
+    {
+     "source": "page-operations:2",
+     "text": "Page C",
+     "rotation": 0
+    },
+    {
+     "source": "page-operations:3",
+     "text": "Page D",
+     "rotation": 180
+    },
+    {
+     "source": "merge-a:1",
+     "text": "Regional figures\nPage 2 of merge-a",
+     "rotation": 0
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "dpi": 100,
+  "text": "page-operations.text.json",
+  "pages": [
+   "page-operations.p1.png",
+   "page-operations.p2.png",
+   "page-operations.p3.png",
+   "page-operations.p4.png",
+   "page-operations.p5.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 5,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 5,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 5
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 5,
+   "rendered": 5,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.04,
+     "largestDifferenceY": 7.48
+    },
+    {
+     "page": 1,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 7.48,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 2,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 7.48
+    },
+    {
+     "page": 3,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 7.48
+    },
+    {
+     "page": 4,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 7.48
+    }
+   ],
+   "formsDrawn": false
+  },
+  "operations": {
+   "tool": "qpdf (pikepdf)",
+   "cases": [
+    {
+     "case": "insert",
+     "matches": true
+    },
+    {
+     "case": "remove",
+     "matches": true
+    },
+    {
+     "case": "move",
+     "matches": true
+    },
+    {
+     "case": "rotate",
+     "matches": true
+    },
+    {
+     "case": "combined",
+     "matches": true
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "page-operations.p1.png",
+  "page-operations.p2.png",
+  "page-operations.p3.png",
+  "page-operations.p4.png",
+  "page-operations.p5.png",
+  "page-operations.text.json"
+ ]
+}

@@ -1,0 +1,514 @@
+{
+ "schema": 1,
+ "name": "vector-cff-expert",
+ "file": "vector-cff-expert.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Two bare CFF fonts (FontFile3 /Type1C, no /Encoding) whose built-in encoding is the predefined Expert encoding (Top DICT Encoding 1), one with the Expert charset (166 glyphs: small capitals, old-style figures, fractions, ligatures) and one with the Expert Subset charset (87 glyphs), each charset written as its number (1, 2). The text is the glyph names' by the Adobe Glyph List (small capitals and old-style figures in its private-use code points).",
+ "size": 12195,
+ "sha256": "2485e2cad23e081fc8110660a41fd823f64c422179fcf69a67509b00a6107cd7",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 11836,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 5814,
+   "lengthWritten": 5814,
+   "decodedLength": 9889,
+   "decodedSha256": "5d7d0f428d7a12850a806b7da56d591c25186919f10e497e4641de60c73cef9b",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 3970,
+   "lengthWritten": 3970,
+   "decodedLength": 6643,
+   "decodedSha256": "d98fc94b7d1145a91115d7addfa1c2747a6b0a07f0709e4b6a0624dd3bd0a460",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 158,
+   "lengthWritten": 158,
+   "decodedLength": 308,
+   "decodedSha256": "6d5f85d6bc056c283b49af1d430fb8195a9b289fa8fbe1d3a088b8eebbf864d7",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": " , ﬀﬁﬂﬃﬄ\n½ ¼ ¾ . \n ¹²³ ⅛ ﬀﬁ\n₀₁ ⁽ⁿ⁾ :; ‒ ⅔",
+   "lines": [
+    {
+     "text": " , ﬀﬁﬂﬃﬄ",
+     "direction": "ltr"
+    },
+    {
+     "text": "½ ¼ ¾ . ",
+     "direction": "ltr"
+    },
+    {
+     "text": " ¹²³ ⅛ ﬀﬁ",
+     "direction": "ltr"
+    },
+    {
+     "text": "₀₁ ⁽ⁿ⁾ :; ‒ ⅔",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": " , ﬀﬁﬂﬃﬄ",
+     "box": [
+      20.0,
+      44.2,
+      258.7,
+      26.0
+     ],
+     "origin": [
+      20.0,
+      65.0
+     ],
+     "end": [
+      278.7,
+      65.0
+     ],
+     "fontSize": 26.0,
+     "font": "PVPOLS+ExpertOldstyle",
+     "fontResource": "F1",
+     "fontKind": "type1c",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.15,
+       0.35
+      ],
+      "rgb": [
+       38,
+       38,
+       89
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 1,
+     "text": "½ ¼ ¾ . ",
+     "box": [
+      20.0,
+      100.8,
+      154.632,
+      24.0
+     ],
+     "origin": [
+      20.0,
+      120.0
+     ],
+     "end": [
+      174.632,
+      120.0
+     ],
+     "fontSize": 24.0,
+     "font": "PVPOLS+ExpertOldstyle",
+     "fontResource": "F1",
+     "fontKind": "type1c",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.15,
+       0.35
+      ],
+      "rgb": [
+       38,
+       38,
+       89
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 2,
+     "text": " ¹²³ ⅛ ﬀﬁ",
+     "box": [
+      20.0,
+      169.2,
+      168.324,
+      26.0
+     ],
+     "origin": [
+      20.0,
+      190.0
+     ],
+     "end": [
+      188.324,
+      190.0
+     ],
+     "fontSize": 26.0,
+     "font": "JNTXVR+ExpertFigures",
+     "fontResource": "F2",
+     "fontKind": "type1c",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.15,
+       0.35
+      ],
+      "rgb": [
+       38,
+       38,
+       89
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 3,
+     "text": "₀₁ ⁽ⁿ⁾ :; ‒ ⅔",
+     "box": [
+      20.0,
+      225.8,
+      107.352,
+      24.0
+     ],
+     "origin": [
+      20.0,
+      245.0
+     ],
+     "end": [
+      127.352,
+      245.0
+     ],
+     "fontSize": 24.0,
+     "font": "JNTXVR+ExpertFigures",
+     "fontResource": "F2",
+     "fontKind": "type1c",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.15,
+       0.35
+      ],
+      "rgb": [
+       38,
+       38,
+       89
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [],
+   "clips": [],
+   "shadings": [],
+   "glyphIds": [
+    {
+     "font": "F1",
+     "glyphs": [
+      72,
+      59,
+      70,
+      69,
+      72,
+      74,
+      1,
+      17,
+      25,
+      24,
+      20,
+      12,
+      1,
+      45,
+      46,
+      47,
+      48,
+      49
+     ]
+    },
+    {
+     "font": "F1",
+     "glyphs": [
+      101,
+      1,
+      100,
+      1,
+      102,
+      1,
+      4,
+      18,
+      16,
+      18,
+      22,
+      14,
+      1,
+      32,
+      36
+     ]
+    },
+    {
+     "font": "F2",
+     "glyphs": [
+      2,
+      13,
+      14,
+      17,
+      12,
+      1,
+      64,
+      65,
+      66,
+      1,
+      57,
+      1,
+      40,
+      41
+     ]
+    },
+    {
+     "font": "F2",
+     "glyphs": [
+      73,
+      74,
+      1,
+      4,
+      35,
+      5,
+      1,
+      22,
+      23,
+      1,
+      52,
+      1,
+      62
+     ]
+    }
+   ]
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-cff-expert.text.json",
+  "pages": [
+   "vector-cff-expert.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 4,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "vector-cff-expert.p1.png",
+  "vector-cff-expert.text.json"
+ ]
+}

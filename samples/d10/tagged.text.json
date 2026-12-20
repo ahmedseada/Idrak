@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Annual summary\nThe first column covers sales.\nRevenue rose in every region.\nThe second column covers costs.\nTravel fell by a tenth.\nPage 1\n"
+ ],
+ "pdfium": [
+  "The second column covers costs.\r\nTravel fell by a tenth.\r\nThe first column covers sales.\r\nRevenue rose in every region.\r\nAnnual summary\r\nPage 1"
+ ]
+}

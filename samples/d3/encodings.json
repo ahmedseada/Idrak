@@ -1,0 +1,264 @@
+{
+ "schema": 1,
+ "name": "encodings",
+ "file": "encodings.pdf",
+ "kind": "encodings",
+ "phases": [
+  "D3"
+ ],
+ "description": "Simple fonts' encodings: MacRoman, Standard and WinAnsi base encodings, and /Differences over WinAnsi with glyph names by the Adobe Glyph List rules (uni2192, f_f, a.sc, Euro, uni00410042, u1F4C8) and one that names nothing (g17: U+FFFD and one unmapped glyph).",
+ "size": 1767,
+ "sha256": "47856c0d2671d6402983fcfd26b29c74dec6dd5a7e39c3f459da06abe724f6d4",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1451,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 205,
+   "lengthWritten": 205,
+   "decodedLength": 304,
+   "decodedSha256": "a84b1a7b85afa46f8d232816b328c51f1e20e5f74d69489fab5d90c96eb78dee",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "MacRoman: Café crème brûlée – 12 items\nStandard: It’s ‘ready’ — ship it\nWinAnsi: “Smart” quotes – 25 £ • done\nDifferences: Next → offers €5 � a AB 📈",
+   "lines": [
+    {
+     "text": "MacRoman: Café crème brûlée – 12 items",
+     "direction": "ltr"
+    },
+    {
+     "text": "Standard: It’s ‘ready’ — ship it",
+     "direction": "ltr"
+    },
+    {
+     "text": "WinAnsi: “Smart” quotes – 25 £ • done",
+     "direction": "ltr"
+    },
+    {
+     "text": "Differences: Next → offers €5 � a AB 📈",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "MacRoman: Café crème brûlée – 12 items",
+     "box": [
+      24.0,
+      31.384,
+      225.408,
+      11.1
+     ],
+     "origin": [
+      24.0,
+      40.0
+     ],
+     "end": [
+      249.408,
+      40.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Standard: It’s ‘ready’ — ship it",
+     "box": [
+      24.0,
+      55.384,
+      159.396,
+      11.1
+     ],
+     "origin": [
+      24.0,
+      64.0
+     ],
+     "end": [
+      183.396,
+      64.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F2",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "WinAnsi: “Smart” quotes – 25 £ • done",
+     "box": [
+      24.0,
+      79.384,
+      204.288,
+      11.1
+     ],
+     "origin": [
+      24.0,
+      88.0
+     ],
+     "end": [
+      228.288,
+      88.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F3",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Differences: Next → offers €5 � a AB 📈",
+     "box": [
+      24.0,
+      103.384,
+      204.024,
+      11.1
+     ],
+     "origin": [
+      24.0,
+      112.0
+     ],
+     "end": [
+      228.024,
+      112.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F4",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "unmappedGlyphs": 1
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 1
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "encodings.text.json",
+  "pages": [
+   "encodings.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 4,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "encodings.p1.png",
+  "encodings.text.json"
+ ]
+}

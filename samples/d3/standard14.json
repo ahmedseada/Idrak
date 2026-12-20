@@ -1,0 +1,649 @@
+{
+ "schema": 1,
+ "name": "standard14",
+ "file": "standard14.pdf",
+ "kind": "standard14",
+ "phases": [
+  "D3"
+ ],
+ "description": "The standard 14 fonts, not embedded: the twelve Latin ones with WinAnsiEncoding and no /Widths (the AFM widths apply), Symbol and ZapfDingbats with their built-in encodings.",
+ "size": 2594,
+ "sha256": "c6d52037d123b0e7078fd6e8534676f50c844be990094ef342df9a3336f37dd8",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2076,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    18,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 346,
+   "lengthWritten": 346,
+   "decodedLength": 829,
+   "decodedSha256": "e6773515b0b7cb801be4be725da63b992195cd5895960d96457db37fa0c1a837",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 340,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    340
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    340
+   ],
+   "text": "Helvetica: the meeting starts at 10:30.\nHelvetica Bold: total sales 1,250 units.\nHelvetica Oblique: draft for review.\nHelvetica Bold Oblique: urgent.\nTimes Roman: the annual report is ready.\nTimes Bold: budget approved.\nTimes Italic: see the appendix.\nTimes Bold Italic: final version.\nCourier: order 4711 shipped.\nCourier Bold: status = OK\nCourier Oblique: path /var/log\nCourier Bold Oblique: done\nSymbol: αβγ δπσ = 1 + 2\nZapfDingbats: ✔ ✘ ★ ● ■ ◆",
+   "lines": [
+    {
+     "text": "Helvetica: the meeting starts at 10:30.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Helvetica Bold: total sales 1,250 units.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Helvetica Oblique: draft for review.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Helvetica Bold Oblique: urgent.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Times Roman: the annual report is ready.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Times Bold: budget approved.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Times Italic: see the appendix.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Times Bold Italic: final version.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Courier: order 4711 shipped.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Courier Bold: status = OK",
+     "direction": "ltr"
+    },
+    {
+     "text": "Courier Oblique: path /var/log",
+     "direction": "ltr"
+    },
+    {
+     "text": "Courier Bold Oblique: done",
+     "direction": "ltr"
+    },
+    {
+     "text": "Symbol: αβγ δπσ = 1 + 2",
+     "direction": "ltr"
+    },
+    {
+     "text": "ZapfDingbats: ✔ ✘ ★ ● ■ ◆",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Helvetica: the meeting starts at 10:30.",
+     "box": [
+      24.0,
+      22.102,
+      184.646,
+      10.175
+     ],
+     "origin": [
+      24.0,
+      30.0
+     ],
+     "end": [
+      208.646,
+      30.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Helvetica Bold: total sales 1,250 units.",
+     "box": [
+      24.0,
+      42.102,
+      199.298,
+      10.175
+     ],
+     "origin": [
+      24.0,
+      50.0
+     ],
+     "end": [
+      223.298,
+      50.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica-Bold",
+     "fontResource": "F2",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Helvetica Oblique: draft for review.",
+     "box": [
+      24.0,
+      62.102,
+      168.113,
+      10.175
+     ],
+     "origin": [
+      24.0,
+      70.0
+     ],
+     "end": [
+      192.113,
+      70.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica-Oblique",
+     "fontResource": "F3",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Helvetica Bold Oblique: urgent.",
+     "box": [
+      24.0,
+      82.102,
+      163.812,
+      10.175
+     ],
+     "origin": [
+      24.0,
+      90.0
+     ],
+     "end": [
+      187.812,
+      90.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica-BoldOblique",
+     "fontResource": "F4",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Times Roman: the annual report is ready.",
+     "box": [
+      24.0,
+      102.487,
+      182.391,
+      9.9
+     ],
+     "origin": [
+      24.0,
+      110.0
+     ],
+     "end": [
+      206.391,
+      110.0
+     ],
+     "fontSize": 11.0,
+     "font": "Times-Roman",
+     "fontResource": "F5",
+     "fontKind": "standard14",
+     "ascent": 683.0,
+     "descent": -217.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "Times Bold: budget approved.",
+     "box": [
+      24.0,
+      122.487,
+      142.406,
+      9.9
+     ],
+     "origin": [
+      24.0,
+      130.0
+     ],
+     "end": [
+      166.406,
+      130.0
+     ],
+     "fontSize": 11.0,
+     "font": "Times-Bold",
+     "fontResource": "F6",
+     "fontKind": "standard14",
+     "ascent": 683.0,
+     "descent": -217.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 6,
+     "text": "Times Italic: see the appendix.",
+     "box": [
+      24.0,
+      142.487,
+      134.728,
+      9.9
+     ],
+     "origin": [
+      24.0,
+      150.0
+     ],
+     "end": [
+      158.728,
+      150.0
+     ],
+     "fontSize": 11.0,
+     "font": "Times-Italic",
+     "fontResource": "F7",
+     "fontKind": "standard14",
+     "ascent": 683.0,
+     "descent": -217.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 7,
+     "text": "Times Bold Italic: final version.",
+     "box": [
+      24.0,
+      162.487,
+      144.54,
+      9.9
+     ],
+     "origin": [
+      24.0,
+      170.0
+     ],
+     "end": [
+      168.54,
+      170.0
+     ],
+     "fontSize": 11.0,
+     "font": "Times-BoldItalic",
+     "fontResource": "F8",
+     "fontKind": "standard14",
+     "ascent": 683.0,
+     "descent": -217.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 8,
+     "text": "Courier: order 4711 shipped.",
+     "box": [
+      24.0,
+      183.103,
+      184.8,
+      9.031
+     ],
+     "origin": [
+      24.0,
+      190.0
+     ],
+     "end": [
+      208.8,
+      190.0
+     ],
+     "fontSize": 11.0,
+     "font": "Courier",
+     "fontResource": "F9",
+     "fontKind": "standard14",
+     "ascent": 627.0,
+     "descent": -194.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 9,
+     "text": "Courier Bold: status = OK",
+     "box": [
+      24.0,
+      203.103,
+      165.0,
+      9.031
+     ],
+     "origin": [
+      24.0,
+      210.0
+     ],
+     "end": [
+      189.0,
+      210.0
+     ],
+     "fontSize": 11.0,
+     "font": "Courier-Bold",
+     "fontResource": "F10",
+     "fontKind": "standard14",
+     "ascent": 627.0,
+     "descent": -194.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 10,
+     "text": "Courier Oblique: path /var/log",
+     "box": [
+      24.0,
+      223.103,
+      198.0,
+      9.031
+     ],
+     "origin": [
+      24.0,
+      230.0
+     ],
+     "end": [
+      222.0,
+      230.0
+     ],
+     "fontSize": 11.0,
+     "font": "Courier-Oblique",
+     "fontResource": "F11",
+     "fontKind": "standard14",
+     "ascent": 627.0,
+     "descent": -194.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 11,
+     "text": "Courier Bold Oblique: done",
+     "box": [
+      24.0,
+      243.103,
+      171.6,
+      9.031
+     ],
+     "origin": [
+      24.0,
+      250.0
+     ],
+     "end": [
+      195.6,
+      250.0
+     ],
+     "fontSize": 11.0,
+     "font": "Courier-BoldOblique",
+     "fontResource": "F12",
+     "fontKind": "standard14",
+     "ascent": 627.0,
+     "descent": -194.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 12,
+     "text": "Symbol: ",
+     "box": [
+      24.0,
+      262.102,
+      42.79,
+      10.175
+     ],
+     "origin": [
+      24.0,
+      270.0
+     ],
+     "end": [
+      66.79,
+      270.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 13,
+     "text": "αβγ δπσ = 1 + 2",
+     "box": [
+      66.79,
+      258.89,
+      72.435,
+      14.333
+     ],
+     "origin": [
+      66.79,
+      270.0
+     ],
+     "end": [
+      139.225,
+      270.0
+     ],
+     "fontSize": 11.0,
+     "font": "Symbol",
+     "fontResource": "F13",
+     "fontKind": "standard14",
+     "ascent": 1010.0,
+     "descent": -293.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 14,
+     "text": "ZapfDingbats: ",
+     "box": [
+      24.0,
+      282.102,
+      71.533,
+      10.175
+     ],
+     "origin": [
+      24.0,
+      290.0
+     ],
+     "end": [
+      95.533,
+      290.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 15,
+     "text": "✔ ✘ ★ ● ■ ◆",
+     "box": [
+      95.533,
+      280.98,
+      66.759,
+      10.593
+     ],
+     "origin": [
+      95.533,
+      290.0
+     ],
+     "end": [
+      162.292,
+      290.0
+     ],
+     "fontSize": 11.0,
+     "font": "ZapfDingbats",
+     "fontResource": "F14",
+     "fontKind": "standard14",
+     "ascent": 820.0,
+     "descent": -143.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "standard14.text.json",
+  "pages": [
+   "standard14.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 16,
+     "runs": 16,
+     "largestDifferenceX": 0.528,
+     "largestDifferenceY": 2.288
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "standard14.p1.png",
+  "standard14.text.json"
+ ]
+}

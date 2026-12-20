@@ -1,0 +1,420 @@
+{
+ "schema": 1,
+ "name": "vector-type3-drawn",
+ "file": "vector-type3-drawn.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "A Type 3 font (ISO 32000-2, 9.6.4) whose glyphs are more than filled shapes: a d1 glyph stroked and filled (in the text's colour), a d1 glyph that is an image mask (a bitmap in the text's colour), a d0 glyph in its own colours (a red bar, a blue frame), a d0 glyph holding an image (four by four colours), and a d1 glyph filled alone; shown in three colours, once stretched across (Tz 160) and once turned.",
+ "size": 2053,
+ "sha256": "56df69a94e4bc2cfae24eb281c9d26455f00779b7e6e35ec55b1c63003c292e0",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1675,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 82,
+   "lengthWritten": 82,
+   "decodedLength": 82,
+   "decodedSha256": "931c1015496d96ce99f61ab7324b83964ab1c8040077f90e64efe63a1bc110e3",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 108,
+   "lengthWritten": 108,
+   "decodedLength": 108,
+   "decodedSha256": "1b75edaf20721d42531ff728c562f7bd3adbdea3515a706a3125e5b3ddab791f",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 111,
+   "lengthWritten": 111,
+   "decodedLength": 111,
+   "decodedSha256": "483979163d068b38f8b55177b5285499d40b483c3c2fe059bf68e8d24412e9c3",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 118,
+   "lengthWritten": 118,
+   "decodedLength": 118,
+   "decodedSha256": "b15268643e29a7dc4d7ba57316bb5a4e3a6d90e7913ac4af9a3d438b1814ef0b",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 139,
+   "lengthWritten": 139,
+   "decodedLength": 139,
+   "decodedSha256": "d359d2ae4edb93366a5f025ab74f3b8b5906a854e1a7f5f675dae6f8dc526b1c",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 9,
+   "lengthWritten": 9,
+   "decodedLength": 9,
+   "decodedSha256": "f1784ecbd9d4171413a07dbf6424274b9c4005ca91a50dab7f7f8d1412f4d55c",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 133,
+   "lengthWritten": 133,
+   "decodedLength": 203,
+   "decodedSha256": "88cdbdebcf832b447940c921a8207a69d275ac3ebf2f75e6627816ad7862e055",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "ABCDE EDCBA\nABCDE\nBADCE",
+   "lines": [
+    {
+     "text": "ABCDE EDCBA",
+     "direction": "ltr"
+    },
+    {
+     "text": "ABCDE",
+     "direction": "ltr"
+    },
+    {
+     "text": "BADCE",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "ABCDE EDCBA",
+     "box": [
+      20.0,
+      44.8,
+      294.8,
+      44.0
+     ],
+     "origin": [
+      20.0,
+      80.0
+     ],
+     "end": [
+      314.8,
+      80.0
+     ],
+     "fontSize": 44.0,
+     "font": null,
+     "fontResource": "F1",
+     "fontKind": "type3",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.5,
+       0.25
+      ],
+      "rgb": [
+       26,
+       128,
+       64
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 1,
+     "text": "ABCDE",
+     "box": [
+      20.0,
+      134.8,
+      225.28,
+      44.0
+     ],
+     "origin": [
+      20.0,
+      170.0
+     ],
+     "end": [
+      245.28,
+      170.0
+     ],
+     "fontSize": 44.0,
+     "font": null,
+     "fontResource": "F1",
+     "fontKind": "type3",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.6,
+       0.15,
+       0.55
+      ],
+      "rgb": [
+       153,
+       38,
+       140
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 2,
+     "text": "BADCE",
+     "box": [
+      24.0121,
+      227.8779,
+      120.1674,
+      59.1647
+     ],
+     "origin": [
+      30.0,
+      280.0
+     ],
+     "end": [
+      142.6826,
+      256.0486
+     ],
+     "fontSize": 36.0,
+     "font": null,
+     "fontResource": "F1",
+     "fontKind": "type3",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": -12.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.85,
+       0.45,
+       0.1
+      ],
+      "rgb": [
+       217,
+       115,
+       26
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [],
+   "clips": [],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-type3-drawn.text.json",
+  "pages": [
+   "vector-type3-drawn.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 7,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.749,
+     "largestDifferenceY": 4.4
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "vector-type3-drawn.p1.png",
+  "vector-type3-drawn.text.json"
+ ]
+}

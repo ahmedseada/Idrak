@@ -1,0 +1,18 @@
+{
+ "pdfminer": [
+  "Cover\nSection 1\n",
+  "Summary\nSection 2\n",
+  "Sales\nSection 3\n",
+  "C\no\ns\nt\ns\nS\ne\nc\nt\ni\no\nn\n4\n \n",
+  "Staff\nSection 5\n",
+  "Outlook\nSection 6\n"
+ ],
+ "pdfium": [
+  "Cover\r\nSection 1",
+  "Summary\r\nSection 2",
+  "Sales\r\nSection 3",
+  "Section 4\r\nCosts",
+  "Staff\r\nSection 5",
+  "Outlook\r\nSection 6"
+ ]
+}

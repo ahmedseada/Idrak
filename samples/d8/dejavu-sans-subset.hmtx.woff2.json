@@ -1,0 +1,81 @@
+{
+ "schema": 1,
+ "name": "dejavu-sans-subset.hmtx.woff2",
+ "file": "dejavu-sans-subset.hmtx.woff2",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "dejavu-sans-subset.ttf as WOFF2 with the glyf, loca and hmtx transforms.",
+ "size": 21816,
+ "sha256": "0c9b7645a3970132aec4773f96be2de25c6b6dcba12c0245c232750499d79451",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/dejavu-sans-subset.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "Quarterly report: the office moves in May.",
+   "fi fl ffi office café 2024",
+   "AVATAR To Ta Wa",
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/dejavu-sans-subset.ttf",
+  "format": "woff2",
+  "derivation": "whole",
+  "outlines": "truetype",
+  "transforms": [
+   "glyf",
+   "loca",
+   "hmtx"
+  ]
+ },
+ "dump": "dejavu-sans-subset.hmtx.woff2.dump.json",
+ "shaping": "dejavu-sans-subset.hmtx.woff2.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "GDEF",
+    "GPOS",
+    "GSUB",
+    "OS/2",
+    "cmap",
+    "gasp",
+    "glyf",
+    "head",
+    "hhea",
+    "hmtx",
+    "loca",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": true,
+   "tolerance": 0.0,
+   "glyphsCompared": 566,
+   "comparedBy": "outline commands, exactly",
+   "largestOutlineDistance": 0.0,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 473,
+   "shapingDifferences": [],
+   "linesShaped": 5,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "dejavu-sans-subset.hmtx.woff2.dump.json",
+  "dejavu-sans-subset.hmtx.woff2.shaping.json"
+ ]
+}

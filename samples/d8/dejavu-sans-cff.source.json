@@ -1,0 +1,32 @@
+{
+ "schema": 1,
+ "name": "dejavu-sans-cff.source",
+ "file": null,
+ "kind": "font-source",
+ "phases": [
+  "D8"
+ ],
+ "description": "The repository's dejavu-sans-cff.otf as the reference font tools read it (the font itself is not copied).",
+ "size": 51920,
+ "sha256": "a243770caf142fbc3f78b82ebbbbe99bdc1e44ffa6ae0df3cbc8e8d1cd7f170a",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/dejavu-sans-cff.otf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "Quarterly report: the office moves in May.",
+   "fi fl ffi office café 2024",
+   "AVATAR To Ta Wa",
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء"
+  ],
+  "format": "opentype-cff",
+  "derivation": "source"
+ },
+ "dump": "dejavu-sans-cff.source.dump.json",
+ "shaping": "dejavu-sans-cff.source.shaping.json",
+ "files": [
+  "dejavu-sans-cff.source.dump.json",
+  "dejavu-sans-cff.source.shaping.json"
+ ]
+}

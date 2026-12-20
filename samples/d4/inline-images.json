@@ -1,0 +1,438 @@
+{
+ "schema": 1,
+ "name": "inline-images",
+ "file": "inline-images.pdf",
+ "kind": "images",
+ "phases": [
+  "D4"
+ ],
+ "description": "Inline images (BI ID EI) with abbreviated keys and names: ASCIIHex, Flate with a predictor, a stencil, Indexed by a named resource and in line, and raw data that holds ' EIQ'.",
+ "size": 1486,
+ "sha256": "17a761b0c7585e5343fa1452645cbab032a9baaccd7bef037b431d2c0e7519de",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1230,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 768,
+   "lengthWritten": 768,
+   "decodedLength": 1090,
+   "decodedSha256": "61e3432d799f7506b726e2281be955a54df6a86483819e3ddfcbed5797cd5bef",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Inline images",
+   "lines": [
+    {
+     "text": "Inline images",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Inline images",
+     "box": [
+      20.0,
+      12.102,
+      64.801,
+      10.175
+     ],
+     "origin": [
+      20.0,
+      20.0
+     ],
+     "end": [
+      84.801,
+      20.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": null,
+     "label": "grey 8-bit, /F /AHx",
+     "object": null,
+     "inline": true,
+     "pixelWidth": 16,
+     "pixelHeight": 8,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "ASCIIHexDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 128,
+     "samplesSha256": "ce3bfabca362355d2d37d7376a064f7639cd1e5801737f7c5eef841b3e57c373",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "ce3bfabca362355d2d37d7376a064f7639cd1e5801737f7c5eef841b3e57c373",
+      "tolerance": 0,
+      "file": "inline-images.p1.im1.png"
+     },
+     "ctm": [
+      90.0,
+      0.0,
+      0.0,
+      70.0,
+      20.0,
+      180.0
+     ],
+     "order": 1,
+     "inlineDictionary": "/W 16 /H 8 /CS /G /BPC 8 /F /AHx",
+     "box": [
+      20.0,
+      50.0,
+      90.0,
+      70.0
+     ]
+    },
+    {
+     "resource": null,
+     "label": "RGB 8-bit, /F /Fl with /DP Predictor 14",
+     "object": null,
+     "inline": true,
+     "pixelWidth": 12,
+     "pixelHeight": 6,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 216,
+     "samplesSha256": "3533637ec72d207595341c9a1453d88fcc61f772780e98c60843f9d2bfe0dcfb",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "3533637ec72d207595341c9a1453d88fcc61f772780e98c60843f9d2bfe0dcfb",
+      "tolerance": 0,
+      "file": "inline-images.p1.im2.png"
+     },
+     "ctm": [
+      90.0,
+      0.0,
+      0.0,
+      70.0,
+      150.0,
+      180.0
+     ],
+     "order": 2,
+     "inlineDictionary": "/W 12 /H 6 /CS /RGB /BPC 8 /F /Fl /DP <</Predictor 14 /Colors 3 /BitsPerComponent 8 /Columns 12>>",
+     "box": [
+      150.0,
+      50.0,
+      90.0,
+      70.0
+     ]
+    },
+    {
+     "resource": null,
+     "label": "stencil, /IM true, /D [1 0]",
+     "object": null,
+     "inline": true,
+     "pixelWidth": 16,
+     "pixelHeight": 16,
+     "bitsPerComponent": 1,
+     "colourSpace": null,
+     "components": 1,
+     "decode": [
+      1,
+      0
+     ],
+     "imageMask": true,
+     "encoding": "raw",
+     "filters": [],
+     "predictor": null,
+     "samplesLength": 32,
+     "samplesSha256": "91d7a9ac55a11d8469a837c7928c16c1669d53315eb302f901db005805804806",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "b97660dcd56484a3df7a4531301307b92b97bb08c61b9a7f6dc7f455d6e11e65",
+      "tolerance": 0,
+      "file": "inline-images.p1.im3.png"
+     },
+     "ctm": [
+      90.0,
+      0.0,
+      0.0,
+      70.0,
+      280.0,
+      180.0
+     ],
+     "order": 3,
+     "inlineDictionary": "/IM true /W 16 /H 16 /BPC 1 /D [1 0]",
+     "box": [
+      280.0,
+      50.0,
+      90.0,
+      70.0
+     ]
+    },
+    {
+     "resource": null,
+     "label": "Indexed 2-bit, /CS /CS0 from the resources",
+     "object": null,
+     "inline": true,
+     "pixelWidth": 10,
+     "pixelHeight": 10,
+     "bitsPerComponent": 2,
+     "colourSpace": [
+      "Indexed",
+      "DeviceRGB",
+      3
+     ],
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [],
+     "predictor": null,
+     "samplesLength": 30,
+     "samplesSha256": "4391d569bdd8a46dce815899ed64b46add8f34c6ab24912f11460e3db5496bf3",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "eae3880f666eea4a63092789d5f7ec26ecc17dc70fa9b04f5bcb01c2f4eaf048",
+      "tolerance": 0,
+      "file": "inline-images.p1.im4.png"
+     },
+     "ctm": [
+      90.0,
+      0.0,
+      0.0,
+      70.0,
+      20.0,
+      70.0
+     ],
+     "order": 4,
+     "inlineDictionary": "/W 10 /H 10 /CS /CS0 /BPC 2",
+     "box": [
+      20.0,
+      160.0,
+      90.0,
+      70.0
+     ]
+    },
+    {
+     "resource": null,
+     "label": "Indexed 1-bit, /CS [/I /RGB 1 <...>]",
+     "object": null,
+     "inline": true,
+     "pixelWidth": 9,
+     "pixelHeight": 7,
+     "bitsPerComponent": 1,
+     "colourSpace": [
+      "Indexed",
+      "DeviceRGB",
+      1
+     ],
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [],
+     "predictor": null,
+     "samplesLength": 14,
+     "samplesSha256": "7cf4e14570e74833412b81b42363da75a01c52f2fb91e5a8a4d11de2c07a1757",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "0e5ea878815ec7f63e323468100e0b72b713ae483011ca324bf31a13322a45da",
+      "tolerance": 0,
+      "file": "inline-images.p1.im5.png"
+     },
+     "ctm": [
+      90.0,
+      0.0,
+      0.0,
+      70.0,
+      150.0,
+      70.0
+     ],
+     "order": 5,
+     "inlineDictionary": "/W 9 /H 7 /CS [/I /RGB 1 <143CC8F0DC28>] /BPC 1",
+     "box": [
+      150.0,
+      160.0,
+      90.0,
+      70.0
+     ]
+    },
+    {
+     "resource": null,
+     "label": "grey raw data holding ' EIQ'",
+     "object": null,
+     "inline": true,
+     "pixelWidth": 20,
+     "pixelHeight": 4,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [],
+     "predictor": null,
+     "samplesLength": 80,
+     "samplesSha256": "99f9f4cf46accf163eaee27c7131b138501a57856a9909c9574f0ca9c65a7018",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "99f9f4cf46accf163eaee27c7131b138501a57856a9909c9574f0ca9c65a7018",
+      "tolerance": 0,
+      "file": "inline-images.p1.im6.png"
+     },
+     "ctm": [
+      90.0,
+      0.0,
+      0.0,
+      70.0,
+      280.0,
+      70.0
+     ],
+     "order": 6,
+     "inlineDictionary": "/W 20 /H 4 /CS /DeviceGray /BPC 8",
+     "box": [
+      280.0,
+      160.0,
+      90.0,
+      70.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "inline-images.text.json",
+  "pages": [
+   "inline-images.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "inline-images.p1.im1.png",
+  "inline-images.p1.im2.png",
+  "inline-images.p1.im3.png",
+  "inline-images.p1.im4.png",
+  "inline-images.p1.im5.png",
+  "inline-images.p1.im6.png",
+  "inline-images.p1.png",
+  "inline-images.text.json"
+ ]
+}

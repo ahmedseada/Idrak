@@ -1,0 +1,837 @@
+{
+ "schema": 1,
+ "name": "forms-flattened",
+ "file": "forms-flattened.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "forms-filled flattened: each widget's appearance (the on state for buttons) drawn into the page content at its Rect, no AcroForm, fields or widgets. It must look as forms-filled drawn with its fields (`reference.flatten` compares pdfium's two drawings).",
+ "size": 6146,
+ "sha256": "4cca9254dec0974a68fa4b99b7ee75926665db316c93301855b05ef95b3bfc85",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 5440,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     8,
+     10,
+     12,
+     14,
+     16,
+     17,
+     20,
+     21,
+     23,
+     24,
+     26,
+     27,
+     29,
+     31,
+     33,
+     35,
+     37,
+     39
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 136,
+   "lengthWritten": 136,
+   "decodedLength": 159,
+   "decodedSha256": "27b02dee7d1c1b38b880de216681744597536246b09f1385e0fd3862e02e6f19",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 172,
+   "lengthWritten": 172,
+   "decodedLength": 221,
+   "decodedSha256": "9549dba018585167e3847d0aa57560770d2d040178d86205a8b4f1a17c648087",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 151,
+   "lengthWritten": 151,
+   "decodedLength": 234,
+   "decodedSha256": "dbd60fd89fdcc6d480ea9ed1713ccb7bece24b26d9eaaa01e88ee5cc68d37d03",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 127,
+   "lengthWritten": 127,
+   "decodedLength": 149,
+   "decodedSha256": "24d5064ef908150b78ca18819d353ebb58ea62108b3f3ca3885d6082dd63e606",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 135,
+   "lengthWritten": 135,
+   "decodedLength": 163,
+   "decodedSha256": "a1c5d24ba9f418b75c2af1a73088ccd8afb0ae22025fc345875a59f29b3992df",
+   "note": null
+  },
+  {
+   "object": [
+    16,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "47a30710b404660cea5d5b6b9c179d3f065c5145d427035799ca16fc594762ce",
+   "note": null
+  },
+  {
+   "object": [
+    17,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    20,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "3c3cbaedde1ec70f4647f8290769e379d456b8587351053c9536347566f95361",
+   "note": null
+  },
+  {
+   "object": [
+    21,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    23,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "3c3cbaedde1ec70f4647f8290769e379d456b8587351053c9536347566f95361",
+   "note": null
+  },
+  {
+   "object": [
+    24,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    26,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "3c3cbaedde1ec70f4647f8290769e379d456b8587351053c9536347566f95361",
+   "note": null
+  },
+  {
+   "object": [
+    27,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    29,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 146,
+   "lengthWritten": 146,
+   "decodedLength": 204,
+   "decodedSha256": "74dac2170fb5a9fa3a9555e55a15061ce3e99e209f55d37d28b0bac19743886f",
+   "note": null
+  },
+  {
+   "object": [
+    31,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 170,
+   "lengthWritten": 170,
+   "decodedLength": 270,
+   "decodedSha256": "3187ab17c8d48fef4ca88c899d743f6dc61201a5d2218eda875b98fbe7225513",
+   "note": null
+  },
+  {
+   "object": [
+    33,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 129,
+   "lengthWritten": 129,
+   "decodedLength": 152,
+   "decodedSha256": "b77a07d7141dece7284bab96c60fd0858a174323333276ae92dcb8e3a752ca96",
+   "note": null
+  },
+  {
+   "object": [
+    35,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 43,
+   "lengthWritten": 43,
+   "decodedLength": 47,
+   "decodedSha256": "d32d8a924919f2abb5f866f98e05eb52f0e35557dd6235cf9a7db74589124b5e",
+   "note": null
+  },
+  {
+   "object": [
+    37,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 96,
+   "lengthWritten": 96,
+   "decodedLength": 100,
+   "decodedSha256": "8679a8ae534cfb8261bb34074aca4f53666129a293fa0a0fa591036ff283edc7",
+   "note": null
+  },
+  {
+   "object": [
+    39,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 265,
+   "lengthWritten": 265,
+   "decodedLength": 747,
+   "decodedSha256": "299cd3ab0db8b519607dd462b93c5a5a9ce6a0d54710f89e625c9adf7fdb7464",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 450,
+   "height": 780,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    450,
+    780
+   ],
+   "cropBox": [
+    0,
+    0,
+    450,
+    780
+   ],
+   "text": "Order form\nName\nComments\nPostcode\nPIN\nOrder reference\nNewsletter\nDelivery\nColour\nExtras\nCountry\nSignature",
+   "lines": [
+    {
+     "text": "Order form",
+     "direction": "ltr"
+    },
+    {
+     "text": "Name",
+     "direction": "ltr"
+    },
+    {
+     "text": "Comments",
+     "direction": "ltr"
+    },
+    {
+     "text": "Postcode",
+     "direction": "ltr"
+    },
+    {
+     "text": "PIN",
+     "direction": "ltr"
+    },
+    {
+     "text": "Order reference",
+     "direction": "ltr"
+    },
+    {
+     "text": "Newsletter",
+     "direction": "ltr"
+    },
+    {
+     "text": "Delivery",
+     "direction": "ltr"
+    },
+    {
+     "text": "Colour",
+     "direction": "ltr"
+    },
+    {
+     "text": "Extras",
+     "direction": "ltr"
+    },
+    {
+     "text": "Country",
+     "direction": "ltr"
+    },
+    {
+     "text": "Signature",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Order form",
+     "box": [
+      30.0,
+      26.666,
+      62.842,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      92.842,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Name",
+     "box": [
+      30.0,
+      68.82,
+      26.67,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      76.0
+     ],
+     "end": [
+      56.67,
+      76.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Comments",
+     "box": [
+      30.0,
+      128.82,
+      48.34,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      136.0
+     ],
+     "end": [
+      78.34,
+      136.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Postcode",
+     "box": [
+      30.0,
+      188.82,
+      41.69,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      196.0
+     ],
+     "end": [
+      71.69,
+      196.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "PIN",
+     "box": [
+      30.0,
+      220.82,
+      16.67,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      228.0
+     ],
+     "end": [
+      46.67,
+      228.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "Order reference",
+     "box": [
+      30.0,
+      252.82,
+      70.58,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      260.0
+     ],
+     "end": [
+      100.58,
+      260.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 6,
+     "text": "Newsletter",
+     "box": [
+      30.0,
+      284.82,
+      47.23,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      292.0
+     ],
+     "end": [
+      77.23,
+      292.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 7,
+     "text": "Delivery",
+     "box": [
+      30.0,
+      316.82,
+      36.11,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      324.0
+     ],
+     "end": [
+      66.11,
+      324.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 8,
+     "text": "Colour",
+     "box": [
+      30.0,
+      368.82,
+      29.45,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      376.0
+     ],
+     "end": [
+      59.45,
+      376.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 9,
+     "text": "Extras",
+     "box": [
+      30.0,
+      438.82,
+      28.34,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      446.0
+     ],
+     "end": [
+      58.34,
+      446.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 10,
+     "text": "Country",
+     "box": [
+      30.0,
+      498.82,
+      35.01,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      506.0
+     ],
+     "end": [
+      65.01,
+      506.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 11,
+     "text": "Signature",
+     "box": [
+      30.0,
+      568.82,
+      42.8,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      576.0
+     ],
+     "end": [
+      72.8,
+      576.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [],
+ "form": {
+  "flattenedFrom": "forms-filled",
+  "needAppearances": false,
+  "appearances": true,
+  "xfa": null
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-flattened.text.json",
+  "pages": [
+   "forms-flattened.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 19,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 12,
+     "runs": 12,
+     "largestDifferenceX": 0.14,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": false
+  },
+  "flatten": {
+   "comparedWith": "forms-filled.p1.png",
+   "largestDifference": 85,
+   "differingPixels": 7558,
+   "pixels": 677500,
+   "note": "glyph edges only: pdfium anti-aliases text in widget appearances differently"
+  }
+ },
+ "files": [
+  "forms-flattened.p1.png",
+  "forms-flattened.text.json"
+ ]
+}

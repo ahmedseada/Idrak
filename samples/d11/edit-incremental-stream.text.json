@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Release notes\nVersion 3.0 adds export to CSV.\n",
+  "Known issues\nLarge imports are fast since 3.0.1.\n"
+ ],
+ "pdfium": [
+  "Release notes\r\nVersion 3.0 adds export to CSV.",
+  "Known issues\r\nLarge imports are fast since 3.0.1."
+ ]
+}

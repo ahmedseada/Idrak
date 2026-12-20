@@ -1,0 +1,859 @@
+{
+ "schema": 1,
+ "name": "split-source",
+ "file": "split-source.pdf",
+ "kind": "split",
+ "phases": [
+  "D11"
+ ],
+ "description": "Six pages to split (page 4 turned by /Rotate 90): `split` gives the parts asked and each part's pages, text and rotations.",
+ "size": 2193,
+ "sha256": "47c1b79e874a3ca4eac538d910f5cbc919a8aa1ff0fa859cc7ba4767901bf97b",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 6
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1735,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 62,
+   "lengthWritten": 62,
+   "decodedLength": 61,
+   "decodedSha256": "907a98fe17c546faa160bcdbd0144a1f95fd778fcfb8e9f25bd75b19b0f49812",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 63,
+   "lengthWritten": 63,
+   "decodedLength": 63,
+   "decodedSha256": "b9f7bd56b171094b955d0d0a485615d80e4a186f53b6c4ee98c93d4c176ef56d",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 61,
+   "lengthWritten": 61,
+   "decodedLength": 61,
+   "decodedSha256": "f30ae52feebc69370cf586a6175602ebfa065b7316631558bf3429bbfb687b68",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 62,
+   "lengthWritten": 62,
+   "decodedLength": 61,
+   "decodedSha256": "5c9c1fa364cd3b2dee22e8823f5a8105104c54501670c7b9c7fdd978c8c5a086",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 61,
+   "lengthWritten": 61,
+   "decodedLength": 61,
+   "decodedSha256": "b7b04771bfa99197d8258999bfc9119664c92f55ae2737a2430beacff8cd5b05",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 64,
+   "lengthWritten": 64,
+   "decodedLength": 63,
+   "decodedSha256": "33ca744761572e89f4dbd74a37045e498507f18c81fed2b879656822e2fafd39",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Cover\nSection 1",
+   "lines": [
+    {
+     "text": "Cover",
+     "direction": "ltr"
+    },
+    {
+     "text": "Section 1",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Cover",
+     "box": [
+      40.0,
+      39.948,
+      37.338,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      77.338,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Section 1",
+     "box": [
+      40.0,
+      60.948,
+      58.366,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      98.366,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Summary\nSection 2",
+   "lines": [
+    {
+     "text": "Summary",
+     "direction": "ltr"
+    },
+    {
+     "text": "Section 2",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Summary",
+     "box": [
+      40.0,
+      39.948,
+      59.892,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      99.892,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Section 2",
+     "box": [
+      40.0,
+      60.948,
+      58.366,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      98.366,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Sales\nSection 3",
+   "lines": [
+    {
+     "text": "Sales",
+     "direction": "ltr"
+    },
+    {
+     "text": "Section 3",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Sales",
+     "box": [
+      40.0,
+      39.948,
+      35.014,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      75.014,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Section 3",
+     "box": [
+      40.0,
+      60.948,
+      58.366,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      98.366,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 3,
+   "width": 300,
+   "height": 420,
+   "rotation": 90,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Costs\nSection 4",
+   "lines": [
+    {
+     "text": "Costs",
+     "direction": "ltr"
+    },
+    {
+     "text": "Section 4",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Costs",
+     "box": [
+      367.102,
+      40.0,
+      12.95,
+      35.784
+     ],
+     "origin": [
+      370.0,
+      40.0
+     ],
+     "end": [
+      370.0,
+      75.784
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    },
+    {
+     "order": 1,
+     "text": "Section 4",
+     "box": [
+      346.102,
+      40.0,
+      12.95,
+      58.366
+     ],
+     "origin": [
+      349.0,
+      40.0
+     ],
+     "end": [
+      349.0,
+      98.366
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 4,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Staff\nSection 5",
+   "lines": [
+    {
+     "text": "Staff",
+     "direction": "ltr"
+    },
+    {
+     "text": "Section 5",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Staff",
+     "box": [
+      40.0,
+      39.948,
+      28.798,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      68.798,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Section 5",
+     "box": [
+      40.0,
+      60.948,
+      58.366,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      98.366,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 5,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Outlook\nSection 6",
+   "lines": [
+    {
+     "text": "Outlook",
+     "direction": "ltr"
+    },
+    {
+     "text": "Section 6",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Outlook",
+     "box": [
+      40.0,
+      39.948,
+      48.244,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      88.244,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Section 6",
+     "box": [
+      40.0,
+      60.948,
+      58.366,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      98.366,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "split": {
+  "parts": [
+   {
+    "pages": [
+     0,
+     1
+    ],
+    "text": [
+     "Cover\nSection 1",
+     "Summary\nSection 2"
+    ],
+    "rotations": [
+     0,
+     0
+    ]
+   },
+   {
+    "pages": [
+     2,
+     3,
+     4
+    ],
+    "text": [
+     "Sales\nSection 3",
+     "Costs\nSection 4",
+     "Staff\nSection 5"
+    ],
+    "rotations": [
+     0,
+     90,
+     0
+    ]
+   },
+   {
+    "pages": [
+     5
+    ],
+    "text": [
+     "Outlook\nSection 6"
+    ],
+    "rotations": [
+     0
+    ]
+   }
+  ]
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "split-source.text.json",
+  "pages": [
+   "split-source.p1.png",
+   "split-source.p2.png",
+   "split-source.p3.png",
+   "split-source.p4.png",
+   "split-source.p5.png",
+   "split-source.p6.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 6,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 6
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 6,
+   "rendered": 6,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.196,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 1,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 2,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 3,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 2.618,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 4,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.49,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 5,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "split": {
+   "tool": "qpdf (pikepdf) pages appended to a new file",
+   "parts": [
+    {
+     "pages": [
+      0,
+      1
+     ],
+     "matches": true
+    },
+    {
+     "pages": [
+      2,
+      3,
+      4
+     ],
+     "matches": true
+    },
+    {
+     "pages": [
+      5
+     ],
+     "matches": true
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "split-source.p1.png",
+  "split-source.p2.png",
+  "split-source.p3.png",
+  "split-source.p4.png",
+  "split-source.p5.png",
+  "split-source.p6.png",
+  "split-source.text.json"
+ ]
+}

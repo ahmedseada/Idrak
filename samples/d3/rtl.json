@@ -1,0 +1,264 @@
+{
+ "schema": 1,
+ "name": "rtl",
+ "file": "rtl.pdf",
+ "kind": "rtl",
+ "phases": [
+  "D3"
+ ],
+ "description": "Right-to-left lines (generic Arabic business text) in Amiri, shaped by HarfBuzz to contextual forms (Amiri draws lam-alef as two glyphs; mixed-direction's DejaVu Sans makes it one), written in visual order, right aligned; the line text is logical.",
+ "size": 9066,
+ "sha256": "490c2ef75a06da3aabd1060e2b9a54c52e567848c24fc6b40d5948672acc045b",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 8728,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 6736,
+   "lengthWritten": 6736,
+   "decodedLength": 15176,
+   "decodedSha256": "6fc8a7bffac7e0f00eb9a5dff597be2648653e536d65006c33f6862c08fdfe91",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 431,
+   "lengthWritten": 431,
+   "decodedLength": 933,
+   "decodedSha256": "c6aaf430eb2c0ed88dc7e776d7b37b77ec58167f38e74243160ffa05fe8d4f3b",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 193,
+   "lengthWritten": 193,
+   "decodedLength": 391,
+   "decodedSha256": "ce6ee0c2c2dee546ebc6afec975e6875419453367470a8c9e0a8208dcd761cfa",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "تقرير المبيعات الشهري\nاجتماع الفريق يوم الثلاثاء\nتم شحن الطلبات إلى العملاء",
+   "lines": [
+    {
+     "text": "تقرير المبيعات الشهري",
+     "direction": "rtl"
+    },
+    {
+     "text": "اجتماع الفريق يوم الثلاثاء",
+     "direction": "rtl"
+    },
+    {
+     "text": "تم شحن الطلبات إلى العملاء",
+     "direction": "rtl"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "يرهشلا تاعيبملا ريرقت",
+     "box": [
+      252.2,
+      37.52,
+      137.8,
+      35.16
+     ],
+     "origin": [
+      252.2,
+      60.0
+     ],
+     "end": [
+      390.0,
+      60.0
+     ],
+     "fontSize": 20.0,
+     "font": "HSLJQR+Amiri-Regular",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 1124.0,
+     "descent": -634.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "ءاثالثلا موي قيرفلا عامتجا",
+     "box": [
+      225.04,
+      77.52,
+      164.96,
+      35.16
+     ],
+     "origin": [
+      225.04,
+      100.0
+     ],
+     "end": [
+      390.0,
+      100.0
+     ],
+     "fontSize": 20.0,
+     "font": "HSLJQR+Amiri-Regular",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 1124.0,
+     "descent": -634.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "ءالمعلا ىلإ تابلطلا نحش مت",
+     "box": [
+      213.14,
+      117.52,
+      176.86,
+      35.16
+     ],
+     "origin": [
+      213.14,
+      140.0
+     ],
+     "end": [
+      390.0,
+      140.0
+     ],
+     "fontSize": 20.0,
+     "font": "HSLJQR+Amiri-Regular",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 1124.0,
+     "descent": -634.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "rtl.text.json",
+  "pages": [
+   "rtl.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.2,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "rtl.p1.png",
+  "rtl.text.json"
+ ]
+}

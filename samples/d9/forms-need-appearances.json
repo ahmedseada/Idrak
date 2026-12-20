@@ -1,0 +1,1272 @@
+{
+ "schema": 1,
+ "name": "forms-need-appearances",
+ "file": "forms-need-appearances.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "The filled form with /NeedAppearances true and no appearance streams for its text, choice, push button and signature fields: a reader that draws them must make their appearances from the values (pdfium does, with its form environment). Check boxes and radio buttons keep theirs, as real files do: their on states' names live in them.",
+ "size": 5974,
+ "sha256": "62f248dcf60d0d9956b8c0481b7e308e36bcd1728abd7656e4358159b15604c6",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 5216,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "47a30710b404660cea5d5b6b9c179d3f065c5145d427035799ca16fc594762ce",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "3c3cbaedde1ec70f4647f8290769e379d456b8587351053c9536347566f95361",
+   "note": null
+  },
+  {
+   "object": [
+    16,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    18,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "3c3cbaedde1ec70f4647f8290769e379d456b8587351053c9536347566f95361",
+   "note": null
+  },
+  {
+   "object": [
+    19,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    21,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 102,
+   "lengthWritten": 102,
+   "decodedLength": 126,
+   "decodedSha256": "3c3cbaedde1ec70f4647f8290769e379d456b8587351053c9536347566f95361",
+   "note": null
+  },
+  {
+   "object": [
+    22,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 70,
+   "decodedSha256": "b7a05ca81aa2f9651f338003fe5daa62d1c2f7cee909b70a33d15683e6c2353b",
+   "note": null
+  },
+  {
+   "object": [
+    30,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 165,
+   "lengthWritten": 165,
+   "decodedLength": 308,
+   "decodedSha256": "5a5bd4e0ee2d01120c53956e0b95d26cae6299544f44fa4e53a8c486fcb6c3a0",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 450,
+   "height": 780,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    450,
+    780
+   ],
+   "cropBox": [
+    0,
+    0,
+    450,
+    780
+   ],
+   "text": "Order form\nName\nComments\nPostcode\nPIN\nOrder reference\nNewsletter\nDelivery\nColour\nExtras\nCountry\nSignature",
+   "lines": [
+    {
+     "text": "Order form",
+     "direction": "ltr"
+    },
+    {
+     "text": "Name",
+     "direction": "ltr"
+    },
+    {
+     "text": "Comments",
+     "direction": "ltr"
+    },
+    {
+     "text": "Postcode",
+     "direction": "ltr"
+    },
+    {
+     "text": "PIN",
+     "direction": "ltr"
+    },
+    {
+     "text": "Order reference",
+     "direction": "ltr"
+    },
+    {
+     "text": "Newsletter",
+     "direction": "ltr"
+    },
+    {
+     "text": "Delivery",
+     "direction": "ltr"
+    },
+    {
+     "text": "Colour",
+     "direction": "ltr"
+    },
+    {
+     "text": "Extras",
+     "direction": "ltr"
+    },
+    {
+     "text": "Country",
+     "direction": "ltr"
+    },
+    {
+     "text": "Signature",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Order form",
+     "box": [
+      30.0,
+      26.666,
+      62.842,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      92.842,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Name",
+     "box": [
+      30.0,
+      68.82,
+      26.67,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      76.0
+     ],
+     "end": [
+      56.67,
+      76.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Comments",
+     "box": [
+      30.0,
+      128.82,
+      48.34,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      136.0
+     ],
+     "end": [
+      78.34,
+      136.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Postcode",
+     "box": [
+      30.0,
+      188.82,
+      41.69,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      196.0
+     ],
+     "end": [
+      71.69,
+      196.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "PIN",
+     "box": [
+      30.0,
+      220.82,
+      16.67,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      228.0
+     ],
+     "end": [
+      46.67,
+      228.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "Order reference",
+     "box": [
+      30.0,
+      252.82,
+      70.58,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      260.0
+     ],
+     "end": [
+      100.58,
+      260.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 6,
+     "text": "Newsletter",
+     "box": [
+      30.0,
+      284.82,
+      47.23,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      292.0
+     ],
+     "end": [
+      77.23,
+      292.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 7,
+     "text": "Delivery",
+     "box": [
+      30.0,
+      316.82,
+      36.11,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      324.0
+     ],
+     "end": [
+      66.11,
+      324.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 8,
+     "text": "Colour",
+     "box": [
+      30.0,
+      368.82,
+      29.45,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      376.0
+     ],
+     "end": [
+      59.45,
+      376.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 9,
+     "text": "Extras",
+     "box": [
+      30.0,
+      438.82,
+      28.34,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      446.0
+     ],
+     "end": [
+      58.34,
+      446.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 10,
+     "text": "Country",
+     "box": [
+      30.0,
+      498.82,
+      35.01,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      506.0
+     ],
+     "end": [
+      65.01,
+      506.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 11,
+     "text": "Signature",
+     "box": [
+      30.0,
+      568.82,
+      42.8,
+      9.25
+     ],
+     "origin": [
+      30.0,
+      576.0
+     ],
+     "end": [
+      72.8,
+      576.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [
+  {
+   "name": "name",
+   "partialName": "name",
+   "kind": "text",
+   "value": "Alex Morgan",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "required"
+   ],
+   "flagsValue": 2,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": "Full name",
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      64,
+      250,
+      20
+     ],
+     "rect": [
+      150,
+      696,
+      400,
+      716
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Alex Morgan"
+    }
+   ]
+  },
+  {
+   "name": "comments",
+   "partialName": "comments",
+   "kind": "text",
+   "value": "Please deliver after 10 am.\nCall the front desk on arrival.",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "multiline"
+   ],
+   "flagsValue": 4096,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      120,
+      250,
+      50
+     ],
+     "rect": [
+      150,
+      610,
+      400,
+      660
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Please deliver after 10 am.\nCall the front desk on arrival."
+    }
+   ]
+  },
+  {
+   "name": "postcode",
+   "partialName": "postcode",
+   "kind": "text",
+   "value": "AB1234",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "comb"
+   ],
+   "flagsValue": 16777216,
+   "maxLength": 6,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      184,
+      120,
+      20
+     ],
+     "rect": [
+      150,
+      576,
+      270,
+      596
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "AB1234"
+    }
+   ]
+  },
+  {
+   "name": "pin",
+   "partialName": "pin",
+   "kind": "text",
+   "value": "4821",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "password"
+   ],
+   "flagsValue": 8192,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      216,
+      80,
+      20
+     ],
+     "rect": [
+      150,
+      544,
+      230,
+      564
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "****"
+    }
+   ]
+  },
+  {
+   "name": "reference",
+   "partialName": "reference",
+   "kind": "text",
+   "value": "PO-2024-17",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "readOnly"
+   ],
+   "flagsValue": 1,
+   "maxLength": 10,
+   "alignment": "right",
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      248,
+      150,
+      20
+     ],
+     "rect": [
+      150,
+      512,
+      300,
+      532
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "PO-2024-17"
+    }
+   ]
+  },
+  {
+   "name": "newsletter",
+   "partialName": "newsletter",
+   "kind": "checkbox",
+   "value": "Yes",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": null,
+   "font": "ZaDb",
+   "fontSize": 0,
+   "tooltip": "Send me the monthly newsletter",
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      284,
+      16,
+      16
+     ],
+     "rect": [
+      150,
+      480,
+      166,
+      496
+     ],
+     "state": "Yes",
+     "onState": "Yes",
+     "hasAppearance": true,
+     "appearanceText": null
+    }
+   ]
+  },
+  {
+   "name": "delivery",
+   "partialName": "delivery",
+   "kind": "radio",
+   "value": "Express",
+   "values": null,
+   "defaultValue": null,
+   "options": [
+    {
+     "export": "Standard",
+     "display": "Standard"
+    },
+    {
+     "export": "Express",
+     "display": "Express"
+    },
+    {
+     "export": "Pickup",
+     "display": "Pickup"
+    }
+   ],
+   "selected": [
+    1
+   ],
+   "flags": [
+    "noToggleToOff",
+    "radio"
+   ],
+   "flagsValue": 49152,
+   "maxLength": null,
+   "alignment": null,
+   "font": "ZaDb",
+   "fontSize": 0,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      316,
+      16,
+      16
+     ],
+     "rect": [
+      150,
+      448,
+      166,
+      464
+     ],
+     "state": "Off",
+     "onState": "Standard",
+     "hasAppearance": true,
+     "appearanceText": null
+    },
+    {
+     "page": 0,
+     "box": [
+      230,
+      316,
+      16,
+      16
+     ],
+     "rect": [
+      230,
+      448,
+      246,
+      464
+     ],
+     "state": "Express",
+     "onState": "Express",
+     "hasAppearance": true,
+     "appearanceText": null
+    },
+    {
+     "page": 0,
+     "box": [
+      310,
+      316,
+      16,
+      16
+     ],
+     "rect": [
+      310,
+      448,
+      326,
+      464
+     ],
+     "state": "Off",
+     "onState": "Pickup",
+     "hasAppearance": true,
+     "appearanceText": null
+    }
+   ]
+  },
+  {
+   "name": "colour",
+   "partialName": "colour",
+   "kind": "list",
+   "value": "Green",
+   "values": null,
+   "defaultValue": null,
+   "options": [
+    {
+     "export": "Red",
+     "display": "Red"
+    },
+    {
+     "export": "Green",
+     "display": "Green"
+    },
+    {
+     "export": "Blue",
+     "display": "Blue"
+    }
+   ],
+   "selected": [
+    1
+   ],
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      360,
+      110,
+      50
+     ],
+     "rect": [
+      150,
+      370,
+      260,
+      420
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": null
+    }
+   ]
+  },
+  {
+   "name": "extras",
+   "partialName": "extras",
+   "kind": "list",
+   "value": null,
+   "values": [
+    "gift",
+    "express"
+   ],
+   "defaultValue": null,
+   "options": [
+    {
+     "export": "gift",
+     "display": "Gift wrap"
+    },
+    {
+     "export": "card",
+     "display": "Greeting card"
+    },
+    {
+     "export": "express",
+     "display": "Express handling"
+    }
+   ],
+   "selected": [
+    0,
+    2
+   ],
+   "flags": [
+    "multiSelect"
+   ],
+   "flagsValue": 2097152,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      430,
+      150,
+      50
+     ],
+     "rect": [
+      150,
+      300,
+      300,
+      350
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": null
+    }
+   ]
+  },
+  {
+   "name": "country",
+   "partialName": "country",
+   "kind": "combo",
+   "value": "Japan",
+   "values": null,
+   "defaultValue": null,
+   "options": [
+    {
+     "export": "Canada",
+     "display": "Canada"
+    },
+    {
+     "export": "France",
+     "display": "France"
+    },
+    {
+     "export": "Japan",
+     "display": "Japan"
+    }
+   ],
+   "selected": [
+    2
+   ],
+   "flags": [
+    "combo"
+   ],
+   "flagsValue": 131072,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      494,
+      150,
+      20
+     ],
+     "rect": [
+      150,
+      266,
+      300,
+      286
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Japan"
+    }
+   ]
+  },
+  {
+   "name": "signature",
+   "partialName": "signature",
+   "kind": "signature",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": null,
+   "font": null,
+   "fontSize": null,
+   "tooltip": null,
+   "inherited": [],
+   "signed": false,
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      560,
+      200,
+      50
+     ],
+     "rect": [
+      150,
+      170,
+      350,
+      220
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": null
+    }
+   ]
+  },
+  {
+   "name": "reset",
+   "partialName": "reset",
+   "kind": "pushbutton",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [
+    "pushbutton"
+   ],
+   "flagsValue": 65536,
+   "maxLength": null,
+   "alignment": null,
+   "font": "Helv",
+   "fontSize": 11,
+   "tooltip": null,
+   "inherited": [],
+   "action": "ResetForm",
+   "caption": "Reset form",
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      300,
+      644,
+      100,
+      26
+     ],
+     "rect": [
+      300,
+      110,
+      400,
+      136
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": false,
+     "appearanceText": "Reset form"
+    }
+   ]
+  }
+ ],
+ "form": {
+  "needAppearances": true,
+  "appearances": false,
+  "xfa": null
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-need-appearances.text.json",
+  "pages": [
+   "forms-need-appearances.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 9,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 12,
+     "runs": 12,
+     "largestDifferenceX": 0.14,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 14,
+   "problems": []
+  }
+ },
+ "files": [
+  "forms-need-appearances.p1.png",
+  "forms-need-appearances.text.json"
+ ]
+}

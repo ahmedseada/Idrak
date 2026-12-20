@@ -1,0 +1,16 @@
+{
+ "pdfminer": [
+  "Page A\n",
+  "P\na\ng\ne\nB\n \n",
+  "Page C\n",
+  "Page D\n",
+  "Page E\n"
+ ],
+ "pdfium": [
+  "Page A",
+  "Page B",
+  "Page C",
+  "Page D",
+  "Page E"
+ ]
+}

@@ -1,0 +1,340 @@
+{
+ "schema": 1,
+ "name": "merge-a",
+ "file": "merge-a.pdf",
+ "kind": "merge",
+ "phases": [
+  "D11"
+ ],
+ "description": "Two pages whose resources are inherited from the page tree: /F1 (Helvetica), /Im1 (an image), /GS1 (ca 1.0); merge-a and merge-b use the same names for different objects.",
+ "size": 1944,
+ "sha256": "353662d6c09d35bd15a9bb62c79b0a456c52eb3d513e41531dd221172a524ef5",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1606,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    4,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 587,
+   "lengthWritten": 587,
+   "decodedLength": 576,
+   "decodedSha256": "41ce32bf6e069ac23869a3f5376bd1c2b9f24e1acf1304eff7442ebecf3bf73f",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 110,
+   "lengthWritten": 110,
+   "decodedLength": 116,
+   "decodedSha256": "319a0bc4b19058fcb03f43004691684d53abb65124102924d49bf291ee52802c",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 114,
+   "lengthWritten": 114,
+   "decodedLength": 120,
+   "decodedSha256": "9d65a4b33f5ab9ea210dae3f9e2f671ef5613e7db0fd84feaee20a0c63b52cd9",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Sales report\nPage 1 of merge-a",
+   "lines": [
+    {
+     "text": "Sales report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Page 1 of merge-a",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Sales report",
+     "box": [
+      40.0,
+      39.948,
+      75.474,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      115.474,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Page 1 of merge-a",
+     "box": [
+      40.0,
+      60.948,
+      115.948,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      155.948,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Regional figures\nPage 2 of merge-a",
+   "lines": [
+    {
+     "text": "Regional figures",
+     "direction": "ltr"
+    },
+    {
+     "text": "Page 2 of merge-a",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Regional figures",
+     "box": [
+      40.0,
+      39.948,
+      101.15,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      50.0
+     ],
+     "end": [
+      141.15,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Page 2 of merge-a",
+     "box": [
+      40.0,
+      60.948,
+      115.948,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      71.0
+     ],
+     "end": [
+      155.948,
+      71.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "resources": {
+  "inheritedFromPageTree": true,
+  "F1": "Helvetica",
+  "Im1": "41ce32bf6e069ac23869a3f5376bd1c2b9f24e1acf1304eff7442ebecf3bf73f",
+  "GS1": {
+   "ca": 1.0
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "merge-a.text.json",
+  "pages": [
+   "merge-a.p1.png",
+   "merge-a.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 1,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "merge-a.p1.png",
+  "merge-a.p2.png",
+  "merge-a.text.json"
+ ]
+}

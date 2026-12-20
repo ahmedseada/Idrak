@@ -1,0 +1,286 @@
+{
+ "schema": 1,
+ "name": "cidtogidmap-stream",
+ "file": "cidtogidmap-stream.pdf",
+ "kind": "type0",
+ "phases": [
+  "D3"
+ ],
+ "description": "Composite fonts whose CIDs are not glyph ids (CID = the character's code point, a CIDToGIDMap stream gives the glyph): one with a ToUnicode CMap (bfrange), one without (CID to glyph through the map, then the embedded cmap reversed).",
+ "size": 6012,
+ "sha256": "ec2ef81171fef597ee74dd91ea67860a20c1731174ceacb27a89f20ccfed0c4a",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 5554,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1492,
+   "lengthWritten": 1492,
+   "decodedLength": 2640,
+   "decodedSha256": "e8be390339396ab018c456967be36a8b7b4c4d1ecfbe3d726a29bafbf4ca3753",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 46,
+   "lengthWritten": 46,
+   "decodedLength": 234,
+   "decodedSha256": "b181203999f4d7b1277d4407e0d0b8cf21dad51a610fb17f7c8e7781a6a0a8c6",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 277,
+   "lengthWritten": 277,
+   "decodedLength": 537,
+   "decodedSha256": "6b3c5d8b4cc31d91290cbeab5d58494d625a61f8df535448b531c701028c10d0",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1619,
+   "lengthWritten": 1619,
+   "decodedLength": 2696,
+   "decodedSha256": "09cfb7f6d452e6bc932917d15d7fe959e700c3d6ca7b23ac835557011bed4725",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 45,
+   "lengthWritten": 45,
+   "decodedLength": 244,
+   "decodedSha256": "ddc58cc0ff7904e886ed9b7d346271f5e684aa58f4ce9de73ded97b680646f14",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 129,
+   "lengthWritten": 129,
+   "decodedLength": 254,
+   "decodedSha256": "c29bf97ce060801df99eecdbbbb845f7527b1a6e4462b0fb059de3e06d372afb",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Shipping label printed\nReturns processed today",
+   "lines": [
+    {
+     "text": "Shipping label printed",
+     "direction": "ltr"
+    },
+    {
+     "text": "Returns processed today",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Shipping label printed",
+     "box": [
+      30.0,
+      37.008,
+      154.266,
+      16.296
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      184.266,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "YIFDFF+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Returns processed today",
+     "box": [
+      30.0,
+      65.008,
+      174.958,
+      16.296
+     ],
+     "origin": [
+      30.0,
+      78.0
+     ],
+     "end": [
+      204.958,
+      78.0
+     ],
+     "fontSize": 14.0,
+     "font": "JZBMEE+DejaVuSans",
+     "fontResource": "F2",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "cidtogidmap-stream.text.json",
+  "pages": [
+   "cidtogidmap-stream.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "cidtogidmap-stream.p1.png",
+  "cidtogidmap-stream.text.json"
+ ]
+}

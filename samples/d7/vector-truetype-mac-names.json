@@ -1,0 +1,593 @@
+{
+ "schema": 1,
+ "name": "vector-truetype-mac-names",
+ "file": "vector-truetype-mac-names.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Two simple TrueType fonts (/WinAnsiEncoding, not symbolic) whose cmaps map the space alone, so each code's glyph is found by its name in the program's `post` table (ISO 32000-2, 9.6.5.4): one of format 1 (the standard Macintosh order, .notdef to z) and one of format 2 naming the same glyphs, in reverse, by their standard indices. The text is the encoding's (its glyph names).",
+ "size": 13196,
+ "sha256": "c2456e434c357b19b26dfc1567b57e7e3c1e143b59cf3dfdbe7bdae1a401f7a3",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 12837,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 5447,
+   "lengthWritten": 5447,
+   "decodedLength": 7640,
+   "decodedSha256": "b1f50e6dfcc1c2bc9a39efe61b16f630a20d6a9656ddb8fdb2e7237dbabb5725",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 5561,
+   "lengthWritten": 5561,
+   "decodedLength": 7760,
+   "decodedSha256": "06e201eb681f06537c8fa5f51165f51f206493bf3f4c37c4657e8e59a9087e53",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 187,
+   "lengthWritten": 187,
+   "decodedLength": 342,
+   "decodedSha256": "fb27cf1f3775b09293c54b3adeb90bf3c35f56f099dd7f308f664dd14e8c5e99",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "Post format 1: delivery on time, 2026.\nQuarterly report, page 7 of 12.\nPost format 2: the budget is approved.\nNew office in May (room 4B).",
+   "lines": [
+    {
+     "text": "Post format 1: delivery on time, 2026.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Quarterly report, page 7 of 12.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Post format 2: the budget is approved.",
+     "direction": "ltr"
+    },
+    {
+     "text": "New office in May (room 4B).",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Post format 1: delivery on time, 2026.",
+     "box": [
+      20.0,
+      39.584,
+      419.408,
+      25.608
+     ],
+     "origin": [
+      20.0,
+      60.0
+     ],
+     "end": [
+      439.408,
+      60.0
+     ],
+     "fontSize": 22.0,
+     "font": "VLOFSL+MacNamesOne",
+     "fontResource": "F1",
+     "fontKind": "truetype",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.2,
+       0.45
+      ],
+      "rgb": [
+       26,
+       51,
+       115
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 1,
+     "text": "Quarterly report, page 7 of 12.",
+     "box": [
+      20.0,
+      83.296,
+      277.29,
+      20.952
+     ],
+     "origin": [
+      20.0,
+      100.0
+     ],
+     "end": [
+      297.29,
+      100.0
+     ],
+     "fontSize": 18.0,
+     "font": "VLOFSL+MacNamesOne",
+     "fontResource": "F1",
+     "fontKind": "truetype",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.2,
+       0.45
+      ],
+      "rgb": [
+       26,
+       51,
+       115
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 2,
+     "text": "Post format 2: the budget is approved.",
+     "box": [
+      20.0,
+      149.584,
+      427.13,
+      25.608
+     ],
+     "origin": [
+      20.0,
+      170.0
+     ],
+     "end": [
+      447.13,
+      170.0
+     ],
+     "fontSize": 22.0,
+     "font": "GSBBAF+MacNamesTwo",
+     "fontResource": "F2",
+     "fontKind": "truetype",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.2,
+       0.45
+      ],
+      "rgb": [
+       26,
+       51,
+       115
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 3,
+     "text": "New office in May (room 4B).",
+     "box": [
+      20.0,
+      193.296,
+      261.702,
+      20.952
+     ],
+     "origin": [
+      20.0,
+      210.0
+     ],
+     "end": [
+      281.702,
+      210.0
+     ],
+     "fontSize": 18.0,
+     "font": "GSBBAF+MacNamesTwo",
+     "fontResource": "F2",
+     "fontKind": "truetype",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.2,
+       0.45
+      ],
+      "rgb": [
+       26,
+       51,
+       115
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [],
+   "clips": [],
+   "shadings": [],
+   "glyphIds": [
+    {
+     "text": "Post format 1: delivery on time, 2026.",
+     "font": "F1",
+     "glyphs": [
+      51,
+      82,
+      86,
+      87,
+      3,
+      73,
+      82,
+      85,
+      80,
+      68,
+      87,
+      3,
+      20,
+      29,
+      3,
+      71,
+      72,
+      79,
+      76,
+      89,
+      72,
+      85,
+      92,
+      3,
+      82,
+      81,
+      3,
+      87,
+      76,
+      80,
+      72,
+      15,
+      3,
+      21,
+      19,
+      21,
+      25,
+      17
+     ]
+    },
+    {
+     "text": "Quarterly report, page 7 of 12.",
+     "font": "F1",
+     "glyphs": [
+      52,
+      88,
+      68,
+      85,
+      87,
+      72,
+      85,
+      79,
+      92,
+      3,
+      85,
+      72,
+      83,
+      82,
+      85,
+      87,
+      15,
+      3,
+      83,
+      68,
+      74,
+      72,
+      3,
+      26,
+      3,
+      82,
+      73,
+      3,
+      20,
+      21,
+      17
+     ]
+    },
+    {
+     "text": "Post format 2: the budget is approved.",
+     "font": "F2",
+     "glyphs": [
+      43,
+      12,
+      8,
+      7,
+      90,
+      21,
+      12,
+      9,
+      14,
+      26,
+      7,
+      90,
+      73,
+      65,
+      90,
+      7,
+      19,
+      22,
+      90,
+      25,
+      6,
+      23,
+      20,
+      22,
+      7,
+      90,
+      18,
+      8,
+      90,
+      26,
+      11,
+      11,
+      9,
+      12,
+      5,
+      22,
+      23,
+      77
+     ]
+    },
+    {
+     "text": "New office in May (room 4B).",
+     "font": "F2",
+     "glyphs": [
+      45,
+      22,
+      4,
+      90,
+      12,
+      21,
+      21,
+      18,
+      24,
+      22,
+      90,
+      18,
+      13,
+      90,
+      46,
+      26,
+      2,
+      90,
+      83,
+      9,
+      12,
+      12,
+      14,
+      90,
+      71,
+      57,
+      82,
+      77
+     ]
+    }
+   ]
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-truetype-mac-names.text.json",
+  "pages": [
+   "vector-truetype-mac-names.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 4,
+     "runs": 4,
+     "largestDifferenceX": 5.104,
+     "largestDifferenceY": 2.816
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "vector-truetype-mac-names.p1.png",
+  "vector-truetype-mac-names.text.json"
+ ]
+}

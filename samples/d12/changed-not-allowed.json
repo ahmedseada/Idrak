@@ -1,0 +1,348 @@
+{
+ "schema": 1,
+ "name": "changed-not-allowed",
+ "file": "changed-not-allowed.pdf",
+ "kind": "signed",
+ "phases": [
+  "D12"
+ ],
+ "description": "A certification signature (DocMDP, P 2) and then an update replacing the page's content (12 percent becomes 21): a change no permission allows.",
+ "size": 35604,
+ "sha256": "6158ed0db4831de7c863c3387b93b5d1848ac5407267c0dbf6739935a85fc11f",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 819,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 34954,
+    "objects": [
+     1,
+     4,
+     5,
+     9,
+     10,
+     11
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 35424,
+    "objects": [
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   1145,
+   35240,
+   35604
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 115,
+   "lengthWritten": 115,
+   "decodedLength": 134,
+   "decodedSha256": "c31aa77eb02d0428f8be68a71a194d9342551f63f3b7fb9af90f29d5796d0b7e",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 1,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 118,
+   "lengthWritten": 118,
+   "decodedLength": 136,
+   "decodedSha256": "68dd9297795e01d4693fa301fb3a6b3385526286739a2b9086f9475c3ffff2da",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly report\nRevenue rose by 12 percent.\nApproved by the finance team.",
+   "lines": [
+    {
+     "text": "Quarterly report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Revenue rose by 12 percent.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Approved by the finance team.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly report",
+     "box": [
+      40.0,
+      49.948,
+      98.028,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      60.0
+     ],
+     "end": [
+      138.028,
+      60.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Revenue rose by 12 percent.",
+     "box": [
+      40.0,
+      71.948,
+      179.76,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      82.0
+     ],
+     "end": [
+      219.76,
+      82.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Approved by the finance team.",
+     "box": [
+      40.0,
+      93.948,
+      189.882,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      104.0
+     ],
+     "end": [
+      229.882,
+      104.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "signatures": [
+  {
+   "field": "Signature1",
+   "subFilter": "ETSI.CAdES.detached",
+   "byteRange": [
+    0,
+    1600,
+    34370,
+    870
+   ],
+   "contentsReserved": 16384,
+   "cmsLength": 2645,
+   "revision": 1,
+   "signedRevisionEnd": 35240,
+   "reason": "Certified",
+   "location": "Head office",
+   "claimedSigningTime": "2026-03-02T09:30:00+00:00",
+   "docMdp": 2,
+   "kind": "PAdES B-B",
+   "signer": {
+    "subject": "CN=Example Test Signer,O=Example Organisation,C=GB",
+    "issuer": "CN=Example Test Intermediate CA,O=Example Organisation,C=GB",
+    "serial": 4099,
+    "certificate": "pki.signer.cer",
+    "sha256": "21bcea07d995a2e49dbb5b8333c4c471a72c68ecb4866323c196af154e180289",
+    "key": "RSA 2048"
+   },
+   "chain": [
+    "pki.intermediate.cer"
+   ],
+   "digestAlgorithm": "sha256",
+   "signatureAlgorithm": "rsa-pkcs1v15-sha256",
+   "timestamp": null,
+   "cmsSigningTime": null,
+   "trust": [
+    "pki.root.cer"
+   ],
+   "validationTime": "2026-03-09T12:00:00+00:00",
+   "coversWholeFile": false,
+   "results": {
+    "digest": "valid",
+    "signature": "valid",
+    "chain": "trusted",
+    "timestamp": null,
+    "revocation": "not-checked",
+    "modifications": "not-allowed",
+    "modificationLevel": "other"
+   },
+   "certification": true
+  }
+ ],
+ "pki": "pki",
+ "reference": {
+  "dpi": 100,
+  "text": "changed-not-allowed.text.json",
+  "pages": [
+   "changed-not-allowed.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "validator": {
+   "tool": "pyHanko (pyhanko-certvalidator), trust: pki.root.cer only, no fetching; B-LT also with the DSS alone, revocation required, at the timestamp's time",
+   "signatures": [
+    {
+     "field": "Signature1",
+     "intact": true,
+     "valid": true,
+     "trusted": true,
+     "coverage": "ENTIRE_REVISION",
+     "modificationLevel": "other",
+     "docmdpOk": false,
+     "bottomLine": false,
+     "timestamp": null,
+     "mechanism": "rsassa_pkcs1v15",
+     "digest": "sha256"
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "changed-not-allowed.p1.png",
+  "changed-not-allowed.text.json"
+ ]
+}

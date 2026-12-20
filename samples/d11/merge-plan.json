@@ -1,0 +1,100 @@
+{
+ "schema": 1,
+ "name": "merge-plan",
+ "file": null,
+ "kind": "merge",
+ "phases": [
+  "D11"
+ ],
+ "description": "What merging merge-a and merge-b, and laying the stamp over merge-a's pages, must give: each page with the objects its own resource names meant (`merge`, `stamp`).",
+ "size": null,
+ "sha256": null,
+ "hostile": null,
+ "merge": {
+  "inputs": [
+   "merge-a",
+   "merge-b"
+  ],
+  "result": [
+   {
+    "from": "merge-a",
+    "page": 0,
+    "font": "Helvetica",
+    "text": "Sales report\nPage 1 of merge-a"
+   },
+   {
+    "from": "merge-a",
+    "page": 1,
+    "font": "Helvetica",
+    "text": "Regional figures\nPage 2 of merge-a"
+   },
+   {
+    "from": "merge-b",
+    "page": 0,
+    "font": "DejaVuSans",
+    "text": "Support report\nPage 1 of merge-b"
+   },
+   {
+    "from": "merge-b",
+    "page": 1,
+    "font": "DejaVuSans",
+    "text": "Response times\nPage 2 of merge-b"
+   }
+  ],
+  "clashingNames": [
+   "F1",
+   "Im1",
+   "GS1"
+  ],
+  "rule": "each page keeps the objects its own names meant: a merged page's /F1, /Im1 and /GS1 are its source's"
+ },
+ "stamp": {
+  "stamp": "stamp",
+  "onto": "merge-a",
+  "pages": [
+   0,
+   1
+  ],
+  "result": [
+   {
+    "text": [
+     "Sales report",
+     "Page 1 of merge-a",
+     "DRAFT"
+    ]
+   },
+   {
+    "text": [
+     "Regional figures",
+     "Page 2 of merge-a",
+     "DRAFT"
+    ]
+   }
+  ],
+  "rule": "the stamp's resources are renamed where they clash; the page's text and image stay as they were"
+ },
+ "reference": {
+  "merge": {
+   "tool": "qpdf (pikepdf): pages appended; Page.add_overlay",
+   "text": [
+    "Sales report Page 1 of merge-a",
+    "Regional figures Page 2 of merge-a",
+    "Support report Page 1 of merge-b",
+    "Response times Page 2 of merge-b"
+   ],
+   "fonts": [
+    "Helvetica",
+    "Helvetica",
+    "DejaVuSans",
+    "DejaVuSans"
+   ],
+   "matches": true,
+   "stampedText": [
+    "Sales report Page 1 of merge-a DRAFT",
+    "Regional figures Page 2 of merge-a DRAFT"
+   ],
+   "stampMatches": true
+  }
+ },
+ "files": []
+}

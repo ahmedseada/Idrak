@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Words with kerning\nAnnual budget review\nS p a c e d   l e t t e r s\nWide  word  gaps  here\nCondensed to seventy percent\nFirst line, then T*\nSecond line after T*\nThird line by the quote operatorFourth  line  by  double  quote\nFloor area 120 m2 in total\n"
+ ],
+ "pdfium": [
+  "Words with kerning\r\nAnnual budget review\r\nSpaced letters\r\nWide word gaps here\r\nCondensed to seventy percent\r\nFirst line, then T*\r\nSecond line after T*\r\nThird line by the quote operator\r\nFourth line by double quote\r\nFloor area 120 m2\r\n in total"
+ ]
+}

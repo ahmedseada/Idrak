@@ -1,0 +1,707 @@
+{
+ "schema": 1,
+ "name": "r6-aes-256-object-streams-empty",
+ "file": "r6-aes-256-object-streams-empty.pdf",
+ "kind": "encrypted",
+ "phases": [
+  "D2"
+ ],
+ "description": "Standard security handler revision 6, AES-256 (256 bits, crypt filter AESV3), an empty user password, owner password 'owner-pass-1'; cross-reference: objstm.",
+ "size": 2309,
+ "sha256": "71b90705c5669344f247aa597c036c5165647557b5eccd3c202771b7862879fd",
+ "hostile": null,
+ "open": {
+  "password": "",
+  "encrypted": true,
+  "repaired": false,
+  "version": "2.0",
+  "pageCount": 2
+ },
+ "info": {
+  "title": "Supplier review",
+  "author": "Purchasing team",
+  "subject": "Prices and delivery times",
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {
+   "Reference": "PR-2024-117"
+  }
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "objstm",
+    "offset": 1979,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [
+     11
+    ],
+    "compressed": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     9
+    ],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "Metadata",
+   "filters": [],
+   "storedLength": 416,
+   "lengthWritten": 416,
+   "decodedLength": 397,
+   "decodedSha256": "1cee86ceceb6271afc8d226053ce2f17ac88c1ab3d164dea755bbb3da2316600",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 160,
+   "lengthWritten": 160,
+   "decodedLength": 154,
+   "decodedSha256": "bb602813f2775242fb172154d761db20f459ac656b80b3f7de52c69539e307e3",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 144,
+   "lengthWritten": 144,
+   "decodedLength": 134,
+   "decodedSha256": "1bd5cce9153722daab29d9b919680ae8b347847255dbca6b41c6f49d161bfb2f",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 384,
+   "lengthWritten": 384,
+   "decodedLength": 642,
+   "decodedSha256": "5d1062d5b1b6a95c31ade808a6dff94c7ace83fd85d4870b23b5aa7f05271178",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 59,
+   "lengthWritten": 59,
+   "decodedLength": 65,
+   "decodedSha256": "36e0c4bc8fd0ad7f58d38f05ed8e7e388dcd6d58a73ee1ba8efe7de89fe76715",
+   "note": null
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "Metadata": {
+      "ref": [
+       6,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      },
+      {
+       "ref": [
+        5,
+        0
+       ]
+      }
+     ],
+     "Count": 2
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       7,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 5,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       8,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/Metadata",
+     "Subtype": "/XML",
+     "Length": 416
+    },
+    "decodedLength": 397,
+    "decodedSha256": "1cee86ceceb6271afc8d226053ce2f17ac88c1ab3d164dea755bbb3da2316600"
+   }
+  },
+  {
+   "num": 7,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 160
+    },
+    "decodedLength": 154,
+    "decodedSha256": "bb602813f2775242fb172154d761db20f459ac656b80b3f7de52c69539e307e3"
+   }
+  },
+  {
+   "num": 8,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 144
+    },
+    "decodedLength": 134,
+    "decodedSha256": "1bd5cce9153722daab29d9b919680ae8b347847255dbca6b41c6f49d161bfb2f"
+   }
+  },
+  {
+   "num": 9,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "537570706c69657220726576696577"
+     },
+     "Author": {
+      "string": "feff00500075007200630068006100730069006e00670020007400650061006d"
+     },
+     "Subject": {
+      "string": "50726963657320616e642064656c69766572792074696d6573"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     },
+     "Reference": {
+      "string": "50522d323032342d313137"
+     }
+    }
+   }
+  },
+  {
+   "num": 10,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Filter": "/Standard",
+     "V": 5,
+     "R": 6,
+     "Length": 256,
+     "CF": {
+      "dict": {
+       "StdCF": {
+        "dict": {
+         "Type": "/CryptFilter",
+         "CFM": "/AESV3",
+         "AuthEvent": "/DocOpen",
+         "Length": 32
+        }
+       }
+      }
+     },
+     "StmF": "/StdCF",
+     "StrF": "/StdCF",
+     "O": {
+      "string": "2fbcf6259ca121a4343321cc2a6eb3d1b888d739a44bda1ac4f7a2b61f98814d2286d16fb17a7045a108ae4ae07c5c53"
+     },
+     "U": {
+      "string": "8061ba2491925f2b613cb9b803407eac7f3af17c3013e8aeaee0ebbb7fdd5d6530f6c917d1473d7a57259b776875c2fb"
+     },
+     "OE": {
+      "string": "1b2e3dd156e11583200bf9548a320fa0ff688f2a48a2bb55766dc01d26bba63a"
+     },
+     "UE": {
+      "string": "a3bae35e1ce4a6fca5c69789966a0c0dcdfa9bc84784f11a468f76744f960536"
+     },
+     "Perms": {
+      "string": "28899ffab91607093af8fe863f8342f2"
+     },
+     "P": -3904
+    }
+   }
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Supplier review\nDelivery times improved by two days.\nPrices for steel parts rose by 4 percent.",
+   "lines": [
+    {
+     "text": "Supplier review",
+     "direction": "ltr"
+    },
+    {
+     "text": "Delivery times improved by two days.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Prices for steel parts rose by 4 percent.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Supplier review",
+     "box": [
+      36.0,
+      39.384,
+      82.02,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      118.02,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Delivery times improved by two days.",
+     "box": [
+      36.0,
+      57.384,
+      198.048,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      234.048,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Prices for steel parts rose by 4 percent.",
+     "box": [
+      36.0,
+      75.384,
+      208.752,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      244.752,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Actions\nAsk two suppliers for new quotes.\nReport back at the next meeting.",
+   "lines": [
+    {
+     "text": "Actions",
+     "direction": "ltr"
+    },
+    {
+     "text": "Ask two suppliers for new quotes.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Report back at the next meeting.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Actions",
+     "box": [
+      36.0,
+      39.384,
+      39.348,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      75.348,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Ask two suppliers for new quotes.",
+     "box": [
+      36.0,
+      57.384,
+      178.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      214.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Report back at the next meeting.",
+     "box": [
+      36.0,
+      75.384,
+      173.424,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      84.0
+     ],
+     "end": [
+      209.424,
+      84.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "encryption": {
+  "filter": "Standard",
+  "V": 5,
+  "R": 6,
+  "lengthBits": 256,
+  "cipher": "AES-256",
+  "cryptFilter": "AESV3",
+  "stringFilter": "StdCF",
+  "encryptMetadata": true,
+  "userPassword": "",
+  "ownerPassword": "owner-pass-1",
+  "permissions": -3904,
+  "wrongPassword": "not-the-password",
+  "encryptDictionary": 10
+ },
+ "twin": "plain",
+ "metadataSha256": "1cee86ceceb6271afc8d226053ce2f17ac88c1ab3d164dea755bbb3da2316600",
+ "reference": {
+  "dpi": 100,
+  "text": "r6-aes-256-object-streams-empty.text.json",
+  "pages": [
+   "r6-aes-256-object-streams-empty.p1.png",
+   "r6-aes-256-object-streams-empty.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": true,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 1,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "r6-aes-256-object-streams-empty.p1.png",
+  "r6-aes-256-object-streams-empty.p2.png",
+  "r6-aes-256-object-streams-empty.text.json"
+ ]
+}

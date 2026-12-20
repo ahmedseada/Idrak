@@ -1,0 +1,282 @@
+{
+ "schema": 1,
+ "name": "cropbox",
+ "file": "cropbox.pdf",
+ "kind": "cropbox",
+ "phases": [
+  "D3"
+ ],
+ "description": "A CropBox [50 60 470 360] inside a letter-size MediaBox (the page is the crop box, boxes from its top left), and a MediaBox [100 100 520 400] away from the origin.",
+ "size": 1074,
+ "sha256": "07fa1efd8691c9e7c907f3ad2c2c774d172c35b0060f1fe461f9e43ad18bff82",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 779,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 98,
+   "lengthWritten": 98,
+   "decodedLength": 99,
+   "decodedSha256": "d3d583f2d2f962c9fdebed5a5fdc214154ffbbcc773c92730bf13134c36c4a02",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 73,
+   "lengthWritten": 73,
+   "decodedLength": 65,
+   "decodedSha256": "81ef5f85fed24df0cb519c1d99f2f466a394ffefbde02f52765f9fd9dd309bbd",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "cropBox": [
+    50,
+    60,
+    470,
+    360
+   ],
+   "text": "Inside the crop box\nThe page shows 420 by 300 points.",
+   "lines": [
+    {
+     "text": "Inside the crop box",
+     "direction": "ltr"
+    },
+    {
+     "text": "The page shows 420 by 300 points.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Inside the crop box",
+     "box": [
+      30.0,
+      29.948,
+      118.286,
+      12.95
+     ],
+     "origin": [
+      30.0,
+      40.0
+     ],
+     "end": [
+      148.286,
+      40.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "The page shows 420 by 300 points.",
+     "box": [
+      30.0,
+      53.948,
+      221.018,
+      12.95
+     ],
+     "origin": [
+      30.0,
+      64.0
+     ],
+     "end": [
+      251.018,
+      64.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    100,
+    100,
+    520,
+    400
+   ],
+   "cropBox": [
+    100,
+    100,
+    520,
+    400
+   ],
+   "text": "A media box away from the origin",
+   "lines": [
+    {
+     "text": "A media box away from the origin",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "A media box away from the origin",
+     "box": [
+      30.0,
+      39.948,
+      207.746,
+      12.95
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      237.746,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "cropbox.text.json",
+  "pages": [
+   "cropbox.p1.png",
+   "cropbox.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    },
+    {
+     "page": 1,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "cropbox.p1.png",
+  "cropbox.p2.png",
+  "cropbox.text.json"
+ ]
+}

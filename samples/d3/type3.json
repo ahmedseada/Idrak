@@ -1,0 +1,301 @@
+{
+ "schema": 1,
+ "name": "type3",
+ "file": "type3.pdf",
+ "kind": "type3",
+ "phases": [
+  "D3"
+ ],
+ "description": "A Type 3 font: glyphs drawn by their own content streams (d1, filled shapes), FontMatrix 0.001, named by /Differences (A-E, checkmark, space) so the glyph names give the text; boxes from its FontBBox.",
+ "size": 2034,
+ "sha256": "29aea262b647e526d577a5668c42391ff2d888e3939e0a19945db7f46f6b4220",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1636,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 76,
+   "lengthWritten": 76,
+   "decodedLength": 76,
+   "decodedSha256": "f20ac7ea055eeba7271264067e2fd8223aecd9e34001537d4daf21ca0d663145",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 39,
+   "lengthWritten": 39,
+   "decodedLength": 39,
+   "decodedSha256": "11275492e1c12fb484b31c74c7818a6ab468a448650fbd785b4e16a270d10d9e",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 99,
+   "lengthWritten": 99,
+   "decodedLength": 99,
+   "decodedSha256": "6f5e2f58069b5b9dade908418e720aacb38656bb9bc557554ca5f9d535b3173c",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 69,
+   "lengthWritten": 69,
+   "decodedLength": 69,
+   "decodedSha256": "64756df9f8b3c665863238f5ab3931148b95bd7583b005000c2bfe8129dae927",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 139,
+   "lengthWritten": 139,
+   "decodedLength": 139,
+   "decodedSha256": "d359d2ae4edb93366a5f025ab74f3b8b5906a854e1a7f5f675dae6f8dc526b1c",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 83,
+   "lengthWritten": 83,
+   "decodedLength": 83,
+   "decodedSha256": "5f87362d1bac5a24e275f7c0907cf4f89392a44d24a32261da6e7d2561ca0a6a",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 9,
+   "lengthWritten": 9,
+   "decodedLength": 9,
+   "decodedSha256": "f1784ecbd9d4171413a07dbf6424274b9c4005ca91a50dab7f7f8d1412f4d55c",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 70,
+   "lengthWritten": 70,
+   "decodedLength": 73,
+   "decodedSha256": "b62a5de8f0c850f4290a1889e529a77807e99dba71dcba6ed614d2a7e366364c",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "ACE BED CAB ✓\nBEAD DECADE ✓",
+   "lines": [
+    {
+     "text": "ACE BED CAB ✓",
+     "direction": "ltr"
+    },
+    {
+     "text": "BEAD DECADE ✓",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "ACE BED CAB ✓",
+     "box": [
+      30.0,
+      50.8,
+      168.0,
+      24.0
+     ],
+     "origin": [
+      30.0,
+      70.0
+     ],
+     "end": [
+      198.0,
+      70.0
+     ],
+     "fontSize": 24.0,
+     "font": null,
+     "fontResource": "F1",
+     "fontKind": "type3",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "BEAD DECADE ✓",
+     "box": [
+      30.0,
+      90.8,
+      175.2,
+      24.0
+     ],
+     "origin": [
+      30.0,
+      110.0
+     ],
+     "end": [
+      205.2,
+      110.0
+     ],
+     "fontSize": 24.0,
+     "font": null,
+     "fontResource": "F1",
+     "fontKind": "type3",
+     "ascent": 800.0,
+     "descent": -200.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "type3.text.json",
+  "pages": [
+   "type3.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 8,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "type3.p1.png",
+  "type3.text.json"
+ ]
+}

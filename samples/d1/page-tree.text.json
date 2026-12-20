@@ -1,0 +1,12 @@
+{
+ "pdfminer": [
+  "I\nn\nh\ne\nr\ni\nt\ne\nd\nb\no\nx\na\nn\nd\nr\no\nt\na\nt\ni\no\nn\nT\nh\ns\ni\np\na\ng\ne\nt\na\nk\ne\ns\ni\nt\ns\ni\ns\nz\ne\na\nn\nd\nt\nu\nr\nn\nf\nr\no\nm\ni\nt\ns\np\na\nr\ne\nn\nt\n.\n \n \n \n \n \n \n \n \n \n \n \n \n",
+  "Its own rotation\nThis page sets /Rotate 0 over its parent's 90.\n",
+  "Under the root\nA page beside the intermediate node.\n"
+ ],
+ "pdfium": [
+  "This page takes its size and turn from its parent.\r\nInherited box and rotation",
+  "Its own rotation\r\nThis page sets /Rotate 0 over its parent's 90.",
+  "Under the root\r\nA page beside the intermediate node."
+ ]
+}

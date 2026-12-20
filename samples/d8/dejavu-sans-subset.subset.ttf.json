@@ -1,0 +1,155 @@
+{
+ "schema": 1,
+ "name": "dejavu-sans-subset.subset.ttf",
+ "file": "dejavu-sans-subset.subset.ttf",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "dejavu-sans-subset.ttf cut to a fixed glyph list (17 glyphs, the characters 'Report 2024 office fi سلام') and their composite parts, the layout tables dropped (what a PDF embedding needs); glyphs renumbered, hinting dropped, names kept.",
+ "size": 2620,
+ "sha256": "05084124aa7ff32c006b7ca8d0cfb7e720047937424c1c51c42233fc8ef46268",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/dejavu-sans-subset.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "Quarterly report: the office moves in May.",
+   "fi fl ffi office café 2024",
+   "AVATAR To Ta Wa",
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/dejavu-sans-subset.ttf",
+  "format": "truetype",
+  "derivation": "subset",
+  "outlines": "truetype",
+  "glyphs": {
+   "requested": [
+    1,
+    17,
+    19,
+    21,
+    51,
+    68,
+    70,
+    71,
+    74,
+    80,
+    81,
+    83,
+    85,
+    290,
+    302,
+    314,
+    315
+   ],
+   "requestedNames": [
+    "space",
+    "zero",
+    "two",
+    "four",
+    "R",
+    "c",
+    "e",
+    "f",
+    "i",
+    "o",
+    "p",
+    "r",
+    "t",
+    "uni0627",
+    "uni0633",
+    "uni0644",
+    "uni0645"
+   ],
+   "characters": "Report 2024 office fi سلام",
+   "kept": [
+    0,
+    1,
+    17,
+    19,
+    21,
+    51,
+    68,
+    70,
+    71,
+    74,
+    80,
+    81,
+    83,
+    85,
+    290,
+    302,
+    314,
+    315
+   ],
+   "keptNames": [
+    ".notdef",
+    "space",
+    "zero",
+    "two",
+    "four",
+    "R",
+    "c",
+    "e",
+    "f",
+    "i",
+    "o",
+    "p",
+    "r",
+    "t",
+    "uni0627",
+    "uni0633",
+    "uni0644",
+    "uni0645"
+   ]
+  },
+  "layout": "dropped"
+ },
+ "dump": "dejavu-sans-subset.subset.ttf.dump.json",
+ "shaping": "dejavu-sans-subset.subset.ttf.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "OS/2",
+    "cmap",
+    "gasp",
+    "glyf",
+    "head",
+    "hhea",
+    "hmtx",
+    "loca",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": true,
+   "tolerance": 0.0,
+   "glyphsCompared": 18,
+   "comparedBy": "outline commands, exactly",
+   "largestOutlineDistance": 0.0,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 17,
+   "shapingDifferences": [],
+   "linesShaped": 0,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "dejavu-sans-subset.subset.ttf.dump.json",
+  "dejavu-sans-subset.subset.ttf.shaping.json"
+ ]
+}

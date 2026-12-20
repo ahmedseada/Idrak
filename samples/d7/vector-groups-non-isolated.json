@@ -1,0 +1,1408 @@
+{
+ "schema": 1,
+ "name": "vector-groups-non-isolated",
+ "file": "vector-groups-non-isolated.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Transparency groups that are not isolated (ISO 32000-2, 11.4.7): over four coloured bars, a group at opacity 0.6 holding a Multiply strip and a Screen strip, and a knockout group at 0.8 holding a circle at 0.5 and a Multiply circle at 0.7 that knocks it out, and a Difference circle; their parts blend with the bars under them. An isolated group with a Multiply strip, below, blends with nothing. Each group lists points whose colour the rules fix (`probes`).",
+ "size": 2382,
+ "sha256": "8175c5cc5f3d64ff38b76df20492091f2f9f606d222a583772e857c65a06d701",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1924,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 73,
+   "lengthWritten": 73,
+   "decodedLength": 91,
+   "decodedSha256": "6ef61817a68f6e14f14131eee88710aae53e0383eca76422f5e0e6b883875f73",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 207,
+   "lengthWritten": 207,
+   "decodedLength": 493,
+   "decodedSha256": "11da55e553587ca9d6bb043eb9f7f309d8b53eeaa381fb6a07ad3bc4e453368b",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 49,
+   "lengthWritten": 49,
+   "decodedLength": 45,
+   "decodedSha256": "1e01aaefa643a42847a1c30a719684866eff4f34aae3378476764cf7d113d67c",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 107,
+   "lengthWritten": 107,
+   "decodedLength": 202,
+   "decodedSha256": "4f4f0d595f587d18c225c811b37a91214ccbe0cb84bebb3ea56be28617d6d0fc",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 0,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       0.0,
+       300.0
+      ],
+      [
+       100.0,
+       300.0
+      ],
+      [
+       100.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.95,
+       0.85,
+       0.15
+      ],
+      "rgb": [
+       242,
+       217,
+       38
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      0.0,
+      0.0,
+      100.0,
+      300.0
+     ]
+    },
+    {
+     "order": 1,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       100.0,
+       300.0
+      ],
+      [
+       200.0,
+       300.0
+      ],
+      [
+       200.0,
+       0.0
+      ],
+      [
+       100.0,
+       0.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.25,
+       0.65,
+       0.9
+      ],
+      "rgb": [
+       64,
+       166,
+       230
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      100.0,
+      0.0,
+      100.0,
+      300.0
+     ]
+    },
+    {
+     "order": 2,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       200.0,
+       300.0
+      ],
+      [
+       300.0,
+       300.0
+      ],
+      [
+       300.0,
+       0.0
+      ],
+      [
+       200.0,
+       0.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.9,
+       0.35,
+       0.4
+      ],
+      "rgb": [
+       230,
+       89,
+       102
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      200.0,
+      0.0,
+      100.0,
+      300.0
+     ]
+    },
+    {
+     "order": 3,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       300.0,
+       300.0
+      ],
+      [
+       400.0,
+       300.0
+      ],
+      [
+       400.0,
+       0.0
+      ],
+      [
+       300.0,
+       0.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.4,
+       0.75,
+       0.45
+      ],
+      "rgb": [
+       102,
+       191,
+       115
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      300.0,
+      0.0,
+      100.0,
+      300.0
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       75.0
+      ],
+      [
+       380.0,
+       75.0
+      ],
+      [
+       380.0,
+       30.0
+      ],
+      [
+       20.0,
+       30.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.95,
+       0.55,
+       0.15
+      ],
+      "rgb": [
+       242,
+       140,
+       38
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 0,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Multiply",
+     "softMask": null,
+     "group": 0,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      20.0,
+      30.0,
+      360.0,
+      45.0
+     ]
+    },
+    {
+     "order": 5,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       125.0
+      ],
+      [
+       380.0,
+       125.0
+      ],
+      [
+       380.0,
+       90.0
+      ],
+      [
+       20.0,
+       90.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.3,
+       0.85
+      ],
+      "rgb": [
+       38,
+       76,
+       217
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 0,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Screen",
+     "softMask": null,
+     "group": 0,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      20.0,
+      90.0,
+      360.0,
+      35.0
+     ]
+    },
+    {
+     "order": 6,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       90.0,
+       190.0
+      ],
+      [
+       90.0,
+       173.431
+      ],
+      [
+       76.569,
+       160.0
+      ],
+      [
+       60.0,
+       160.0
+      ],
+      [
+       43.431,
+       160.0
+      ],
+      [
+       30.0,
+       173.431
+      ],
+      [
+       30.0,
+       190.0
+      ],
+      [
+       30.0,
+       206.569
+      ],
+      [
+       43.431,
+       220.0
+      ],
+      [
+       60.0,
+       220.0
+      ],
+      [
+       76.569,
+       220.0
+      ],
+      [
+       90.0,
+       206.569
+      ],
+      [
+       90.0,
+       190.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.3,
+       0.85
+      ],
+      "rgb": [
+       38,
+       76,
+       217
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 1,
+     "alpha": {
+      "fill": 0.5,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": 1,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      160.0,
+      60.0,
+      60.0
+     ]
+    },
+    {
+     "order": 7,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       125.0,
+       190.0
+      ],
+      [
+       125.0,
+       173.431
+      ],
+      [
+       111.569,
+       160.0
+      ],
+      [
+       95.0,
+       160.0
+      ],
+      [
+       78.431,
+       160.0
+      ],
+      [
+       65.0,
+       173.431
+      ],
+      [
+       65.0,
+       190.0
+      ],
+      [
+       65.0,
+       206.569
+      ],
+      [
+       78.431,
+       220.0
+      ],
+      [
+       95.0,
+       220.0
+      ],
+      [
+       111.569,
+       220.0
+      ],
+      [
+       125.0,
+       206.569
+      ],
+      [
+       125.0,
+       190.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.95,
+       0.55,
+       0.15
+      ],
+      "rgb": [
+       242,
+       140,
+       38
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 1,
+     "alpha": {
+      "fill": 0.7,
+      "stroke": 1.0
+     },
+     "blend": "Multiply",
+     "softMask": null,
+     "group": 1,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      65.0,
+      160.0,
+      60.0,
+      60.0
+     ]
+    },
+    {
+     "order": 8,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       280.0,
+       190.0
+      ],
+      [
+       280.0,
+       173.431
+      ],
+      [
+       266.569,
+       160.0
+      ],
+      [
+       250.0,
+       160.0
+      ],
+      [
+       233.431,
+       160.0
+      ],
+      [
+       220.0,
+       173.431
+      ],
+      [
+       220.0,
+       190.0
+      ],
+      [
+       220.0,
+       206.569
+      ],
+      [
+       233.431,
+       220.0
+      ],
+      [
+       250.0,
+       220.0
+      ],
+      [
+       266.569,
+       220.0
+      ],
+      [
+       280.0,
+       206.569
+      ],
+      [
+       280.0,
+       190.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.6,
+       0.55
+      ],
+      "rgb": [
+       26,
+       153,
+       140
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 1,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Difference",
+     "softMask": null,
+     "group": 1,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      220.0,
+      160.0,
+      60.0,
+      60.0
+     ]
+    },
+    {
+     "order": 9,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       275.0
+      ],
+      [
+       380.0,
+       275.0
+      ],
+      [
+       380.0,
+       240.0
+      ],
+      [
+       20.0,
+       240.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.95,
+       0.55,
+       0.15
+      ],
+      "rgb": [
+       242,
+       140,
+       38
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 2,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Multiply",
+     "softMask": null,
+     "group": 2,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      20.0,
+      240.0,
+      360.0,
+      35.0
+     ]
+    }
+   ],
+   "clips": [
+    {
+     "index": 0,
+     "rule": "nonzero",
+     "operators": [
+      "BBox"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       0.0,
+       300.0
+      ],
+      [
+       400.0,
+       300.0
+      ],
+      [
+       400.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      0.0,
+      0.0,
+      400.0,
+      300.0
+     ],
+     "form": true
+    },
+    {
+     "index": 1,
+     "rule": "nonzero",
+     "operators": [
+      "BBox"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       0.0,
+       300.0
+      ],
+      [
+       400.0,
+       300.0
+      ],
+      [
+       400.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      0.0,
+      0.0,
+      400.0,
+      300.0
+     ],
+     "form": true
+    },
+    {
+     "index": 2,
+     "rule": "nonzero",
+     "operators": [
+      "BBox"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       0.0,
+       300.0
+      ],
+      [
+       400.0,
+       300.0
+      ],
+      [
+       400.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      0.0,
+      0.0,
+      400.0,
+      300.0
+     ],
+     "form": true
+    }
+   ],
+   "shadings": [],
+   "groups": [
+    {
+     "index": 0,
+     "isolated": false,
+     "knockout": false,
+     "form": "Fm1",
+     "opacity": 0.6,
+     "probes": [
+      {
+       "point": [
+        50,
+        53
+       ],
+       "rgb": [
+        235,
+        158,
+        19
+       ],
+       "tolerance": 3,
+       "note": "the Multiply strip over a bar (group at 0.6)"
+      },
+      {
+       "point": [
+        50,
+        108
+       ],
+       "rgb": [
+        243,
+        224,
+        149
+       ],
+       "tolerance": 3,
+       "note": "the Screen strip over a bar (group at 0.6)"
+      },
+      {
+       "point": [
+        150,
+        53
+       ],
+       "rgb": [
+        62,
+        121,
+        112
+       ],
+       "tolerance": 3,
+       "note": "the Multiply strip over a bar (group at 0.6)"
+      },
+      {
+       "point": [
+        150,
+        108
+       ],
+       "rgb": [
+        81,
+        182,
+        243
+       ],
+       "tolerance": 3,
+       "note": "the Screen strip over a bar (group at 0.6)"
+      },
+      {
+       "point": [
+        250,
+        53
+       ],
+       "rgb": [
+        223,
+        65,
+        50
+       ],
+       "tolerance": 3,
+       "note": "the Multiply strip over a bar (group at 0.6)"
+      },
+      {
+       "point": [
+        250,
+        108
+       ],
+       "rgb": [
+        232,
+        119,
+        180
+       ],
+       "tolerance": 3,
+       "note": "the Screen strip over a bar (group at 0.6)"
+      },
+      {
+       "point": [
+        350,
+        53
+       ],
+       "rgb": [
+        99,
+        140,
+        56
+       ],
+       "tolerance": 3,
+       "note": "the Multiply strip over a bar (group at 0.6)"
+      },
+      {
+       "point": [
+        350,
+        108
+       ],
+       "rgb": [
+        116,
+        203,
+        186
+       ],
+       "tolerance": 3,
+       "note": "the Screen strip over a bar (group at 0.6)"
+      }
+     ],
+     "object": [
+      7,
+      0
+     ]
+    },
+    {
+     "index": 1,
+     "isolated": false,
+     "knockout": true,
+     "form": "Fm2",
+     "opacity": 0.8,
+     "probes": [
+      {
+       "point": [
+        45,
+        190
+       ],
+       "rgb": [
+        161,
+        161,
+        110
+       ],
+       "tolerance": 3,
+       "note": "the first circle alone (0.5 inside a group at 0.8)"
+      },
+      {
+       "point": [
+        78,
+        190
+       ],
+       "rgb": [
+        235,
+        162,
+        20
+       ],
+       "tolerance": 3,
+       "note": "the overlap: the Multiply circle knocks out the first"
+      },
+      {
+       "point": [
+        115,
+        190
+       ],
+       "rgb": [
+        62,
+        124,
+        120
+       ],
+       "tolerance": 3,
+       "note": "the Multiply circle over the second bar"
+      },
+      {
+       "point": [
+        250,
+        190
+       ],
+       "rgb": [
+        209,
+        69,
+        51
+       ],
+       "tolerance": 3,
+       "note": "the Difference circle (group at 0.8)"
+      }
+     ],
+     "object": [
+      12,
+      0
+     ]
+    },
+    {
+     "index": 2,
+     "isolated": true,
+     "knockout": false,
+     "form": "Fm3",
+     "opacity": 0.6,
+     "probes": [
+      {
+       "point": [
+        50,
+        258
+       ],
+       "rgb": [
+        242,
+        171,
+        38
+       ],
+       "tolerance": 3,
+       "note": "an isolated group's Multiply strip (with nothing under it)"
+      },
+      {
+       "point": [
+        150,
+        258
+       ],
+       "rgb": [
+        171,
+        150,
+        115
+       ],
+       "tolerance": 3,
+       "note": "an isolated group's Multiply strip (with nothing under it)"
+      },
+      {
+       "point": [
+        250,
+        258
+       ],
+       "rgb": [
+        237,
+        120,
+        64
+       ],
+       "tolerance": 3,
+       "note": "an isolated group's Multiply strip (with nothing under it)"
+      },
+      {
+       "point": [
+        350,
+        258
+       ],
+       "rgb": [
+        186,
+        161,
+        69
+       ],
+       "tolerance": 3,
+       "note": "an isolated group's Multiply strip (with nothing under it)"
+      }
+     ],
+     "object": [
+      14,
+      0
+     ]
+    }
+   ]
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-groups-non-isolated.text.json",
+  "pages": [
+   "vector-groups-non-isolated.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 4,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 10,
+     "pdfiumPaths": 10,
+     "matched": 10,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  }
+ },
+ "files": [
+  "vector-groups-non-isolated.p1.png",
+  "vector-groups-non-isolated.text.json"
+ ]
+}

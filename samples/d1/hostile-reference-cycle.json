@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "name": "hostile-reference-cycle",
+ "file": "hostile-reference-cycle.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "The page's /Contents is object 3, whose value is 4 0 R, whose value is 3 0 R.",
+ "size": 639,
+ "sha256": "f273fa2351ab54de191e3b68fb168e58672bd98465bf19055a4909738e19e957",
+ "hostile": {
+  "limit": "cycle",
+  "options": {},
+  "error": "InvalidDataException",
+  "trips": "page 0 read"
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "opened",
+    "pages": 1,
+    "contentBytes": 0
+   },
+   "pdfminer": {
+    "result": "timeout",
+    "seconds": 30
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 1
+   }
+  }
+ },
+ "files": []
+}

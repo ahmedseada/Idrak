@@ -1,0 +1,504 @@
+{
+ "schema": 1,
+ "name": "trust-crl-delta-released",
+ "file": "trust-crl-delta-released.pdf",
+ "kind": "signed",
+ "phases": [
+  "D12"
+ ],
+ "description": "PAdES B-LT whose DSS holds the intermediate's complete list (number 20) putting the signer on hold since 2026-02-10 (certificateHold), and its delta list (number 21) taking it off (removeFromCRL): the signer is good.",
+ "size": 40955,
+ "sha256": "305f69572aed8ab4e18d8d032b9022295190d8e1496c4ae74608e91212efc1d6",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 679,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 34597,
+    "objects": [
+     4,
+     5,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 40590,
+    "objects": [
+     1,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   985,
+   34859,
+   40955
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 115,
+   "lengthWritten": 115,
+   "decodedLength": 134,
+   "decodedSha256": "d370522e730dcc067e5274602127ce36a1e76348654fb4cc4e39e5897ee288fa",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 1,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 129,
+   "lengthWritten": 129,
+   "decodedLength": 151,
+   "decodedSha256": "7fa74338f50e812e35ad567672da4910d445a90532e4df795eecd1aaeba179f4",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 883,
+   "lengthWritten": 883,
+   "decodedLength": 968,
+   "decodedSha256": "514f86bb08095eb49b7acbd0c306bfc793e3a93e7c89554210995e6c631ca607",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 859,
+   "lengthWritten": 859,
+   "decodedLength": 952,
+   "decodedSha256": "7510ecf2091a7e090f26f52b7bab8a4c73dfa957172ecc7d146d3b7e4d4b4efb",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 754,
+   "lengthWritten": 754,
+   "decodedLength": 856,
+   "decodedSha256": "9b0c5a30b3120a9b5a7163bafde30048050242a6bb254c61ea6ed0b57bd17709",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 919,
+   "lengthWritten": 919,
+   "decodedLength": 1043,
+   "decodedSha256": "c9572759ec43bf079e74a937d5b7e1ce3e8f847953d9e67977510b850399e249",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 521,
+   "lengthWritten": 521,
+   "decodedLength": 567,
+   "decodedSha256": "5f54095757ded0c51aea4ed22eb91f2a7f14fcc745ae231808d65d77f12be6cd",
+   "note": null
+  },
+  {
+   "object": [
+    16,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 489,
+   "lengthWritten": 489,
+   "decodedLength": 517,
+   "decodedSha256": "38854828e053b802aafea1d945676c8eb692d45f72460bdc2ea387262acd1b33",
+   "note": null
+  },
+  {
+   "object": [
+    17,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 432,
+   "lengthWritten": 432,
+   "decodedLength": 457,
+   "decodedSha256": "fe2b01d5fdadb71330a07e3b14668df55396c830fed70d78d8adeab218c1104e",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly report\nRevenue rose by 12 percent.\nApproved by the finance team.",
+   "lines": [
+    {
+     "text": "Quarterly report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Revenue rose by 12 percent.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Approved by the finance team.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly report",
+     "box": [
+      40.0,
+      49.948,
+      98.028,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      60.0
+     ],
+     "end": [
+      138.028,
+      60.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Revenue rose by 12 percent.",
+     "box": [
+      40.0,
+      71.948,
+      179.76,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      82.0
+     ],
+     "end": [
+      219.76,
+      82.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Approved by the finance team.",
+     "box": [
+      40.0,
+      93.948,
+      189.882,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      104.0
+     ],
+     "end": [
+      229.882,
+      104.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "signatures": [
+  {
+   "field": "Signature1",
+   "subFilter": "ETSI.CAdES.detached",
+   "byteRange": [
+    0,
+    1343,
+    34113,
+    746
+   ],
+   "contentsReserved": 16384,
+   "cmsLength": 5416,
+   "revision": 1,
+   "signedRevisionEnd": 34859,
+   "reason": "Approved",
+   "location": "Head office",
+   "claimedSigningTime": "2026-03-02T09:30:00+00:00",
+   "docMdp": null,
+   "kind": "PAdES B-LT",
+   "signer": {
+    "subject": "CN=Example Signer Released By A Delta,O=Example Organisation,C=GB",
+    "issuer": "CN=Example Test Intermediate CA,O=Example Organisation,C=GB",
+    "serial": 16419,
+    "certificate": "pki.trust-crl-delta-released.cer",
+    "sha256": "514f86bb08095eb49b7acbd0c306bfc793e3a93e7c89554210995e6c631ca607",
+    "key": "RSA 2048"
+   },
+   "chain": [
+    "pki.intermediate.cer"
+   ],
+   "digestAlgorithm": "sha256",
+   "signatureAlgorithm": "rsa-pkcs1v15-sha256",
+   "timestamp": {
+    "time": "2026-03-02T09:30:05+00:00",
+    "authority": "C=GB,O=Example Organisation,CN=Example Test Timestamp Authority",
+    "policy": "2.999.1.2",
+    "certificate": "pki.tsa.cer"
+   },
+   "cmsSigningTime": null,
+   "trust": [
+    "pki.root.cer"
+   ],
+   "validationTime": "2026-03-09T12:00:00+00:00",
+   "coversWholeFile": false,
+   "results": {
+    "digest": "valid",
+    "signature": "valid",
+    "chain": "trusted",
+    "timestamp": "valid",
+    "revocation": "good",
+    "modifications": "allowed",
+    "modificationLevel": "none"
+   }
+  }
+ ],
+ "pki": "pki",
+ "dss": {
+  "certs": [
+   "pki.trust-crl-delta-released.cer",
+   "pki.intermediate.cer",
+   "pki.root.cer",
+   "pki.tsa.cer"
+  ],
+  "crls": [
+   "pki.trust-crl-delta-released.crl",
+   "pki.trust-crl-delta-released.delta.crl",
+   "pki.root.crl"
+  ],
+  "ocsps": [],
+  "vri": [
+   "0FCB851BE07612E9DB7BC8A68475C29A2F84211A"
+  ]
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "trust-crl-delta-released.text.json",
+  "pages": [
+   "trust-crl-delta-released.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 9,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "validator": {
+   "tool": "pyHanko (pyhanko-certvalidator), trust: pki.root.cer only, no fetching; B-LT also with the DSS alone, revocation required, at the timestamp's time",
+   "signatures": [
+    {
+     "field": "Signature1",
+     "intact": true,
+     "valid": true,
+     "trusted": true,
+     "coverage": "ENTIRE_REVISION",
+     "modificationLevel": "none",
+     "docmdpOk": true,
+     "bottomLine": true,
+     "timestamp": {
+      "intact": true,
+      "valid": true,
+      "trusted": true,
+      "time": "2026-03-02T09:30:05+00:00"
+     },
+     "mechanism": "rsassa_pkcs1v15",
+     "digest": "sha256",
+     "lt": {
+      "intact": true,
+      "valid": true,
+      "trusted": true,
+      "revocation": "good",
+      "time": "2026-03-02T09:30:05+00:00",
+      "details": null
+     }
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "pki.trust-crl-delta-released.cer",
+  "pki.trust-crl-delta-released.crl",
+  "pki.trust-crl-delta-released.delta.crl",
+  "trust-crl-delta-released.p1.png",
+  "trust-crl-delta-released.text.json"
+ ]
+}

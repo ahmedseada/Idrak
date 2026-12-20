@@ -1,0 +1,573 @@
+{
+ "schema": 1,
+ "name": "image-placement",
+ "file": "image-placement.pdf",
+ "kind": "images",
+ "phases": [
+  "D4"
+ ],
+ "description": "Images placed by the CTM: turned, slanted, flipped, mirrored (box: the bounding box of the placed unit square, top-left origin; ctm: the matrix as written), and one on a page with /Rotate 90.",
+ "size": 4895,
+ "sha256": "784963fcb81a52c9a36a9723d788cab24a91e72a56f3b04ebb6edfa21cc337b1",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 4477,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 554,
+   "lengthWritten": 554,
+   "decodedLength": 576,
+   "decodedSha256": "8c8c814e64bd7a663df7ab8ed47757c6fc7e2228202d1d45d117c5795ba8c6af",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 587,
+   "lengthWritten": 587,
+   "decodedLength": 576,
+   "decodedSha256": "41ce32bf6e069ac23869a3f5376bd1c2b9f24e1acf1304eff7442ebecf3bf73f",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 551,
+   "lengthWritten": 551,
+   "decodedLength": 576,
+   "decodedSha256": "bd448b10ae634920f824b3d8ea151366e8e59bceed582504db4f6f6b8769b4be",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 518,
+   "lengthWritten": 518,
+   "decodedLength": 576,
+   "decodedSha256": "03d87531da6c5a3eb2cda67316654c561b322a1046426b134215c1cc8a1a6d90",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 501,
+   "lengthWritten": 501,
+   "decodedLength": 576,
+   "decodedSha256": "1855ffb2a379533d2ea3f14ddcad5dd9f0ff0494a39de2f733d9f7b28234ca25",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 132,
+   "lengthWritten": 132,
+   "decodedLength": 190,
+   "decodedSha256": "e355d20aade56d44dab707ee5344f760f5f421d82017b1d75f216c16f8285fc8",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 77,
+   "lengthWritten": 77,
+   "decodedLength": 76,
+   "decodedSha256": "dee27b1e171030608650dfb896b02bd8084d5abd2d63d9cfa51206a2acef878f",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Images placed by the CTM",
+   "lines": [
+    {
+     "text": "Images placed by the CTM",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Images placed by the CTM",
+     "box": [
+      20.0,
+      12.102,
+      131.439,
+      10.175
+     ],
+     "origin": [
+      20.0,
+      20.0
+     ],
+     "end": [
+      151.439,
+      20.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "turned 90 degrees",
+     "object": [
+      5,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 16,
+     "pixelHeight": 12,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 576,
+     "samplesSha256": "8c8c814e64bd7a663df7ab8ed47757c6fc7e2228202d1d45d117c5795ba8c6af",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "8c8c814e64bd7a663df7ab8ed47757c6fc7e2228202d1d45d117c5795ba8c6af",
+      "tolerance": 0,
+      "file": "image-placement.p1.im1.png"
+     },
+     "ctm": [
+      0.0,
+      60.0,
+      -80.0,
+      0.0,
+      120.0,
+      60.0
+     ],
+     "order": 1,
+     "box": [
+      40.0,
+      180.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im2",
+     "label": "slanted",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 16,
+     "pixelHeight": 12,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 576,
+     "samplesSha256": "41ce32bf6e069ac23869a3f5376bd1c2b9f24e1acf1304eff7442ebecf3bf73f",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "41ce32bf6e069ac23869a3f5376bd1c2b9f24e1acf1304eff7442ebecf3bf73f",
+      "tolerance": 0,
+      "file": "image-placement.p1.im2.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      20.0,
+      50.0,
+      160.0,
+      150.0
+     ],
+     "order": 2,
+     "box": [
+      160.0,
+      100.0,
+      100.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im3",
+     "label": "flipped upside down",
+     "object": [
+      7,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 16,
+     "pixelHeight": 12,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 576,
+     "samplesSha256": "bd448b10ae634920f824b3d8ea151366e8e59bceed582504db4f6f6b8769b4be",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "bd448b10ae634920f824b3d8ea151366e8e59bceed582504db4f6f6b8769b4be",
+      "tolerance": 0,
+      "file": "image-placement.p1.im3.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      -50.0,
+      300.0,
+      250.0
+     ],
+     "order": 3,
+     "box": [
+      300.0,
+      50.0,
+      80.0,
+      50.0
+     ]
+    },
+    {
+     "resource": "Im4",
+     "label": "mirrored",
+     "object": [
+      8,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 16,
+     "pixelHeight": 12,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 576,
+     "samplesSha256": "03d87531da6c5a3eb2cda67316654c561b322a1046426b134215c1cc8a1a6d90",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "03d87531da6c5a3eb2cda67316654c561b322a1046426b134215c1cc8a1a6d90",
+      "tolerance": 0,
+      "file": "image-placement.p1.im4.png"
+     },
+     "ctm": [
+      -80.0,
+      0.0,
+      0.0,
+      50.0,
+      380.0,
+      40.0
+     ],
+     "order": 4,
+     "box": [
+      300.0,
+      210.0,
+      80.0,
+      50.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 300,
+   "height": 420,
+   "rotation": 90,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "A turned page",
+   "lines": [
+    {
+     "text": "A turned page",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "A turned page",
+     "box": [
+      277.723,
+      20.0,
+      10.175,
+      69.102
+     ],
+     "origin": [
+      280.0,
+      20.0
+     ],
+     "end": [
+      280.0,
+      89.102
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F2",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 90.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "on a page with /Rotate 90",
+     "object": [
+      11,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 16,
+     "pixelHeight": 12,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 576,
+     "samplesSha256": "1855ffb2a379533d2ea3f14ddcad5dd9f0ff0494a39de2f733d9f7b28234ca25",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "1855ffb2a379533d2ea3f14ddcad5dd9f0ff0494a39de2f733d9f7b28234ca25",
+      "tolerance": 0,
+      "file": "image-placement.p2.im1.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      50.0,
+      40.0,
+      40.0
+     ],
+     "order": 1,
+     "box": [
+      40.0,
+      40.0,
+      50.0,
+      80.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "image-placement.text.json",
+  "pages": [
+   "image-placement.p1.png",
+   "image-placement.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 7,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    },
+    {
+     "page": 1,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 2.057,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "image-placement.p1.im1.png",
+  "image-placement.p1.im2.png",
+  "image-placement.p1.im3.png",
+  "image-placement.p1.im4.png",
+  "image-placement.p1.png",
+  "image-placement.p2.im1.png",
+  "image-placement.p2.png",
+  "image-placement.text.json"
+ ]
+}

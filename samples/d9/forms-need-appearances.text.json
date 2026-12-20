@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Order form\nName\nComments\nPostcode\nPIN\nOrder reference\nNewsletter\nDelivery\nColour\nExtras\nCountry\nSignature\n"
+ ],
+ "pdfium": [
+  "Order form\r\nName\r\nComments\r\nPostcode\r\nPIN\r\nOrder reference\r\nNewsletter\r\nDelivery\r\nColour\r\nExtras\r\nCountry\r\nSignature"
+ ]
+}

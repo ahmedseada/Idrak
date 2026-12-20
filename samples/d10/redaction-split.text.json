@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Order code Zephyrine shipped\nContact Quorvath today\nVisit Brindlewick soon\nNothing else changes here\n"
+ ],
+ "pdfium": [
+  "Order code Zephyrine shipped\r\nContact Quorvath today\r\nVisit Brindlewick soon\r\nNothing else changes here"
+ ]
+}

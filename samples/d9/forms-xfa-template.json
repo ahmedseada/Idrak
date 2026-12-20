@@ -1,0 +1,485 @@
+{
+ "schema": 1,
+ "name": "forms-xfa-template",
+ "file": "forms-xfa-template.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "An XFA form whose AcroForm holds no field: its datasets' values are read as fields of their own, and its template (`xfa.template`) gives its sections, fields, captions, kinds, choices, bindings and four scripts, none run.",
+ "size": 2801,
+ "sha256": "000e2f330b4e20234968d436a0bd4ab56c6024e08fafe2c7fa855d808b4aa675",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2403,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 50,
+   "lengthWritten": 50,
+   "decodedLength": 47,
+   "decodedSha256": "ef62e46517e0ab9128be5d63feaf817466470f1173e71e6b58c21218c5c2f3c8",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 98,
+   "lengthWritten": 98,
+   "decodedLength": 113,
+   "decodedSha256": "989593645e03c152f4d459a6e13f3ad5a9c79bba4e9e5623b11d4267ef25568e",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 895,
+   "lengthWritten": 895,
+   "decodedLength": 2788,
+   "decodedSha256": "d108aed7d8717341f2004580851e564d62a66d2d72ab95ede311d8e09e5cd68a",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 279,
+   "lengthWritten": 279,
+   "decodedLength": 472,
+   "decodedSha256": "d380983db20c7ab09d80a3cfddcfed40b1236e79e0a2accc9cebf0fb83d644b9",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 17,
+   "lengthWritten": 17,
+   "decodedLength": 11,
+   "decodedSha256": "c3be31f147504a7c2f3c84d9f734ef54ab720f0efbce31852be15cf947c03974",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 62,
+   "lengthWritten": 62,
+   "decodedLength": 54,
+   "decodedSha256": "526e687c6a3a226407ef9f7df4ee9401d74f722a4c268c907fe28330daf85b6d",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 612,
+   "height": 792,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "cropBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "text": "Report (an XFA form)",
+   "lines": [
+    {
+     "text": "Report (an XFA form)",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Report (an XFA form)",
+     "box": [
+      30.0,
+      26.666,
+      124.254,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      154.254,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [],
+ "form": {
+  "needAppearances": false,
+  "appearances": true,
+  "xfa": {
+   "packets": [
+    "preamble",
+    "config",
+    "template",
+    "datasets",
+    "postamble"
+   ],
+   "data": {
+    "report.author.fullName": "Sam Rivera",
+    "report.contact.email": "sam.rivera@example.com",
+    "report.details.summary": "A short technical report on network latency.",
+    "report.details.pages": "12",
+    "report.details.format": "digital",
+    "report.details.topics": "Technology",
+    "report.details.priority": "urgent",
+    "report.details.reviewed": "1",
+    "report.revision": "3"
+   },
+   "datasetsSha256": "d380983db20c7ab09d80a3cfddcfed40b1236e79e0a2accc9cebf0fb83d644b9",
+   "issue": "XFA layout is not drawn",
+   "template": {
+    "sections": [
+     {
+      "name": "report",
+      "path": "report",
+      "parent": null
+     },
+     {
+      "name": "Sheet",
+      "path": "report.Sheet",
+      "parent": "report"
+     },
+     {
+      "name": "author",
+      "path": "report.author",
+      "parent": "report"
+     },
+     {
+      "name": "details",
+      "path": "report.details",
+      "parent": "report"
+     }
+    ],
+    "fields": [
+     {
+      "name": "footer",
+      "path": "report.Sheet.footer",
+      "kind": "text",
+      "section": "report.Sheet",
+      "caption": null,
+      "binding": null,
+      "value": "Page footer",
+      "options": [],
+      "flags": [],
+      "field": null
+     },
+     {
+      "name": "fullName",
+      "path": "report.author.fullName",
+      "kind": "text",
+      "section": "report.author",
+      "caption": "Full name",
+      "binding": "report.author.fullName",
+      "value": "Sam Rivera",
+      "options": [],
+      "flags": [
+       "required"
+      ],
+      "field": "report.author.fullName"
+     },
+     {
+      "name": "mail",
+      "path": "report.author.mail",
+      "kind": "text",
+      "section": "report.author",
+      "caption": "Email",
+      "binding": "report.contact.email",
+      "value": "sam.rivera@example.com",
+      "options": [],
+      "flags": [],
+      "field": "report.contact.email"
+     },
+     {
+      "name": "summary",
+      "path": "report.details.summary",
+      "kind": "text",
+      "section": "report.details",
+      "caption": "Summary",
+      "binding": "report.details.summary",
+      "value": "A short technical report on network latency.",
+      "options": [],
+      "flags": [
+       "multiline"
+      ],
+      "field": "report.details.summary"
+     },
+     {
+      "name": "pages",
+      "path": "report.details.pages",
+      "kind": "text",
+      "section": "report.details",
+      "caption": "Pages",
+      "binding": "report.details.pages",
+      "value": "12",
+      "options": [],
+      "flags": [],
+      "field": "report.details.pages"
+     },
+     {
+      "name": "format",
+      "path": "report.details.format",
+      "kind": "combo",
+      "section": "report.details",
+      "caption": "Format",
+      "binding": "report.details.format",
+      "value": "digital",
+      "options": [
+       {
+        "display": "Printed",
+        "export": "print"
+       },
+       {
+        "display": "Digital",
+        "export": "digital"
+       }
+      ],
+      "flags": [],
+      "field": "report.details.format"
+     },
+     {
+      "name": "topics",
+      "path": "report.details.topics",
+      "kind": "list",
+      "section": "report.details",
+      "caption": null,
+      "binding": "report.details.topics",
+      "value": "Technology",
+      "options": [
+       {
+        "display": "Science",
+        "export": "Science"
+       },
+       {
+        "display": "Technology",
+        "export": "Technology"
+       }
+      ],
+      "flags": [
+       "multiSelect"
+      ],
+      "field": "report.details.topics"
+     },
+     {
+      "name": "priority",
+      "path": "report.details.priority",
+      "kind": "radio",
+      "section": "report.details",
+      "caption": "Priority",
+      "binding": "report.details.priority",
+      "value": "urgent",
+      "options": [
+       {
+        "display": "Normal",
+        "export": "normal"
+       },
+       {
+        "display": "Urgent",
+        "export": "urgent"
+       }
+      ],
+      "flags": [],
+      "field": "report.details.priority"
+     },
+     {
+      "name": "reviewed",
+      "path": "report.details.reviewed",
+      "kind": "checkbox",
+      "section": "report.details",
+      "caption": null,
+      "binding": "report.details.reviewed",
+      "value": "1",
+      "options": [
+       {
+        "display": "1",
+        "export": "1"
+       },
+       {
+        "display": "0",
+        "export": "0"
+       }
+      ],
+      "flags": [],
+      "field": "report.details.reviewed"
+     },
+     {
+      "name": "submit",
+      "path": "report.details.submit",
+      "kind": "pushbutton",
+      "section": "report.details",
+      "caption": "Submit",
+      "binding": "report.details.submit",
+      "value": null,
+      "options": [],
+      "flags": [],
+      "field": null
+     },
+     {
+      "name": "revision",
+      "path": "report.revision",
+      "kind": "text",
+      "section": "report",
+      "caption": null,
+      "binding": "report.revision",
+      "value": "3",
+      "options": [],
+      "flags": [
+       "readOnly"
+      ],
+      "field": "report.revision"
+     }
+    ],
+    "scripts": 4
+   }
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-xfa-template.text.json",
+  "pages": [
+   "forms-xfa-template.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 0,
+   "problems": []
+  }
+ },
+ "files": [
+  "forms-xfa-template.p1.png",
+  "forms-xfa-template.text.json"
+ ]
+}

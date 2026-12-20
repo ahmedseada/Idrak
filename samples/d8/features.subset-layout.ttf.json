@@ -1,0 +1,138 @@
+{
+ "schema": 1,
+ "name": "features.subset-layout.ttf",
+ "file": "features.subset-layout.ttf",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "features.ttf cut to a fixed glyph list (9 glyphs, the characters 'bacdquiet') and their composite parts, the layout tables kept, with every glyph they can reach from these (closure), rewritten to the kept glyphs; glyphs renumbered, hinting dropped, names kept.",
+ "size": 2680,
+ "sha256": "b14214733a3bb3f8fd4517a3cbe8ffeab9dc607fef82023dc7ace2eb55ca40c5",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/features.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "ba ca da",
+   "quiet qu",
+   "basket pitch",
+   "cat dog catdog",
+   "mem nen menem",
+   "AVATAR To xx",
+   "oowwo vvzv"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/features.ttf",
+  "format": "truetype",
+  "derivation": "subset",
+  "outlines": "truetype",
+  "glyphs": {
+   "requested": [
+    66,
+    67,
+    68,
+    69,
+    70,
+    74,
+    82,
+    85,
+    86
+   ],
+   "requestedNames": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "i",
+    "q",
+    "t",
+    "u"
+   ],
+   "characters": "bacdquiet",
+   "kept": [
+    0,
+    34,
+    38,
+    42,
+    54,
+    57,
+    66,
+    67,
+    68,
+    69,
+    70,
+    74,
+    82,
+    85,
+    86
+   ],
+   "keptNames": [
+    ".notdef",
+    "A",
+    "E",
+    "I",
+    "U",
+    "X",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "i",
+    "q",
+    "t",
+    "u"
+   ]
+  },
+  "layout": "closure"
+ },
+ "dump": "features.subset-layout.ttf.dump.json",
+ "shaping": "features.subset-layout.ttf.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "GDEF",
+    "GPOS",
+    "GSUB",
+    "OS/2",
+    "cmap",
+    "gasp",
+    "glyf",
+    "head",
+    "hhea",
+    "hmtx",
+    "loca",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": true,
+   "tolerance": 0.0,
+   "glyphsCompared": 15,
+   "comparedBy": "outline commands, exactly",
+   "largestOutlineDistance": 0.0,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 9,
+   "shapingDifferences": [],
+   "linesShaped": 0,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "features.subset-layout.ttf.dump.json",
+  "features.subset-layout.ttf.shaping.json"
+ ]
+}

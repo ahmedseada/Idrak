@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Post format 1: delivery on time, 2026.\nQuarterly report, page 7 of 12.\nPost format 2: the budget is approved.\nNew office in May (room 4B).\n"
+ ],
+ "pdfium": [
+  "Post format 1: delivery on time, 2026.\r\nQuarterly report, page 7 of 12.\r\nPost format 2: the budget is approved.\r\nNew office in May (room 4B)."
+ ]
+}

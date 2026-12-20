@@ -1,0 +1,264 @@
+{
+ "schema": 1,
+ "name": "type0-identity",
+ "file": "type0-identity.pdf",
+ "kind": "type0",
+ "phases": [
+  "D3"
+ ],
+ "description": "A composite font (Type0, Identity-H, CIDFontType2, CIDToGIDMap Identity) embedding a DejaVu Sans subset, with a ToUnicode CMap (bfchar and bfrange, ranges with arrays; a ligature glyph maps to two characters).",
+ "size": 4469,
+ "sha256": "2ea10393af77a524aafe32fc653b720189e10db3202d407557a01a18e1062085",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 4131,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 2426,
+   "lengthWritten": 2426,
+   "decodedLength": 5464,
+   "decodedSha256": "7518b676589c27c9fcf1af11ba528dd00c8843e2d6ef1e99fbd14c4829e7d9a6",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 328,
+   "lengthWritten": 328,
+   "decodedLength": 622,
+   "decodedSha256": "e801a1521517a1e37306c3882bd9110a288b4c5c249c0b8c6f5c4fc5b40ebe97",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 183,
+   "lengthWritten": 183,
+   "decodedLength": 428,
+   "decodedSha256": "a48e53e960563c0057872abe94235dde23c7becb7aba493f301a9461fe54189c",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Project status: on track\nThe office opens at 8:45 every weekday.\nFifty files were checked.",
+   "lines": [
+    {
+     "text": "Project status: on track",
+     "direction": "ltr"
+    },
+    {
+     "text": "The office opens at 8:45 every weekday.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Fifty files were checked.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Project status: on track",
+     "box": [
+      30.0,
+      37.008,
+      162.624,
+      16.296
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      192.624,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "NYAOKA+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "The office opens at 8:45 every weekday.",
+     "box": [
+      30.0,
+      65.008,
+      285.446,
+      16.296
+     ],
+     "origin": [
+      30.0,
+      78.0
+     ],
+     "end": [
+      315.446,
+      78.0
+     ],
+     "fontSize": 14.0,
+     "font": "NYAOKA+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Fifty files were checked.",
+     "box": [
+      30.0,
+      93.008,
+      169.988,
+      16.296
+     ],
+     "origin": [
+      30.0,
+      106.0
+     ],
+     "end": [
+      199.988,
+      106.0
+     ],
+     "fontSize": 14.0,
+     "font": "NYAOKA+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "type0-identity.text.json",
+  "pages": [
+   "type0-identity.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.028,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "type0-identity.p1.png",
+  "type0-identity.text.json"
+ ]
+}

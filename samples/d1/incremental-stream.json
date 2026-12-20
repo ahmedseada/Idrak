@@ -1,0 +1,390 @@
+{
+ "schema": 1,
+ "name": "incremental-stream",
+ "file": "incremental-stream.pdf",
+ "kind": "incremental",
+ "phases": [
+  "D1"
+ ],
+ "description": "A cross-reference stream with object streams, then an incremental update as a cross-reference stream (/Prev) replacing an object the base held in an object stream.",
+ "size": 1174,
+ "sha256": "687313368e1ddd8c8c0ed2a05832b1b4a080eff56894a18a2d818867b720a184",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": {
+  "title": "Release notes 2.1",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "objstm",
+    "offset": 499,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "objectStreams": [
+     7
+    ],
+    "compressed": [
+     1,
+     2,
+     3,
+     4,
+     6
+    ],
+    "free": []
+   },
+   {
+    "kind": "stream",
+    "offset": 877,
+    "objects": [
+     6
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   797,
+   1174
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 89,
+   "lengthWritten": 89,
+   "decodedLength": 89,
+   "decodedSha256": "4495555e8713b4f4004dab87148d0b0fe0687306cfe35ae5c50d1a140e6aef94",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 232,
+   "lengthWritten": 232,
+   "decodedLength": 334,
+   "decodedSha256": "0bf12b895eb133be58ba2cdde44b0f391f1bb5111059e0bd235315608000bea8",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 45,
+   "lengthWritten": 45,
+   "decodedLength": 45,
+   "decodedSha256": "c9c500bcc7b70c908590e1870308db91b2b97065076f91df8a5bf704ec2941e2",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 1,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 18,
+   "lengthWritten": 18,
+   "decodedLength": 8,
+   "decodedSha256": "5a789ae47f38aeeda91bc4a9df0db7a7da3f15109722240f6d31d10e3fddba9e",
+   "note": null
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      }
+     ],
+     "Count": 1
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       5,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 5,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 89
+    },
+    "decodedLength": 89,
+    "decodedSha256": "4495555e8713b4f4004dab87148d0b0fe0687306cfe35ae5c50d1a140e6aef94"
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "52656c65617365206e6f74657320322e31"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     }
+    }
+   }
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Release notes\nVersion 2.1 fixes the export.",
+   "lines": [
+    {
+     "text": "Release notes",
+     "direction": "ltr"
+    },
+    {
+     "text": "Version 2.1 fixes the export.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Release notes",
+     "box": [
+      36.0,
+      39.384,
+      76.704,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      48.0
+     ],
+     "end": [
+      112.704,
+      48.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Version 2.1 fixes the export.",
+     "box": [
+      36.0,
+      57.384,
+      148.74,
+      11.1
+     ],
+     "origin": [
+      36.0,
+      66.0
+     ],
+     "end": [
+      184.74,
+      66.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "incremental-stream.text.json",
+  "pages": [
+   "incremental-stream.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "incremental-stream.p1.png",
+  "incremental-stream.text.json"
+ ]
+}

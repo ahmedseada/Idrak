@@ -1,0 +1,586 @@
+{
+ "schema": 1,
+ "name": "searchable-scan",
+ "file": "searchable-scan.pdf",
+ "kind": "scan",
+ "phases": [
+  "D6"
+ ],
+ "description": "A searchable scan as an OCR run writes it: two pages, each one grey JPEG and a hidden text layer (render mode 3) in a composite font (Type0, Identity-H, a DejaVu Sans subset with ToUnicode), each line scaled by Tz to its width in the image; object streams and a cross-reference stream.",
+ "size": 106398,
+ "sha256": "bcb496db2a41297a49c8856bafc2df413d380593dee986b0d270691e15d25c9b",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "objstm",
+    "offset": 106065,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13
+    ],
+    "objectStreams": [
+     14
+    ],
+    "compressed": [
+     1,
+     2,
+     3,
+     5,
+     7,
+     9,
+     10
+    ],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    4,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 50204,
+   "lengthWritten": 50204,
+   "decodedLength": 50204,
+   "decodedSha256": "3e33ac74735220fa3f37ebfc1ff1c30ae2e561eb7f43b682e084a986a827847a",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 51515,
+   "lengthWritten": 51515,
+   "decodedLength": 51515,
+   "decodedSha256": "1d6312cd7a018e247939d30ad4f3ce1da06a6990b8d3089cb28434088474a976",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 2329,
+   "lengthWritten": 2329,
+   "decodedLength": 3652,
+   "decodedSha256": "f7ffa77dcbb137059196b580c0a8844cfb8bb53b4376eb9db73d20707965e618",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 293,
+   "lengthWritten": 293,
+   "decodedLength": 525,
+   "decodedSha256": "309c670b4eef091b92e8b3bbf06b7617c4fe35476e081c58d199fff86cc06b44",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 227,
+   "lengthWritten": 227,
+   "decodedLength": 546,
+   "decodedSha256": "7ffc26e07d8208e128db5ffd93db1402bdacaaa94f2efb113e2974441aa1467b",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 239,
+   "lengthWritten": 239,
+   "decodedLength": 591,
+   "decodedSha256": "0631b25de326dc7c6672a85c53ee324401d0e3c3ba77fcfb73dc1d7fddfb5296",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": "ObjStm",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 530,
+   "lengthWritten": 530,
+   "decodedLength": 1032,
+   "decodedSha256": "1a71d6ec5f6e79cd9adaf139393f570d2124d9b7c6091b06fd750995e0e876e8",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": "XRef",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 86,
+   "lengthWritten": 86,
+   "decodedLength": 96,
+   "decodedSha256": "14214d51153be83ceb7f55993819a6dddbe32d4f09ed1f65d3ee3fc76a7a1995",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 595,
+   "height": 842,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "cropBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "text": "Meeting notes\nThe design review moved to Thursday.\nBudget figures are due next week.",
+   "lines": [
+    {
+     "text": "Meeting notes",
+     "direction": "ltr"
+    },
+    {
+     "text": "The design review moved to Thursday.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Budget figures are due next week.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 1,
+     "text": "Meeting notes",
+     "box": [
+      64.8,
+      101.2205,
+      113.036,
+      18.4378
+     ],
+     "origin": [
+      64.8,
+      115.92
+     ],
+     "end": [
+      177.836,
+      115.92
+     ],
+     "fontSize": 15.84,
+     "font": "NVLVVV+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "The design review moved to Thursday.",
+     "box": [
+      64.8,
+      137.2205,
+      308.1689,
+      18.4378
+     ],
+     "origin": [
+      64.8,
+      151.92
+     ],
+     "end": [
+      372.9689,
+      151.92
+     ],
+     "fontSize": 15.84,
+     "font": "NVLVVV+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Budget figures are due next week.",
+     "box": [
+      64.8,
+      173.2205,
+      274.3234,
+      18.4378
+     ],
+     "origin": [
+      64.8,
+      187.92
+     ],
+     "end": [
+      339.1234,
+      187.92
+     ],
+     "fontSize": 15.84,
+     "font": "NVLVVV+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "scanned page, grey JPEG",
+     "object": [
+      4,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 826,
+     "pixelHeight": 1169,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "3e33ac74735220fa3f37ebfc1ff1c30ae2e561eb7f43b682e084a986a827847a",
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "a13001805e67db2785446a9f4b3584c8b0a07f6fa20f6c12186989bdf1328d9e",
+      "tolerance": 0,
+      "file": "searchable-scan.p1.im1.png"
+     },
+     "ctm": [
+      595.0,
+      0.0,
+      0.0,
+      842.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      595.0,
+      842.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 595,
+   "height": 842,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "cropBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "text": "Purchase summary\nTen laptops and four monitors were ordered.\nDelivery is expected in two weeks.",
+   "lines": [
+    {
+     "text": "Purchase summary",
+     "direction": "ltr"
+    },
+    {
+     "text": "Ten laptops and four monitors were ordered.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Delivery is expected in two weeks.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 1,
+     "text": "Purchase summary",
+     "box": [
+      64.8,
+      101.2205,
+      152.6386,
+      18.4378
+     ],
+     "origin": [
+      64.8,
+      115.92
+     ],
+     "end": [
+      217.4386,
+      115.92
+     ],
+     "fontSize": 15.84,
+     "font": "NVLVVV+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Ten laptops and four monitors were ordered.",
+     "box": [
+      64.8,
+      137.2205,
+      357.1322,
+      18.4378
+     ],
+     "origin": [
+      64.8,
+      151.92
+     ],
+     "end": [
+      421.9322,
+      151.92
+     ],
+     "fontSize": 15.84,
+     "font": "NVLVVV+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Delivery is expected in two weeks.",
+     "box": [
+      64.8,
+      173.2205,
+      272.8802,
+      18.4378
+     ],
+     "origin": [
+      64.8,
+      187.92
+     ],
+     "end": [
+      337.6802,
+      187.92
+     ],
+     "fontSize": 15.84,
+     "font": "NVLVVV+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 3,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "scanned page, grey JPEG",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 826,
+     "pixelHeight": 1169,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "1d6312cd7a018e247939d30ad4f3ce1da06a6990b8d3089cb28434088474a976",
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "ea151da98918c60483d2c3a07a755333652855fa7a54ad8255bbb2effc013e64",
+      "tolerance": 0,
+      "file": "searchable-scan.p2.im1.png"
+     },
+     "ctm": [
+      595.0,
+      0.0,
+      0.0,
+      842.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      595.0,
+      842.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "searchable-scan.text.json",
+  "pages": [
+   "searchable-scan.p1.png",
+   "searchable-scan.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.032,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 1,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.032,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "searchable-scan.p1.im1.png",
+  "searchable-scan.p1.png",
+  "searchable-scan.p2.im1.png",
+  "searchable-scan.p2.png",
+  "searchable-scan.text.json"
+ ]
+}

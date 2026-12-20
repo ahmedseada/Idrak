@@ -1,0 +1,606 @@
+{
+ "schema": 1,
+ "name": "forms-xfa",
+ "file": "forms-xfa.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "An XFA form (template, datasets, config, preamble and postamble packets) whose AcroForm twins hold the same values; `xfa.data` gives the datasets' values by path. A reader reads the data as fields and reports that it does not draw XFA layout.",
+ "size": 4507,
+ "sha256": "63cb0d3718b638dfc8250e1afb84be7c039e415ee487987e321cd94d0fafa062",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 3889,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 50,
+   "lengthWritten": 50,
+   "decodedLength": 47,
+   "decodedSha256": "ef62e46517e0ab9128be5d63feaf817466470f1173e71e6b58c21218c5c2f3c8",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 98,
+   "lengthWritten": 98,
+   "decodedLength": 113,
+   "decodedSha256": "989593645e03c152f4d459a6e13f3ad5a9c79bba4e9e5623b11d4267ef25568e",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 383,
+   "lengthWritten": 383,
+   "decodedLength": 938,
+   "decodedSha256": "5441878e169881fb623320b7a2423a1c515d5bb77925606b6c565b078c02de90",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 198,
+   "lengthWritten": 198,
+   "decodedLength": 311,
+   "decodedSha256": "8cf573c0804fcd7821711a0b44c172d2e3ddc899662292c743cb35d109d827fc",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 17,
+   "lengthWritten": 17,
+   "decodedLength": 11,
+   "decodedSha256": "c3be31f147504a7c2f3c84d9f734ef54ab720f0efbce31852be15cf947c03974",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 135,
+   "lengthWritten": 135,
+   "decodedLength": 157,
+   "decodedSha256": "fa7127eb50687a9d0d894b8776764ca560b60bfda928a9311a7fd3b528c8b46a",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 145,
+   "lengthWritten": 145,
+   "decodedLength": 169,
+   "decodedSha256": "e3307265d4083b775c9e5b2614cbe25c8cfe7d8e6494e7e0d9c32f551ca73911",
+   "note": null
+  },
+  {
+   "object": [
+    17,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 134,
+   "lengthWritten": 134,
+   "decodedLength": 156,
+   "decodedSha256": "16845f49ea0e3c5f4193688059672ef24308c464ca4aaae61d8cec2297851501",
+   "note": null
+  },
+  {
+   "object": [
+    20,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 126,
+   "lengthWritten": 126,
+   "decodedLength": 148,
+   "decodedSha256": "491519bab97d7b78fcac2f42ac9668dc0907363a903d6e2700e93a0d0bfc8aa2",
+   "note": null
+  },
+  {
+   "object": [
+    23,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 61,
+   "lengthWritten": 61,
+   "decodedLength": 53,
+   "decodedSha256": "0accf5cfa68eac70caf7b1cd38e06272389880800970a0f7114e3da95057f8fd",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 612,
+   "height": 792,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "cropBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "text": "Order (an XFA form)",
+   "lines": [
+    {
+     "text": "Order (an XFA form)",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Order (an XFA form)",
+     "box": [
+      30.0,
+      26.666,
+      118.469,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      148.469,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [
+  {
+   "name": "order[0].customer[0].fullName[0]",
+   "partialName": "fullName[0]",
+   "kind": "text",
+   "value": "Jordan Lee",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      72,
+      250,
+      20
+     ],
+     "rect": [
+      150,
+      700,
+      400,
+      720
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "Jordan Lee"
+    }
+   ]
+  },
+  {
+   "name": "order[0].customer[0].email[0]",
+   "partialName": "email[0]",
+   "kind": "text",
+   "value": "jordan.lee@example.com",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      102,
+      250,
+      20
+     ],
+     "rect": [
+      150,
+      670,
+      400,
+      690
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "jordan.lee@example.com"
+    }
+   ]
+  },
+  {
+   "name": "order[0].item[0].product[0]",
+   "partialName": "product[0]",
+   "kind": "text",
+   "value": "Desk lamp",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      132,
+      250,
+      20
+     ],
+     "rect": [
+      150,
+      640,
+      400,
+      660
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "Desk lamp"
+    }
+   ]
+  },
+  {
+   "name": "order[0].item[0].quantity[0]",
+   "partialName": "quantity[0]",
+   "kind": "text",
+   "value": "3",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 10,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      150,
+      162,
+      250,
+      20
+     ],
+     "rect": [
+      150,
+      610,
+      400,
+      630
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "3"
+    }
+   ]
+  }
+ ],
+ "form": {
+  "needAppearances": false,
+  "appearances": true,
+  "xfa": {
+   "packets": [
+    "preamble",
+    "config",
+    "template",
+    "datasets",
+    "postamble"
+   ],
+   "data": {
+    "order.customer.fullName": "Jordan Lee",
+    "order.customer.email": "jordan.lee@example.com",
+    "order.item.product": "Desk lamp",
+    "order.item.quantity": "3",
+    "order.item.giftWrap": "1"
+   },
+   "datasetsSha256": "8cf573c0804fcd7821711a0b44c172d2e3ddc899662292c743cb35d109d827fc",
+   "issue": "XFA layout is not drawn: the AcroForm twins are",
+   "template": {
+    "sections": [
+     {
+      "name": "order",
+      "path": "order",
+      "parent": null
+     },
+     {
+      "name": "Page1",
+      "path": "order.Page1",
+      "parent": "order"
+     },
+     {
+      "name": "customer",
+      "path": "order.customer",
+      "parent": "order"
+     },
+     {
+      "name": "item",
+      "path": "order.item",
+      "parent": "order"
+     }
+    ],
+    "fields": [
+     {
+      "name": "fullName",
+      "path": "order.customer.fullName",
+      "kind": "text",
+      "section": "order.customer",
+      "caption": "Name",
+      "binding": "order.customer.fullName",
+      "value": "Jordan Lee",
+      "options": [],
+      "flags": [],
+      "field": "order[0].customer[0].fullName[0]"
+     },
+     {
+      "name": "email",
+      "path": "order.customer.email",
+      "kind": "text",
+      "section": "order.customer",
+      "caption": "Email",
+      "binding": "order.customer.email",
+      "value": "jordan.lee@example.com",
+      "options": [],
+      "flags": [],
+      "field": "order[0].customer[0].email[0]"
+     },
+     {
+      "name": "product",
+      "path": "order.item.product",
+      "kind": "text",
+      "section": "order.item",
+      "caption": null,
+      "binding": "order.item.product",
+      "value": "Desk lamp",
+      "options": [],
+      "flags": [],
+      "field": "order[0].item[0].product[0]"
+     },
+     {
+      "name": "quantity",
+      "path": "order.item.quantity",
+      "kind": "text",
+      "section": "order.item",
+      "caption": null,
+      "binding": "order.item.quantity",
+      "value": "3",
+      "options": [],
+      "flags": [],
+      "field": "order[0].item[0].quantity[0]"
+     },
+     {
+      "name": "giftWrap",
+      "path": "order.item.giftWrap",
+      "kind": "checkbox",
+      "section": "order.item",
+      "caption": null,
+      "binding": "order.item.giftWrap",
+      "value": "1",
+      "options": [
+       {
+        "display": "1",
+        "export": "1"
+       },
+       {
+        "display": "0",
+        "export": "0"
+       }
+      ],
+      "flags": [],
+      "field": "order.item.giftWrap"
+     }
+    ],
+    "scripts": 0
+   }
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-xfa.text.json",
+  "pages": [
+   "forms-xfa.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 10,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 4,
+   "problems": []
+  }
+ },
+ "files": [
+  "forms-xfa.p1.png",
+  "forms-xfa.text.json"
+ ]
+}

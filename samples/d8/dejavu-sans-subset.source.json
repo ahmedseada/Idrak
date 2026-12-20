@@ -1,0 +1,32 @@
+{
+ "schema": 1,
+ "name": "dejavu-sans-subset.source",
+ "file": null,
+ "kind": "font-source",
+ "phases": [
+  "D8"
+ ],
+ "description": "The repository's dejavu-sans-subset.ttf as the reference font tools read it (the font itself is not copied).",
+ "size": 46940,
+ "sha256": "09335941a12c0b58ba641d31b256e55a74bde929c1649d4145ea67d5fff9064d",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/dejavu-sans-subset.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "Quarterly report: the office moves in May.",
+   "fi fl ffi office café 2024",
+   "AVATAR To Ta Wa",
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء"
+  ],
+  "format": "truetype",
+  "derivation": "source"
+ },
+ "dump": "dejavu-sans-subset.source.dump.json",
+ "shaping": "dejavu-sans-subset.source.shaping.json",
+ "files": [
+  "dejavu-sans-subset.source.dump.json",
+  "dejavu-sans-subset.source.shaping.json"
+ ]
+}

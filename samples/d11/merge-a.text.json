@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Sales report\nPage 1 of merge-a\n",
+  "Regional figures\nPage 2 of merge-a\n"
+ ],
+ "pdfium": [
+  "Sales report\r\nPage 1 of merge-a",
+  "Regional figures\r\nPage 2 of merge-a"
+ ]
+}

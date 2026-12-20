@@ -1,0 +1,134 @@
+{
+ "schema": 1,
+ "name": "inputs",
+ "file": null,
+ "kind": "writer-inputs",
+ "phases": [
+  "D6"
+ ],
+ "description": "Images D6's writer is given, as PNG (8-bit grey or RGB): photographs, a scanned page, line art, a screenshot and a two-level image, each with what the Auto rule measures (distinct colours, the share of neighbouring pixels differing by 1-16 and by over 64 levels) and the encoding Auto must choose (decision 11: JPEG for photographs and scans, Flate for line art and few levels).",
+ "size": null,
+ "sha256": null,
+ "hostile": null,
+ "images": [
+  {
+   "name": "photo-rgb",
+   "file": "inputs.photo-rgb.png",
+   "kind": "photograph",
+   "width": 480,
+   "height": 360,
+   "channels": 3,
+   "pixelsSha256": "3301a8e3901fe6eb5d995d3feb96e8e00d063429e985be0f7925becf5a85929b",
+   "distinctColours": 85002,
+   "smallSteps": 0.9366,
+   "largeSteps": 0.0,
+   "expectedAuto": "Jpeg",
+   "why": "photograph: 85002 distinct colours and 94% of neighbouring pixels differ by 1-16 levels (smooth shading and noise, which Flate cannot pack and JPEG keeps well)"
+  },
+  {
+   "name": "photo-grey",
+   "file": "inputs.photo-grey.png",
+   "kind": "photograph",
+   "width": 480,
+   "height": 360,
+   "channels": 1,
+   "pixelsSha256": "a6545516e5c8285b7c8a01020d11441557f6c9b514e979be4a85cbde88141b0b",
+   "distinctColours": 158,
+   "smallSteps": 0.8106,
+   "largeSteps": 0.0,
+   "expectedAuto": "Jpeg",
+   "why": "photograph: 158 distinct colours and 81% of neighbouring pixels differ by 1-16 levels (smooth shading and noise, which Flate cannot pack and JPEG keeps well)"
+  },
+  {
+   "name": "scan-grey",
+   "file": "inputs.scan-grey.png",
+   "kind": "scan",
+   "width": 620,
+   "height": 877,
+   "channels": 1,
+   "pixelsSha256": "13cd17fe1203ed740985dc17604188cebbb01078075ba20ffed990925be9690c",
+   "distinctColours": 172,
+   "smallSteps": 0.8849,
+   "largeSteps": 0.003,
+   "expectedAuto": "Jpeg",
+   "why": "scan: 172 distinct colours and 88% of neighbouring pixels differ by 1-16 levels (smooth shading and noise, which Flate cannot pack and JPEG keeps well)"
+  },
+  {
+   "name": "line-art-rgb",
+   "file": "inputs.line-art-rgb.png",
+   "kind": "line art",
+   "width": 480,
+   "height": 360,
+   "channels": 3,
+   "pixelsSha256": "c2e553662ec96dbc7d3a3113abbb34a1f9d7d8e5949dc59fa5deab6c93831ac0",
+   "distinctColours": 8,
+   "smallSteps": 0.0,
+   "largeSteps": 0.011,
+   "expectedAuto": "Flate",
+   "why": "line art: 8 distinct colours, 0.0% of neighbouring pixels differ a little and 1.1% by over 64 levels (flat areas and sharp edges, which Flate keeps exactly and small and JPEG would blur)"
+  },
+  {
+   "name": "line-art-grey",
+   "file": "inputs.line-art-grey.png",
+   "kind": "line art",
+   "width": 480,
+   "height": 360,
+   "channels": 1,
+   "pixelsSha256": "0835224548a9cfa49ec707de46454cd49a2f25ae4f4530645f0bfbdb98e9f990",
+   "distinctColours": 8,
+   "smallSteps": 0.0,
+   "largeSteps": 0.011,
+   "expectedAuto": "Flate",
+   "why": "line art: 8 distinct colours, 0.0% of neighbouring pixels differ a little and 1.1% by over 64 levels (flat areas and sharp edges, which Flate keeps exactly and small and JPEG would blur)"
+  },
+  {
+   "name": "screenshot-rgb",
+   "file": "inputs.screenshot-rgb.png",
+   "kind": "screenshot",
+   "width": 480,
+   "height": 320,
+   "channels": 3,
+   "pixelsSha256": "8a9ee1111ff51d57cf99b0000772821ef18711892abc95fdac25d5b31969db6a",
+   "distinctColours": 7,
+   "smallSteps": 0.0009,
+   "largeSteps": 0.015,
+   "expectedAuto": "Flate",
+   "why": "screenshot: 7 distinct colours, 0.1% of neighbouring pixels differ a little and 1.5% by over 64 levels (flat areas and sharp edges, which Flate keeps exactly and small and JPEG would blur)"
+  },
+  {
+   "name": "bilevel-grey",
+   "file": "inputs.bilevel-grey.png",
+   "kind": "two levels",
+   "width": 480,
+   "height": 200,
+   "channels": 1,
+   "pixelsSha256": "c9090a0b40063f49cd3e7fbd0d97011ba5c2d10f2e4c4e868dc2643d1116d60c",
+   "distinctColours": 2,
+   "smallSteps": 0.0,
+   "largeSteps": 0.0318,
+   "expectedAuto": "Flate",
+   "why": "two levels: 2 distinct colours, 0.0% of neighbouring pixels differ a little and 3.2% by over 64 levels (flat areas and sharp edges, which Flate keeps exactly and small and JPEG would blur)"
+  }
+ ],
+ "text": {
+  "lines": [
+   "Quarterly report",
+   "Revenue grew by 12 percent.",
+   "The team met every target.",
+   "Office move planned for June."
+  ],
+  "rtl": [
+   "تقرير الربع الأول",
+   "زادت المبيعات في كل المناطق"
+  ]
+ },
+ "files": [
+  "inputs.bilevel-grey.png",
+  "inputs.line-art-grey.png",
+  "inputs.line-art-rgb.png",
+  "inputs.photo-grey.png",
+  "inputs.photo-rgb.png",
+  "inputs.scan-grey.png",
+  "inputs.screenshot-rgb.png"
+ ]
+}

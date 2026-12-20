@@ -1,0 +1,30 @@
+{
+ "schema": 1,
+ "name": "amiri.source",
+ "file": null,
+ "kind": "font-source",
+ "phases": [
+  "D8"
+ ],
+ "description": "The repository's arabic/amiri.ttf as the reference font tools read it (the font itself is not copied).",
+ "size": 99892,
+ "sha256": "497894691a618f12e0fc4ded86f92214a33848bcdd0598ab6e2a2e28758d890b",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/arabic/amiri.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/arabic/OFL-amiri.txt",
+  "lines": [
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء",
+   "لا ١٢٣ سعر"
+  ],
+  "format": "truetype",
+  "derivation": "source"
+ },
+ "dump": "amiri.source.dump.json",
+ "shaping": "amiri.source.shaping.json",
+ "files": [
+  "amiri.source.dump.json",
+  "amiri.source.shaping.json"
+ ]
+}

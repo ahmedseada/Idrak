@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Support report\nPage 1 of merge-b\n",
+  "Response times\nPage 2 of merge-b\n"
+ ],
+ "pdfium": [
+  "Support report\r\nPage 1 of merge-b",
+  "Response times\r\nPage 2 of merge-b"
+ ]
+}

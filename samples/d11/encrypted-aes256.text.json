@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Salary review\nShared with the board only.\n",
+  "Next steps\nDecisions in the May meeting.\n"
+ ],
+ "pdfium": [
+  "Salary review\r\nShared with the board only.",
+  "Next steps\r\nDecisions in the May meeting."
+ ]
+}

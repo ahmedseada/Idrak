@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Size from the text matrix\nSlanted by the text matrix\nScaled by the CTM\n"
+ ],
+ "pdfium": [
+  "Size from the text matrix\r\nSlanted by the text matrix\r\nScaled by the CTM\r\nInside a form XObject"
+ ]
+}

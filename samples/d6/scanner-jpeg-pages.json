@@ -1,0 +1,428 @@
+{
+ "schema": 1,
+ "name": "scanner-jpeg-pages",
+ "file": "scanner-jpeg-pages.pdf",
+ "kind": "image-pdf",
+ "phases": [
+  "D6"
+ ],
+ "description": "Three scanned pages as a scanner writes them: one JPEG covering each page (A4 grey at 150 dpi, Letter RGB at 200 dpi, A5 grey at 100 dpi), no text layer.",
+ "size": 526735,
+ "sha256": "3c355ce833ba16427f8a9d80d7debe6082f09d9f77adf9b88e79c3856675e5ae",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 3
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 526355,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    3,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 173349,
+   "lengthWritten": 173349,
+   "decodedLength": 173349,
+   "decodedSha256": "dc86860072dcde933c4d45f3a3ce18a1fa3fca08707cc40aaef53f663385a187",
+   "note": null
+  },
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 310962,
+   "lengthWritten": 310962,
+   "decodedLength": 310962,
+   "decodedSha256": "dbd733081ccaeb5235683c6b40455256a1965d0b3f91d707a2f89c2b33054eef",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 40762,
+   "lengthWritten": 40762,
+   "decodedLength": 40762,
+   "decodedSha256": "bb31e80e049231096ff9aa877b280a463a2d8b6ae09e02dfeb109d937ccecd52",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 34,
+   "lengthWritten": 34,
+   "decodedLength": 31,
+   "decodedSha256": "9291b65d885c8d1476cfb2c214a5b8b6b0b9ad790e8f8f6827cf786bfd7380a0",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 33,
+   "lengthWritten": 33,
+   "decodedLength": 31,
+   "decodedSha256": "faa1765c7c683a59c68c844d6aae3b501750b35a2a496f13d944011718711cfd",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 33,
+   "lengthWritten": 33,
+   "decodedLength": 31,
+   "decodedSha256": "eee10c161c1a89856258b15608e494465c78139e64c8e5b5a656daa366edadcd",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 595,
+   "height": 842,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "cropBox": [
+    0,
+    0,
+    595,
+    842
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "A4 at 150 dpi, grey JPEG",
+     "object": [
+      3,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 1240,
+     "pixelHeight": 1754,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "dc86860072dcde933c4d45f3a3ce18a1fa3fca08707cc40aaef53f663385a187",
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "ec348b54d72f5f92551fdeb5886bbd1e9b855afd4b28a7b127df265199eabdaf",
+      "tolerance": 0,
+      "file": "scanner-jpeg-pages.p1.im1.png"
+     },
+     "ctm": [
+      595.0,
+      0.0,
+      0.0,
+      842.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      595.0,
+      842.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 612,
+   "height": 792,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "cropBox": [
+    0,
+    0,
+    612,
+    792
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "Letter at 200 dpi, RGB JPEG",
+     "object": [
+      5,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 1700,
+     "pixelHeight": 2200,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "dbd733081ccaeb5235683c6b40455256a1965d0b3f91d707a2f89c2b33054eef",
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "ae2d97509657b18b06fe60ead01b7dd53937ca2076e16181b5801b6c6096a76c",
+      "tolerance": 0,
+      "file": "scanner-jpeg-pages.p2.im1.png"
+     },
+     "ctm": [
+      612.0,
+      0.0,
+      0.0,
+      792.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      612.0,
+      792.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 2,
+   "width": 420,
+   "height": 595,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    595
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    595
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "A5 at 100 dpi, grey JPEG",
+     "object": [
+      7,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 583,
+     "pixelHeight": 826,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "bb31e80e049231096ff9aa877b280a463a2d8b6ae09e02dfeb109d937ccecd52",
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "76fd3c480701e3b794147a25e8f12490a2958879a6b9817bdcfb719641193099",
+      "tolerance": 0,
+      "file": "scanner-jpeg-pages.p3.im1.png"
+     },
+     "ctm": [
+      420.0,
+      0.0,
+      0.0,
+      595.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      420.0,
+      595.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "scanner-jpeg-pages.text.json",
+  "pages": [
+   "scanner-jpeg-pages.p1.png",
+   "scanner-jpeg-pages.p2.png",
+   "scanner-jpeg-pages.p3.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 3,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 3
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 3,
+   "rendered": 3,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 1,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 2,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "scanner-jpeg-pages.p1.im1.png",
+  "scanner-jpeg-pages.p1.png",
+  "scanner-jpeg-pages.p2.im1.png",
+  "scanner-jpeg-pages.p2.png",
+  "scanner-jpeg-pages.p3.im1.png",
+  "scanner-jpeg-pages.p3.png",
+  "scanner-jpeg-pages.text.json"
+ ]
+}

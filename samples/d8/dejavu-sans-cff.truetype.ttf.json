@@ -1,0 +1,77 @@
+{
+ "schema": 1,
+ "name": "dejavu-sans-cff.truetype.ttf",
+ "file": "dejavu-sans-cff.truetype.ttf",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "dejavu-sans-cff.otf's CFF outlines written as TrueType: each cubic turned into quadratics within 1 font unit (fontTools' cu2qu), points rounded to whole units, contours turned clockwise as TrueType draws them, glyf and loca built.",
+ "size": 79056,
+ "sha256": "a5d92324cf4747aa97994a8ae870d88b38ed2f4851e6e79655cccdaaee6ba8cb",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/dejavu-sans-cff.otf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "Quarterly report: the office moves in May.",
+   "fi fl ffi office café 2024",
+   "AVATAR To Ta Wa",
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/dejavu-sans-cff.otf",
+  "format": "truetype",
+  "derivation": "converted",
+  "outlines": "truetype",
+  "tolerance": 1.5,
+  "toleranceWhy": "cu2qu's 1 unit and half a unit of rounding"
+ },
+ "dump": "dejavu-sans-cff.truetype.ttf.dump.json",
+ "shaping": "dejavu-sans-cff.truetype.ttf.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "GDEF",
+    "GPOS",
+    "GSUB",
+    "OS/2",
+    "cmap",
+    "glyf",
+    "head",
+    "hhea",
+    "hmtx",
+    "loca",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": false,
+   "tolerance": 1.5,
+   "glyphsCompared": 566,
+   "comparedBy": "exact bounds, area and centroid",
+   "largestOutlineDistance": 1.0597,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 473,
+   "shapingDifferences": [],
+   "linesShaped": 5,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "dejavu-sans-cff.truetype.ttf.dump.json",
+  "dejavu-sans-cff.truetype.ttf.shaping.json"
+ ]
+}

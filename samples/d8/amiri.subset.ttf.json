@@ -1,0 +1,135 @@
+{
+ "schema": 1,
+ "name": "amiri.subset.ttf",
+ "file": "amiri.subset.ttf",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "arabic/amiri.ttf cut to a fixed glyph list (8 glyphs, the characters 'سلام عليكم ١٢') and their composite parts, the layout tables dropped (what a PDF embedding needs); glyphs renumbered, hinting dropped, names kept.",
+ "size": 3832,
+ "sha256": "96972fb3bb95e40372b8b1613dd6feaff09cc535bbc9287f57aa527e0991abda",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/arabic/amiri.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/arabic/OFL-amiri.txt",
+  "lines": [
+   "تقرير المبيعات الشهري",
+   "اجتماع الفريق يوم الثلاثاء",
+   "لا ١٢٣ سعر"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/arabic/amiri.ttf",
+  "format": "truetype",
+  "derivation": "subset",
+  "outlines": "truetype",
+  "glyphs": {
+   "requested": [
+    1,
+    12,
+    24,
+    30,
+    40,
+    41,
+    42,
+    47
+   ],
+   "requestedNames": [
+    "space",
+    "uni0627",
+    "uni0633",
+    "uni0639",
+    "uni0643",
+    "uni0644",
+    "uni0645",
+    "uni064A"
+   ],
+   "characters": "سلام عليكم ١٢",
+   "kept": [
+    0,
+    1,
+    12,
+    24,
+    30,
+    40,
+    41,
+    42,
+    47,
+    67,
+    70,
+    92,
+    96,
+    100,
+    115,
+    124,
+    232,
+    234
+   ],
+   "keptNames": [
+    ".notdef",
+    "space",
+    "uni0627",
+    "uni0633",
+    "uni0639",
+    "uni0643",
+    "uni0644",
+    "uni0645",
+    "uni064A",
+    "glyph00009",
+    "glyph00010",
+    "glyph00011",
+    "glyph00012",
+    "glyph00013",
+    "glyph00014",
+    "glyph00015",
+    "glyph00016",
+    "glyph00017"
+   ]
+  },
+  "layout": "dropped"
+ },
+ "dump": "amiri.subset.ttf.dump.json",
+ "shaping": "amiri.subset.ttf.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "OS/2",
+    "cmap",
+    "gasp",
+    "glyf",
+    "head",
+    "hhea",
+    "hmtx",
+    "loca",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": true,
+   "tolerance": 0.0,
+   "glyphsCompared": 18,
+   "comparedBy": "outline commands, exactly",
+   "largestOutlineDistance": 0.0,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 8,
+   "shapingDifferences": [],
+   "linesShaped": 0,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "amiri.subset.ttf.dump.json",
+  "amiri.subset.ttf.shaping.json"
+ ]
+}

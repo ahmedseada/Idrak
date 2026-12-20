@@ -1,0 +1,38 @@
+{
+ "schema": 1,
+ "name": "hostile-deep-arrays",
+ "file": "hostile-deep-arrays.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "The catalog holds 100000 nested arrays.",
+ "size": 201149,
+ "sha256": "c95140df4aadb5ab818a04eed5eba86ad45ea210fc02d62443d31777a3aa6c26",
+ "hostile": {
+  "limit": "MaxDepth",
+  "options": {
+   "MaxDepth": 64
+  },
+  "error": "InvalidDataException",
+  "trips": "open (the catalog)",
+  "depth": 100000
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "error",
+    "message": "PdfError: hostile-deep-arrays.pdf: unable to find /Root dictionary"
+   },
+   "pdfminer": {
+    "result": "opened",
+    "pages": 2
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 2
+   }
+  }
+ },
+ "files": []
+}

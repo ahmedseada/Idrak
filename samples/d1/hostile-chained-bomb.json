@@ -1,0 +1,39 @@
+{
+ "schema": 1,
+ "name": "hostile-chained-bomb",
+ "file": "hostile-chained-bomb.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "A content stream of 1688 bytes through FlateDecode twice: the first stage gives about a megabyte, the second 1 GiB of zero bytes.",
+ "size": 2351,
+ "sha256": "c9cfb702275accb864fd21de7de00a68b99c7a0a2d91e2141157802f183c7e01",
+ "hostile": {
+  "limit": "MaxStreamBytes",
+  "options": {
+   "MaxStreamBytes": 67108864
+  },
+  "error": "InvalidDataException",
+  "trips": "page 0 read",
+  "decodedBytes": 1073741824
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "opened",
+    "pages": 1,
+    "contentBytes": 1073741824
+   },
+   "pdfminer": {
+    "result": "timeout",
+    "seconds": 30
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 1
+   }
+  }
+ },
+ "files": []
+}

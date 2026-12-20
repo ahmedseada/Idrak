@@ -1,0 +1,449 @@
+{
+ "schema": 1,
+ "name": "redaction-replies",
+ "file": "redaction-replies.pdf",
+ "kind": "redaction",
+ "phases": [
+  "D10"
+ ],
+ "description": "A note under a redaction mark, with a popup and replies (a chain of two on its page, one on page 2 whose /Annots also lists the note), named by the structure tree (an /OBJR of its own) and an outline item's action; two fields (one its own widget, one a parent of one kid) under a second mark, the first named by the structure tree (an /OBJR written in). Applying the marks removes the note, its popup, every reply, both fields and the references to them; note-5 stays.",
+ "size": 4919,
+ "sha256": "70909f2ffb0167a8178fa38e85179036b090d661274668ab3a192c3e8f495c3b",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 4141,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 30,
+   "lengthWritten": 30,
+   "decodedLength": 26,
+   "decodedSha256": "96a9d09e927934eff78aeeb90ff3a802c4439f8e0a3c729281b55ffe25df6d4e",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 59,
+   "lengthWritten": 59,
+   "decodedLength": 51,
+   "decodedSha256": "f87ca0d10ad8684b85e221dc2ba0c8c50ec6cb3fd421dbac83e434a892c5790c",
+   "note": null
+  },
+  {
+   "object": [
+    14,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 55,
+   "lengthWritten": 55,
+   "decodedLength": 47,
+   "decodedSha256": "f1debd85b49b3874074d15e013b2729dd1807ae1ce2f7d204e7c8ce34b7b20c2",
+   "note": null
+  },
+  {
+   "object": [
+    30,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 149,
+   "lengthWritten": 149,
+   "decodedLength": 201,
+   "decodedSha256": "81fc23fca2c452472a2040e62e16609c06ba5f76b4b4594abc3a2f98143d0535",
+   "note": null
+  },
+  {
+   "object": [
+    31,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 55,
+   "lengthWritten": 55,
+   "decodedLength": 47,
+   "decodedSha256": "4bb211eb4129f4cb167f4b207ff1a0d8176a3027d4f1b2d40cc6f7c3f3cf5ecb",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Supplier: Larkspur Trading\nDelivery window: next spring\nNotes are kept with the order",
+   "lines": [
+    {
+     "text": "Supplier: Larkspur Trading",
+     "direction": "ltr"
+    },
+    {
+     "text": "Delivery window: next spring",
+     "direction": "ltr"
+    },
+    {
+     "text": "Notes are kept with the order",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Supplier: Larkspur Trading",
+     "box": [
+      30.0,
+      41.384,
+      141.384,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      171.384,
+      50.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Delivery window: next spring",
+     "box": [
+      30.0,
+      66.384,
+      152.04,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      75.0
+     ],
+     "end": [
+      182.04,
+      75.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Notes are kept with the order",
+     "box": [
+      30.0,
+      231.384,
+      154.068,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      240.0
+     ],
+     "end": [
+      184.068,
+      240.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Follow-up notes",
+   "lines": [
+    {
+     "text": "Follow-up notes",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Follow-up notes",
+     "box": [
+      30.0,
+      41.384,
+      84.696,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      114.696,
+      50.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "redaction": {
+  "areas": [
+   {
+    "id": "redact-1",
+    "page": 0,
+    "rect": [
+     80.688,
+     247.516,
+     292,
+     264
+    ],
+    "box": [
+     80.688,
+     36,
+     211.312,
+     16.484
+    ]
+   },
+   {
+    "id": "redact-2",
+    "page": 0,
+    "rect": [
+     25,
+     115,
+     205,
+     175
+    ],
+    "box": [
+     25,
+     125,
+     180,
+     60
+    ]
+   }
+  ],
+  "afterApplying": {
+   "removedText": [
+    "Larkspur",
+    "Quillon"
+   ],
+   "removedAnnotations": [
+    "note-1",
+    "note-1-popup",
+    "note-2",
+    "note-3",
+    "note-4",
+    "field-1",
+    "field-2"
+   ],
+   "keptAnnotations": [
+    "note-5"
+   ],
+   "keptText": [
+    "Supplier:",
+    "Delivery window: next spring",
+    "Follow-up notes"
+   ],
+   "annotationCounts": [
+    1,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "redaction-replies.text.json",
+  "pages": [
+   "redaction-replies.p1.png",
+   "redaction-replies.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 5,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.168,
+     "largestDifferenceY": 2.244
+    },
+    {
+     "page": 1,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "redaction-replies.p1.png",
+  "redaction-replies.p2.png",
+  "redaction-replies.text.json"
+ ]
+}

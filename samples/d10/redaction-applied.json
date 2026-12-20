@@ -1,0 +1,851 @@
+{
+ "schema": 1,
+ "name": "redaction-applied",
+ "file": "redaction-applied.pdf",
+ "kind": "redaction",
+ "phases": [
+  "D10"
+ ],
+ "description": "redaction with its areas applied, as the expected result: the words left out of the text, the path inside the region gone, the crossing path clipped to outside it, the image's pixels under it black (the same bytes as redaction.p1.im1.redacted.png), each area filled black, no redaction annotations.",
+ "size": 5090,
+ "sha256": "a5d23c966f9ca06d8841f279103a74afc54a3c01d2edd06a214605912d5f83d6",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 4794,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 2006,
+   "lengthWritten": 2006,
+   "decodedLength": 2304,
+   "decodedSha256": "5b51362f58d5016339f4ed5ef5e79acd5fec4c31141cf4d67c8e434a0b3b02e3",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1807,
+   "lengthWritten": 1807,
+   "decodedLength": 2304,
+   "decodedSha256": "ca5134775d81381efa56391ec0f0382ad5107341e32be89df7d2a23f38005ccf",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 249,
+   "lengthWritten": 249,
+   "decodedLength": 419,
+   "decodedSha256": "0e9555dd1a6f8d31c7b450b2920000637ca4fb3f26a31076376c2dcc56a58451",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Account manager: \nBudget for the launch: \nMeeting room booked for Tuesday",
+   "lines": [
+    {
+     "text": "Account manager: ",
+     "direction": "ltr"
+    },
+    {
+     "text": "Budget for the launch: ",
+     "direction": "ltr"
+    },
+    {
+     "text": "Meeting room booked for Tuesday",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Account manager: ",
+     "box": [
+      30.0,
+      41.384,
+      100.716,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      130.716,
+      50.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 1,
+     "text": "Budget for the launch: ",
+     "box": [
+      30.0,
+      66.384,
+      120.744,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      75.0
+     ],
+     "end": [
+      150.744,
+      75.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 2,
+     "text": "Meeting room booked for Tuesday",
+     "box": [
+      30.0,
+      91.384,
+      182.748,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      100.0
+     ],
+     "end": [
+      212.748,
+      100.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "the image after redaction",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 32,
+     "pixelHeight": 24,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 2304,
+     "samplesSha256": "ca5134775d81381efa56391ec0f0382ad5107341e32be89df7d2a23f38005ccf",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "ca5134775d81381efa56391ec0f0382ad5107341e32be89df7d2a23f38005ccf",
+      "tolerance": 0,
+      "file": "redaction-applied.p1.im1.png"
+     },
+     "ctm": [
+      60.0,
+      0.0,
+      0.0,
+      45.0,
+      340.0,
+      60.0
+     ],
+     "order": 5,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "box": [
+      340.0,
+      195.0,
+      60.0,
+      45.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 3,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       250.0,
+       190.0
+      ],
+      [
+       330.0,
+       190.0
+      ],
+      [
+       330.0,
+       170.0
+      ],
+      [
+       250.0,
+       170.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.85,
+       0.4,
+       0.1
+      ],
+      "rgb": [
+       217,
+       102,
+       26
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 0,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      250.0,
+      170.0,
+      80.0,
+      20.0
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       30.0,
+       190.0
+      ],
+      [
+       110.0,
+       190.0
+      ],
+      [
+       110.0,
+       170.0
+      ],
+      [
+       30.0,
+       170.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.3,
+       0.6,
+       0.3
+      ],
+      "rgb": [
+       76,
+       153,
+       76
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      170.0,
+      80.0,
+      20.0
+     ]
+    },
+    {
+     "order": 6,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       130.716,
+       52.484
+      ],
+      [
+       190.068,
+       52.484
+      ],
+      [
+       190.068,
+       41.384
+      ],
+      [
+       130.716,
+       41.384
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      130.716,
+      41.384,
+      59.352,
+      11.1
+     ]
+    },
+    {
+     "order": 7,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       150.744,
+       77.484
+      ],
+      [
+       187.44,
+       77.484
+      ],
+      [
+       187.44,
+       66.384
+      ],
+      [
+       150.744,
+       66.384
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.744,
+      66.384,
+      36.696,
+      11.1
+     ]
+    },
+    {
+     "order": 8,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       290.0,
+       200.0
+      ],
+      [
+       390.0,
+       200.0
+      ],
+      [
+       390.0,
+       150.0
+      ],
+      [
+       290.0,
+       150.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      290.0,
+      150.0,
+      100.0,
+      50.0
+     ]
+    }
+   ],
+   "clips": [
+    {
+     "index": 0,
+     "rule": "evenodd",
+     "operators": [
+      "re",
+      "re"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close",
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       0.0,
+       300.0
+      ],
+      [
+       420.0,
+       300.0
+      ],
+      [
+       420.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0
+      ],
+      [
+       290.0,
+       200.0
+      ],
+      [
+       390.0,
+       200.0
+      ],
+      [
+       390.0,
+       150.0
+      ],
+      [
+       290.0,
+       150.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      0.0,
+      0.0,
+      420.0,
+      300.0
+     ]
+    }
+   ],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "redaction": {
+  "appliedFrom": "redaction",
+  "removedText": [
+   "Robin Park",
+   "48,000"
+  ]
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "redaction-applied.text.json",
+  "pages": [
+   "redaction-applied.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 5,
+     "pdfiumPaths": 5,
+     "matched": 5,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  },
+  "redacted": {
+   "pdfminerText": "Account manager: \n\nBudget for the launch: \n\nMeeting room booked for Tuesday",
+   "removedWordsFound": []
+  }
+ },
+ "files": [
+  "redaction-applied.p1.im1.png",
+  "redaction-applied.p1.png",
+  "redaction-applied.text.json"
+ ]
+}

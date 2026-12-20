@@ -1,0 +1,559 @@
+{
+ "schema": 1,
+ "name": "vector-tiling-bbox",
+ "file": "vector-tiling-bbox.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Tiling patterns whose cells draw past their /BBox, which clips them (ISO 32000-2, 8.7.3.1): an upright cell of a box of 28.7 points every 43.2 (a 36-point square cut to the box, gaps between), the same turned 30 degrees, a turned cell whose box reaches past its steps (a circle cut to the box, overlapping its neighbours), an uncoloured cell narrower than its diamond (cut in half), and a cell holding an image. The places fall on the reference's pixels (100 dpi) and the boxes a little under whole pixels, so a comparison measures the cells, not a half pixel's rounding.",
+ "size": 2129,
+ "sha256": "fc507e3a8eb86bc1dadbc84a121eaad0e738e3423951fe51c533ad9365fc1fd4",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.6",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1791,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    4,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 62,
+   "lengthWritten": 62,
+   "decodedLength": 75,
+   "decodedSha256": "068010499f0d4d409d5e633a3beb559cf2f667ea78038162c4510ac5ceddd296",
+   "note": null
+  },
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 62,
+   "lengthWritten": 62,
+   "decodedLength": 75,
+   "decodedSha256": "068010499f0d4d409d5e633a3beb559cf2f667ea78038162c4510ac5ceddd296",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 81,
+   "lengthWritten": 81,
+   "decodedLength": 162,
+   "decodedSha256": "8dacdaf7ff3007f4baee078fe77f3ebd7398b642435c078a0b6df8ac946807ed",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 40,
+   "lengthWritten": 40,
+   "decodedLength": 52,
+   "decodedSha256": "78b673294b30b6592548d6f42463f8a7f07180c62be8e90fcf56dfeca7b461c0",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 71,
+   "lengthWritten": 71,
+   "decodedLength": 75,
+   "decodedSha256": "4e55c5e2660e517bcbf8a8c9eba9251d565f5e49aff2e2a05347a567ee0a2ebd",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 122,
+   "lengthWritten": 122,
+   "decodedLength": 230,
+   "decodedSha256": "bb27c09cb1800606b0dd0990f9fc001863538bcfa1b87de15c82f7160217d472",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 288.0,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    288.0
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    288.0
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 0,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       14.4,
+       136.8
+      ],
+      [
+       190.08,
+       136.8
+      ],
+      [
+       190.08,
+       14.4
+      ],
+      [
+       14.4,
+       14.4
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P1",
+      "patternType": 1,
+      "paintType": 1,
+      "shadingType": null
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      14.4,
+      14.4,
+      175.68,
+      122.4
+     ]
+    },
+    {
+     "order": 1,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       208.8,
+       136.8
+      ],
+      [
+       384.48,
+       136.8
+      ],
+      [
+       384.48,
+       14.4
+      ],
+      [
+       208.8,
+       14.4
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P2",
+      "patternType": 1,
+      "paintType": 1,
+      "shadingType": null
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      208.8,
+      14.4,
+      175.68,
+      122.4
+     ]
+    },
+    {
+     "order": 2,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       14.4,
+       273.6
+      ],
+      [
+       135.36,
+       273.6
+      ],
+      [
+       135.36,
+       151.2
+      ],
+      [
+       14.4,
+       151.2
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P3",
+      "patternType": 1,
+      "paintType": 1,
+      "shadingType": null
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      14.4,
+      151.2,
+      120.96,
+      122.4
+     ]
+    },
+    {
+     "order": 3,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       147.6,
+       273.6
+      ],
+      [
+       259.2,
+       273.6
+      ],
+      [
+       259.2,
+       151.2
+      ],
+      [
+       147.6,
+       151.2
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P4",
+      "patternType": 1,
+      "paintType": 2,
+      "shadingType": null,
+      "components": [
+       0.55,
+       0.2,
+       0.65
+      ],
+      "rgb": [
+       140,
+       51,
+       166
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      147.6,
+      151.2,
+      111.6,
+      122.4
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       273.6,
+       273.6
+      ],
+      [
+       384.48,
+       273.6
+      ],
+      [
+       384.48,
+       151.2
+      ],
+      [
+       273.6,
+       151.2
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P5",
+      "patternType": 1,
+      "paintType": 1,
+      "shadingType": null
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      273.6,
+      151.2,
+      110.88,
+      122.4
+     ]
+    }
+   ],
+   "clips": [],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-tiling-bbox.text.json",
+  "pages": [
+   "vector-tiling-bbox.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 5,
+     "pdfiumPaths": 5,
+     "matched": 5,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  }
+ },
+ "files": [
+  "vector-tiling-bbox.p1.png",
+  "vector-tiling-bbox.text.json"
+ ]
+}

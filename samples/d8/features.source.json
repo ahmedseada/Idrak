@@ -1,0 +1,34 @@
+{
+ "schema": 1,
+ "name": "features.source",
+ "file": null,
+ "kind": "font-source",
+ "phases": [
+  "D8"
+ ],
+ "description": "The repository's features.ttf as the reference font tools read it (the font itself is not copied).",
+ "size": 10536,
+ "sha256": "8709b7a32cf01aba5308920f263326f4088d6d63fb7509ae568003e7f7e6d3e0",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/features.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "ba ca da",
+   "quiet qu",
+   "basket pitch",
+   "cat dog catdog",
+   "mem nen menem",
+   "AVATAR To xx",
+   "oowwo vvzv"
+  ],
+  "format": "truetype",
+  "derivation": "source"
+ },
+ "dump": "features.source.dump.json",
+ "shaping": "features.source.shaping.json",
+ "files": [
+  "features.source.dump.json",
+  "features.source.shaping.json"
+ ]
+}

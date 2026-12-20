@@ -1,0 +1,366 @@
+{
+ "schema": 1,
+ "name": "vector-vertical-w2",
+ "file": "vector-vertical-w2.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Vertical text (a composite font, Identity-V) whose /W2 gives some glyphs a vertical advance and a position vector of their own (ISO 32000-2, 9.7.4.3: [cid [w1y vx vy]]), the others /DW2 [880 -1000] and half their width across: each glyph is drawn from its vertical origin moved by its vector, and its box spans -vx to its width less vx across the column.",
+ "size": 3752,
+ "sha256": "5d573f7ba377e8fd6f37178e9fb2cdc018e8226c0c19378481f78404c6119198",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 3414,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1767,
+   "lengthWritten": 1767,
+   "decodedLength": 2828,
+   "decodedSha256": "24aeecb3dff681e85cb9ed0fa9ba1c791ec897d40c152f07a38c712da3cf3ac5",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 290,
+   "lengthWritten": 290,
+   "decodedLength": 535,
+   "decodedSha256": "8644fd97019ae1130519f77a0c98323698b13827c89c28203a2626021b2cd6de",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 123,
+   "lengthWritten": 123,
+   "decodedLength": 242,
+   "decodedSha256": "bda38be4a21c2df81fb93ad8ac3e697e28fbcebea12edc5b6c736609a9a38fbb",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "Report\nNotes 2026\nDraft",
+   "lines": [
+    {
+     "text": "Report",
+     "direction": "ttb"
+    },
+    {
+     "text": "Notes 2026",
+     "direction": "ttb"
+    },
+    {
+     "text": "Draft",
+     "direction": "ttb"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Report",
+     "box": [
+      270.76,
+      30.0,
+      20.13,
+      136.4
+     ],
+     "origin": [
+      280.0,
+      30.0
+     ],
+     "end": [
+      280.0,
+      166.4
+     ],
+     "fontSize": 22.0,
+     "font": "KSCXPM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": true,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.2,
+       0.25,
+       0.6
+      ],
+      "rgb": [
+       51,
+       64,
+       153
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 1,
+     "text": "Notes 2026",
+     "box": [
+      162.44,
+      30.0,
+      14.292,
+      180.0
+     ],
+     "origin": [
+      170.0,
+      30.0
+     ],
+     "end": [
+      170.0,
+      210.0
+     ],
+     "fontSize": 18.0,
+     "font": "KSCXPM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": true,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.2,
+       0.45,
+       0.6
+      ],
+      "rgb": [
+       51,
+       115,
+       153
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 2,
+     "text": "Draft",
+     "box": [
+      52.3,
+      30.0,
+      15.4,
+      104.0
+     ],
+     "origin": [
+      60.0,
+      30.0
+     ],
+     "end": [
+      60.0,
+      134.0
+     ],
+     "fontSize": 20.0,
+     "font": "KSCXPM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": true,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.2,
+       0.65,
+       0.6
+      ],
+      "rgb": [
+       51,
+       166,
+       153
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [],
+   "clips": [],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-vertical-w2.text.json",
+  "pages": [
+   "vector-vertical-w2.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 2.3,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "vector-vertical-w2.p1.png",
+  "vector-vertical-w2.text.json"
+ ]
+}

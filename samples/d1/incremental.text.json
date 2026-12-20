@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Revised plan\nShip the beta in July.\n",
+  "Budget\nTravel costs fall by a tenth.\n"
+ ],
+ "pdfium": [
+  "Revised plan\r\nShip the beta in July.",
+  "Budget\r\nTravel costs fall by a tenth."
+ ]
+}

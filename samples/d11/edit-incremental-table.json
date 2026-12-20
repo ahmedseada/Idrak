@@ -1,0 +1,314 @@
+{
+ "schema": 1,
+ "name": "edit-incremental-table",
+ "file": "edit-incremental-table.pdf",
+ "kind": "incremental",
+ "phases": [
+  "D11"
+ ],
+ "description": "A base revision and three incremental updates with classic tables: a form field filled and a note added; a page added and the title changed; page 1 turned and the note removed (freed). Each revision's end is given, so an editor's update can be checked to keep the source's bytes as its prefix.",
+ "size": 3372,
+ "sha256": "263c438348de7d3a925a54ee0de77e7c654818f3ca1e0ece90b5b490f6f33521",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 3
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1067,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 2081,
+    "objects": [
+     4,
+     6,
+     11,
+     12
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 2754,
+    "objects": [
+     2,
+     10,
+     13,
+     14
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 3144,
+    "objects": [
+     4
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": [
+     12
+    ]
+   }
+  ],
+  "revisionEnds": [
+   1437,
+   2329,
+   3003,
+   3372
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 86,
+   "lengthWritten": 86,
+   "decodedLength": 85,
+   "decodedSha256": "8bc2a0a4e53263965732e4cd12f240a44721d7ed5de3d83dc1846776b665e415",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 91,
+   "lengthWritten": 91,
+   "decodedLength": 92,
+   "decodedSha256": "2c3d253eb76781ccbe65e1a966252a3ad2e73c753443cde81e92e91b3429efae",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 1,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 67,
+   "lengthWritten": 67,
+   "decodedLength": 59,
+   "decodedSha256": "3172136b25c82ddb4fccf20f4b4302b7e187a01c4c66b40fcfd17a57c2e9b3f4",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 2,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 86,
+   "lengthWritten": 86,
+   "decodedLength": 84,
+   "decodedSha256": "cbf728be70f40021bf04fcc3f78f1d9a73808585943d9ef8f16e5a11afdeec10",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [],
+ "attachments": [],
+ "revisions": [
+  {
+   "kind": "table",
+   "offset": 1067,
+   "objects": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "objectStreams": [],
+   "compressed": [],
+   "free": [],
+   "end": 1437,
+   "changes": [
+    "the base: two pages, an empty text field 'status'"
+   ]
+  },
+  {
+   "kind": "table",
+   "offset": 2081,
+   "objects": [
+    4,
+    6,
+    11,
+    12
+   ],
+   "objectStreams": [],
+   "compressed": [],
+   "free": [],
+   "end": 2329,
+   "changes": [
+    "field 'status' set to 'Approved' with an appearance",
+    "a note added on page 1"
+   ]
+  },
+  {
+   "kind": "table",
+   "offset": 2754,
+   "objects": [
+    2,
+    10,
+    13,
+    14
+   ],
+   "objectStreams": [],
+   "compressed": [],
+   "free": [],
+   "end": 3003,
+   "changes": [
+    "page 3 added",
+    "the title changed to 'Project plan, approved'"
+   ]
+  },
+  {
+   "kind": "table",
+   "offset": 3144,
+   "objects": [
+    4
+   ],
+   "objectStreams": [],
+   "compressed": [],
+   "free": [
+    12
+   ],
+   "end": 3372,
+   "changes": [
+    "page 1 turned by /Rotate 90",
+    "the note removed and its object freed"
+   ]
+  }
+ ],
+ "final": {
+  "pageCount": 3,
+  "rotations": [
+   90,
+   0,
+   0
+  ],
+  "title": "Project plan, approved",
+  "fields": {
+   "status": "Approved"
+  },
+  "annotations": {
+   "0": [
+    "Widget"
+   ],
+   "1": [],
+   "2": []
+  },
+  "pageText": [
+   "Project plan\nPhase one starts in April.",
+   "Milestones\nBeta in June, release in September.",
+   "Budget\nSpending stays within the plan."
+  ]
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "edit-incremental-table.text.json",
+  "pages": [
+   "edit-incremental-table.p1.png",
+   "edit-incremental-table.p2.png",
+   "edit-incremental-table.p3.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 3,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 4,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 3
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 3,
+   "rendered": 3,
+   "pageErrors": [],
+   "boxes": [],
+   "formsDrawn": false
+  },
+  "final": {
+   "rotations": [
+    90,
+    0,
+    0
+   ],
+   "title": "Project plan, approved",
+   "pdfminerText": [
+    "P r o e c t j l p a n P h a s e o n e s t a r t s i n A p r i l .",
+    "Milestones Beta in June, release in September.",
+    "Budget Spending stays within the plan."
+   ],
+   "revisionEndsAfterEof": true,
+   "problems": []
+  }
+ },
+ "files": [
+  "edit-incremental-table.p1.png",
+  "edit-incremental-table.p2.png",
+  "edit-incremental-table.p3.png",
+  "edit-incremental-table.text.json"
+ ]
+}

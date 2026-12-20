@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "MacRoman: Café crème brûlée – 12 items\nStandard: It’s ‘ready’ — ship it\nWinAnsi: “Smart” quotes – 25 £ • done\nDifferences: Next → offers €5 „ a AB 📈\n"
+ ],
+ "pdfium": [
+  "MacRoman: Café crème brûlée – 12 items\r\nStandard: It’s ‘ready’ — ship it\r\nWinAnsi: “Smart” quotes – 25 £ • done\r\nDifferences: Next → oers €5  a  "
+ ]
+}

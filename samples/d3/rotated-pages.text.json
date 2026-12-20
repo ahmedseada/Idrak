@@ -1,0 +1,18 @@
+{
+ "pdfminer": [
+  "Page turned 0 degrees\nSecond line of the page\n",
+  "S\ne\nc\no\nn\nd\nl\ni\nn\ne\no\nf\nt\nh\ne\np\na\ng\ne\nP\na\ng\ne\nt\nu\nr\nn\ne\nd\n9\n0\nd\ne\ng\nr\ne\ne\ns\n \n \n \n \n \n \n \n",
+  "Second line of the page\nPage turned 180 degrees\n",
+  "s\ne\ne\nr\ng\ne\nd\n0\n7\n2\nd\ne\nn\nr\nu\nt\ne\ng\na\nP\ne\ng\na\np\ne\nh\nt\nf\no\ne\nn\ni\nl\nd\nn\no\nc\ne\nS\n \n \n \n \n \n \n \n",
+  "Text at thirty degrees\n",
+  "e\ng\nd\ne\nt\nh\ng\ni\nr\ne\nh\nt\np\nU\n \n \n \n"
+ ],
+ "pdfium": [
+  "Page turned 0 degrees\r\nSecond line of the page",
+  "Second line of the page\r\nPage turned 90 degrees",
+  "Page turned 180 degrees\r\nSecond line of the page",
+  "Page turned 270 degrees\r\nSecond line of the page",
+  "Text at thirty degrees",
+  "Up the right edge"
+ ]
+}

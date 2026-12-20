@@ -1,0 +1,1707 @@
+{
+ "schema": 1,
+ "name": "vector-strokes",
+ "file": "vector-strokes.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Line caps (butt, round, square), joins (miter, round, bevel), a sharp angle under miter limits 1.5 (bevelled) and 10 (mitred), dash patterns with phases, round-capped zero-length dashes, a dashed curve and rectangle, widths 0, 0.5 and 3, and a stroke under a non-uniform CTM.",
+ "size": 1014,
+ "sha256": "b628607656bb0e2f3f850c0946c9db6ec7edea9cd9070d013bc6f63d73db23e4",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 759,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 368,
+   "lengthWritten": 368,
+   "decodedLength": 781,
+   "decodedSha256": "ff5d5096fd49c38fbb131b68ddd60f379579d1e993b85a7d597d7376d1fa5019",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "Caps, joins, miter limits, dashes and widths",
+   "lines": [
+    {
+     "text": "Caps, joins, miter limits, dashes and widths",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Caps, joins, miter limits, dashes and widths",
+     "box": [
+      14.0,
+      10.102,
+      210.287,
+      10.175
+     ],
+     "origin": [
+      14.0,
+      18.0
+     ],
+     "end": [
+      224.287,
+      18.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 1,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       50.0
+      ],
+      [
+       120.0,
+       50.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 12.0,
+      "lineWidth": 12.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      50.0,
+      90.0,
+      0.0
+     ]
+    },
+    {
+     "order": 2,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       76.0
+      ],
+      [
+       120.0,
+       76.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 12.0,
+      "lineWidth": 12.0,
+      "cap": "round",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      76.0,
+      90.0,
+      0.0
+     ]
+    },
+    {
+     "order": 3,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       102.0
+      ],
+      [
+       120.0,
+       102.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 12.0,
+      "lineWidth": 12.0,
+      "cap": "square",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      102.0,
+      90.0,
+      0.0
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "m",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       150.0,
+       110.0
+      ],
+      [
+       180.0,
+       50.0
+      ],
+      [
+       210.0,
+       110.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 10.0,
+      "lineWidth": 10.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      50.0,
+      60.0,
+      60.0
+     ]
+    },
+    {
+     "order": 5,
+     "operators": [
+      "m",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       230.0,
+       110.0
+      ],
+      [
+       260.0,
+       50.0
+      ],
+      [
+       290.0,
+       110.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 10.0,
+      "lineWidth": 10.0,
+      "cap": "butt",
+      "join": "round",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      230.0,
+      50.0,
+      60.0,
+      60.0
+     ]
+    },
+    {
+     "order": 6,
+     "operators": [
+      "m",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       310.0,
+       110.0
+      ],
+      [
+       340.0,
+       50.0
+      ],
+      [
+       370.0,
+       110.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 10.0,
+      "lineWidth": 10.0,
+      "cap": "butt",
+      "join": "bevel",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      310.0,
+      50.0,
+      60.0,
+      60.0
+     ]
+    },
+    {
+     "order": 7,
+     "operators": [
+      "m",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       190.0
+      ],
+      [
+       45.0,
+       135.0
+      ],
+      [
+       60.0,
+       190.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 4.0,
+      "lineWidth": 4.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 1.5,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      135.0,
+      30.0,
+      55.0
+     ]
+    },
+    {
+     "order": 8,
+     "operators": [
+      "m",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       80.0,
+       190.0
+      ],
+      [
+       95.0,
+       135.0
+      ],
+      [
+       110.0,
+       190.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 4.0,
+      "lineWidth": 4.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       26,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      80.0,
+      135.0,
+      30.0,
+      55.0
+     ]
+    },
+    {
+     "order": 9,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       150.0,
+       150.0
+      ],
+      [
+       380.0,
+       150.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        6.0,
+        3.0
+       ],
+       "phase": 0.0,
+       "patternWritten": [
+        6,
+        3
+       ],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.35,
+       0.75
+      ],
+      "rgb": [
+       26,
+       89,
+       191
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      150.0,
+      230.0,
+      0.0
+     ]
+    },
+    {
+     "order": 10,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       150.0,
+       164.0
+      ],
+      [
+       380.0,
+       164.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        6.0,
+        3.0
+       ],
+       "phase": 4.0,
+       "patternWritten": [
+        6,
+        3
+       ],
+       "phaseWritten": 4.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.35,
+       0.75
+      ],
+      "rgb": [
+       26,
+       89,
+       191
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      164.0,
+      230.0,
+      0.0
+     ]
+    },
+    {
+     "order": 11,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       150.0,
+       178.0
+      ],
+      [
+       380.0,
+       178.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        12.0,
+        4.0,
+        2.0,
+        4.0
+       ],
+       "phase": 0.0,
+       "patternWritten": [
+        12,
+        4,
+        2,
+        4
+       ],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.35,
+       0.75
+      ],
+      "rgb": [
+       26,
+       89,
+       191
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      178.0,
+      230.0,
+      0.0
+     ]
+    },
+    {
+     "order": 12,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       150.0,
+       192.0
+      ],
+      [
+       380.0,
+       192.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        2.0
+       ],
+       "phase": 1.0,
+       "patternWritten": [
+        2
+       ],
+       "phaseWritten": 1.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.35,
+       0.75
+      ],
+      "rgb": [
+       26,
+       89,
+       191
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      192.0,
+      230.0,
+      0.0
+     ]
+    },
+    {
+     "order": 13,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       150.0,
+       212.0
+      ],
+      [
+       380.0,
+       212.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "round",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        0.0,
+        7.0
+       ],
+       "phase": 0.0,
+       "patternWritten": [
+        0.0,
+        7
+       ],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.35,
+       0.75
+      ],
+      "rgb": [
+       26,
+       89,
+       191
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      212.0,
+      230.0,
+      0.0
+     ]
+    },
+    {
+     "order": 14,
+     "operators": [
+      "m",
+      "c"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "cubic"
+     ],
+     "points": [
+      [
+       150.0,
+       280.0
+      ],
+      [
+       200.0,
+       220.0
+      ],
+      [
+       260.0,
+       320.0
+      ],
+      [
+       300.0,
+       240.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        8.0,
+        4.0
+       ],
+       "phase": 2.0,
+       "patternWritten": [
+        8,
+        4
+       ],
+       "phaseWritten": 2.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.35,
+       0.75
+      ],
+      "rgb": [
+       26,
+       89,
+       191
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      220.0,
+      150.0,
+      100.0
+     ]
+    },
+    {
+     "order": 15,
+     "operators": [
+      "re"
+     ],
+     "paint": "B",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       310.0,
+       280.0
+      ],
+      [
+       380.0,
+       280.0
+      ],
+      [
+       380.0,
+       240.0
+      ],
+      [
+       310.0,
+       240.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [
+        8.0,
+        4.0
+       ],
+       "phase": 2.0,
+       "patternWritten": [
+        8,
+        4
+       ],
+       "phaseWritten": 2.0
+      }
+     },
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.9,
+       0.9,
+       0.7
+      ],
+      "rgb": [
+       230,
+       230,
+       178
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.35,
+       0.75
+      ],
+      "rgb": [
+       26,
+       89,
+       191
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      310.0,
+      240.0,
+      70.0,
+      40.0
+     ]
+    },
+    {
+     "order": 16,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       220.0
+      ],
+      [
+       120.0,
+       220.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 0.0,
+      "lineWidth": 0.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.7,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       178,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      220.0,
+      90.0,
+      0.0
+     ]
+    },
+    {
+     "order": 17,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       235.0
+      ],
+      [
+       120.0,
+       235.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 0.5,
+      "lineWidth": 0.5,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.7,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       178,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      235.0,
+      90.0,
+      0.0
+     ]
+    },
+    {
+     "order": 18,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       250.0
+      ],
+      [
+       120.0,
+       250.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 3.0,
+      "lineWidth": 3.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.7,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       178,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      250.0,
+      90.0,
+      0.0
+     ]
+    },
+    {
+     "order": 19,
+     "operators": [
+      "m",
+      "l",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line",
+      "line"
+     ],
+     "points": [
+      [
+       30.0,
+       280.0
+      ],
+      [
+       90.0,
+       280.0
+      ],
+      [
+       90.0,
+       265.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 2.8284,
+      "lineWidth": 2.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.7,
+       0.1,
+       0.1
+      ],
+      "rgb": [
+       178,
+       26,
+       26
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      2.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      265.0,
+      60.0,
+      15.0
+     ]
+    }
+   ],
+   "clips": [],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-strokes.text.json",
+  "pages": [
+   "vector-strokes.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 19,
+     "pdfiumPaths": 19,
+     "matched": 19,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  }
+ },
+ "files": [
+  "vector-strokes.p1.png",
+  "vector-strokes.text.json"
+ ]
+}

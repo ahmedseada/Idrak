@@ -1,0 +1,328 @@
+{
+ "schema": 1,
+ "name": "forms-faces",
+ "file": "forms-faces.pdf",
+ "kind": "form",
+ "phases": [
+  "D9"
+ ],
+ "description": "A field whose /DA names Helvetica holding a Cyrillic value, its appearance in an embedded DejaVu subset (/F1 in the form's /DR too), and an empty plain field: a writer filling it in a face its /DA lacks names a font of that face in /DA and /DR, under a name /DR does not hold.",
+ "size": 4584,
+ "sha256": "bb46b7955daa1d7f1cf48fb1b4627fe706e9849767449e399fc9ff793cf8062f",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 4106,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 104,
+   "lengthWritten": 104,
+   "decodedLength": 113,
+   "decodedSha256": "3e36939bed1336266d636ccb58205a6de82f64aab3ff02d8c8a2d0a2e28a441b",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 127,
+   "lengthWritten": 127,
+   "decodedLength": 148,
+   "decodedSha256": "a0c8004f136cb5b8b5a22b7611d04fcdcf8082c5d3238a4c8dbb2bdf5118f227",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 1491,
+   "lengthWritten": 1491,
+   "decodedLength": 3352,
+   "decodedSha256": "f219cc23736f438378d09f4ff3adc8a8d46eca5c2d190be5cfa79f16c65b8487",
+   "note": null
+  },
+  {
+   "object": [
+    15,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 284,
+   "lengthWritten": 284,
+   "decodedLength": 483,
+   "decodedSha256": "7876509bdcc1312f51f9aa88bef7c99af90d967361f24e01012e6ebef07692c5",
+   "note": null
+  },
+  {
+   "object": [
+    16,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 49,
+   "lengthWritten": 49,
+   "decodedLength": 41,
+   "decodedSha256": "798ee43ef58c7f8ca9001e8f58375c39c9ca3bc86f0b4052f40c65159ca74020",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 200,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    200
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    200
+   ],
+   "text": "Greetings",
+   "lines": [
+    {
+     "text": "Greetings",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Greetings",
+     "box": [
+      30.0,
+      26.666,
+      56.355,
+      12.025
+     ],
+     "origin": [
+      30.0,
+      36.0
+     ],
+     "end": [
+      86.355,
+      36.0
+     ],
+     "fontSize": 13.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "fields": [
+  {
+   "name": "greeting",
+   "partialName": "greeting",
+   "kind": "text",
+   "value": "Добрый день",
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 12,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      40,
+      66,
+      340,
+      24
+     ],
+     "rect": [
+      40,
+      110,
+      380,
+      134
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": "Добрый день"
+    }
+   ]
+  },
+  {
+   "name": "note",
+   "partialName": "note",
+   "kind": "text",
+   "value": null,
+   "values": null,
+   "defaultValue": null,
+   "options": null,
+   "selected": null,
+   "flags": [],
+   "flagsValue": 0,
+   "maxLength": null,
+   "alignment": "left",
+   "font": "Helv",
+   "fontSize": 12,
+   "tooltip": null,
+   "inherited": [],
+   "widgets": [
+    {
+     "page": 0,
+     "box": [
+      40,
+      116,
+      340,
+      24
+     ],
+     "rect": [
+      40,
+      60,
+      380,
+      84
+     ],
+     "state": null,
+     "onState": null,
+     "hasAppearance": true,
+     "appearanceText": ""
+    }
+   ]
+  }
+ ],
+ "form": {
+  "needAppearances": false,
+  "appearances": true,
+  "xfa": null
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "forms-faces.text.json",
+  "pages": [
+   "forms-faces.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 5,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.431
+    }
+   ],
+   "formsDrawn": true
+  },
+  "fields": {
+   "widgets": 2,
+   "problems": []
+  }
+ },
+ "files": [
+  "forms-faces.p1.png",
+  "forms-faces.text.json"
+ ]
+}

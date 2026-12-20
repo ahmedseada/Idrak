@@ -1,0 +1,151 @@
+{
+ "schema": 1,
+ "name": "pki",
+ "file": null,
+ "kind": "pki",
+ "phases": [
+  "D12"
+ ],
+ "description": "The test PKI the D12 samples are signed with (never a real certificate): certificates (.cer DER, .pem), their throwaway private keys (unencrypted PKCS #8, for D12's signing tests), the root's and the intermediate's CRLs (the intermediate's revokes 'Example Revoked Signer' from 2026-02-01) and an OCSP response (good) for the signer; a timestamp authority with its own certificate.",
+ "size": null,
+ "sha256": null,
+ "hostile": null,
+ "parties": {
+  "root": {
+   "file": "pki.root.cer",
+   "subject": "CN=Example Test Root CA,O=Example Organisation,C=GB",
+   "issuer": "CN=Example Test Root CA,O=Example Organisation,C=GB",
+   "serial": 4097,
+   "notBefore": "2025-01-01T00:00:00+00:00",
+   "notAfter": "2045-01-01T00:00:00+00:00",
+   "sha256": "9b0c5a30b3120a9b5a7163bafde30048050242a6bb254c61ea6ed0b57bd17709",
+   "key": "RSA 2048"
+  },
+  "intermediate": {
+   "file": "pki.intermediate.cer",
+   "subject": "CN=Example Test Intermediate CA,O=Example Organisation,C=GB",
+   "issuer": "CN=Example Test Root CA,O=Example Organisation,C=GB",
+   "serial": 4098,
+   "notBefore": "2025-01-01T00:00:00+00:00",
+   "notAfter": "2040-01-01T00:00:00+00:00",
+   "sha256": "7510ecf2091a7e090f26f52b7bab8a4c73dfa957172ecc7d146d3b7e4d4b4efb",
+   "key": "RSA 2048"
+  },
+  "signer": {
+   "file": "pki.signer.cer",
+   "subject": "CN=Example Test Signer,O=Example Organisation,C=GB",
+   "issuer": "CN=Example Test Intermediate CA,O=Example Organisation,C=GB",
+   "serial": 4099,
+   "notBefore": "2025-06-01T00:00:00+00:00",
+   "notAfter": "2035-06-01T00:00:00+00:00",
+   "sha256": "21bcea07d995a2e49dbb5b8333c4c471a72c68ecb4866323c196af154e180289",
+   "key": "RSA 2048"
+  },
+  "signer-ec": {
+   "file": "pki.signer-ec.cer",
+   "subject": "CN=Example Test Signer EC,O=Example Organisation,C=GB",
+   "issuer": "CN=Example Test Intermediate CA,O=Example Organisation,C=GB",
+   "serial": 4100,
+   "notBefore": "2025-06-01T00:00:00+00:00",
+   "notAfter": "2035-06-01T00:00:00+00:00",
+   "sha256": "133fcd38585a2fef9cabd927e2bf1c412299a9152dd22cda9766f720ff0c3d67",
+   "key": "EC P-256"
+  },
+  "revoked": {
+   "file": "pki.revoked.cer",
+   "subject": "CN=Example Revoked Signer,O=Example Organisation,C=GB",
+   "issuer": "CN=Example Test Intermediate CA,O=Example Organisation,C=GB",
+   "serial": 4101,
+   "notBefore": "2025-06-01T00:00:00+00:00",
+   "notAfter": "2035-06-01T00:00:00+00:00",
+   "sha256": "3a4c3cfe8841c95f9d05cb5215b9b16627143390253c1d6e1bc9a5f845d68518",
+   "key": "RSA 2048"
+  },
+  "tsa": {
+   "file": "pki.tsa.cer",
+   "subject": "CN=Example Test Timestamp Authority,O=Example Organisation,C=GB",
+   "issuer": "CN=Example Test Intermediate CA,O=Example Organisation,C=GB",
+   "serial": 4102,
+   "notBefore": "2025-06-01T00:00:00+00:00",
+   "notAfter": "2035-06-01T00:00:00+00:00",
+   "sha256": "c9572759ec43bf079e74a937d5b7e1ce3e8f847953d9e67977510b850399e249",
+   "key": "RSA 2048"
+  },
+  "other-root": {
+   "file": "pki.other-root.cer",
+   "subject": "CN=Example Other Root CA,O=Example Other Organisation,C=GB",
+   "issuer": "CN=Example Other Root CA,O=Example Other Organisation,C=GB",
+   "serial": 8193,
+   "notBefore": "2025-01-01T00:00:00+00:00",
+   "notAfter": "2045-01-01T00:00:00+00:00",
+   "sha256": "571cbfeb11313e51c8be12f64f3d2014419fa88c0ff109ba0a2989eb95d28c8d",
+   "key": "RSA 2048"
+  },
+  "other-signer": {
+   "file": "pki.other-signer.cer",
+   "subject": "CN=Example Untrusted Signer,O=Example Other Organisation,C=GB",
+   "issuer": "CN=Example Other Root CA,O=Example Other Organisation,C=GB",
+   "serial": 8194,
+   "notBefore": "2025-06-01T00:00:00+00:00",
+   "notAfter": "2035-06-01T00:00:00+00:00",
+   "sha256": "a39bdf9a6b7c4523f452a69b02605620b424e7ee1aec32affb20bd1be265e68c",
+   "key": "RSA 2048"
+  }
+ },
+ "crls": {
+  "pki.root.crl": {
+   "issuer": "Example Test Root CA",
+   "revoked": []
+  },
+  "pki.intermediate.crl": {
+   "issuer": "Example Test Intermediate CA",
+   "revoked": [
+    {
+     "serial": 4101,
+     "date": "2026-02-01T00:00:00+00:00",
+     "reason": "keyCompromise"
+    }
+   ]
+  }
+ },
+ "ocsp": {
+  "pki.signer.ocsp": {
+   "certificate": "pki.signer.cer",
+   "status": "good",
+   "producedAt": "2026-03-02T09:31:00+00:00",
+   "responder": "the intermediate"
+  }
+ },
+ "signingTime": "2026-03-02T09:30:00+00:00",
+ "validationTime": "2026-03-09T12:00:00+00:00",
+ "timestampPolicy": "2.999.1.2",
+ "files": [
+  "pki.intermediate.cer",
+  "pki.intermediate.crl",
+  "pki.intermediate.key.pem",
+  "pki.intermediate.pem",
+  "pki.other-root.cer",
+  "pki.other-root.key.pem",
+  "pki.other-root.pem",
+  "pki.other-signer.cer",
+  "pki.other-signer.key.pem",
+  "pki.other-signer.pem",
+  "pki.revoked.cer",
+  "pki.revoked.key.pem",
+  "pki.revoked.pem",
+  "pki.root.cer",
+  "pki.root.crl",
+  "pki.root.key.pem",
+  "pki.root.pem",
+  "pki.signer-ec.cer",
+  "pki.signer-ec.key.pem",
+  "pki.signer-ec.pem",
+  "pki.signer.cer",
+  "pki.signer.key.pem",
+  "pki.signer.ocsp",
+  "pki.signer.pem",
+  "pki.tsa.cer",
+  "pki.tsa.key.pem",
+  "pki.tsa.pem"
+ ]
+}

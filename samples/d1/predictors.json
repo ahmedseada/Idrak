@@ -1,0 +1,1062 @@
+{
+ "schema": 1,
+ "name": "predictors",
+ "file": "predictors.pdf",
+ "kind": "predictors",
+ "phases": [
+  "D1",
+  "D4"
+ ],
+ "description": "Eight image XObjects stored with PNG predictors (each row type, 1, 8 and 16 bits) and the TIFF predictor.",
+ "size": 6297,
+ "sha256": "3741aac5af47abf723581a134b894fd1033af901976a461422861653eda47fc2",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": {
+  "title": "Quarterly report",
+  "author": null,
+  "subject": null,
+  "keywords": null,
+  "creator": null,
+  "producer": "Idrak document samples",
+  "created": null,
+  "modified": null,
+  "other": {}
+ },
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 5847,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 268,
+   "lengthWritten": 268,
+   "decodedLength": 391,
+   "decodedSha256": "c689a41fd77b04e388d85dc964a83ffaef830c17db68d41169d72922a4ab5330",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 504,
+   "lengthWritten": 504,
+   "decodedLength": 1173,
+   "decodedSha256": "df85513243433fca4f6d913ce386e198e313abc7264aa71a32a123b204cf101a",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 880,
+   "lengthWritten": 880,
+   "decodedLength": 2346,
+   "decodedSha256": "926a9e10714fb63e47af8861e0d510729218f1a59c38ecd78c3178789d45b3fc",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 79,
+   "lengthWritten": 79,
+   "decodedLength": 51,
+   "decodedSha256": "74d9dbd70c6c4487bea2dde17d0ea65c8780594acac7981fef100e712b9b20cb",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 541,
+   "lengthWritten": 541,
+   "decodedLength": 1173,
+   "decodedSha256": "4755ede43916dafddb28a848957e420827e7c34bcda65ce855b18fa53b103f22",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 247,
+   "lengthWritten": 247,
+   "decodedLength": 782,
+   "decodedSha256": "2298142bc61a34ca7a49b104e9c7e3c6e992f75eb8dbeb680184ebd6ba42a05b",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 181,
+   "lengthWritten": 181,
+   "decodedLength": 204,
+   "decodedSha256": "94482a75e94d2233b378ff41a058f0704c276e66bda05d77faa647a54e10f0e5",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "LZWDecode"
+   ],
+   "storedLength": 621,
+   "lengthWritten": 621,
+   "decodedLength": 1173,
+   "decodedSha256": "1acce80be6ee3b90886a97235dcad4bedbc1cd5686d7d6b97c7afb0b8cac6be6",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 136,
+   "lengthWritten": 136,
+   "decodedLength": 319,
+   "decodedSha256": "34697205c88cd4254aa492aca307e78d0d67b0d81f567e21edfe72254e716de2",
+   "note": null
+  }
+ ],
+ "objects": [
+  {
+   "num": 1,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Catalog",
+     "Pages": {
+      "ref": [
+       2,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 2,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Pages",
+     "Kids": [
+      {
+       "ref": [
+        4,
+        0
+       ]
+      }
+     ],
+     "Count": 1
+    }
+   }
+  },
+  {
+   "num": 3,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Font",
+     "Subtype": "/Type1",
+     "BaseFont": "/Helvetica",
+     "Encoding": "/WinAnsiEncoding"
+    }
+   }
+  },
+  {
+   "num": 4,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Type": "/Page",
+     "Parent": {
+      "ref": [
+       2,
+       0
+      ]
+     },
+     "MediaBox": [
+      0,
+      0,
+      420,
+      300
+     ],
+     "Resources": {
+      "dict": {
+       "Font": {
+        "dict": {
+         "F1": {
+          "ref": [
+           3,
+           0
+          ]
+         }
+        }
+       },
+       "XObject": {
+        "dict": {
+         "Im1": {
+          "ref": [
+           5,
+           0
+          ]
+         },
+         "Im2": {
+          "ref": [
+           6,
+           0
+          ]
+         },
+         "Im3": {
+          "ref": [
+           7,
+           0
+          ]
+         },
+         "Im4": {
+          "ref": [
+           8,
+           0
+          ]
+         },
+         "Im5": {
+          "ref": [
+           9,
+           0
+          ]
+         },
+         "Im6": {
+          "ref": [
+           10,
+           0
+          ]
+         },
+         "Im7": {
+          "ref": [
+           11,
+           0
+          ]
+         },
+         "Im8": {
+          "ref": [
+           12,
+           0
+          ]
+         }
+        }
+       }
+      }
+     },
+     "Contents": {
+      "ref": [
+       13,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "num": 5,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceGray",
+     "BitsPerComponent": 8,
+     "Filter": "/FlateDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 15,
+       "Colors": 1,
+       "BitsPerComponent": 8,
+       "Columns": 23
+      }
+     },
+     "Length": 268
+    },
+    "decodedLength": 391,
+    "decodedSha256": "c689a41fd77b04e388d85dc964a83ffaef830c17db68d41169d72922a4ab5330"
+   }
+  },
+  {
+   "num": 6,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceRGB",
+     "BitsPerComponent": 8,
+     "Filter": "/FlateDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 12,
+       "Colors": 3,
+       "BitsPerComponent": 8,
+       "Columns": 23
+      }
+     },
+     "Length": 504
+    },
+    "decodedLength": 1173,
+    "decodedSha256": "df85513243433fca4f6d913ce386e198e313abc7264aa71a32a123b204cf101a"
+   }
+  },
+  {
+   "num": 7,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceRGB",
+     "BitsPerComponent": 16,
+     "Filter": "/FlateDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 15,
+       "Colors": 3,
+       "BitsPerComponent": 16,
+       "Columns": 23
+      }
+     },
+     "Length": 880
+    },
+    "decodedLength": 2346,
+    "decodedSha256": "926a9e10714fb63e47af8861e0d510729218f1a59c38ecd78c3178789d45b3fc"
+   }
+  },
+  {
+   "num": 8,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceGray",
+     "BitsPerComponent": 1,
+     "Filter": "/FlateDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 15,
+       "Colors": 1,
+       "BitsPerComponent": 1,
+       "Columns": 23
+      }
+     },
+     "Length": 79
+    },
+    "decodedLength": 51,
+    "decodedSha256": "74d9dbd70c6c4487bea2dde17d0ea65c8780594acac7981fef100e712b9b20cb"
+   }
+  },
+  {
+   "num": 9,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceRGB",
+     "BitsPerComponent": 8,
+     "Filter": "/FlateDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 2,
+       "Colors": 3,
+       "BitsPerComponent": 8,
+       "Columns": 23
+      }
+     },
+     "Length": 541
+    },
+    "decodedLength": 1173,
+    "decodedSha256": "4755ede43916dafddb28a848957e420827e7c34bcda65ce855b18fa53b103f22"
+   }
+  },
+  {
+   "num": 10,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceGray",
+     "BitsPerComponent": 16,
+     "Filter": "/FlateDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 2,
+       "Colors": 1,
+       "BitsPerComponent": 16,
+       "Columns": 23
+      }
+     },
+     "Length": 247
+    },
+    "decodedLength": 782,
+    "decodedSha256": "2298142bc61a34ca7a49b104e9c7e3c6e992f75eb8dbeb680184ebd6ba42a05b"
+   }
+  },
+  {
+   "num": 11,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceGray",
+     "BitsPerComponent": 4,
+     "Filter": "/FlateDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 2,
+       "Colors": 1,
+       "BitsPerComponent": 4,
+       "Columns": 23
+      }
+     },
+     "Length": 181
+    },
+    "decodedLength": 204,
+    "decodedSha256": "94482a75e94d2233b378ff41a058f0704c276e66bda05d77faa647a54e10f0e5"
+   }
+  },
+  {
+   "num": 12,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Type": "/XObject",
+     "Subtype": "/Image",
+     "Width": 23,
+     "Height": 17,
+     "ColorSpace": "/DeviceRGB",
+     "BitsPerComponent": 8,
+     "Filter": "/LZWDecode",
+     "DecodeParms": {
+      "dict": {
+       "Predictor": 14,
+       "Colors": 3,
+       "BitsPerComponent": 8,
+       "Columns": 23
+      }
+     },
+     "Length": 621
+    },
+    "decodedLength": 1173,
+    "decodedSha256": "1acce80be6ee3b90886a97235dcad4bedbc1cd5686d7d6b97c7afb0b8cac6be6"
+   }
+  },
+  {
+   "num": 13,
+   "gen": 0,
+   "value": {
+    "stream": {
+     "Filter": "/FlateDecode",
+     "Length": 136
+    },
+    "decodedLength": 319,
+    "decodedSha256": "34697205c88cd4254aa492aca307e78d0d67b0d81f567e21edfe72254e716de2"
+   }
+  },
+  {
+   "num": 14,
+   "gen": 0,
+   "value": {
+    "dict": {
+     "Title": {
+      "string": "517561727465726c79207265706f7274"
+     },
+     "Producer": {
+      "string": "496472616b20646f63756d656e742073616d706c6573"
+     }
+    }
+   }
+  }
+ ],
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Images stored with predictors",
+   "lines": [
+    {
+     "text": "Images stored with predictors",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Images stored with predictors",
+     "box": [
+      20.0,
+      12.82,
+      130.6,
+      9.25
+     ],
+     "origin": [
+      20.0,
+      20.0
+     ],
+     "end": [
+      150.6,
+      20.0
+     ],
+     "fontSize": 10.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "grey 8-bit, PNG predictors 0-4 by row (15)",
+     "object": [
+      5,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 391,
+     "samplesSha256": "c689a41fd77b04e388d85dc964a83ffaef830c17db68d41169d72922a4ab5330",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "c689a41fd77b04e388d85dc964a83ffaef830c17db68d41169d72922a4ab5330",
+      "tolerance": 0,
+      "file": "predictors.im1.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      20.0,
+      150.0
+     ],
+     "order": 1,
+     "box": [
+      20.0,
+      90.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im2",
+     "label": "RGB 8-bit, PNG Up (12)",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 1173,
+     "samplesSha256": "df85513243433fca4f6d913ce386e198e313abc7264aa71a32a123b204cf101a",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "df85513243433fca4f6d913ce386e198e313abc7264aa71a32a123b204cf101a",
+      "tolerance": 0,
+      "file": "predictors.im2.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      120.0,
+      150.0
+     ],
+     "order": 2,
+     "box": [
+      120.0,
+      90.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im3",
+     "label": "RGB 16-bit, PNG 0-4 by row (15)",
+     "object": [
+      7,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 16,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 2346,
+     "samplesSha256": "926a9e10714fb63e47af8861e0d510729218f1a59c38ecd78c3178789d45b3fc",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 16,
+      "sha256": "926a9e10714fb63e47af8861e0d510729218f1a59c38ecd78c3178789d45b3fc",
+      "tolerance": 0,
+      "file": "predictors.im3.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      220.0,
+      150.0
+     ],
+     "order": 3,
+     "box": [
+      220.0,
+      90.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im4",
+     "label": "grey 1-bit, PNG 0-4 by row (15)",
+     "object": [
+      8,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 1,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 51,
+     "samplesSha256": "74d9dbd70c6c4487bea2dde17d0ea65c8780594acac7981fef100e712b9b20cb",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "538f255fc2b1acd129945966f95b7c4db21d7ecbbb5825490e568c8cfb05c85d",
+      "tolerance": 0,
+      "file": "predictors.im4.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      320.0,
+      150.0
+     ],
+     "order": 4,
+     "box": [
+      320.0,
+      90.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im5",
+     "label": "RGB 8-bit, TIFF 2",
+     "object": [
+      9,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "tiff",
+     "samplesLength": 1173,
+     "samplesSha256": "4755ede43916dafddb28a848957e420827e7c34bcda65ce855b18fa53b103f22",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "4755ede43916dafddb28a848957e420827e7c34bcda65ce855b18fa53b103f22",
+      "tolerance": 0,
+      "file": "predictors.im5.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      20.0,
+      40.0
+     ],
+     "order": 5,
+     "box": [
+      20.0,
+      200.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im6",
+     "label": "grey 16-bit, TIFF 2",
+     "object": [
+      10,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 16,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "tiff",
+     "samplesLength": 782,
+     "samplesSha256": "2298142bc61a34ca7a49b104e9c7e3c6e992f75eb8dbeb680184ebd6ba42a05b",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 16,
+      "sha256": "2298142bc61a34ca7a49b104e9c7e3c6e992f75eb8dbeb680184ebd6ba42a05b",
+      "tolerance": 0,
+      "file": "predictors.im6.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      120.0,
+      40.0
+     ],
+     "order": 6,
+     "box": [
+      120.0,
+      200.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im7",
+     "label": "grey 4-bit, TIFF 2",
+     "object": [
+      11,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 4,
+     "colourSpace": "DeviceGray",
+     "components": 1,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": "tiff",
+     "samplesLength": 204,
+     "samplesSha256": "94482a75e94d2233b378ff41a058f0704c276e66bda05d77faa647a54e10f0e5",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 1,
+      "depth": 8,
+      "sha256": "c1e8db37f2d98fe5b0039c334e6730707b58245b0489e7bbc67f7b7908b5c113",
+      "tolerance": 0,
+      "file": "predictors.im7.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      220.0,
+      40.0
+     ],
+     "order": 7,
+     "box": [
+      220.0,
+      200.0,
+      80.0,
+      60.0
+     ]
+    },
+    {
+     "resource": "Im8",
+     "label": "RGB 8-bit, LZW with PNG Paeth (14)",
+     "object": [
+      12,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 23,
+     "pixelHeight": 17,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "LZWDecode"
+     ],
+     "predictor": "png",
+     "samplesLength": 1173,
+     "samplesSha256": "1acce80be6ee3b90886a97235dcad4bedbc1cd5686d7d6b97c7afb0b8cac6be6",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "1acce80be6ee3b90886a97235dcad4bedbc1cd5686d7d6b97c7afb0b8cac6be6",
+      "tolerance": 0,
+      "file": "predictors.im8.png"
+     },
+     "ctm": [
+      80.0,
+      0.0,
+      0.0,
+      60.0,
+      320.0,
+      40.0
+     ],
+     "order": 8,
+     "box": [
+      320.0,
+      200.0,
+      80.0,
+      60.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "predictors.text.json",
+  "pages": [
+   "predictors.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 9,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 1.87
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "predictors.im1.png",
+  "predictors.im2.png",
+  "predictors.im3.png",
+  "predictors.im4.png",
+  "predictors.im5.png",
+  "predictors.im6.png",
+  "predictors.im7.png",
+  "predictors.im8.png",
+  "predictors.p1.png",
+  "predictors.text.json"
+ ]
+}

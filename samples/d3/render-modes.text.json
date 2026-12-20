@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Mode 0: fill\nMode 1: stroke\nMode 2: fill and stroke\nMode 3: invisible\nMode 4: fill, clip\nMode 5: stroke, clip\nMode 6: both, clip\nMode 7: clip only\n"
+ ],
+ "pdfium": [
+  "Mode 0: fill\r\nMode 1: stroke\r\nMode 2: fill and stroke\r\nMode 3: invisible\r\nMode 4: fill, clip\r\nMode 5: stroke, clip\r\nMode 6: both, clip\r\nMode 7: clip only"
+ ]
+}

@@ -1,0 +1,314 @@
+{
+ "schema": 1,
+ "name": "redaction-masked",
+ "file": "redaction-masked.pdf",
+ "kind": "redaction",
+ "phases": [
+  "D10"
+ ],
+ "description": "An RGB image with a grey soft mask, its right half under a redaction mark: once applied, the image is drawn from a copy whose pixels under the area are black and whose soft mask is kept, opaque (255) under the area and as it was elsewhere.",
+ "size": 2573,
+ "sha256": "087b54c31fb22df20a4e8f8b2cd9af40ea6513ef0e9d2dde529df6aafd832f4b",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2257,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 305,
+   "lengthWritten": 305,
+   "decodedLength": 384,
+   "decodedSha256": "44b34ea045dcc70a5f3759d817c60cc23ada41f9a4dacd824917156afdbb4ebc",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 970,
+   "lengthWritten": 970,
+   "decodedLength": 1152,
+   "decodedSha256": "50b44dd059f15720d112c827fdb80948608c889b8279b8d72737dacccb299154",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 107,
+   "lengthWritten": 107,
+   "decodedLength": 111,
+   "decodedSha256": "a509960c88d8e781160b1b7779d70071e38910b6d375bb202893c41e1535d1b7",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "A photo with a soft mask, half under the area",
+   "lines": [
+    {
+     "text": "A photo with a soft mask, half under the area",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "A photo with a soft mask, half under the area",
+     "box": [
+      30.0,
+      21.384,
+      238.128,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      30.0
+     ],
+     "end": [
+      268.128,
+      30.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "the photo",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 1152,
+     "samplesSha256": "50b44dd059f15720d112c827fdb80948608c889b8279b8d72737dacccb299154",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "50b44dd059f15720d112c827fdb80948608c889b8279b8d72737dacccb299154",
+      "tolerance": 0
+     },
+     "softMask": {
+      "label": "the photo's soft mask",
+      "object": [
+       5,
+       0
+      ],
+      "inline": false,
+      "pixelWidth": 24,
+      "pixelHeight": 16,
+      "bitsPerComponent": 8,
+      "colourSpace": "DeviceGray",
+      "components": 1,
+      "decode": null,
+      "imageMask": false,
+      "encoding": "raw",
+      "filters": [
+       "FlateDecode"
+      ],
+      "predictor": null,
+      "samplesLength": 384,
+      "samplesSha256": "44b34ea045dcc70a5f3759d817c60cc23ada41f9a4dacd824917156afdbb4ebc",
+      "jpegSha256": null,
+      "pixels": {
+       "channels": 1,
+       "depth": 8,
+       "sha256": "44b34ea045dcc70a5f3759d817c60cc23ada41f9a4dacd824917156afdbb4ebc",
+       "tolerance": 0
+      }
+     },
+     "ctm": [
+      120.0,
+      0.0,
+      0.0,
+      80.0,
+      100.0,
+      100.0
+     ],
+     "order": 1,
+     "box": [
+      100.0,
+      120.0,
+      120.0,
+      80.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "redaction": {
+  "areas": [
+   {
+    "id": "redact-1",
+    "page": 0,
+    "rect": [
+     160,
+     90,
+     260,
+     190
+    ],
+    "box": [
+     160,
+     110,
+     100,
+     100
+    ]
+   }
+  ],
+  "afterApplying": {
+   "removedText": [],
+   "keptText": [
+    "A photo with a soft mask, half under the area"
+   ],
+   "image": {
+    "pixels": "redaction-masked.image.redacted.png",
+    "sha256": "aa760f5560378f144f39dc2dfc2035c2b21d131de53cefbf724a778c7aaf68bf",
+    "changedPixels": 192,
+    "original": "50b44dd059f15720d112c827fdb80948608c889b8279b8d72737dacccb299154"
+   },
+   "mask": {
+    "pixels": "redaction-masked.mask.redacted.png",
+    "sha256": "87dff159ecc56d00873615582c84aca7ad31115073b4e5d31bcaf3d43e8ce535",
+    "changedPixels": 192,
+    "original": "44b34ea045dcc70a5f3759d817c60cc23ada41f9a4dacd824917156afdbb4ebc"
+   }
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "redaction-masked.text.json",
+  "pages": [
+   "redaction-masked.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.244
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "redaction-masked.image.redacted.png",
+  "redaction-masked.mask.redacted.png",
+  "redaction-masked.p1.png",
+  "redaction-masked.text.json"
+ ]
+}

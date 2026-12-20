@@ -1,0 +1,77 @@
+{
+ "schema": 1,
+ "name": "features.cff.otf",
+ "file": "features.cff.otf",
+ "kind": "font",
+ "phases": [
+  "D8"
+ ],
+ "description": "features.ttf's TrueType outlines written as CFF (OpenType, Type 2 charstrings): each quadratic raised to a cubic exactly, points as fixed-point numbers.",
+ "size": 24196,
+ "sha256": "b9e8a4f97891c43748cd46d7a50d60306b5de156464264cb70df4faae6c84509",
+ "hostile": null,
+ "font": {
+  "source": "tests/Idrak.Tests/data/fonts/features.ttf",
+  "licence": "tests/Idrak.Tests/data/fonts/LICENSE-DejaVu.txt",
+  "lines": [
+   "ba ca da",
+   "quiet qu",
+   "basket pitch",
+   "cat dog catdog",
+   "mem nen menem",
+   "AVATAR To xx",
+   "oowwo vvzv"
+  ],
+  "sourcePath": "tests/Idrak.Tests/data/fonts/features.ttf",
+  "format": "opentype-cff",
+  "derivation": "converted",
+  "outlines": "cff",
+  "tolerance": 0.01
+ },
+ "dump": "features.cff.otf.dump.json",
+ "shaping": "features.cff.otf.shaping.json",
+ "reference": {
+  "fontTools": {
+   "opened": true,
+   "tables": [
+    "CFF ",
+    "GDEF",
+    "GPOS",
+    "GSUB",
+    "OS/2",
+    "cmap",
+    "head",
+    "hhea",
+    "hmtx",
+    "maxp",
+    "name",
+    "post"
+   ]
+  },
+  "ots": {
+   "passed": true,
+   "returnCode": 0,
+   "messages": []
+  },
+  "kept": {
+   "sameOutlineKind": false,
+   "tolerance": 0.01,
+   "glyphsCompared": 107,
+   "comparedBy": "exact bounds, area and centroid",
+   "largestOutlineDistance": 0.0001,
+   "outlineDifferences": [],
+   "outlineDifferenceCount": 0,
+   "advanceDifferences": [],
+   "cmapDifferences": [],
+   "charactersKept": 102,
+   "shapingDifferences": [],
+   "linesShaped": 7,
+   "linesSkipped": [],
+   "kept": true
+  }
+ },
+ "files": [
+  "features.cff.otf.dump.json",
+  "features.cff.otf.shaping.json"
+ ]
+}

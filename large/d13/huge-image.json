@@ -1,0 +1,49 @@
+{
+ "schema": 1,
+ "name": "huge-image",
+ "file": "huge-image.pdf",
+ "kind": "large",
+ "phases": [
+  "D13"
+ ],
+ "description": "One A0 page (2384 by 3370 points) covered by one RGB JPEG of 9933 by 14043 pixels (300 dpi, 418,467,357 bytes decoded): read, drawn and written with one band of buffers, never the whole image twice.",
+ "size": 3087489,
+ "sha256": "db1db7e0e26e598d65e642659a411fcf689465d21aea264dfdc8c785a681d76d",
+ "hostile": null,
+ "checks": {
+  "pageCount": 1,
+  "pageSize": [
+   2384,
+   3370
+  ],
+  "image": {
+   "pixelWidth": 9933,
+   "pixelHeight": 14043,
+   "components": 3,
+   "encoding": "jpeg",
+   "decodedBytes": 418467357,
+   "jpegSha256": "69695f94c7fc0b93ec029bd45163d0043c6111b31ccf0e5e01b0ed7c81cb7916",
+   "jpegBytes": 3086823
+  },
+  "textPages": []
+ },
+ "reference": {
+  "qpdf": {
+   "opened": true,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "pageCount": 1,
+   "firstPageDrawn": [
+    795,
+    1124
+   ]
+  },
+  "pdfminer": {
+   "run": false,
+   "why": "no page of text listed (checks.textPages is empty)"
+  }
+ },
+ "files": []
+}

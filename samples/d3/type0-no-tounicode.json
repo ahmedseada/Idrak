@@ -1,0 +1,334 @@
+{
+ "schema": 1,
+ "name": "type0-no-tounicode",
+ "file": "type0-no-tounicode.pdf",
+ "kind": "type0",
+ "phases": [
+  "D3"
+ ],
+ "description": "A composite font without ToUnicode: each glyph's text comes from the embedded program's own cmap reversed (the lowest code point mapping to the glyph, so an isolated letter gives its base character). Page 1: Latin. Page 2: Arabic shaped to contextual forms, which the subset's cmap maps from their presentation forms (U+FExx): that is the text a reader gets. type0-no-cmap covers glyphs with no code point.",
+ "size": 7377,
+ "sha256": "04959f5409dcef07f836134c7eb76d20cce0c8ecd43b1e98f479e0c4ccb26c1c",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 7019,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 5259,
+   "lengthWritten": 5259,
+   "decodedLength": 10088,
+   "decodedSha256": "e604fd175a5680540f09527d60e7fab22463a872a2149ac2ae3c7114f85b9bb0",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 132,
+   "lengthWritten": 132,
+   "decodedLength": 244,
+   "decodedSha256": "05a19bfa13920f2ecd8abe1d07587beaf2390aa43efe46cc1f0a680e45b9482d",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 144,
+   "lengthWritten": 144,
+   "decodedLength": 258,
+   "decodedSha256": "434c30a1c3a6fee66a561bb4c7dcd7868e791085a99631bed5a12a0efc5578b4",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly results\nWarehouse stock: 340 pallets",
+   "lines": [
+    {
+     "text": "Quarterly results",
+     "direction": "ltr"
+    },
+    {
+     "text": "Warehouse stock: 340 pallets",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly results",
+     "box": [
+      30.0,
+      37.008,
+      117.922,
+      16.296
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      147.922,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "WETXMI+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Warehouse stock: 340 pallets",
+     "box": [
+      30.0,
+      65.008,
+      207.606,
+      16.296
+     ],
+     "origin": [
+      30.0,
+      78.0
+     ],
+     "end": [
+      237.606,
+      78.0
+     ],
+     "fontSize": 14.0,
+     "font": "WETXMI+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "ﺗﻘﺮﻳﺮ اﻟﻤﺒﻴﻌﺎت اﻟﺸﻬﺮي\nاﺟﺘﻤﺎع اﻟﻔﺮﻳﻖ ﻳﻮم اﻟﺜﻼﺛﺎء",
+   "lines": [
+    {
+     "text": "ﺗﻘﺮﻳﺮ اﻟﻤﺒﻴﻌﺎت اﻟﺸﻬﺮي",
+     "direction": "rtl"
+    },
+    {
+     "text": "اﺟﺘﻤﺎع اﻟﻔﺮﻳﻖ ﻳﻮم اﻟﺜﻼﺛﺎء",
+     "direction": "rtl"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "يﺮﻬﺸﻟا تﺎﻌﻴﺒﻤﻟا ﺮﻳﺮﻘﺗ",
+     "box": [
+      236.944,
+      35.152,
+      153.056,
+      18.624
+     ],
+     "origin": [
+      236.944,
+      50.0
+     ],
+     "end": [
+      390.0,
+      50.0
+     ],
+     "fontSize": 16.0,
+     "font": "WETXMI+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "ءﺎﺛﻼﺜﻟا مﻮﻳ ﻖﻳﺮﻔﻟا عﺎﻤﺘﺟا",
+     "box": [
+      224.656,
+      65.152,
+      165.344,
+      18.624
+     ],
+     "origin": [
+      224.656,
+      80.0
+     ],
+     "end": [
+      390.0,
+      80.0
+     ],
+     "fontSize": 16.0,
+     "font": "WETXMI+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "unicodeRule": "embedded cmap reversed, lowest code point; else U+FFFD",
+ "reference": {
+  "dpi": 100,
+  "text": "type0-no-tounicode.text.json",
+  "pages": [
+   "type0-no-tounicode.p1.png",
+   "type0-no-tounicode.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 1,
+     "runsMatched": 0,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "type0-no-tounicode.p1.png",
+  "type0-no-tounicode.p2.png",
+  "type0-no-tounicode.text.json"
+ ]
+}

@@ -1,0 +1,357 @@
+{
+ "schema": 1,
+ "name": "trust-policy-any",
+ "file": "trust-policy-any.pdf",
+ "kind": "signed",
+ "phases": [
+  "D12"
+ ],
+ "description": "Policies: the CA asserts anyPolicy, the signer 2.999.2.1: valid for 2.999.2.1. A check inhibiting anyPolicy and requiring an explicit policy refuses the path.",
+ "size": 34853,
+ "sha256": "672194094b7b723d3fbd579e6e0a6a037b6ae56a2cee5baba6e60f4ab9666fc4",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 679,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   },
+   {
+    "kind": "table",
+    "offset": 34591,
+    "objects": [
+     4,
+     5,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ],
+  "revisionEnds": [
+   985,
+   34853
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 115,
+   "lengthWritten": 115,
+   "decodedLength": 134,
+   "decodedSha256": "d370522e730dcc067e5274602127ce36a1e76348654fb4cc4e39e5897ee288fa",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 1,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 123,
+   "lengthWritten": 123,
+   "decodedLength": 142,
+   "decodedSha256": "8c180db3cdd8fe89100e20c4a09957b63f694609a08aa696c06ac4dc078349d1",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Quarterly report\nRevenue rose by 12 percent.\nApproved by the finance team.",
+   "lines": [
+    {
+     "text": "Quarterly report",
+     "direction": "ltr"
+    },
+    {
+     "text": "Revenue rose by 12 percent.",
+     "direction": "ltr"
+    },
+    {
+     "text": "Approved by the finance team.",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Quarterly report",
+     "box": [
+      40.0,
+      49.948,
+      98.028,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      60.0
+     ],
+     "end": [
+      138.028,
+      60.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Revenue rose by 12 percent.",
+     "box": [
+      40.0,
+      71.948,
+      179.76,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      82.0
+     ],
+     "end": [
+      219.76,
+      82.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Approved by the finance team.",
+     "box": [
+      40.0,
+      93.948,
+      189.882,
+      12.95
+     ],
+     "origin": [
+      40.0,
+      104.0
+     ],
+     "end": [
+      229.882,
+      104.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "signatures": [
+  {
+   "field": "Signature1",
+   "subFilter": "ETSI.CAdES.detached",
+   "byteRange": [
+    0,
+    1343,
+    34113,
+    740
+   ],
+   "contentsReserved": 16384,
+   "cmsLength": 2490,
+   "revision": 1,
+   "signedRevisionEnd": 34853,
+   "reason": "Approved",
+   "location": "Head office",
+   "claimedSigningTime": "2026-03-02T09:30:00+00:00",
+   "docMdp": null,
+   "kind": "PAdES B-B",
+   "signer": {
+    "subject": "CN=Example Any Policy Signer,O=Example Organisation,C=GB",
+    "issuer": "CN=Example Any Policy CA,O=Example Organisation,C=GB",
+    "serial": 16414,
+    "certificate": "pki.trust-policy-any.cer",
+    "sha256": "138128b6ffc05cddd20b7142321bbe9c8fb1cb442705f53d69d38405c81067d6",
+    "key": "RSA 2048"
+   },
+   "chain": [
+    "pki.trust-policy-any-ca.cer"
+   ],
+   "digestAlgorithm": "sha256",
+   "signatureAlgorithm": "rsa-pkcs1v15-sha256",
+   "timestamp": null,
+   "cmsSigningTime": null,
+   "trust": [
+    "pki.root.cer"
+   ],
+   "validationTime": "2026-03-09T12:00:00+00:00",
+   "coversWholeFile": true,
+   "results": {
+    "digest": "valid",
+    "signature": "valid",
+    "chain": "trusted",
+    "timestamp": null,
+    "revocation": "not-checked",
+    "modifications": "none",
+    "modificationLevel": "none"
+   },
+   "policies": [
+    "2.999.2.1"
+   ],
+   "knownBad": {
+    "case": "policy-any-inhibited-by-the-check",
+    "step": "chain",
+    "detail": "leaves the path no valid certificate policy",
+    "failsWith": {
+     "InhibitAnyPolicy": true,
+     "RequireExplicitPolicy": true
+    },
+    "passesWith": null
+   }
+  }
+ ],
+ "pki": "pki",
+ "reference": {
+  "dpi": 100,
+  "text": "trust-policy-any.text.json",
+  "pages": [
+   "trust-policy-any.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 2,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 3,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  },
+  "validator": {
+   "tool": "pyHanko (pyhanko-certvalidator), trust: pki.root.cer only, no fetching; B-LT also with the DSS alone, revocation required, at the timestamp's time",
+   "signatures": [
+    {
+     "field": "Signature1",
+     "intact": true,
+     "valid": true,
+     "trusted": true,
+     "coverage": "ENTIRE_FILE",
+     "modificationLevel": "none",
+     "docmdpOk": true,
+     "bottomLine": true,
+     "timestamp": null,
+     "mechanism": "rsassa_pkcs1v15",
+     "digest": "sha256",
+     "withOptions": {
+      "options": {
+       "InhibitAnyPolicy": true,
+       "RequireExplicitPolicy": true
+      },
+      "trusted": false,
+      "error": "PathValidationError: The path could not be validated because there is no valid set of policies for intermediate certificate 1"
+     }
+    }
+   ],
+   "problems": []
+  }
+ },
+ "files": [
+  "pki.trust-policy-any-ca.cer",
+  "pki.trust-policy-any.cer",
+  "trust-policy-any.p1.png",
+  "trust-policy-any.text.json"
+ ]
+}

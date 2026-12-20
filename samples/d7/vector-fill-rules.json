@@ -1,0 +1,1127 @@
+{
+ "schema": 1,
+ "name": "vector-fill-rules",
+ "file": "vector-fill-rules.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Both fill rules on the same shapes: a self-intersecting star, nested squares turning the same way and the opposite way, two overlapping rectangles in one path, and a self-crossing curve.",
+ "size": 1032,
+ "sha256": "c550364fb2102985a92683c12bfd911da16271cf9fa81dfb6bb803b95064d625",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 777,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 386,
+   "lengthWritten": 386,
+   "decodedLength": 869,
+   "decodedSha256": "a3158573d612520d5320873ab5718ed6a54e456470b9cbcae447601e81a3e058",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "Fill rules: nonzero (left of each pair) and even-odd (right)",
+   "lines": [
+    {
+     "text": "Fill rules: nonzero (left of each pair) and even-odd (right)",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Fill rules: nonzero (left of each pair) and even-odd (right)",
+     "box": [
+      14.0,
+      10.102,
+      274.494,
+      10.175
+     ],
+     "origin": [
+      14.0,
+      18.0
+     ],
+     "end": [
+      288.494,
+      18.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 1,
+     "operators": [
+      "m",
+      "l",
+      "l",
+      "l",
+      "l",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       50.0,
+       42.0
+      ],
+      [
+       72.3358,
+       110.7426
+      ],
+      [
+       13.8599,
+       68.2574
+      ],
+      [
+       86.1401,
+       68.2574
+      ],
+      [
+       27.6642,
+       110.7426
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.45,
+       0.8
+      ],
+      "rgb": [
+       38,
+       115,
+       204
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      13.8599,
+      42.0,
+      72.2802,
+      68.7426
+     ]
+    },
+    {
+     "order": 2,
+     "operators": [
+      "m",
+      "l",
+      "l",
+      "l",
+      "l",
+      "h"
+     ],
+     "paint": "f*",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       140.0,
+       42.0
+      ],
+      [
+       162.3358,
+       110.7426
+      ],
+      [
+       103.8599,
+       68.2574
+      ],
+      [
+       176.1401,
+       68.2574
+      ],
+      [
+       117.6642,
+       110.7426
+      ]
+     ],
+     "fill": "evenodd",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.15,
+       0.45,
+       0.8
+      ],
+      "rgb": [
+       38,
+       115,
+       204
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      103.8599,
+      42.0,
+      72.2802,
+      68.7426
+     ]
+    },
+    {
+     "order": 3,
+     "operators": [
+      "m",
+      "l",
+      "l",
+      "l",
+      "h",
+      "m",
+      "l",
+      "l",
+      "l",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close",
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       200.0,
+       115.0
+      ],
+      [
+       270.0,
+       115.0
+      ],
+      [
+       270.0,
+       45.0
+      ],
+      [
+       200.0,
+       45.0
+      ],
+      [
+       220.0,
+       95.0
+      ],
+      [
+       250.0,
+       95.0
+      ],
+      [
+       250.0,
+       65.0
+      ],
+      [
+       220.0,
+       65.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.8,
+       0.35,
+       0.15
+      ],
+      "rgb": [
+       204,
+       89,
+       38
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      200.0,
+      45.0,
+      70.0,
+      70.0
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "m",
+      "l",
+      "l",
+      "l",
+      "h",
+      "m",
+      "l",
+      "l",
+      "l",
+      "h"
+     ],
+     "paint": "f*",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close",
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       290.0,
+       115.0
+      ],
+      [
+       360.0,
+       115.0
+      ],
+      [
+       360.0,
+       45.0
+      ],
+      [
+       290.0,
+       45.0
+      ],
+      [
+       310.0,
+       95.0
+      ],
+      [
+       340.0,
+       95.0
+      ],
+      [
+       340.0,
+       65.0
+      ],
+      [
+       310.0,
+       65.0
+      ]
+     ],
+     "fill": "evenodd",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.8,
+       0.35,
+       0.15
+      ],
+      "rgb": [
+       204,
+       89,
+       38
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      290.0,
+      45.0,
+      70.0,
+      70.0
+     ]
+    },
+    {
+     "order": 5,
+     "operators": [
+      "m",
+      "l",
+      "l",
+      "l",
+      "h",
+      "m",
+      "l",
+      "l",
+      "l",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close",
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       230.0
+      ],
+      [
+       90.0,
+       230.0
+      ],
+      [
+       90.0,
+       160.0
+      ],
+      [
+       20.0,
+       160.0
+      ],
+      [
+       40.0,
+       180.0
+      ],
+      [
+       70.0,
+       180.0
+      ],
+      [
+       70.0,
+       210.0
+      ],
+      [
+       40.0,
+       210.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.2,
+       0.6,
+       0.35
+      ],
+      "rgb": [
+       51,
+       153,
+       89
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      20.0,
+      160.0,
+      70.0,
+      70.0
+     ]
+    },
+    {
+     "order": 6,
+     "operators": [
+      "m",
+      "l",
+      "l",
+      "l",
+      "h",
+      "m",
+      "l",
+      "l",
+      "l",
+      "h"
+     ],
+     "paint": "f*",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close",
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       110.0,
+       230.0
+      ],
+      [
+       180.0,
+       230.0
+      ],
+      [
+       180.0,
+       160.0
+      ],
+      [
+       110.0,
+       160.0
+      ],
+      [
+       130.0,
+       180.0
+      ],
+      [
+       160.0,
+       180.0
+      ],
+      [
+       160.0,
+       210.0
+      ],
+      [
+       130.0,
+       210.0
+      ]
+     ],
+     "fill": "evenodd",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.2,
+       0.6,
+       0.35
+      ],
+      "rgb": [
+       51,
+       153,
+       89
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      110.0,
+      160.0,
+      70.0,
+      70.0
+     ]
+    },
+    {
+     "order": 7,
+     "operators": [
+      "re",
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close",
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       200.0,
+       230.0
+      ],
+      [
+       250.0,
+       230.0
+      ],
+      [
+       250.0,
+       180.0
+      ],
+      [
+       200.0,
+       180.0
+      ],
+      [
+       225.0,
+       205.0
+      ],
+      [
+       275.0,
+       205.0
+      ],
+      [
+       275.0,
+       155.0
+      ],
+      [
+       225.0,
+       155.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.55,
+       0.3,
+       0.7
+      ],
+      "rgb": [
+       140,
+       76,
+       178
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      200.0,
+      155.0,
+      75.0,
+      75.0
+     ]
+    },
+    {
+     "order": 8,
+     "operators": [
+      "re",
+      "re"
+     ],
+     "paint": "f*",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close",
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       290.0,
+       230.0
+      ],
+      [
+       340.0,
+       230.0
+      ],
+      [
+       340.0,
+       180.0
+      ],
+      [
+       290.0,
+       180.0
+      ],
+      [
+       315.0,
+       205.0
+      ],
+      [
+       365.0,
+       205.0
+      ],
+      [
+       365.0,
+       155.0
+      ],
+      [
+       315.0,
+       155.0
+      ]
+     ],
+     "fill": "evenodd",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.55,
+       0.3,
+       0.7
+      ],
+      "rgb": [
+       140,
+       76,
+       178
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      290.0,
+      155.0,
+      75.0,
+      75.0
+     ]
+    },
+    {
+     "order": 9,
+     "operators": [
+      "m",
+      "c",
+      "c"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic"
+     ],
+     "points": [
+      [
+       30.0,
+       280.0
+      ],
+      [
+       90.0,
+       240.0
+      ],
+      [
+       90.0,
+       310.0
+      ],
+      [
+       150.0,
+       270.0
+      ],
+      [
+       90.0,
+       230.0
+      ],
+      [
+       90.0,
+       300.0
+      ],
+      [
+       30.0,
+       280.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.9,
+       0.7,
+       0.1
+      ],
+      "rgb": [
+       230,
+       178,
+       26
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      30.0,
+      230.0,
+      120.0,
+      80.0
+     ]
+    },
+    {
+     "order": 10,
+     "operators": [
+      "m",
+      "c",
+      "c"
+     ],
+     "paint": "f*",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic"
+     ],
+     "points": [
+      [
+       180.0,
+       280.0
+      ],
+      [
+       240.0,
+       240.0
+      ],
+      [
+       240.0,
+       310.0
+      ],
+      [
+       300.0,
+       270.0
+      ],
+      [
+       240.0,
+       230.0
+      ],
+      [
+       240.0,
+       300.0
+      ],
+      [
+       180.0,
+       280.0
+      ]
+     ],
+     "fill": "evenodd",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.9,
+       0.7,
+       0.1
+      ],
+      "rgb": [
+       230,
+       178,
+       26
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      180.0,
+      230.0,
+      120.0,
+      80.0
+     ]
+    }
+   ],
+   "clips": [],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-fill-rules.text.json",
+  "pages": [
+   "vector-fill-rules.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 10,
+     "pdfiumPaths": 10,
+     "matched": 10,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  }
+ },
+ "files": [
+  "vector-fill-rules.p1.png",
+  "vector-fill-rules.text.json"
+ ]
+}

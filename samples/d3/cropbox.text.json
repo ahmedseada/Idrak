@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Inside the crop box\nThe page shows 420 by 300 points.\n",
+  "A media box away from the origin\n"
+ ],
+ "pdfium": [
+  "Inside the crop box\r\nThe page shows 420 by 300 points.",
+  "A media box away from the origin"
+ ]
+}

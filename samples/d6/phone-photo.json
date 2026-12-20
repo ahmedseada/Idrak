@@ -1,0 +1,311 @@
+{
+ "schema": 1,
+ "name": "phone-photo",
+ "file": "phone-photo.pdf",
+ "kind": "image-pdf",
+ "phases": [
+  "D6"
+ ],
+ "description": "Phone photos as phone apps write them: the page the photo's size at 72 dpi, one RGB JPEG; the second page turned by /Rotate 90 (a portrait shot), so the page as shown is 480 by 640.",
+ "size": 54057,
+ "sha256": "1745b8678e4aa7d96da87e764ac4c26db46e6179401b2e4d6612c7723303e0a6",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 2
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 53740,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    3,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 26425,
+   "lengthWritten": 26425,
+   "decodedLength": 26425,
+   "decodedSha256": "9843b5686fec867bd734ed59045497cf471f475eebbef4710eeb96740353b76a",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "DCTDecode"
+   ],
+   "storedLength": 26425,
+   "lengthWritten": 26425,
+   "decodedLength": 26425,
+   "decodedSha256": "9843b5686fec867bd734ed59045497cf471f475eebbef4710eeb96740353b76a",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 32,
+   "lengthWritten": 32,
+   "decodedLength": 31,
+   "decodedSha256": "34f28f40bbd9f795bc725fcbae30cad02191db95850733ee3a5bddb9e77fa690",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 32,
+   "lengthWritten": 32,
+   "decodedLength": 31,
+   "decodedSha256": "34f28f40bbd9f795bc725fcbae30cad02191db95850733ee3a5bddb9e77fa690",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 640,
+   "height": 480,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    640,
+    480
+   ],
+   "cropBox": [
+    0,
+    0,
+    640,
+    480
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "phone photo, RGB JPEG 4:2:0",
+     "object": [
+      3,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 640,
+     "pixelHeight": 480,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "9843b5686fec867bd734ed59045497cf471f475eebbef4710eeb96740353b76a",
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "905ae95032e2de9ecc0abd5fbf71d09c2b38860a473432289d119f0b6acfa1cb",
+      "tolerance": 0,
+      "file": "phone-photo.p1.im1.png"
+     },
+     "ctm": [
+      640.0,
+      0.0,
+      0.0,
+      480.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      640.0,
+      480.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  },
+  {
+   "index": 1,
+   "width": 480,
+   "height": 640,
+   "rotation": 90,
+   "mediaBox": [
+    0,
+    0,
+    640,
+    480
+   ],
+   "cropBox": [
+    0,
+    0,
+    640,
+    480
+   ],
+   "text": "",
+   "lines": [],
+   "runs": [],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "the same photo on a page turned by /Rotate 90 (a portrait shot)",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 640,
+     "pixelHeight": 480,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "jpeg",
+     "filters": [
+      "DCTDecode"
+     ],
+     "predictor": null,
+     "samplesLength": null,
+     "samplesSha256": null,
+     "jpegSha256": "9843b5686fec867bd734ed59045497cf471f475eebbef4710eeb96740353b76a",
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "905ae95032e2de9ecc0abd5fbf71d09c2b38860a473432289d119f0b6acfa1cb",
+      "tolerance": 0,
+      "file": "phone-photo.p2.im1.png"
+     },
+     "ctm": [
+      640.0,
+      0.0,
+      0.0,
+      480.0,
+      0.0,
+      0.0
+     ],
+     "order": 0,
+     "box": [
+      0.0,
+      0.0,
+      480.0,
+      640.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "phone-photo.text.json",
+  "pages": [
+   "phone-photo.p1.png",
+   "phone-photo.p2.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 2,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 4,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 2
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 2,
+   "rendered": 2,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    },
+    {
+     "page": 1,
+     "runsMatched": 0,
+     "runs": 0,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "phone-photo.p1.im1.png",
+  "phone-photo.p1.png",
+  "phone-photo.p2.im1.png",
+  "phone-photo.p2.png",
+  "phone-photo.text.json"
+ ]
+}

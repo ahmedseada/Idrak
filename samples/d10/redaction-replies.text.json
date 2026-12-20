@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Supplier: Larkspur Trading\nDelivery window: next spring\nNotes are kept with the order\n",
+  "Follow-up notes\n"
+ ],
+ "pdfium": [
+  "Supplier: Larkspur Trading\r\nDelivery window: next spring\r\nNotes are kept with the order",
+  "Follow-up notes"
+ ]
+}

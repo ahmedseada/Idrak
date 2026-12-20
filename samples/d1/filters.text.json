@@ -1,0 +1,30 @@
+{
+ "pdfminer": [
+  "Filter: FlateDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "",
+  "Filter: ASCIIHexDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: ASCIIHexDecode with an odd last digit\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: ASCII85Decode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: LZWDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: LZWDecode with EarlyChange 0\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: RunLengthDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: ASCII85Decode then FlateDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: ASCIIHexDecode then LZWDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: FlateDecode then RunLengthDecode\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n",
+  "Filter: No filter\nSales rose in the third quarter.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000\n"
+ ],
+ "pdfium": [
+  "Filter: FlateDecode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "",
+  "Filter: ASCIIHexDecode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: ASCIIHexDecode with an odd last digit\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: ASCII85Decode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: LZWDecode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: LZWDecode with EarlyChange 0\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: RunLengthDecode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: ASCII85Decode then FlateDecode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: ASCIIHexDecode then LZWDecode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: FlateDecode then RunLengthDecode\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000",
+  "Filter: No filter\r\nSales rose in the third quarter.\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000"
+ ]
+}

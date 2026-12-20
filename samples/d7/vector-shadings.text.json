@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Shadings: axial, radial, function-based, meshes of every type\n"
+ ],
+ "pdfium": [
+  "Shadings: axial, radial, function-based, meshes of every type"
+ ]
+}

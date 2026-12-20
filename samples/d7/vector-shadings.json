@@ -1,0 +1,883 @@
+{
+ "schema": 1,
+ "name": "vector-shadings",
+ "file": "vector-shadings.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Shadings painted by sh: axial (a type 3 stitching function, extended, clipped), radial (concentric, extended, clipped), function-based (a type 4 function of two inputs), a free-form triangle mesh (flags 0 and 1), a lattice, a Coons patch and a tensor patch. Each shading lists points whose colour is exact (`samples`): along the axis, from the centre, the domain mapped, mesh colours affine in position so any triangulation gives them.",
+ "size": 2764,
+ "sha256": "b36849d13de53c3ae772a2b956f5a990f9020b3f0e1f039329c7217a773fac3a",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.6",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2346,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [],
+   "storedLength": 7,
+   "lengthWritten": 7,
+   "decodedLength": 7,
+   "decodedSha256": "e89fa509b5db40fe5a987a6e6fbdc6bea9661f69efca529b5f583acf39b891d7",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 38,
+   "lengthWritten": 38,
+   "decodedLength": 32,
+   "decodedSha256": "49d01ac60f8d67266c8ebcae181cc73538cea7d292e9e65efb59c284017039b7",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 49,
+   "lengthWritten": 49,
+   "decodedLength": 42,
+   "decodedSha256": "009f1cad7fd93d7f63942d53b2e91d2827e6031e8a4b9dd42065d0aa588b9aa9",
+   "note": null
+  },
+  {
+   "object": [
+    11,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 54,
+   "lengthWritten": 54,
+   "decodedLength": 61,
+   "decodedSha256": "da998956b5519131aca1aa2c3ad8fa5187f7569bf127c822d46dd771e831d8bf",
+   "note": null
+  },
+  {
+   "object": [
+    12,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 63,
+   "lengthWritten": 63,
+   "decodedLength": 77,
+   "decodedSha256": "155fe3465a956f8cc275d6c6a45edb7788e76e78797e882eddc38ce135f0ad9e",
+   "note": null
+  },
+  {
+   "object": [
+    13,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 147,
+   "lengthWritten": 147,
+   "decodedLength": 199,
+   "decodedSha256": "b6955e7a3577c6bd5d91eddd68e5485f8c84b7c590e5324dac46d68d152819ea",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "Shadings: axial, radial, function-based, meshes of every type",
+   "lines": [
+    {
+     "text": "Shadings: axial, radial, function-based, meshes of every type",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Shadings: axial, radial, function-based, meshes of every type",
+     "box": [
+      14.0,
+      10.102,
+      296.527,
+      10.175
+     ],
+     "origin": [
+      14.0,
+      18.0
+     ],
+     "end": [
+      310.527,
+      18.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [],
+   "clips": [
+    {
+     "index": 0,
+     "rule": "nonzero",
+     "operators": [
+      "re"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       100.0
+      ],
+      [
+       120.0,
+       100.0
+      ],
+      [
+       120.0,
+       50.0
+      ],
+      [
+       20.0,
+       50.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      20.0,
+      50.0,
+      100.0,
+      50.0
+     ]
+    },
+    {
+     "index": 1,
+     "rule": "nonzero",
+     "operators": [
+      "re"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       140.0,
+       100.0
+      ],
+      [
+       230.0,
+       100.0
+      ],
+      [
+       230.0,
+       50.0
+      ],
+      [
+       140.0,
+       50.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      140.0,
+      50.0,
+      90.0,
+      50.0
+     ]
+    }
+   ],
+   "shadings": [
+    {
+     "order": 1,
+     "resource": "Sh1",
+     "shadingType": 2,
+     "colourSpace": "DeviceRGB",
+     "object": [
+      5,
+      0
+     ],
+     "clip": 0,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "samples": [
+      {
+       "point": [
+        50.0,
+        75.0
+       ],
+       "components": [
+        0.925,
+        0.475,
+        0.1
+       ],
+       "rgb": [
+        236,
+        121,
+        26
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        70.0,
+        75.0
+       ],
+       "components": [
+        0.95,
+        0.85,
+        0.1
+       ],
+       "rgb": [
+        242,
+        217,
+        26
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        90.0,
+        75.0
+       ],
+       "components": [
+        0.525,
+        0.575,
+        0.5
+       ],
+       "rgb": [
+        134,
+        147,
+        128
+       ],
+       "tolerance": 2
+      }
+     ]
+    },
+    {
+     "order": 2,
+     "resource": "Sh2",
+     "shadingType": 3,
+     "colourSpace": "DeviceRGB",
+     "object": [
+      6,
+      0
+     ],
+     "clip": 1,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "samples": [
+      {
+       "point": [
+        185.0,
+        75.0
+       ],
+       "components": [
+        1.0,
+        1.0,
+        1.0
+       ],
+       "rgb": [
+        255,
+        255,
+        255
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        200.0,
+        75.0
+       ],
+       "components": [
+        0.6,
+        0.7,
+        0.9
+       ],
+       "rgb": [
+        153,
+        178,
+        230
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        212.0,
+        75.0
+       ],
+       "components": [
+        0.28,
+        0.46,
+        0.82
+       ],
+       "rgb": [
+        71,
+        117,
+        209
+       ],
+       "tolerance": 2
+      }
+     ]
+    },
+    {
+     "order": 3,
+     "resource": "Sh3",
+     "shadingType": 1,
+     "colourSpace": "DeviceRGB",
+     "object": [
+      8,
+      0
+     ],
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "samples": [
+      {
+       "point": [
+        282.5,
+        87.5
+       ],
+       "components": [
+        0.25,
+        0.25,
+        0.5
+       ],
+       "rgb": [
+        64,
+        64,
+        128
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        315.0,
+        75.0
+       ],
+       "components": [
+        0.5,
+        0.5,
+        0.5
+       ],
+       "rgb": [
+        128,
+        128,
+        128
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        347.5,
+        70.0
+       ],
+       "components": [
+        0.75,
+        0.6,
+        0.5
+       ],
+       "rgb": [
+        191,
+        153,
+        128
+       ],
+       "tolerance": 2
+      }
+     ]
+    },
+    {
+     "order": 4,
+     "resource": "Sh4",
+     "shadingType": 4,
+     "colourSpace": "DeviceRGB",
+     "object": [
+      9,
+      0
+     ],
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "samples": [
+      {
+       "point": [
+        56.6667,
+        166.6667
+       ],
+       "components": [
+        0.383,
+        0.4,
+        0.634
+       ],
+       "rgb": [
+        98,
+        102,
+        162
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        93.3333,
+        143.3333
+       ],
+       "components": [
+        0.617,
+        0.6,
+        0.3673
+       ],
+       "rgb": [
+        157,
+        153,
+        94
+       ],
+       "tolerance": 2
+      }
+     ]
+    },
+    {
+     "order": 5,
+     "resource": "Sh5",
+     "shadingType": 5,
+     "colourSpace": "DeviceRGB",
+     "object": [
+      10,
+      0
+     ],
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "samples": [
+      {
+       "point": [
+        175.0,
+        155.0
+       ],
+       "components": [
+        0.325,
+        0.5,
+        0.625
+       ],
+       "rgb": [
+        83,
+        128,
+        159
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        220.0,
+        162.0
+       ],
+       "components": [
+        0.64,
+        0.44,
+        0.43
+       ],
+       "rgb": [
+        163,
+        112,
+        110
+       ],
+       "tolerance": 2
+      }
+     ]
+    },
+    {
+     "order": 6,
+     "resource": "Sh6",
+     "shadingType": 6,
+     "colourSpace": "DeviceRGB",
+     "object": [
+      11,
+      0
+     ],
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "samples": [
+      {
+       "point": [
+        325.0,
+        155.0
+       ],
+       "components": [
+        0.5,
+        0.5,
+        0.5
+       ],
+       "rgb": [
+        128,
+        128,
+        128
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        292.0,
+        141.0
+       ],
+       "components": [
+        0.29,
+        0.62,
+        0.59
+       ],
+       "rgb": [
+        74,
+        158,
+        150
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        358.0,
+        169.0
+       ],
+       "components": [
+        0.71,
+        0.38,
+        0.41
+       ],
+       "rgb": [
+        181,
+        97,
+        105
+       ],
+       "tolerance": 2
+      }
+     ]
+    },
+    {
+     "order": 7,
+     "resource": "Sh7",
+     "shadingType": 7,
+     "colourSpace": "DeviceRGB",
+     "object": [
+      12,
+      0
+     ],
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "samples": [
+      {
+       "point": [
+        200.0,
+        240.0
+       ],
+       "components": [
+        0.5,
+        0.5,
+        0.5
+       ],
+       "rgb": [
+        128,
+        128,
+        128
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        92.0,
+        228.0
+       ],
+       "components": [
+        0.29,
+        0.62,
+        0.59
+       ],
+       "rgb": [
+        74,
+        158,
+        150
+       ],
+       "tolerance": 2
+      },
+      {
+       "point": [
+        308.0,
+        252.0
+       ],
+       "components": [
+        0.71,
+        0.38,
+        0.41
+       ],
+       "rgb": [
+        181,
+        97,
+        105
+       ],
+       "tolerance": 2
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-shadings.text.json",
+  "pages": [
+   "vector-shadings.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 6,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "vector-shadings.p1.png",
+  "vector-shadings.text.json"
+ ]
+}

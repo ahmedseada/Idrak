@@ -1,0 +1,1345 @@
+{
+ "schema": 1,
+ "name": "vector-clipping",
+ "file": "vector-clipping.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "A rectangle clip (W n), an even-odd clip of two overlapping circles (W* n), a circle clip nested in a rectangle clip and the rectangle alone after the inner Q, a path after Q with no clip, a form clipped by its BBox, an image under a clip, and text used as a clip (render mode 7, not drawn: its run is hidden; its clip names the run).",
+ "size": 2676,
+ "sha256": "aa6f5f574f90f17701cfeb73091d6b94c2c200219ac2034a5c49e7451790149a",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 2360,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 90,
+   "lengthWritten": 90,
+   "decodedLength": 151,
+   "decodedSha256": "59417b704b02ed7b25154e181ac4d8e891a6c89f6d97f55703abe30720403048",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "XObject",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 976,
+   "lengthWritten": 976,
+   "decodedLength": 1152,
+   "decodedSha256": "791ae9958504741f6c0b419b804958da382a00bf929a8f3bd47afc09b44d2476",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 460,
+   "lengthWritten": 460,
+   "decodedLength": 1061,
+   "decodedSha256": "0a5edbd36b62d0b9aec17eb2adf18ddccbb7566e02185fcf7308969b6259c90d",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "Clipping: W, W*, nested clips, a form's BBox\nClip",
+   "lines": [
+    {
+     "text": "Clipping: W, W*, nested clips, a form's BBox",
+     "direction": "ltr"
+    },
+    {
+     "text": "Clip",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Clipping: W, W*, nested clips, a form's BBox",
+     "box": [
+      14.0,
+      10.102,
+      215.446,
+      10.175
+     ],
+     "origin": [
+      14.0,
+      18.0
+     ],
+     "end": [
+      229.446,
+      18.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    },
+    {
+     "order": 8,
+     "text": "Clip",
+     "box": [
+      270.0,
+      231.28,
+      68.88,
+      37.0
+     ],
+     "origin": [
+      270.0,
+      260.0
+     ],
+     "end": [
+      338.88,
+      260.0
+     ],
+     "fontSize": 40.0,
+     "font": "Helvetica",
+     "fontResource": "F2",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": true,
+     "renderMode": 7,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.6,
+       0.6,
+       0.6
+      ],
+      "rgb": [
+       153,
+       153,
+       153
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [
+    {
+     "resource": "Im1",
+     "label": "an image under a rectangle clip",
+     "object": [
+      6,
+      0
+     ],
+     "inline": false,
+     "pixelWidth": 24,
+     "pixelHeight": 16,
+     "bitsPerComponent": 8,
+     "colourSpace": "DeviceRGB",
+     "components": 3,
+     "decode": null,
+     "imageMask": false,
+     "encoding": "raw",
+     "filters": [
+      "FlateDecode"
+     ],
+     "predictor": null,
+     "samplesLength": 1152,
+     "samplesSha256": "791ae9958504741f6c0b419b804958da382a00bf929a8f3bd47afc09b44d2476",
+     "jpegSha256": null,
+     "pixels": {
+      "channels": 3,
+      "depth": 8,
+      "sha256": "791ae9958504741f6c0b419b804958da382a00bf929a8f3bd47afc09b44d2476",
+      "tolerance": 0,
+      "file": "vector-clipping.p1.im1.png"
+     },
+     "ctm": [
+      140.0,
+      0.0,
+      0.0,
+      100.0,
+      140.0,
+      20.0
+     ],
+     "order": 7,
+     "clip": 5,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "box": [
+      140.0,
+      180.0,
+      140.0,
+      100.0
+     ]
+    }
+   ],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 1,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       155.0,
+       90.0
+      ],
+      [
+       155.0,
+       59.6235
+      ],
+      [
+       130.3765,
+       35.0
+      ],
+      [
+       100.0,
+       35.0
+      ],
+      [
+       69.6235,
+       35.0
+      ],
+      [
+       45.0,
+       59.6235
+      ],
+      [
+       45.0,
+       90.0
+      ],
+      [
+       45.0,
+       120.3765
+      ],
+      [
+       69.6235,
+       145.0
+      ],
+      [
+       100.0,
+       145.0
+      ],
+      [
+       130.3765,
+       145.0
+      ],
+      [
+       155.0,
+       120.3765
+      ],
+      [
+       155.0,
+       90.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.2,
+       0.5,
+       0.85
+      ],
+      "rgb": [
+       51,
+       128,
+       217
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 0,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      45.0,
+      35.0,
+      110.0,
+      110.0
+     ]
+    },
+    {
+     "order": 2,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       110.0,
+       140.0
+      ],
+      [
+       250.0,
+       140.0
+      ],
+      [
+       250.0,
+       40.0
+      ],
+      [
+       110.0,
+       40.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.85,
+       0.4,
+       0.2
+      ],
+      "rgb": [
+       217,
+       102,
+       51
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 1,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      110.0,
+      40.0,
+      140.0,
+      100.0
+     ]
+    },
+    {
+     "order": 3,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       250.0,
+       160.0
+      ],
+      [
+       400.0,
+       160.0
+      ],
+      [
+       400.0,
+       20.0
+      ],
+      [
+       250.0,
+       20.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.3,
+       0.7,
+       0.3
+      ],
+      "rgb": [
+       76,
+       178,
+       76
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 3,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      250.0,
+      20.0,
+      150.0,
+      140.0
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       270.0,
+       45.0
+      ],
+      [
+       380.0,
+       45.0
+      ],
+      [
+       380.0,
+       15.0
+      ],
+      [
+       270.0,
+       15.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.95,
+       0.85,
+       0.2
+      ],
+      "rgb": [
+       242,
+       217,
+       51
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 2,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      270.0,
+      15.0,
+      110.0,
+      30.0
+     ]
+    },
+    {
+     "order": 5,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       10.0,
+       165.0
+      ],
+      [
+       390.0,
+       165.0
+      ],
+      [
+       390.0,
+       159.0
+      ],
+      [
+       10.0,
+       159.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.6,
+       0.6,
+       0.6
+      ],
+      "rgb": [
+       153,
+       153,
+       153
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      10.0,
+      159.0,
+      380.0,
+      6.0
+     ]
+    },
+    {
+     "order": 6,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       115.0,
+       240.0
+      ],
+      [
+       115.0,
+       215.1465
+      ],
+      [
+       94.8535,
+       195.0
+      ],
+      [
+       70.0,
+       195.0
+      ],
+      [
+       45.1465,
+       195.0
+      ],
+      [
+       25.0,
+       215.1465
+      ],
+      [
+       25.0,
+       240.0
+      ],
+      [
+       25.0,
+       264.8535
+      ],
+      [
+       45.1465,
+       285.0
+      ],
+      [
+       70.0,
+       285.0
+      ],
+      [
+       94.8535,
+       285.0
+      ],
+      [
+       115.0,
+       264.8535
+      ],
+      [
+       115.0,
+       240.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.55,
+       0.25,
+       0.65
+      ],
+      "rgb": [
+       140,
+       64,
+       166
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 4,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      30.0,
+      30.0
+     ],
+     "bbox": [
+      25.0,
+      195.0,
+      90.0,
+      90.0
+     ]
+    },
+    {
+     "order": 9,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       260.0,
+       270.0
+      ],
+      [
+       390.0,
+       270.0
+      ],
+      [
+       390.0,
+       210.0
+      ],
+      [
+       260.0,
+       210.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "DeviceRGB",
+      "components": [
+       0.1,
+       0.4,
+       0.6
+      ],
+      "rgb": [
+       26,
+       102,
+       153
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": 6,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      260.0,
+      210.0,
+      130.0,
+      60.0
+     ]
+    }
+   ],
+   "clips": [
+    {
+     "index": 0,
+     "rule": "nonzero",
+     "operators": [
+      "re"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       130.0
+      ],
+      [
+       100.0,
+       130.0
+      ],
+      [
+       100.0,
+       50.0
+      ],
+      [
+       20.0,
+       50.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      20.0,
+      50.0,
+      80.0,
+      80.0
+     ]
+    },
+    {
+     "index": 1,
+     "rule": "evenodd",
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h",
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close",
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       195.0,
+       90.0
+      ],
+      [
+       195.0,
+       70.6695
+      ],
+      [
+       179.3305,
+       55.0
+      ],
+      [
+       160.0,
+       55.0
+      ],
+      [
+       140.6695,
+       55.0
+      ],
+      [
+       125.0,
+       70.6695
+      ],
+      [
+       125.0,
+       90.0
+      ],
+      [
+       125.0,
+       109.3305
+      ],
+      [
+       140.6695,
+       125.0
+      ],
+      [
+       160.0,
+       125.0
+      ],
+      [
+       179.3305,
+       125.0
+      ],
+      [
+       195.0,
+       109.3305
+      ],
+      [
+       195.0,
+       90.0
+      ],
+      [
+       235.0,
+       90.0
+      ],
+      [
+       235.0,
+       70.6695
+      ],
+      [
+       219.3305,
+       55.0
+      ],
+      [
+       200.0,
+       55.0
+      ],
+      [
+       180.6695,
+       55.0
+      ],
+      [
+       165.0,
+       70.6695
+      ],
+      [
+       165.0,
+       90.0
+      ],
+      [
+       165.0,
+       109.3305
+      ],
+      [
+       180.6695,
+       125.0
+      ],
+      [
+       200.0,
+       125.0
+      ],
+      [
+       219.3305,
+       125.0
+      ],
+      [
+       235.0,
+       109.3305
+      ],
+      [
+       235.0,
+       90.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      125.0,
+      55.0,
+      110.0,
+      70.0
+     ]
+    },
+    {
+     "index": 2,
+     "rule": "nonzero",
+     "operators": [
+      "re"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       270.0,
+       140.0
+      ],
+      [
+       380.0,
+       140.0
+      ],
+      [
+       380.0,
+       40.0
+      ],
+      [
+       270.0,
+       40.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      270.0,
+      40.0,
+      110.0,
+      100.0
+     ]
+    },
+    {
+     "index": 3,
+     "rule": "nonzero",
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       385.0,
+       135.0
+      ],
+      [
+       385.0,
+       101.862
+      ],
+      [
+       358.138,
+       75.0
+      ],
+      [
+       325.0,
+       75.0
+      ],
+      [
+       291.862,
+       75.0
+      ],
+      [
+       265.0,
+       101.862
+      ],
+      [
+       265.0,
+       135.0
+      ],
+      [
+       265.0,
+       168.138
+      ],
+      [
+       291.862,
+       195.0
+      ],
+      [
+       325.0,
+       195.0
+      ],
+      [
+       358.138,
+       195.0
+      ],
+      [
+       385.0,
+       168.138
+      ],
+      [
+       385.0,
+       135.0
+      ]
+     ],
+     "parent": 2,
+     "bbox": [
+      265.0,
+      75.0,
+      120.0,
+      120.0
+     ]
+    },
+    {
+     "index": 4,
+     "rule": "nonzero",
+     "operators": [
+      "BBox"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       30.0,
+       270.0
+      ],
+      [
+       110.0,
+       270.0
+      ],
+      [
+       110.0,
+       210.0
+      ],
+      [
+       30.0,
+       210.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      30.0,
+      210.0,
+      80.0,
+      60.0
+     ],
+     "form": true
+    },
+    {
+     "index": 5,
+     "rule": "nonzero",
+     "operators": [
+      "re"
+     ],
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       160.0,
+       270.0
+      ],
+      [
+       250.0,
+       270.0
+      ],
+      [
+       250.0,
+       190.0
+      ],
+      [
+       160.0,
+       190.0
+      ]
+     ],
+     "parent": null,
+     "bbox": [
+      160.0,
+      190.0,
+      90.0,
+      80.0
+     ]
+    },
+    {
+     "index": 6,
+     "rule": "nonzero",
+     "operators": [
+      "Tr 7"
+     ],
+     "verbs": [],
+     "points": [],
+     "parent": null,
+     "bbox": [
+      270.0,
+      231.28,
+      68.88,
+      37.0
+     ],
+     "textRun": 8
+    }
+   ],
+   "shadings": []
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-clipping.text.json",
+  "pages": [
+   "vector-clipping.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 2,
+     "runs": 2,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 7.48
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 7,
+     "pdfiumPaths": 7,
+     "matched": 7,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  }
+ },
+ "files": [
+  "vector-clipping.p1.im1.png",
+  "vector-clipping.p1.png",
+  "vector-clipping.text.json"
+ ]
+}

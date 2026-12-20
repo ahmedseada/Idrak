@@ -1,0 +1,508 @@
+{
+ "schema": 1,
+ "name": "text-state",
+ "file": "text-state.pdf",
+ "kind": "text-state",
+ "phases": [
+  "D3"
+ ],
+ "description": "The text state: TJ with kerning (small offsets, no space) and with word gaps (offsets of 0.32 em, no space characters: a reader inserts the spaces), Tc, Tw, Tz, TL with T*, the ' and \" operators, and a superscript by Ts. Small offsets are at most 0.06 em, word gaps at least 0.3 em.",
+ "size": 951,
+ "sha256": "2d2139f1630d71ef1d7cd39915ae94967f9a08947978288832aa3f1e82dbad6e",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 696,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 305,
+   "lengthWritten": 305,
+   "decodedLength": 499,
+   "decodedSha256": "d74d75f36ce73ebdf5b3d17e5852e890e69238cbdafa8a7d1a050c5dcf816c3c",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 340,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    340
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    340
+   ],
+   "text": "Words with kerning\nAnnual budget review\nSpaced letters\nWide word gaps here\nCondensed to seventy percent\nFirst line, then T*\nSecond line after T*\nThird line by the quote operator\nFourth line by double quote\nFloor area 120 m2 in total",
+   "lines": [
+    {
+     "text": "Words with kerning",
+     "direction": "ltr"
+    },
+    {
+     "text": "Annual budget review",
+     "direction": "ltr"
+    },
+    {
+     "text": "Spaced letters",
+     "direction": "ltr"
+    },
+    {
+     "text": "Wide word gaps here",
+     "direction": "ltr"
+    },
+    {
+     "text": "Condensed to seventy percent",
+     "direction": "ltr"
+    },
+    {
+     "text": "First line, then T*",
+     "direction": "ltr"
+    },
+    {
+     "text": "Second line after T*",
+     "direction": "ltr"
+    },
+    {
+     "text": "Third line by the quote operator",
+     "direction": "ltr"
+    },
+    {
+     "text": "Fourth line by double quote",
+     "direction": "ltr"
+    },
+    {
+     "text": "Floor area 120 m2 in total",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Words with kerning",
+     "box": [
+      24.0,
+      29.948,
+      117.908,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      40.0
+     ],
+     "end": [
+      141.908,
+      40.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "Annualbudgetreview",
+     "box": [
+      24.0,
+      55.948,
+      135.8,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      66.0
+     ],
+     "end": [
+      159.8,
+      66.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Spaced letters",
+     "box": [
+      24.0,
+      81.948,
+      108.988,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      92.0
+     ],
+     "end": [
+      134.488,
+      92.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Wide word gaps here",
+     "box": [
+      24.0,
+      107.948,
+      150.272,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      118.0
+     ],
+     "end": [
+      174.272,
+      118.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Condensed to seventy percent",
+     "box": [
+      24.0,
+      133.948,
+      132.9174,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      144.0
+     ],
+     "end": [
+      156.9174,
+      144.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "First line, then T*",
+     "box": [
+      24.0,
+      159.948,
+      105.812,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      170.0
+     ],
+     "end": [
+      129.812,
+      170.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 6,
+     "text": "Second line after T*",
+     "box": [
+      24.0,
+      185.948,
+      122.948,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      196.0
+     ],
+     "end": [
+      146.948,
+      196.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 7,
+     "text": "Third line by the quote operator",
+     "box": [
+      24.0,
+      211.948,
+      194.544,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      222.0
+     ],
+     "end": [
+      218.544,
+      222.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 8,
+     "text": "Fourth line by double quote",
+     "box": [
+      24.0,
+      237.948,
+      190.652,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      248.0
+     ],
+     "end": [
+      215.152,
+      248.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 9,
+     "text": "Floor area 120 m",
+     "box": [
+      24.0,
+      263.948,
+      106.596,
+      12.95
+     ],
+     "origin": [
+      24.0,
+      274.0
+     ],
+     "end": [
+      130.596,
+      274.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 10,
+     "text": "2",
+     "box": [
+      130.596,
+      262.538,
+      5.004,
+      8.325
+     ],
+     "origin": [
+      130.596,
+      269.0
+     ],
+     "end": [
+      135.6,
+      269.0
+     ],
+     "fontSize": 9.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 11,
+     "text": " in total",
+     "box": [
+      135.6,
+      263.948,
+      45.136,
+      12.95
+     ],
+     "origin": [
+      135.6,
+      274.0
+     ],
+     "end": [
+      180.736,
+      274.0
+     ],
+     "fontSize": 14.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "text-state.text.json",
+  "pages": [
+   "text-state.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 12,
+     "runs": 12,
+     "largestDifferenceX": 0.196,
+     "largestDifferenceY": 2.618
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "text-state.p1.png",
+  "text-state.text.json"
+ ]
+}

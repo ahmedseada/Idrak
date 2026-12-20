@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Fill rules: nonzero (left of each pair) and even-odd (right)\n"
+ ],
+ "pdfium": [
+  "Fill rules: nonzero (left of each pair) and even-odd (right)"
+ ]
+}

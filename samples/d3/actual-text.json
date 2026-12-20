@@ -1,0 +1,285 @@
+{
+ "schema": 1,
+ "name": "actual-text",
+ "file": "actual-text.pdf",
+ "kind": "actual-text",
+ "phases": [
+  "D3"
+ ],
+ "description": "Marked content with /ActualText: a ligature glyph (fi) whose span says \"fi\", and the glyphs \"EUR 12\" whose span (UTF-16, hex) says \"€12\"; each span is one run with the actual text.",
+ "size": 1008,
+ "sha256": "5215232886ee96c07d9b45961b44a9ddf203d08e7b53daa5fe3b8cd990f33a29",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.4",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 733,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 146,
+   "lengthWritten": 146,
+   "decodedLength": 199,
+   "decodedSha256": "1a755fb61a0e3a956999a78fdf0f3ca54db5d345a50c65324d220243205c382d",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Office supplies\nTotal: €12",
+   "lines": [
+    {
+     "text": "Office supplies",
+     "direction": "ltr"
+    },
+    {
+     "text": "Total: €12",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Of",
+     "box": [
+      30.0,
+      48.512,
+      16.896,
+      14.8
+     ],
+     "origin": [
+      30.0,
+      60.0
+     ],
+     "end": [
+      46.896,
+      60.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "fi",
+     "box": [
+      46.896,
+      48.512,
+      8.896,
+      14.8
+     ],
+     "origin": [
+      46.896,
+      60.0
+     ],
+     "end": [
+      55.792,
+      60.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F2",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "actualText": true,
+     "glyphText": "ﬁ"
+    },
+    {
+     "order": 2,
+     "text": "ce supplies",
+     "box": [
+      55.792,
+      48.512,
+      80.032,
+      14.8
+     ],
+     "origin": [
+      55.792,
+      60.0
+     ],
+     "end": [
+      135.824,
+      60.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "Total: ",
+     "box": [
+      30.0,
+      84.512,
+      44.464,
+      14.8
+     ],
+     "origin": [
+      30.0,
+      96.0
+     ],
+     "end": [
+      74.464,
+      96.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "€12",
+     "box": [
+      74.464,
+      84.512,
+      56.016,
+      14.8
+     ],
+     "origin": [
+      74.464,
+      96.0
+     ],
+     "end": [
+      130.48,
+      96.0
+     ],
+     "fontSize": 16.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "actualText": true,
+     "glyphText": "EUR 12"
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "actual-text.text.json",
+  "pages": [
+   "actual-text.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 3,
+     "runs": 5,
+     "largestDifferenceX": 0.56,
+     "largestDifferenceY": 2.992
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "actual-text.p1.png",
+  "actual-text.text.json"
+ ]
+}

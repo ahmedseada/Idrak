@@ -1,0 +1,492 @@
+{
+ "schema": 1,
+ "name": "mixed-direction",
+ "file": "mixed-direction.pdf",
+ "kind": "mixed",
+ "phases": [
+  "D3"
+ ],
+ "description": "Mixed-direction lines in one font (DejaVu Sans): right-to-left lines holding a number and a Latin word, a left-to-right line holding an Arabic word; each directional run is one Tj, placed in visual order (checked against python-bidi), the line text logical. Lam-alef is one glyph for two characters (its ToUnicode gives them in logical order).",
+ "size": 8701,
+ "sha256": "6451343c9224cc6d9d7679a1e35fa00bc1efaa4b10e3d18853c66b913fa50e6d",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.5",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 8363,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 6168,
+   "lengthWritten": 6168,
+   "decodedLength": 11592,
+   "decodedSha256": "5c69373e59f6b1441431e2ce62be3ee2b56c106501411e857695798abd471986",
+   "note": null
+  },
+  {
+   "object": [
+    8,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 483,
+   "lengthWritten": 483,
+   "decodedLength": 1099,
+   "decodedSha256": "79e9319fa2747d6828492db3dfe151b5a8bbedf4015d284c46d3405bed6e8eb3",
+   "note": null
+  },
+  {
+   "object": [
+    9,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 280,
+   "lengthWritten": 280,
+   "decodedLength": 651,
+   "decodedSha256": "db089d2741c0adf285c70f7a943c5a3796a83154440cc28fbb6c9d37e1357d76",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "تقرير المبيعات للربع الثالث 2024\nThe team meeting moves to الثلاثاء at 10:30\nيستخدم الفريق SQL في التحليل\nسعر الوحدة 25 دولارا",
+   "lines": [
+    {
+     "text": "تقرير المبيعات للربع الثالث 2024",
+     "direction": "rtl"
+    },
+    {
+     "text": "The team meeting moves to الثلاثاء at 10:30",
+     "direction": "ltr"
+    },
+    {
+     "text": "يستخدم الفريق SQL في التحليل",
+     "direction": "rtl"
+    },
+    {
+     "text": "سعر الوحدة 25 دولارا",
+     "direction": "rtl"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "2024",
+     "box": [
+      199.7,
+      37.008,
+      35.616,
+      16.296
+     ],
+     "origin": [
+      199.7,
+      50.0
+     ],
+     "end": [
+      235.316,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": " ثلاثلا عبرلل تاعيبملا ريرقت",
+     "box": [
+      235.316,
+      37.008,
+      159.684,
+      16.296
+     ],
+     "origin": [
+      235.316,
+      50.0
+     ],
+     "end": [
+      395.0,
+      50.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "The team meeting moves to ",
+     "box": [
+      25.0,
+      71.008,
+      203.07,
+      16.296
+     ],
+     "origin": [
+      25.0,
+      84.0
+     ],
+     "end": [
+      228.07,
+      84.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "ءاثلاثلا",
+     "box": [
+      228.07,
+      71.008,
+      35.49,
+      16.296
+     ],
+     "origin": [
+      228.07,
+      84.0
+     ],
+     "end": [
+      263.56,
+      84.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": " at 10:30",
+     "box": [
+      263.56,
+      71.008,
+      63.308,
+      16.296
+     ],
+     "origin": [
+      263.56,
+      84.0
+     ],
+     "end": [
+      326.868,
+      84.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "ليلحتلا يف ",
+     "box": [
+      206.028,
+      105.008,
+      68.152,
+      16.296
+     ],
+     "origin": [
+      206.028,
+      118.0
+     ],
+     "end": [
+      274.18,
+      118.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 6,
+     "text": "SQL",
+     "box": [
+      274.18,
+      105.008,
+      27.706,
+      16.296
+     ],
+     "origin": [
+      274.18,
+      118.0
+     ],
+     "end": [
+      301.886,
+      118.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 7,
+     "text": " قيرفلا مدختسي",
+     "box": [
+      301.886,
+      105.008,
+      93.114,
+      16.296
+     ],
+     "origin": [
+      301.886,
+      118.0
+     ],
+     "end": [
+      395.0,
+      118.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 8,
+     "text": "ارلاود ",
+     "box": [
+      267.264,
+      139.008,
+      36.078,
+      16.296
+     ],
+     "origin": [
+      267.264,
+      152.0
+     ],
+     "end": [
+      303.342,
+      152.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 9,
+     "text": "25",
+     "box": [
+      303.342,
+      139.008,
+      17.808,
+      16.296
+     ],
+     "origin": [
+      303.342,
+      152.0
+     ],
+     "end": [
+      321.15,
+      152.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 10,
+     "text": " ةدحولا رعس",
+     "box": [
+      321.15,
+      139.008,
+      73.85,
+      16.296
+     ],
+     "origin": [
+      321.15,
+      152.0
+     ],
+     "end": [
+      395.0,
+      152.0
+     ],
+     "fontSize": 14.0,
+     "font": "OBDKLM+DejaVuSans",
+     "fontResource": "F1",
+     "fontKind": "type0",
+     "ascent": 928.0,
+     "descent": -236.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "mixed-direction.text.json",
+  "pages": [
+   "mixed-direction.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 3,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 11,
+     "runs": 11,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 0.0
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "mixed-direction.p1.png",
+  "mixed-direction.text.json"
+ ]
+}

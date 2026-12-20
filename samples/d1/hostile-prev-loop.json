@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "name": "hostile-prev-loop",
+ "file": "hostile-prev-loop.pdf",
+ "kind": "hostile",
+ "phases": [
+  "D1"
+ ],
+ "description": "Two cross-reference sections whose /Prev entries point at each other.",
+ "size": 1453,
+ "sha256": "ffdd8c2ef1f9f31589374e06ae93f04b1ae3e778708d9c4a385ce3e4f5f5d41f",
+ "hostile": {
+  "limit": "cycle",
+  "options": {},
+  "error": "InvalidDataException",
+  "trips": "open"
+ },
+ "reference": {
+  "outcomes": {
+   "pikepdf": {
+    "result": "opened",
+    "pages": 2,
+    "contentBytes": 328
+   },
+   "pdfminer": {
+    "result": "error",
+    "message": "RecursionError"
+   },
+   "pdfium": {
+    "result": "opened",
+    "pages": 2
+   }
+  }
+ },
+ "files": []
+}

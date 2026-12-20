@@ -1,0 +1,10 @@
+{
+ "pdfminer": [
+  "Meeting notes\nThe design review moved to Thursday.\nBudget figures are due next week.\n",
+  "Purchase summary\nTen laptops and four monitors were ordered.\nDelivery is expected in two weeks.\n"
+ ],
+ "pdfium": [
+  "Meeting notes\r\nThe design review moved to Thursday.\r\nBudget figures are due next week.",
+  "Purchase summary\r\nTen laptops and four monitors were ordered.\r\nDelivery is expected in two weeks."
+ ]
+}

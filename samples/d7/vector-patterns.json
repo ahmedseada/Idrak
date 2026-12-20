@@ -1,0 +1,830 @@
+{
+ "schema": 1,
+ "name": "vector-patterns",
+ "file": "vector-patterns.pdf",
+ "kind": "vector",
+ "phases": [
+  "D7"
+ ],
+ "description": "Tiling patterns: coloured (PaintType 1), uncoloured (PaintType 2) under [/Pattern /DeviceRGB] painted in two colours, one turned by its /Matrix; a shading pattern (an axial shading placed by the pattern's matrix) filling a circle; a thick line stroked with a pattern. `patterns` lists each pattern's cell.",
+ "size": 2095,
+ "sha256": "de9209a1a825c4cbd345a2c9146585a969afecc2229b300c9e5144cf125a7696",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.6",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 1737,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    5,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 66,
+   "lengthWritten": 66,
+   "decodedLength": 101,
+   "decodedSha256": "63ae691bb49770f8bae20f42ad45b66388f4ed4edca0b8b2a9098f1818801aaa",
+   "note": null
+  },
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 42,
+   "lengthWritten": 42,
+   "decodedLength": 46,
+   "decodedSha256": "78dc27d9c226175a75d1b62caf78b9ea69e2ec071318a6f2aac9a0b5c1c534ec",
+   "note": null
+  },
+  {
+   "object": [
+    7,
+    0
+   ],
+   "revision": 0,
+   "type": "Pattern",
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 35,
+   "lengthWritten": 35,
+   "decodedLength": 41,
+   "decodedSha256": "2c0b31339f8426c8399d6eaecbe82e485c38ca83b4dcc6d260f6037352c8c471",
+   "note": null
+  },
+  {
+   "object": [
+    10,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 294,
+   "lengthWritten": 294,
+   "decodedLength": 596,
+   "decodedSha256": "cd084b42ce9c6da25a425d0e6e75714800449cd969f19b99eb6869f740889c3e",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 400,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    400,
+    300
+   ],
+   "text": "Tiling patterns (coloured, uncoloured) and shading patterns",
+   "lines": [
+    {
+     "text": "Tiling patterns (coloured, uncoloured) and shading patterns",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Tiling patterns (coloured, uncoloured) and shading patterns",
+     "box": [
+      14.0,
+      10.102,
+      287.969,
+      10.175
+     ],
+     "origin": [
+      14.0,
+      18.0
+     ],
+     "end": [
+      301.969,
+      18.0
+     ],
+     "fontSize": 11.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0,
+     "fillColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": {
+      "space": "DeviceGray",
+      "components": [
+       0.0
+      ],
+      "rgb": [
+       0,
+       0,
+       0
+      ],
+      "tolerance": 0
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "group": null
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   },
+   "paths": [
+    {
+     "order": 1,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       130.0
+      ],
+      [
+       130.0,
+       130.0
+      ],
+      [
+       130.0,
+       40.0
+      ],
+      [
+       20.0,
+       40.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P1",
+      "patternType": 1,
+      "paintType": 1,
+      "shadingType": null
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      20.0,
+      40.0,
+      110.0,
+      90.0
+     ]
+    },
+    {
+     "order": 2,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       150.0,
+       130.0
+      ],
+      [
+       250.0,
+       130.0
+      ],
+      [
+       250.0,
+       40.0
+      ],
+      [
+       150.0,
+       40.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P2",
+      "patternType": 1,
+      "paintType": 2,
+      "shadingType": null,
+      "components": [
+       0.8,
+       0.15,
+       0.15
+      ],
+      "rgb": [
+       204,
+       38,
+       38
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      40.0,
+      100.0,
+      90.0
+     ]
+    },
+    {
+     "order": 3,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       360.0,
+       85.0
+      ],
+      [
+       360.0,
+       60.1465
+      ],
+      [
+       339.8535,
+       40.0
+      ],
+      [
+       315.0,
+       40.0
+      ],
+      [
+       290.1465,
+       40.0
+      ],
+      [
+       270.0,
+       60.1465
+      ],
+      [
+       270.0,
+       85.0
+      ],
+      [
+       270.0,
+       109.8535
+      ],
+      [
+       290.1465,
+       130.0
+      ],
+      [
+       315.0,
+       130.0
+      ],
+      [
+       339.8535,
+       130.0
+      ],
+      [
+       360.0,
+       109.8535
+      ],
+      [
+       360.0,
+       85.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P2",
+      "patternType": 1,
+      "paintType": 2,
+      "shadingType": null,
+      "components": [
+       0.1,
+       0.45,
+       0.8
+      ],
+      "rgb": [
+       26,
+       115,
+       204
+      ],
+      "tolerance": 0
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      270.0,
+      40.0,
+      90.0,
+      90.0
+     ]
+    },
+    {
+     "order": 4,
+     "operators": [
+      "re"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "line",
+      "line",
+      "line",
+      "close"
+     ],
+     "points": [
+      [
+       20.0,
+       260.0
+      ],
+      [
+       130.0,
+       260.0
+      ],
+      [
+       130.0,
+       160.0
+      ],
+      [
+       20.0,
+       160.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P3",
+      "patternType": 1,
+      "paintType": 1,
+      "shadingType": null
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      20.0,
+      160.0,
+      110.0,
+      100.0
+     ]
+    },
+    {
+     "order": 5,
+     "operators": [
+      "m",
+      "c",
+      "c",
+      "c",
+      "c",
+      "h"
+     ],
+     "paint": "f",
+     "verbs": [
+      "move",
+      "cubic",
+      "cubic",
+      "cubic",
+      "cubic",
+      "close"
+     ],
+     "points": [
+      [
+       365.0,
+       210.0
+      ],
+      [
+       365.0,
+       182.385
+      ],
+      [
+       342.615,
+       160.0
+      ],
+      [
+       315.0,
+       160.0
+      ],
+      [
+       287.385,
+       160.0
+      ],
+      [
+       265.0,
+       182.385
+      ],
+      [
+       265.0,
+       210.0
+      ],
+      [
+       265.0,
+       237.615
+      ],
+      [
+       287.385,
+       260.0
+      ],
+      [
+       315.0,
+       260.0
+      ],
+      [
+       342.615,
+       260.0
+      ],
+      [
+       365.0,
+       237.615
+      ],
+      [
+       365.0,
+       210.0
+      ]
+     ],
+     "fill": "nonzero",
+     "stroke": null,
+     "fillColour": {
+      "space": "Pattern",
+      "pattern": "P4",
+      "patternType": 2,
+      "paintType": null,
+      "shadingType": 2
+     },
+     "strokeColour": null,
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      265.0,
+      160.0,
+      100.0,
+      100.0
+     ]
+    },
+    {
+     "order": 6,
+     "operators": [
+      "m",
+      "l"
+     ],
+     "paint": "S",
+     "verbs": [
+      "move",
+      "line"
+     ],
+     "points": [
+      [
+       150.0,
+       240.0
+      ],
+      [
+       240.0,
+       170.0
+      ]
+     ],
+     "fill": null,
+     "stroke": {
+      "width": 14.0,
+      "lineWidth": 14.0,
+      "cap": "butt",
+      "join": "miter",
+      "miterLimit": 10.0,
+      "dash": {
+       "pattern": [],
+       "phase": 0.0,
+       "patternWritten": [],
+       "phaseWritten": 0.0
+      }
+     },
+     "fillColour": null,
+     "strokeColour": {
+      "space": "Pattern",
+      "pattern": "P1",
+      "patternType": 1,
+      "paintType": 1,
+      "shadingType": null
+     },
+     "clip": null,
+     "alpha": {
+      "fill": 1.0,
+      "stroke": 1.0
+     },
+     "blend": "Normal",
+     "softMask": null,
+     "group": null,
+     "ctm": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+     ],
+     "bbox": [
+      150.0,
+      170.0,
+      90.0,
+      70.0
+     ]
+    }
+   ],
+   "clips": [],
+   "shadings": [],
+   "patterns": {
+    "P1": {
+     "patternType": 1,
+     "paintType": 1,
+     "bbox": [
+      0,
+      0,
+      20,
+      20
+     ],
+     "xStep": 20,
+     "yStep": 20,
+     "matrix": null,
+     "object": [
+      5,
+      0
+     ]
+    },
+    "P2": {
+     "patternType": 1,
+     "paintType": 2,
+     "bbox": [
+      0,
+      0,
+      12,
+      12
+     ],
+     "xStep": 12,
+     "yStep": 12,
+     "matrix": null,
+     "object": [
+      6,
+      0
+     ]
+    },
+    "P3": {
+     "patternType": 1,
+     "paintType": 1,
+     "bbox": [
+      0,
+      0,
+      16,
+      16
+     ],
+     "xStep": 16,
+     "yStep": 16,
+     "matrix": [
+      0.7071,
+      0.7071,
+      -0.7071,
+      0.7071,
+      0,
+      0
+     ],
+     "object": [
+      7,
+      0
+     ]
+    },
+    "P4": {
+     "patternType": 2,
+     "shadingType": 2,
+     "matrix": [
+      1,
+      0,
+      0,
+      1,
+      260,
+      0
+     ],
+     "object": [
+      9,
+      0
+     ]
+    }
+   }
+  }
+ ],
+ "attachments": [],
+ "reference": {
+  "dpi": 100,
+  "text": "vector-patterns.text.json",
+  "pages": [
+   "vector-patterns.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 4,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 1,
+     "runs": 1,
+     "largestDifferenceX": 0.0,
+     "largestDifferenceY": 2.057
+    }
+   ],
+   "formsDrawn": false,
+   "paths": [
+    {
+     "page": 0,
+     "paths": 6,
+     "pdfiumPaths": 6,
+     "matched": 6,
+     "largestPointDifference": 0.0,
+     "differences": []
+    }
+   ]
+  }
+ },
+ "files": [
+  "vector-patterns.p1.png",
+  "vector-patterns.text.json"
+ ]
+}

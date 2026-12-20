@@ -1,0 +1,376 @@
+{
+ "schema": 1,
+ "name": "redaction-split",
+ "file": "redaction-split.pdf",
+ "kind": "redaction",
+ "phases": [
+  "D10"
+ ],
+ "description": "Three words each split across text operators (two Tj of one font; a font change inside the word; two TJ arrays, the first kerned), and a line that stays. A text search finds each word whole, with an area over its part in each piece; redacting them leaves none of their pieces in the file.",
+ "size": 941,
+ "sha256": "420fe63ecababc60ea5571ab91adb9a15928e32b49a1a8b9ae248e308f3b5b83",
+ "hostile": null,
+ "open": {
+  "password": null,
+  "encrypted": false,
+  "repaired": false,
+  "version": "1.7",
+  "pageCount": 1
+ },
+ "info": null,
+ "structure": {
+  "headerOffset": 0,
+  "offsetsFrom": "file",
+  "damage": null,
+  "revisions": [
+   {
+    "kind": "table",
+    "offset": 666,
+    "objects": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "objectStreams": [],
+    "compressed": [],
+    "free": []
+   }
+  ]
+ },
+ "streams": [
+  {
+   "object": [
+    6,
+    0
+   ],
+   "revision": 0,
+   "type": null,
+   "filters": [
+    "FlateDecode"
+   ],
+   "storedLength": 172,
+   "lengthWritten": 172,
+   "decodedLength": 264,
+   "decodedSha256": "53c50acd20a59182181bc588642b5590533acaf2fb9f0862f2271f7522e8d5d8",
+   "note": null
+  }
+ ],
+ "objects": null,
+ "pages": [
+  {
+   "index": 0,
+   "width": 420,
+   "height": 300,
+   "rotation": 0,
+   "mediaBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "cropBox": [
+    0,
+    0,
+    420,
+    300
+   ],
+   "text": "Order code Zephyrine shipped\nContact Quorvath today\nVisit Brindlewick soon\nNothing else changes here",
+   "lines": [
+    {
+     "text": "Order code Zephyrine shipped",
+     "direction": "ltr"
+    },
+    {
+     "text": "Contact Quorvath today",
+     "direction": "ltr"
+    },
+    {
+     "text": "Visit Brindlewick soon",
+     "direction": "ltr"
+    },
+    {
+     "text": "Nothing else changes here",
+     "direction": "ltr"
+    }
+   ],
+   "runs": [
+    {
+     "order": 0,
+     "text": "Order code Zeph",
+     "box": [
+      30.0,
+      41.384,
+      90.708,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      50.0
+     ],
+     "end": [
+      120.708,
+      50.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 1,
+     "text": "yrine shipped",
+     "box": [
+      120.708,
+      41.384,
+      71.364,
+      11.1
+     ],
+     "origin": [
+      120.708,
+      50.0
+     ],
+     "end": [
+      192.072,
+      50.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 2,
+     "text": "Contact Quor",
+     "box": [
+      30.0,
+      66.384,
+      71.364,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      75.0
+     ],
+     "end": [
+      101.364,
+      75.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 3,
+     "text": "vath today",
+     "box": [
+      101.364,
+      66.804,
+      50.328,
+      10.8
+     ],
+     "origin": [
+      101.364,
+      75.0
+     ],
+     "end": [
+      151.692,
+      75.0
+     ],
+     "fontSize": 12.0,
+     "font": "Times-Roman",
+     "fontResource": "F2",
+     "fontKind": "standard14",
+     "ascent": 683.0,
+     "descent": -217.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 4,
+     "text": "Visit Brindle",
+     "box": [
+      30.0,
+      91.384,
+      63.588,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      100.0
+     ],
+     "end": [
+      93.588,
+      100.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 5,
+     "text": "wick soon",
+     "box": [
+      93.588,
+      91.384,
+      52.68,
+      11.1
+     ],
+     "origin": [
+      93.588,
+      100.0
+     ],
+     "end": [
+      146.268,
+      100.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    },
+    {
+     "order": 6,
+     "text": "Nothing else changes here",
+     "box": [
+      30.0,
+      116.384,
+      142.74,
+      11.1
+     ],
+     "origin": [
+      30.0,
+      125.0
+     ],
+     "end": [
+      172.74,
+      125.0
+     ],
+     "fontSize": 12.0,
+     "font": "Helvetica",
+     "fontResource": "F1",
+     "fontKind": "standard14",
+     "ascent": 718.0,
+     "descent": -207.0,
+     "vertical": false,
+     "hidden": false,
+     "renderMode": 0,
+     "angle": 0.0
+    }
+   ],
+   "images": [],
+   "issues": {
+    "unmappedGlyphs": 0
+   }
+  }
+ ],
+ "attachments": [],
+ "redaction": {
+  "words": [
+   "Zephyrine",
+   "Quorvath",
+   "Brindlewick"
+  ],
+  "afterApplying": {
+   "removedText": [
+    "Zephyrine",
+    "Quorvath",
+    "Brindlewick"
+   ],
+   "removedPieces": [
+    "Zeph",
+    "yrine",
+    "Quor",
+    "vath",
+    "Brin",
+    "wick"
+   ],
+   "keptText": [
+    "Order code",
+    "shipped",
+    "Contact",
+    "today",
+    "Visit",
+    "soon",
+    "Nothing else changes here"
+   ]
+  }
+ },
+ "reference": {
+  "dpi": 100,
+  "text": "redaction-split.text.json",
+  "pages": [
+   "redaction-split.p1.png"
+  ],
+  "qpdf": {
+   "opened": true,
+   "pages": 1,
+   "encrypted": false,
+   "problems": [],
+   "streamsChecked": 1,
+   "streamMismatches": []
+  },
+  "pdfminer": {
+   "opened": true,
+   "error": null,
+   "pages": 1
+  },
+  "pdfium": {
+   "opened": true,
+   "error": null,
+   "pageCount": 1,
+   "rendered": 1,
+   "pageErrors": [],
+   "boxes": [
+    {
+     "page": 0,
+     "runsMatched": 7,
+     "runs": 7,
+     "largestDifferenceX": 0.168,
+     "largestDifferenceY": 2.496
+    }
+   ],
+   "formsDrawn": false
+  }
+ },
+ "files": [
+  "redaction-split.p1.png",
+  "redaction-split.text.json"
+ ]
+}

@@ -1,0 +1,8 @@
+{
+ "pdfminer": [
+  "Images inside a pattern, a soft mask and glyphs\nA B\nA\n"
+ ],
+ "pdfium": [
+  "Images inside a pattern, a soft mask and glyphs\r\nA B A"
+ ]
+}
