@@ -307,8 +307,8 @@ internal static partial class VulkanKernels
             void Composed()
             {
                 var sum = w.RowSumOfSquares(cols, j => x[o + j]);
-                var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
-                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = x[o + j] * scale * (g() + offset));
+                var scale = NormScale(k, sum, cols, eps);
+                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = NormWrite(k, x[o + j], scale, g(), offset));
             }
 
             if (gains is not null || narrow)
@@ -318,8 +318,8 @@ internal static partial class VulkanKernels
             }
 
             // A row held in registers (RowWork.Held): x and the gain loaded at once, the same bits.
-            k.If(w.Holds(cols), () => w.Held(cols, j => [x[o + j], gain[j]], loaded => loaded[0], null, sum => 1f / k.Sqrt(sum / cols.ToFloat() + eps),
-                (j, v, loaded, scale) => y[o + j] = v * scale * (loaded[1] + offset)), Composed);
+            k.If(w.Holds(cols), () => w.Held(cols, j => [x[o + j], gain[j]], loaded => loaded[0], null, sum => NormScale(k, sum, cols, eps),
+                (j, v, loaded, scale) => y[o + j] = NormWrite(k, v, scale, loaded[1], offset)), Composed);
         });
         return k.Build();
     }
@@ -343,8 +343,8 @@ internal static partial class VulkanKernels
                     sum[o + j] = s;
                     return s;
                 });
-                var scale = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
-                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = sum[o + j] * scale * (g() + offset));
+                var scale = NormScale(k, squares, cols, eps);
+                read.Each(gain, null, cols, w.Columns, (j, g) => y[o + j] = NormWrite(k, sum[o + j], scale, g(), offset));
             }
 
             if (gains is not null || narrow)
@@ -356,10 +356,19 @@ internal static partial class VulkanKernels
             // A row held in registers (RowWork.Held): a, b and the gain loaded at once, the sum kept from registers, the
             // same bits (y from the sum as written).
             k.If(w.Holds(cols), () => w.Held(cols, j => [a[o + j], b[o + j], gain[j]], loaded => loaded[0] + loaded[1], (j, s) => sum[o + j] = s,
-                squares => 1f / k.Sqrt(squares / cols.ToFloat() + eps), (j, s, loaded, scale) => y[o + j] = s * scale * (loaded[2] + offset)), Composed);
+                squares => NormScale(k, squares, cols, eps), (j, s, loaded, scale) => y[o + j] = NormWrite(k, s, scale, loaded[2], offset)), Composed);
         });
         return k.Build();
     }
+
+    // An RMS norm's scale, 1 / sqrt(Σx² / cols + eps), each step rounded on its own (the add never contracted with the
+    // division a driver may make a product by the reciprocal): a held row and a composed one, compiled apart at two
+    // widths, give the same scale.
+    private static Val NormScale(KernelBuilder k, Val squares, Val cols, Val eps) => 1f / k.Sqrt(k.AddRounded(squares / cols.ToFloat(), eps));
+
+    // A normalized column: value · scale · (gain + offset), each product rounded on its own (never fused), the same
+    // bits in a held row and a composed one at any width.
+    private static Val NormWrite(KernelBuilder k, Val value, Val scale, Val gain, Val offset) => k.MulRounded(k.MulRounded(value, scale), k.AddRounded(gain, offset));
 
     /// <summary>
     /// y = (x - mean) / sqrt(var + eps) · gamma + beta per row (mean first, then the variance about it, as the CPU; stats: each row's mean and 1 / sqrt(var + eps) kept too); gamma

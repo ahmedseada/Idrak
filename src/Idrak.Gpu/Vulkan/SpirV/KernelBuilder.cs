@@ -407,8 +407,25 @@ internal sealed partial class KernelBuilder
     /// <summary>x rounded to the nearest integer value, ties to even.</summary>
     public Val RoundEven(Val x) => Ext(Glsl.RoundEven, x);
 
-    /// <summary>a · b + c (fused where the device fuses).</summary>
-    public Val Fma(Val a, Val b, Val c) => Ext(Glsl.Fma, a, b, c);
+    /// <summary>
+    /// a · b + c as one operation: GLSL's Fma decorated NoContraction, which the extended set computes "with the same
+    /// precision as any other fma decorated with NoContraction" (invariant results). Undecorated, a driver may fuse it in
+    /// one kernel and split it into a product and an add in another, so two kernels (or one kernel's two paths, compiled
+    /// apart at two widths) that sum the same terms in the same order could round them differently.
+    /// </summary>
+    public Val Fma(Val a, Val b, Val c)
+    {
+        var fused = Ext(Glsl.Fma, a, b, c);
+        _m.Decorate(fused.Id, Decoration.NoContraction);
+        return fused;
+    }
+
+    // The value's instruction decorated NoContraction: never combined with another instruction into one operation.
+    internal Val Uncontracted(Val value)
+    {
+        _m.Decorate(value.Id, Decoration.NoContraction);
+        return value;
+    }
 
     /// <summary>a + b rounded on its own: never contracted with the multiplication that made b (NoContraction), so every
     /// kernel that adds the same terms in the same order gets the same bits, whatever its driver fuses.</summary>
@@ -839,7 +856,15 @@ internal readonly struct Val
 
     public static Val operator *(Val a, Val b) => Arith(a, b, SpirvOp.IMul, SpirvOp.IMul, SpirvOp.FMul);
 
-    public static Val operator /(Val a, Val b) => Arith(a, b, SpirvOp.SDiv, SpirvOp.UDiv, SpirvOp.FDiv);
+    // A float division is never combined with the add, subtraction or product next to it (NoContraction): a driver may
+    // make it a product by the reciprocal and fuse that into a neighbour in one kernel and not in another (a mean or a
+    // variance divided by the row's length, then x - mean or + eps), so two kernels, or one kernel compiled apart at two
+    // widths, could round the same steps differently.
+    public static Val operator /(Val a, Val b)
+    {
+        var quotient = Arith(a, b, SpirvOp.SDiv, SpirvOp.UDiv, SpirvOp.FDiv);
+        return KernelBuilder.IsFloat(a.Kind) ? a.Builder.Uncontracted(quotient) : quotient;
+    }
 
     /// <summary>Remainder with the sign of the dividend (as in C#).</summary>
     public static Val operator %(Val a, Val b) => Arith(a, b, SpirvOp.SRem, SpirvOp.UMod, SpirvOp.FRem);
