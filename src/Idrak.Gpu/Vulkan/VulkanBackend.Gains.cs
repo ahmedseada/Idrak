@@ -61,8 +61,8 @@ internal sealed partial class VulkanBackend
         }
 
         var kernels = Kept(VulkanTypePlan.Of(gain.Description!)).Form(VulkanForm.Norms, () => MakeStoredNorms(reader));
-        var key = new VulkanTuneKey(VulkanTuneOp.Rows, StableId(float32Kernel), rows, cols, 0);
-        int choice = TryTuned(key, out int known) ? known : cols <= Width / 4 ? RowsNarrow : 0;
+        var key = RowsKey(StableId(float32Kernel), rows, cols);
+        int choice = TryTuned(key, out int known) || TryLentKnown(key, out known) ? known : cols <= Width / 4 ? RowsNarrow : 0;
         if (choice == RowsNarrow)
         {
             Dispatch(kernels[norm, 0]!, GridGroups(rows), 1, 1, storages, push);

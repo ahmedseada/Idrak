@@ -142,9 +142,11 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     }
 
     // Dispatches a row kernel (`kernels`: it and its narrow twin, VulkanKernels.Row(RowsSoftmax) ...): a workgroup per row,
-    // or its narrow twin (an invocation per row). Which is faster for a shape is measured (VulkanTuneOp.Rows); before that,
-    // and with IDRAK_AUTOTUNE=0, rows of at most a quarter of the workgroup width go narrow (a workgroup per row would leave
-    // three quarters of it idle).
+    // or its narrow twin (an invocation per row). Which is faster is measured once per class of the shape (VulkanTuneOp.Rows:
+    // TuneSizes' classes of the rows and the columns, so a batch of another size reads its class's choice instead of
+    // measuring again), a class none measured taking the nearest measured one's (TryLent); before that, and with
+    // IDRAK_AUTOTUNE=0, rows of at most a quarter of the workgroup width go narrow (a workgroup per row would leave three
+    // quarters of it idle).
     private void Rows((VulkanKernelSpec Wide, VulkanKernelSpec Narrow) kernels, int rows, int cols, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> push)
     {
         if (rows <= 0)
@@ -155,18 +157,23 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         var (kernel, narrowName) = kernels;
         int id = kernel.StableId;
         int fallback = cols <= Width / 4 ? RowsNarrow : 0;
-        var key = new VulkanTuneKey(VulkanTuneOp.Rows, id, rows, cols, 0);
-        if (!TryTuned(key, out int choice) || (choice & Plain) != 0 && !Limits.SubgroupReductions)
+        var key = RowsKey(id, rows, cols);
+        if (!(TryTuned(key, out int choice) || TryLentKnown(key, out choice)) || (choice & Plain) != 0 && !Limits.SubgroupReductions)
         {
             choice = fallback;
             if (CanTune)
             {
-                choice = MeasureRows(key, kernel, narrowName, fallback, rows, cols, storages, push);
+                // A class none measured: the nearest measured class's choice within ComputeResources.TuningNeighbourOctaves.
+                choice = TryLent(key, [RowsNarrow, .. ReductionFlags], out int lent) && ((lent & Plain) == 0 || Limits.SubgroupReductions) ? lent
+                    : MeasureRows(key, kernel, narrowName, fallback, rows, cols, storages, push);
             }
         }
 
         RunRows(kernel, narrowName, choice, rows, storages, push);
     }
+
+    // A row kernel's choice key: its kernel and the classes of its rows and columns (TuneSizes.Class).
+    internal static VulkanTuneKey RowsKey(int kernel, int rows, int cols) => new(VulkanTuneOp.Rows, kernel, TuneSizes.Class(rows), TuneSizes.Class(cols), 0);
 
     // Measures a row kernel's candidates: an invocation per row, a workgroup per row (with subgroup reductions where
     // reported, and through workgroup memory alone). Kept apart from Rows so its usual calls make no closure.
@@ -981,13 +988,27 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
         else
         {
-            var key = new VulkanTuneKey(VulkanTuneOp.MatMul, (transA ? 2 : 0) + (transB ? 1 : 0), batch, m, n, k);
-            if (!TryTuned(key, out chosen) || !MatValid(chosen, batch, m, n, k, transA, transB))
+            // Measured once per class of the shape (TuneSizes: the batch, m, n and k each to its class), on the shape at hand,
+            // and a class none measured takes the nearest measured one's within ComputeResources.TuningNeighbourOctaves (as
+            // CUDA's float32 products do): a product whose sides change call by call (a trainer's batches of episodes of any
+            // length) reads a known choice instead of measuring every size. A choice this shape cannot run takes the formula's.
+            var key = new VulkanTuneKey(VulkanTuneOp.MatMul, (transA ? 2 : 0) + (transB ? 1 : 0), TuneSizes.Class(batch), TuneSizes.Class(m), TuneSizes.Class(n),
+                TuneSizes.Class(k));
+            if (TryTuned(key, out chosen) || TryLentKnown(key, out chosen))
+            {
+                if (!MatValid(chosen, batch, m, n, k, transA, transB))
+                {
+                    chosen = fallback;
+                }
+            }
+            else
             {
                 chosen = fallback;
                 if (CanTune)
                 {
-                    chosen = MeasureMatMul(key, fallback, a, b, c, batch, m, n, k, transA, transB, beta, push);
+                    var candidates = MatCandidates(batch, m, n, k, transA, transB, fallback, out _);
+                    chosen = candidates.Length > 1 && TryLent(key, candidates, out int lent) ? lent
+                        : MeasureMatMul(key, fallback, a, b, c, batch, m, n, k, transA, transB, beta, push);
                 }
             }
         }

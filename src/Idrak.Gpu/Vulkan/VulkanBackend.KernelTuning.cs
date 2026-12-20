@@ -186,8 +186,19 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // A convolution's choice lent by the nearest known class of the same shape, the data-sized fields apart, within
-    // ComputeResources.TuningNeighbourOctaves of its positions (one of `candidates`); kept for the key once found.
+    // A choice lent to `key` before (TryLent), read without its candidates: the caller checks it fits the shape at hand.
+    private bool TryLentKnown(VulkanTuneKey key, out int value)
+    {
+        lock (_tuned)
+        {
+            return _lent.TryGetValue(key, out value);
+        }
+    }
+
+    // A convolution's, a float32 product's or a row kernel's choice lent by the nearest known class of the same shape, the
+    // data-sized fields apart, within ComputeResources.TuningNeighbourOctaves of the work that follows the data (a
+    // convolution's positions, a product's batch × m × k: a trainer's batches change its rows, and a weight's gradient sums
+    // over them as k; a row kernel's rows), one of `candidates`; kept for the key once found.
     private bool TryLent(VulkanTuneKey key, ReadOnlySpan<int> candidates, out int value)
     {
         lock (_tuned)
@@ -198,9 +209,14 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             double reach = ComputeResources.TuningNeighbourOctaves;
-            if (reach <= 0 || key.Op != VulkanTuneOp.Convolution)
+            if (reach <= 0 || key.Op is not (VulkanTuneOp.Convolution or VulkanTuneOp.MatMul or VulkanTuneOp.Rows))
             {
                 return false;
+            }
+
+            if (key.Op != VulkanTuneOp.Convolution)
+            {
+                return LendSized(key, candidates, reach, out value);
             }
 
             // The neighbours: the keys made from the image, height and width classes within reach (TuneSizes.ClassesWithin),
@@ -241,6 +257,59 @@ internal sealed unsafe partial class VulkanBackend
 
             return false;
         }
+    }
+
+    // The nearest measured class within `reach` octaves of the work that follows the data: a float32 product's batch × m × k
+    // (each a class, A, B and D of the key; n, C, stays its own), a row kernel's rows (A; its columns, B, stay its own). One
+    // of `candidates`, the first met where two are as near. Called under the _tuned lock.
+    private bool LendSized(VulkanTuneKey key, ReadOnlySpan<int> candidates, double reach, out int value)
+    {
+        value = 0;
+        bool product = key.Op == VulkanTuneOp.MatMul;
+        List<int> batches = [], rows = [], sums = [];
+        TuneSizes.ClassesWithin(key.A, reach, batches);
+        if (product)
+        {
+            TuneSizes.ClassesWithin(key.B, reach, rows);
+            TuneSizes.ClassesWithin(key.D, reach, sums);
+        }
+        else
+        {
+            rows.Add(key.B);                                                // a row kernel: its rows (A) alone
+            sums.Add(key.D);
+        }
+
+        long extent = (long)key.A * (product ? (long)key.B * key.D : 1);
+        double best = double.MaxValue;
+        foreach (int a in batches)
+        {
+            foreach (int m in rows)
+            {
+                foreach (int k in sums)
+                {
+                    var near = key with { A = a, B = m, D = k };
+                    double distance = ConvolutionShapes.Octaves(extent, a * (product ? (long)m * k : 1));
+                    if (near == key || distance > reach || distance >= best || !_tuned.TryGetValue(near, out int stored))
+                    {
+                        continue;
+                    }
+
+                    int choice = RecordValue(stored);                      // a tie the pass re-times: its value now
+                    if (candidates.Contains(choice))                       // the record's read: still one of the candidates
+                    {
+                        (best, value) = (distance, choice);
+                    }
+                }
+            }
+        }
+
+        if (best <= reach)
+        {
+            _lent[key] = value;
+            return true;
+        }
+
+        return false;
     }
 
     // The choice for `key` if known (measured in this process or stored by an earlier one).
