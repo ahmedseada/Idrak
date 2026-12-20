@@ -486,10 +486,19 @@ internal abstract partial class DesktopTests : Tests
                 Terminal.TestInput = null;
             }
 
-            Check(exit == 0 && output.Contains("\u001b[2mA node is", StringComparison.Ordinal) && output.Contains("\u001b[32msuggestion:", StringComparison.Ordinal)
-                  && output.Contains("\u001b[1mHow many machines", StringComparison.Ordinal) && output.Contains("\u001b[36m[", StringComparison.Ordinal)
-                  && output.Contains("\u001b[33m", StringComparison.Ordinal) && output.Contains("\u001b[31m", StringComparison.Ordinal),
-                $"in colour the description is dim, the suggestion green, the question bold, its default cyan, the answer yellow, a refusal red: {output.Replace("\u001b", "ESC", StringComparison.Ordinal)}");
+            if (Terminal.NoColour)
+            {
+                // NO_COLOR set in the environment the tests run in: it wins over --color always (the option's help says so).
+                Check(exit == 0 && output.Contains("A node is", StringComparison.Ordinal) && !output.Contains('\u001b'),
+                    $"NO_COLOR set: no colour even with --color always: {output.Replace("\u001b", "ESC", StringComparison.Ordinal)}");
+            }
+            else
+            {
+                Check(exit == 0 && output.Contains("\u001b[2mA node is", StringComparison.Ordinal) && output.Contains("\u001b[32msuggestion:", StringComparison.Ordinal)
+                      && output.Contains("\u001b[1mHow many machines", StringComparison.Ordinal) && output.Contains("\u001b[36m[", StringComparison.Ordinal)
+                      && output.Contains("\u001b[33m", StringComparison.Ordinal) && output.Contains("\u001b[31m", StringComparison.Ordinal),
+                    $"in colour the description is dim, the suggestion green, the question bold, its default cyan, the answer yellow, a refusal red: {output.Replace("\u001b", "ESC", StringComparison.Ordinal)}");
+            }
             Check(ClusterTopology.Load(typed).ToJson() == ClusterTopology.Load(options).ToJson(), "asked and given write the same topology");
             var (noTerminal, _, refusal) = Cli("cluster", "init", "-o", Path.Combine(folder, "x.json"));
             Check(noTerminal == 2 && refusal.Contains("--yes", StringComparison.Ordinal), $"no terminal: {refusal}");
