@@ -18,7 +18,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli models: pull (transformers and GGUF, resume, dry run, offline), list, rm with --yes and --dry-run, against a local hub", CliModelsPullListRm),
         ("cli models: search keeps loadable models (the families and GGUF architectures it finds)", CliModelsSearch),
-        ("pretrained: a model loaded deferred (PretrainedOptions.Deferred) builds on the deferred device, which holds no memory, and reads its tensors as it moves to the CPU: its logits those of the model loaded directly", DeferredLoad),
+        ("pretrained: a model loaded deferred (PretrainedOptions.Deferred) builds on the deferred device, which holds no memory, and reads its tensors as it moves to the CPU: every tensor the direct load's bit for bit, its logits those of the model loaded directly within float32's rounding (the as-stored and transposed weights' lanes sum in their own orders)", DeferredLoad),
         ("model sources: a folder resolves as itself; another name goes to the first of the sources handed over that takes it (a .gguf file to ModelSource.Gguf's prepared folder, read through the families given); one none takes is refused naming them, a Hugging Face id naming Idrak.Data's source", ModelSources),
         ("cli models: show, inspect, verify, diff and memory read fixtures without loading", CliModelsReadOnly),
         ("cli models: alias set/list/rm in the config, read by every model argument", CliModelsAliases),
@@ -146,7 +146,102 @@ internal abstract partial class DesktopTests : Tests
         Check(on.Type == DeviceType.Other && on.Ordinal == 0, $"the deferred device: {on.Type} {on.Ordinal}");
         deferred.Network.To(Device.Cpu);
         Check(deferred.Network.Parameters().All(t => !Idrak.Abstraction.Devices.DeferredTensors.IsDeferred(t) && t.Device == Device.Cpu), "moved to the CPU, every tensor read");
-        Check(Logits(deferred).SequenceEqual(Logits(direct)), "the deferred model's logits are the direct one's");
+        // The deferred model reads the direct one's values, bit for bit.
+        var (same, stored) = StoredCompared(direct, deferred);
+        Check(same, $"the deferred model reads the direct one's values: {stored}");
+
+        // Its logits within float32's rounding of the direct one's: a float32 weight kept as stored ([out, in], the direct
+        // load) and one transposed for the product ([in, out], the deferred load's placeholders) are multiplied by their own
+        // measured lanes, and the CPU's described lane for float32 rows sums in its own order (CpuBackend.Lanes.cs,
+        // ProductLaneId: "its own bits"), so the two may differ in the last bits of each sum.
+        float[] fromDeferred = Logits(deferred), fromDirect = Logits(direct);
+        var (worst, compared) = LogitsCompared(fromDirect, fromDeferred);
+        Check(worst <= 1e-5f, $"the deferred model's logits are the direct one's within float32's rounding (1e-5 of their size, at least 1): {compared}; {stored}");
+        Console.WriteLine($"    the deferred model's logits against the direct one's: {compared}");
+    }
+
+    // How two loads' logits differ: the largest difference relative to the value (at least 1), how many differ and where.
+    private static (float Worst, string What) LogitsCompared(float[] direct, float[] deferred)
+    {
+        int differing = 0, worstAt = -1;
+        float worst = 0f;
+        for (int i = 0; i < direct.Length; i++)
+        {
+            if (BitConverter.SingleToInt32Bits(direct[i]) != BitConverter.SingleToInt32Bits(deferred[i]))
+            {
+                differing++;
+                float gap = MathF.Abs(direct[i] - deferred[i]) / MathF.Max(1f, MathF.Abs(direct[i]));
+                if (worstAt < 0 || !(gap <= worst))
+                {
+                    (worst, worstAt) = (float.IsNaN(gap) ? float.PositiveInfinity : gap, i);
+                }
+            }
+        }
+
+        return worstAt < 0
+            ? (0f, $"all {direct.Length} logits the same bits")
+            : (worst, $"{differing} of {direct.Length} logits differ, the largest by {worst:G3} of it at {worstAt} ({direct[worstAt]:R} directly, {deferred[worstAt]:R} deferred)");
+    }
+
+    // Whether two loads of one checkpoint hold the same values in every stored tensor (each in its stored layout), and
+    // the first that differs with each load's storage and layout of it; or, all alike, the storages the products read.
+    private static (bool Same, string What) StoredCompared(PretrainedModel direct, PretrainedModel deferred)
+    {
+        var a = direct.StoredTensors();
+        var b = deferred.StoredTensors();
+        if (a.Count != b.Count)
+        {
+            return (false, $"{a.Count} stored tensors loaded directly, {b.Count} deferred");
+        }
+
+        static string Kind(StoredTensor t) => $"{t.Tensor.Storage.GetType().Name} {Tensor.FormatShape(t.Tensor.Shape)}{(t.Transposed ? " transposed" : " as stored")}";
+        static float[] Stored(StoredTensor t)
+        {
+            float[] values = t.Tensor.ToArray();
+            if (!t.Transposed)
+            {
+                return values;
+            }
+
+            int rows = t.Tensor.Shape[0], columns = t.Tensor.Shape[1];
+            var stored = new float[values.Length];
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < columns; c++)
+                {
+                    stored[c * rows + r] = values[r * columns + c];
+                }
+            }
+
+            return stored;
+        }
+
+        var kinds = new List<string>();
+        for (int i = 0; i < a.Count; i++)
+        {
+            var (x, y) = (a[i], b[i]);
+            if (x.Name != y.Name || !x.Shape.AsSpan().SequenceEqual(y.Shape))
+            {
+                return (false, $"stored tensor {i}: {x.Name} {Tensor.FormatShape(x.Shape)} directly, {y.Name} {Tensor.FormatShape(y.Shape)} deferred");
+            }
+
+            string pair = $"{Kind(x)} directly, {Kind(y)} deferred";
+            float[] u = Stored(x), v = Stored(y);
+            for (int j = 0; j < u.Length; j++)
+            {
+                if (BitConverter.SingleToInt32Bits(u[j]) != BitConverter.SingleToInt32Bits(v[j]))
+                {
+                    return (false, $"{x.Name} differs ({pair}): first at {j}, {u[j]:R} directly, {v[j]:R} deferred");
+                }
+            }
+
+            if (!kinds.Contains(pair))
+            {
+                kinds.Add(pair);
+            }
+        }
+
+        return (true, $"every stored tensor holds the same values; the storages: {string.Join("; ", kinds)}");
     }
 
     private static void ModelSources(Device device)
