@@ -10,7 +10,10 @@ namespace Idrak.Audio;
 /// device's samples (<see cref="PlaybackConverter"/>) and put them into a ring of <see cref="AudioPlaybackOptions.BufferSeconds"/>,
 /// waiting while it is full; a playing thread of its own runs the driver's loop, which takes the samples out a device
 /// block at a time (<see cref="Take"/>) and, when a drain is asked and the ring is empty, lets the device play out what
-/// it holds (<see cref="Drained"/>). Nothing is allocated per block on the playing thread.
+/// it holds (<see cref="Drained"/>). Nothing is allocated per block on the playing thread, and it hands no work to the
+/// thread pool: a writer waiting for room is woken by an event the take sets, its wait registered once with the pool,
+/// whose own thread completes the writer's task (handing a continuation to the pool may allocate on the thread that
+/// hands it: a worker started, the pool's bookkeeping).
 /// </summary>
 internal sealed class PlaybackQueue : IAudioOutput
 {
@@ -25,6 +28,12 @@ internal sealed class PlaybackQueue : IAudioOutput
     private Exception? _failure;
     private TaskCompletionSource? _space;
     private int _spaceWanted;
+
+    // A writer's wait for room the playing thread has ended (taken from _space), completed by WakeWriter on the pool's
+    // thread once _wake is set; _wakeWait is its wait, registered once with the pool.
+    private TaskCompletionSource? _woken;
+    private readonly AutoResetEvent _wake = new(false);
+    private readonly RegisteredWaitHandle _wakeWait;
     private TaskCompletionSource? _drain;
     private int _writing;
     private int _disposed;
@@ -57,6 +66,7 @@ internal sealed class PlaybackQueue : IAudioOutput
                 Release(new InvalidOperationException($"The playback on {Description} failed: {e.Message}", e));
             }
         }) { IsBackground = true, Name = $"Idrak audio playback ({description})", Priority = ThreadPriority.AboveNormal };
+        _wakeWait = ThreadPool.RegisterWaitForSingleObject(_wake, static (queue, _) => ((PlaybackQueue)queue!).WakeWriter(), this, Timeout.Infinite, executeOnlyOnce: false);
     }
 
     /// <inheritdoc />
@@ -92,7 +102,7 @@ internal sealed class PlaybackQueue : IAudioOutput
     /// </summary>
     public int Take(Span<byte> destination, int millisecondsTimeout)
     {
-        TaskCompletionSource? wake = null;
+        bool wake = false;
         int n;
         lock (_gate)
         {
@@ -112,13 +122,30 @@ internal sealed class PlaybackQueue : IAudioOutput
                 _count -= n;
                 if (_space is not null && _capacity - _count >= _spaceWanted)
                 {
-                    (wake, _space) = (_space, null);
+                    (_woken, _space) = (_space, null);
+                    wake = true;
                 }
             }
         }
 
-        wake?.TrySetResult();                                                // the writer's continuation runs on the pool, not here
+        if (wake)
+        {
+            _wake.Set();                                                     // the writer's task completed on the pool's thread, not here
+        }
+
         return n;
+    }
+
+    // The pool's thread, once a take set _wake: completes the writer's wait the take ended (none where a release came first).
+    private void WakeWriter()
+    {
+        TaskCompletionSource? woken;
+        lock (_gate)
+        {
+            (woken, _woken) = (_woken, null);
+        }
+
+        woken?.TrySetResult();
     }
 
     /// <summary>The playing thread's word that the device has played everything (after a drain was asked and the ring emptied).</summary>
@@ -258,15 +285,17 @@ internal sealed class PlaybackQueue : IAudioOutput
     // Ends every wait with `error` (the thread ended, or the output was disposed).
     private void Release(Exception error)
     {
-        TaskCompletionSource? space, drain;
+        TaskCompletionSource? space, woken, drain;
         lock (_gate)
         {
             _stopping = true;
             (space, _space) = (_space, null);
+            (woken, _woken) = (_woken, null);
             (drain, _drain) = (_drain, null);
         }
 
         space?.TrySetException(error);
+        woken?.TrySetException(error);
         drain?.TrySetException(error);
     }
 
@@ -289,6 +318,17 @@ internal sealed class PlaybackQueue : IAudioOutput
         {
             _thread.Join();
         }
+
+        // The wait unregistered and any wake in flight done (it finds nothing left to complete) before its event is closed.
+        using (var unregistered = new ManualResetEvent(false))
+        {
+            if (_wakeWait.Unregister(unregistered))
+            {
+                unregistered.WaitOne();
+            }
+        }
+
+        _wake.Dispose();
 
         byte[]? ring;
         lock (_gate)
