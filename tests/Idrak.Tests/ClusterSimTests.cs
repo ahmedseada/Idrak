@@ -29,7 +29,7 @@ internal abstract partial class DesktopTests : Tests
         ("cluster: the fastest selector takes the first available, fastest first, and names every reason when none can", ClusterSelector),
         ("cluster: the network and cluster probes record a simulated run's collectives, transfers and network time through Profiler.Run", ClusterProbes),
         ("cluster: the topology builder asks every question with a description and a default from the machine's facts, takes answers given by key, refuses a bad answer saying why (a cap without a unit), splits a card among its ranks whichever backend names it, and writes a commented file that reads back", ClusterBuilder),
-        ("cluster: cli cluster init asked through the test input (in colour with --color always) and with --yes and options writes the same topology; without a terminal the usage error names --yes; a bad option names it", ClusterCliInit),
+        ("cluster: cli cluster init asked through the test input (in colour with --color always, none with NO_COLOR set, which wins) and with --yes and options writes the same topology; without a terminal the usage error names --yes; a bad option names it", ClusterCliInit),
         ("cluster: cli cluster inspect lists the ranks, the links with their figures and the predicted all-reduce times, in text (in the --unit asked) and JSON; a bad file names the key", ClusterCliInspect),
     ];
 
@@ -476,20 +476,33 @@ internal abstract partial class DesktopTests : Tests
 
             Check(exit == 0 && output.Contains("a number of machines") && output.Contains("suggestion:") && output.Contains("with its unit") && !output.Contains('\u001b'),
                 $"cluster init asked, refusing a cap without a unit, in no colour off a terminal: {output} {error}");
-            Terminal.TestInput = new StringReader(answers);
+            // --color always colours (with NO_COLOR unset for the call: set in the shell, it wins), and NO_COLOR set wins over it,
+            // as the CLI's --color help and no-color.org say.
+            string? noColour = Environment.GetEnvironmentVariable("NO_COLOR");
+            string plain;
             try
             {
+                Environment.SetEnvironmentVariable("NO_COLOR", null);
+                Terminal.TestInput = new StringReader(answers);
                 (exit, output, error) = Cli("cluster", "init", "-o", Path.Combine(folder, "coloured.json"), "--color", "always");
+                Environment.SetEnvironmentVariable("NO_COLOR", "1");
+                Terminal.TestInput = new StringReader(answers);
+                var unpainted = Cli("cluster", "init", "-o", Path.Combine(folder, "plain.json"), "--color", "always");
+                Check(unpainted.Exit == 0, $"cluster init with NO_COLOR: {unpainted.Out} {unpainted.Err}");
+                plain = unpainted.Out;
             }
             finally
             {
                 Terminal.TestInput = null;
+                Environment.SetEnvironmentVariable("NO_COLOR", noColour);
             }
 
             Check(exit == 0 && output.Contains("\u001b[2mA node is", StringComparison.Ordinal) && output.Contains("\u001b[32msuggestion:", StringComparison.Ordinal)
                   && output.Contains("\u001b[1mHow many machines", StringComparison.Ordinal) && output.Contains("\u001b[36m[", StringComparison.Ordinal)
                   && output.Contains("\u001b[33m", StringComparison.Ordinal) && output.Contains("\u001b[31m", StringComparison.Ordinal),
                 $"in colour the description is dim, the suggestion green, the question bold, its default cyan, the answer yellow, a refusal red: {output.Replace("\u001b", "ESC", StringComparison.Ordinal)}");
+            Check(plain.Contains("suggestion:", StringComparison.Ordinal) && !plain.Contains('\u001b'),
+                $"NO_COLOR wins over --color always: {plain.Replace("\u001b", "ESC", StringComparison.Ordinal)}");
             Check(ClusterTopology.Load(typed).ToJson() == ClusterTopology.Load(options).ToJson(), "asked and given write the same topology");
             var (noTerminal, _, refusal) = Cli("cluster", "init", "-o", Path.Combine(folder, "x.json"));
             Check(noTerminal == 2 && refusal.Contains("--yes", StringComparison.Ordinal), $"no terminal: {refusal}");
