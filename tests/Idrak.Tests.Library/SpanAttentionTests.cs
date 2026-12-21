@@ -17,7 +17,7 @@ internal abstract partial class Tests
         ("attention spans: bidirectional, causal, window, segment and image-block ranges (two tables, grouped heads, a soft-cap) match the composed scores, forward and gradients; empty ranges give zeros and no gradient", SpanAttentionMatchesComposed),
         ("attention spans: the rules' ranges are Gemma 3's masks (a key seen when not after the row or in the row's image block, within the window on sliding layers), and transformers' for the tiny model's image prompt", SpanRulesAreGemmaMasks),
         ("attention spans: bidirectional multi-head attention runs on the key-range kernel or the full scores as measured or forced, and matches the composed path, forward and gradients", BidirectionalAttentionLayer),
-        ("attention spans: the fastest path (forced key ranges, forced composed, measured) gives AttentionSpans' result with every key and with a dense mask; the memory guard; IDRAK_ATTENTION_PATH", FastestAttention),
+        ("attention spans: the fastest path (forced key ranges, forced composed, measured) gives AttentionSpans' result with every key and with a dense mask, composed by the fused softmax when nothing records and differentiably while autograd records; the memory guard; IDRAK_ATTENTION_PATH", FastestAttention),
         ("attention spans: grouped heads and several tables compose on the device (a table at a time, the ranges as a mask) and match AttentionSpans, forward and gradients; a device without its own kernel for the head size composes them unforced, one with it keeps its kernel", SpanAttentionComposedGroups),
         ("attention spans: the CUDA span modules (float32 every padded head size; float16 every padded head size and class) declare their kernels and parameters, and are judged by the shared memory a device reports", SpanModules),
         ("attention spans backward: training through the fastest path (forced key ranges, forced composed, measured with the gradient) gives the same gradients; the key-range path runs AttentionSpansBackward", SpanTrainingPaths),
@@ -271,12 +271,24 @@ internal abstract partial class Tests
                 foreach (var path in new[] { AttentionPath.Spans, AttentionPath.Composed, AttentionPath.Measured })
                 {
                     AttentionPaths.Forced = path;
-                    using var trace = Kernels.Trace(device.Backend);
-                    using var y = Tensor.AttentionFastest(q, k, v, starts, ends, scale, everyKey, withMask);
-                    AssertClose(expected.ToArray(), y.ToArray(), 1e-4f, $"{name}, {path} on {device}");
-                    if (path == AttentionPath.Composed && device.Backend.AvailableMemory() is not null)
+                    bool composes = path == AttentionPath.Composed && device.Backend.AvailableMemory() is not null;
+                    // Nothing recorded: the composed path's fused scale, mask and softmax.
+                    using (Autograd.NoGrad())
+                    using (var trace = Kernels.Trace(device.Backend))
+                    using (var y = Tensor.AttentionFastest(q, k, v, starts, ends, scale, everyKey, withMask))
                     {
-                        Check(trace.Calls(Ops.ScaleMaskSoftmax) == 1 && trace.Calls(Ops.AttentionSpans) == 0, $"{name}: forced composed composes");
+                        AssertClose(expected.ToArray(), y.ToArray(), 1e-4f, $"{name}, {path} on {device}");
+                        Check(!composes || trace.Calls(Ops.ScaleMaskSoftmax) == 1 && trace.Calls(Ops.AttentionSpans) == 0, $"{name}: forced composed composes");
+                    }
+
+                    // While autograd records, whether or not these tensors need gradients: the differentiable composition, the
+                    // operations a checkpoint's recompute runs (an inference-only kernel only when nothing records).
+                    using (var trace = Kernels.Trace(device.Backend))
+                    using (var y = Tensor.AttentionFastest(q, k, v, starts, ends, scale, everyKey, withMask))
+                    {
+                        AssertClose(expected.ToArray(), y.ToArray(), 1e-4f, $"{name}, {path} recording on {device}");
+                        Check(!composes || trace.Calls(Ops.Softmax) == 1 && trace.Calls(Ops.ScaleMaskSoftmax) == 0 && trace.Calls(Ops.AttentionSpans) == 0,
+                            $"{name}: forced composed composes differentiably while autograd records");
                     }
                 }
 
