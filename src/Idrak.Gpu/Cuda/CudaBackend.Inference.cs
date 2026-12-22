@@ -506,15 +506,24 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     public override void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags) =>
         Launch1D(_k.GatedActBwdF32, n, P(gate), P(up), P(dy), P(dgate), P(dup), U(kind), U(flags), U(n));
 
-    // Windows and soft-caps included (attention_flash_f32 and its backward).
+    // Windows and soft-caps included (attention_flash_f32 and its backward). A head past FlashMaxDim: without a
+    // log-sum-exp the decoding path, with one (training) the host's tiled pass, never a missing kernel.
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
         NotMerged(variant, nameof(AttentionTiled));
 
-        if (dim > PtxKernels.FlashMaxDim)
+        if (dim > PtxKernels.FlashMaxDim && logSumExp is null)
         {
             base.AttentionTiledKernel(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
+        if (dim > PtxKernels.FlashMaxDim)
+        {
+            using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.AttentionTiled);
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.AttentionTiled(h[q], h[keys], h[values], h[position], h[y], h.Maybe(logSumExp), heads, rowsPerHead, steps, capacity,
+                dim, scale, variant);
             return;
         }
 
@@ -567,9 +576,17 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
     }
 
+    // attn_bwd_d_f32, attn_bwd_kv_f32 and attn_bwd_q_f32 (rows of up to FlashMaxDim in shared memory); a head past it the
+    // host's, as its forward pass.
     public override void AttentionTiledBackwardKernel(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput,
         Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
+        if (dim > PtxKernels.FlashMaxDim)
+        {
+            base.AttentionTiledBackwardKernel(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         int rows = heads * rowsPerHead;
         var delta = Allocate(rows, zeroed: false);
         try

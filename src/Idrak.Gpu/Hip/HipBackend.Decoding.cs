@@ -8,8 +8,9 @@ namespace Idrak.Gpu.Hip;
 // HIP's decoding operations on its own GCN kernels (GcnKernels.Decoding.cs), and the decoding contracts CUDA implements:
 // - IRowAttentionBackend: rows of different lengths decoded together over a float32 cache
 //   (attention_rows_f32: the decoding kernel with each row's start), and ISegmentedAttentionBackend:
-//   packed sequences, their key ranges written on the device (segment_spans_f32) for attention_spans_f32. Their head sizes
-//   are the CPU's; a shape the kernels cannot take has no pass here. The segmented gradient is G5b's: none yet.
+//   packed sequences, their key ranges written on the device (segment_spans_f32) for attention_spans_f32, and their
+//   gradient over the same ranges (attn_spans_bwd_*, HipBackend.Attention.cs's SegmentedBackward). Their head sizes are
+//   the CPU's; a shape the kernels cannot take has no pass here.
 // - The rows of decoding: the arg-max, class matches, the residual addition with its norm, the rotary embedding alone
 //   and after the norm (one tensor, queries and keys in one launch, and the attention layer's heads into their layouts
 //   and cache, NormRopeHeads true as on CUDA), one-hot rows, the token history and its repetition penalties.
@@ -120,10 +121,16 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         return false;
     }
 
-    // The gradient's kernels are G5b's (the attention backward passes): none on the device yet.
+    // The gradient over the forward pass's ranges (SegmentedBackward, HipBackend.Attention.cs).
     bool ISegmentedAttentionBackend.TryAttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq,
         Storage dkeys, Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale,
-        AttentionVariant variant) => false;
+        AttentionVariant variant)
+    {
+        using (EnterOperation())
+        {
+            return SegmentedBackward(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
+        }
+    }
 
     // Packed sequences on the device: each row's range of keys (segment_spans_f32), then attention over those ranges with
     // the keys and values [heads, steps, dim] (attention_spans_f32, the soft-cap its own); false when the kernels cannot

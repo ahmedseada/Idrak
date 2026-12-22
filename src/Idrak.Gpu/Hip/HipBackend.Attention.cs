@@ -454,19 +454,27 @@ internal sealed unsafe partial class HipBackend
     }
 
     // The tiled form: R rows of a head a block sharing each key and value tile (attention_tiled_r{R}_f32, R by the device's
-    // LDS or IDRAK_HIP_ATTENTION_ROWS) where many rows take one split each; else the decoding kernel, a block a row.
+    // LDS or IDRAK_HIP_ATTENTION_ROWS) where many rows take one split each; else the decoding kernel, a block a row. Where
+    // neither takes it (a head past the kernels' dimensions, a block without their LDS, offsets past 32 bits): without a
+    // log-sum-exp the decoding path, with one (training) the host's tiled pass, never a missing kernel.
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        if (TiledAttention(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+        if (TiledAttention(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant)
+            || CacheAttention("attention_decode_f32", q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant))
         {
             return;
         }
 
-        if (!CacheAttention("attention_decode_f32", q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+        if (logSumExp is null)
         {
             base.AttentionTiledKernel(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
         }
+
+        using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.AttentionTiled);
+        Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.AttentionTiled(h[q], h[keys], h[values], h[position], h[y], h[logSumExp], heads, rowsPerHead, steps, capacity,
+            dim, scale, variant);
     }
 
     public override void AttentionSpansKernel(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int heads,
@@ -601,5 +609,43 @@ internal sealed unsafe partial class HipBackend
         ];
         AttentionBackward(delta, keyKernel, queries, (int)all, (int)positions, keyRows, dim, output, dOutput, arguments, 7, 11,
             (q, keys, values, heads, rows, kvHeads, keyRows));
+    }
+
+    // The gradient of attention over packed sequences (ISegmentedAttentionBackend, HipBackend.Decoding.cs): each row's range
+    // of keys written on the device as the forward pass writes it (segment_spans_f32: from its sequence's start, raised to
+    // the window's first position, to itself), then the spans' gradient over those ranges with the keys and values [heads,
+    // steps, dim] (attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32; the host's where they cannot take the head size), adding
+    // into dq, dkeys and dvalues as the CPU's does; false where the ranges cannot be written here (the forward pass's own
+    // refusals).
+    private bool SegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys,
+        Storage dvalues, Storage starts, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant)
+    {
+        if (heads <= 0 || rowsPerHead <= 0 || dim <= 0)
+        {
+            return true;                                                         // nothing to add, as the CPU's
+        }
+
+        long count = headsPerRow > 0 ? (long)heads / headsPerRow * rowsPerHead : 0;
+        if (count <= 0 || heads % headsPerRow != 0 || steps <= 0 || !ShapeFits(count, (long)heads * rowsPerHead * dim, (long)heads * steps * dim)
+            || ShapeKernel("segment_spans_f32") is not { } spans)
+        {
+            return false;
+        }
+
+        var begins = Allocate((int)count, zeroed: false);
+        var ends = Allocate((int)count, zeroed: false);
+        try
+        {
+            LaunchShape(spans, (int)count, 0, P(starts), P(begins), P(ends), U(rowsPerHead), U(steps), U(Math.Max(0, variant.Window)), U((int)count));
+            AttentionSpansBackwardKernel(q, keys, values, begins, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, heads, headsPerRow, rowsPerHead, steps,
+                dim, scale, variant);
+        }
+        finally
+        {
+            begins.Release();                                                    // reused in stream order
+            ends.Release();
+        }
+
+        return true;
     }
 }

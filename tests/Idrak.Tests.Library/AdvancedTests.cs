@@ -99,6 +99,7 @@ internal abstract partial class Tests
         ("index words: the best k log-probabilities into float32 columns (the host's path, a kernel writing int32 words) and into int32 ones give the CPU's columns on every device (a tie: the smaller column first; -1 past a row's candidates) and its values within the tolerance", TopKColumnsAcrossTypes),
         ("index words: scatter-add over ids outside the table (int32: negative, the vocabulary and past it, int32's ends, repeated; float32: -1, NaN, infinities, past the table) adds nothing for them, as the CPU's; the rest the CPU's bits on every device, with no host fallback on a device over int32 ids or float32 ones (made words on the device)", ScatterAddOutsideTable),
         ("index words: one-hot rows over float32 ids (whole, 2.7, -0.5, 4.99, -1, NaN, infinities, the classes and past them) and over int32 ids outside the classes give the CPU's rows (truncated toward zero, a zero row outside) on every device, bit for bit, with no host fallback on a device", OneHotIdForms),
+        ("attention: tiled attention with its log-sum-exp (training) past a device's own head sizes (CUDA past its flash kernel's 128, HIP past its kernels' 1,024) runs through the host's pass instead of a missing kernel, its output, log-sum-exp and gradients the CPU's (heads of 64, 160 and 1,100; Vulkan within its kernels' 256)", AttentionTiledWideHeads),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
         {
@@ -977,6 +978,51 @@ internal abstract partial class Tests
             device.Backend.Softmax(x.Storage, y.Storage, Rows, Cols, log);
             device.Backend.Softmax(inPlace.Storage, inPlace.Storage, Rows, Cols, log);
             AssertClose(y.ToArray(), inPlace.ToArray(), 1e-6f, log ? "log-softmax in place" : "softmax in place");
+        }
+    }
+
+    // Tiled attention with its log-sum-exp and its gradient at head sizes inside and past the devices' kernels: the device's
+    // output, log-sum-exp and gradients equal the CPU's (the host's pass where no kernel of the device takes the head size).
+    internal static void AttentionTiledWideHeads(Device device)
+    {
+        const int Heads = 2, RowsPerHead = 5, Steps = 5, Capacity = 7;
+        var random = new Random(43);
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+        foreach (int dim in (int[])[64, 160, 1100])
+        {
+            if (device.Backend is Idrak.Gpu.Vulkan.VulkanBackend && dim > Idrak.Gpu.Vulkan.VulkanKernels.AttentionMaxDim)
+            {
+                continue;                                                        // Vulkan's own head sizes only (its wider ones are its base's)
+            }
+
+            float scale = 1f / MathF.Sqrt(dim);
+            float[] q = Values(Heads * RowsPerHead * dim), k = Values(Heads * Capacity * dim), v = Values(Heads * Capacity * dim), dout = Values(Heads * RowsPerHead * dim);
+            (float[] Y, float[] Lse, float[] Dq, float[] Dk, float[] Dv) On(Device on)
+            {
+                using var tq = Tensor.From(q, [Heads, RowsPerHead, dim], on);
+                using var tk = Tensor.From(k, [Heads, Capacity, dim], on);
+                using var tv = Tensor.From(v, [Heads, Capacity, dim], on);
+                using var tdout = Tensor.From(dout, [Heads, RowsPerHead, dim], on);
+                using var position = Tensor.From([Capacity - Steps + 0f], [1], on);
+                using var y = Tensor.Empty([Heads, RowsPerHead, dim], on);
+                using var lse = Tensor.Empty([Heads, RowsPerHead], on);
+                using var dq = Tensor.Empty([Heads, RowsPerHead, dim], on, zeroed: true);
+                using var dk = Tensor.Empty([Heads, Capacity, dim], on, zeroed: true);
+                using var dv = Tensor.Empty([Heads, Capacity, dim], on, zeroed: true);
+                var backend = on.Backend;
+                backend.AttentionTiled(tq.Storage, tk.Storage, tv.Storage, position.Storage, y.Storage, lse.Storage, Heads, RowsPerHead, Steps, Capacity, dim, scale);
+                backend.AttentionTiledBackward(tq.Storage, tk.Storage, tv.Storage, y.Storage, lse.Storage, tdout.Storage, dq.Storage, dk.Storage, dv.Storage, Heads,
+                    RowsPerHead, Steps, Capacity, dim, scale);
+                return (y.ToArray(), lse.ToArray(), dq.ToArray(), dk.ToArray(), dv.ToArray());
+            }
+
+            var cpu = On(Device.Cpu);
+            var mine = On(device);
+            AssertClose(cpu.Y, mine.Y, 2e-5f, $"head {dim}: the output");
+            AssertClose(cpu.Lse, mine.Lse, 2e-5f, $"head {dim}: the log-sum-exp");
+            AssertClose(cpu.Dq, mine.Dq, 2e-4f, $"head {dim}: the query gradient");
+            AssertClose(cpu.Dk, mine.Dk, 2e-4f, $"head {dim}: the key gradient");
+            AssertClose(cpu.Dv, mine.Dv, 2e-4f, $"head {dim}: the value gradient");
         }
     }
 }
