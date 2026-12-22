@@ -13,7 +13,7 @@ internal abstract partial class Tests
     [
         ("lane bits: the CPU's described lane over stored weights (q4_k, q4_0, mxfp4, q6_k, bfloat16, float64, int2 and int64 from their types' descriptions, the codebooks with sign vectors iq2_xxs, iq2_xs, iq2_s, iq3_xxs and iq3_s, a row of x alone by the deposit lanes too, and float8_e4m3 and float8_e5m2, one-byte codes read through their table by the float32 lane's kernels; the types made of a description alone, int8 groups under a shared float32 level among them, and the fallbacks' types, each taking the reading no built-in type takes (codes one value at a time, through the byte table, a codebook's entries of 2 and 1 values, factors a lane at a time), by 128 rows too; 1, 3, 4, 5, 9 and 70 rows of fixed operands) gives commit 3f1c53e2's recorded bits (the shared levels' and the fallbacks' recorded since) by every instruction set that runs here, and the new design's operations (element-wise, rows, products, attention, sums) give one hash each by every width (512, 256, 128 bits, one float): the same list on any CPU", LaneBits),
         ("lane bits: the gate/up pair's one pass over stored weights (StoredMatMulGatedPair: q4_k, q8_0, tq1_0, iq1_s, q5_0, int8 rows under a float32 scale, float16, bfloat16 and float32; 1, 3, 70 and 128 rows; SiLU, GELU, ReLU and tanh · sigmoid) gives act(gate) · up as the two products alone and GatedActivation give it, bit for bit, and the grouped products (StoredMatMulMany: the two, and three of 75, 75 and 29 rows as a block's queries, keys and values are) each product's own bits", GatedPairBits),
-        ("x digits: a group of products of one x (queries, keys and values of 256, 128 and 128 rows; q4_k, q8_0, iq1_s and mxfp4; 3, 19, 70 and 128 rows) gives each product's own bits, by the group's split runs (x rounded once for all of them: a prompt's grouped pass, a few rows' split launches) and, where the device writes x's digits for them (Backend.StoredXLayout), by the residual norm writing x with its digits then the products over those digits (StoredMatMulOnDigits), the norm's x its plain pass's; the gated activation writing its digits for the down projection likewise; on CUDA some of them read digits a writer wrote (their lanes taking x as digits; unless IDRAK_CUDA_HIDE=writers); every route of each shape pinned in turn (one lane of each), the tuner off: nothing measured", GroupDigitsBits),
+        ("x digits: a group of products of one x (queries, keys and values of 256, 128 and 128 rows; q4_k, q8_0, iq1_s and mxfp4; 3, 19, 70 and 128 rows) gives each product's own bits, by the group's split runs (x rounded once for all of them: a prompt's grouped pass, a few rows' split launches) and, where the device writes x's digits for them (Backend.StoredXLayout), by the residual norm writing x with its digits then the products over those digits (StoredMatMulOnDigits), the norm's x its plain pass's; the gated activation writing its digits for the down projection likewise; on CUDA some of them read digits a writer wrote (their lanes taking x as digits; unless IDRAK_CUDA_HIDE=writers); on HIP, which writes no digits (its lanes read x as float32), a few rows' split by each product's own lane; every route of each shape pinned in turn (one lane of each), the tuner off: nothing measured", GroupDigitsBits),
         ("lane bits: float16 rows holding infinities, NaNs (in some spans of 1024 values, so a span's plain read and one with its specials both run), subnormals and signed zeros, by every lane that reads them at 1, 8 and 37 rows of x: each output the float64 sum of the stored values times x within float32's rounding, an infinity or a NaN where that sum is one", HalfSpecialsRead),
     ];
 
@@ -91,9 +91,10 @@ internal abstract partial class Tests
 
         // Each route of each shape pinned in turn (the products' lanes: one of each family, RouteCoverForTests), the tuner
         // off so nothing is measured: every lane a group may take is proven, not only the one a measurement would pick.
-        bool cudaTunes = Idrak.Gpu.Cuda.CudaBackend.Autotune, vulkanTunes = Idrak.Gpu.Vulkan.VulkanBackend.Autotune;
+        bool cudaTunes = Idrak.Gpu.Cuda.CudaBackend.Autotune, vulkanTunes = Idrak.Gpu.Vulkan.VulkanBackend.Autotune, hipTunes = Idrak.Gpu.Hip.HipBackend.Autotune;
         Idrak.Gpu.Cuda.CudaBackend.Autotune = false;
         Idrak.Gpu.Vulkan.VulkanBackend.Autotune = false;
+        Idrak.Gpu.Hip.HipBackend.Autotune = false;
         var counts = new int[4];
         try
         {
@@ -106,6 +107,7 @@ internal abstract partial class Tests
         {
             Idrak.Gpu.Cuda.CudaBackend.Autotune = cudaTunes;
             Idrak.Gpu.Vulkan.VulkanBackend.Autotune = vulkanTunes;
+            Idrak.Gpu.Hip.HipBackend.Autotune = hipTunes;
             Idrak.Gpu.Cuda.CudaBackend.PinnedRouteForTests = Idrak.Gpu.Vulkan.VulkanBackend.PinnedRouteForTests = null;
         }
 
@@ -210,6 +212,7 @@ internal abstract partial class Tests
                 {
                     Idrak.Gpu.Cuda.CudaBackend cuda => cuda.StoredGroupSplitForTests(y.Storage, m, k, group),
                     Idrak.Gpu.Vulkan.VulkanBackend vulkan => vulkan.StoredGroupSplitForTests(y.Storage, m, k, group),
+                    Idrak.Gpu.Hip.HipBackend hip => hip.StoredGroupSplitForTests(y.Storage, m, k, group),
                     _ => null,
                 };
             if (split == true)

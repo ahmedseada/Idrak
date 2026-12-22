@@ -494,6 +494,11 @@ internal sealed unsafe partial class HipBackend
     /// <summary>Whether this device groups stored weights' products of <paramref name="m"/> rows (its grouped kernels: up to 8 rows).</summary>
     public override bool StoredMatMulManyAvailable(int m) => m is >= 1 and <= 8 && LoadKernels() is not null;
 
+    /// <summary>Tests: a few rows' group's split (each product by its own lane, x read as float32), not measured; false where this device does not take the group.</summary>
+    internal bool StoredGroupSplitForTests(Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products) =>
+        GroupShape(x, m, k, products, products.Length is 2 or 3, out var plan, out var state, out int units, out int rowBytes)
+        && RunGroup(Split, state, plan, x, m, k, products, units, rowBytes, -1, null);
+
     /// <summary>
     /// 2 or 3 products of weights of one stored type over one x of few rows: each by its own measured lane, or all in one
     /// launch of the grouped kernel (each output then its product's by that kernel's lane), which of them measured once a
