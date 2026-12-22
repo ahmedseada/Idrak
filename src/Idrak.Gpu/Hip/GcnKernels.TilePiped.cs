@@ -11,7 +11,8 @@ namespace Idrak.Gpu.Hip;
 // - x: the step's 64 rows by 32 values loaded 16 bytes at a time by all 256 work-items, each its row (its lane) and two of
 //   the row's eight 16-byte parts (its wave's and four on), both loads issued before any LDS write;
 // - W: the step's 32 values of the block's 64 rows decoded by the four waves, each its 8 values of its lane's row, every
-//   load they need issued before the first of them is decoded (UnitReader.Preload);
+//   load they need issued before the first of them is decoded (UnitReader.Preload; a pattern not on whole words, the
+//   physical words its words join), so a step waits for its words once;
 // - the next step's x and W fetched into registers (its loads and decode) while the step's products wait at the barrier
 //   for the LDS, then written to the LDS once the step's products are done: one memory latency a step, overlapped.
 internal static partial class GcnKernels

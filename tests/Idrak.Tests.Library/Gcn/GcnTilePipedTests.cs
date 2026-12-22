@@ -9,8 +9,10 @@ using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
 // HIP's pipelined tiled kernel (GcnKernels.TilePiped.cs) on the GCN interpreter: every built-in type the tiled kernel
-// reads, within the bounds the described lanes are held to and the same bits under two wave orders, and its outputs
-// described_tile's bit for bit (the same sums in the same order: only its loads moved).
+// reads, within the bounds the described lanes are held to and the same bits under two wave orders, its outputs
+// described_tile's bit for bit on each family's processor (the same sums in the same order: only its loads moved), and
+// every W word a wave's fetch reads loaded before the first is decoded (UnitReader.Preload, a pattern not on whole words
+// too), each kernel's VGPRs printed.
 internal abstract partial class Tests
 {
     // The processors the pipelined tile is proven on: one of each family.
@@ -43,37 +45,90 @@ internal abstract partial class Tests
             var isa = GcnIsaVersion.Parse(TilePipedTargets[target++ % TilePipedTargets.Length]);
             int tiles = GcnKernels.DescribedTile;
             var grid = ((N + tiles - 1) / tiles, (M + tiles - 1) / tiles);
-            double worst = DescribedCase(type.Name, plan, GcnKernels.DescribedTilePipedKernel(plan), isa, stored, weights, random, M, N, k, grid);
+            var pipedSource = GcnKernels.DescribedTilePipedKernel(plan);
+            double worst = DescribedCase(type.Name, plan, pipedSource, isa, stored, weights, random, M, N, k, grid);
 
-            // The same x through both kernels: the same bits.
+            // Every word a wave's values read loaded before the first is decoded (a type whose numbers read no table: a
+            // table's entries are read once the codes are).
+            bool tableFree = plan.Code.Read != HipRead.Table && plan.Scales.Concat(plan.Mins).All(f => f.Number.Read != HipRead.Table);
+            if (tableFree)
+            {
+                string? late = LoadAfterDecode(pipedSource);
+                Check(late is null, $"{type.Name}: described_tile_p loads W past a decode in a wave's fetch ({late})");
+            }
+
+            // The same x through both kernels on each family: the same bits.
             var xs = new float[M * k];
             for (int i = 0; i < xs.Length; i++)
             {
                 xs[i] = (float)(random.NextDouble() * 2 - 1);
             }
 
-            float[] Outputs(GcnKernelSource source)
+            var registers = new List<string>();
+            foreach (string name in TilePipedTargets)
             {
-                var kernel = DescribedImage(source, isa);
-                return DescribedRun(kernel, plan, (memory, tables) =>
+                var on = GcnIsaVersion.Parse(name);
+                float[] Outputs(GcnKernelSource source, out int vgprs)
                 {
-                    ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", stored), y = memory.Map<float>("y", new float[M * N]);
-                    return ([x, w, y, tables, M, N, (ulong)k, (ulong)(k / plan.PatternValues), (ulong)plan.RowBytes(k)], [y], [M * N], grid);
-                })[0];
+                    var kernel = DescribedImage(source, on);
+                    vgprs = kernel.Code.Vgprs;
+                    return DescribedRun(kernel, plan, (memory, tables) =>
+                    {
+                        ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", stored), y = memory.Map<float>("y", new float[M * N]);
+                        return ([x, w, y, tables, M, N, (ulong)k, (ulong)(k / plan.PatternValues), (ulong)plan.RowBytes(k)], [y], [M * N], grid);
+                    })[0];
+                }
+
+                float[] plain = Outputs(GcnKernels.DescribedTileKernel(plan), out int plainVgprs), piped = Outputs(pipedSource, out int pipedVgprs);
+                int differ = 0;
+                for (int i = 0; i < plain.Length; i++)
+                {
+                    differ += BitConverter.SingleToInt32Bits(plain[i]) == BitConverter.SingleToInt32Bits(piped[i]) ? 0 : 1;
+                }
+
+                Check(differ == 0, $"{type.Name} ({on}): {differ} of {plain.Length} outputs of described_tile_p differ from described_tile's bits");
+                registers.Add(string.Create(CultureInfo.InvariantCulture, $"{name} {plainVgprs}/{pipedVgprs}"));
             }
 
-            float[] plain = Outputs(GcnKernels.DescribedTileKernel(plan)), piped = Outputs(GcnKernels.DescribedTilePipedKernel(plan));
-            int differ = 0;
-            for (int i = 0; i < plain.Length; i++)
-            {
-                differ += BitConverter.SingleToInt32Bits(plain[i]) == BitConverter.SingleToInt32Bits(piped[i]) ? 0 : 1;
-            }
-
-            Check(differ == 0, $"{type.Name} ({isa}): {differ} of {plain.Length} outputs of described_tile_p differ from described_tile's bits");
-            done.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} ({isa}, up to {worst:E1})"));
+            done.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{type.Name} ({(plan.WordPatterns ? "" : "not on words, ")}{(tableFree ? "" : "tables, ")}up to {worst:E1} on {isa}; VGPRs tile/piped {string.Join(", ", registers)})"));
         }
 
         Check(done.Count >= 10, $"the pipelined tile ran only {done.Count} types: {string.Join(", ", done)}");
-        Console.WriteLine($"    read: {string.Join(", ", done)}");
+        Console.WriteLine($"    read: {string.Join("; ", done)}");
+    }
+
+    // The first W load past a decode in one of the pipelined tile's wave fetches (between .Lfetch and .Lcompute, each wave's
+    // branch ending at its s_branch): a load after the first join, field or number read in its branch; null where none is.
+    private static string? LoadAfterDecode(GcnKernelSource source)
+    {
+        var lines = System.Text.Encoding.UTF8.GetString(source.Text).Split('\n');
+        int from = Array.FindIndex(lines, l => l.TrimStart().StartsWith(".Lfetch:", StringComparison.Ordinal));
+        int to = Array.FindIndex(lines, l => l.TrimStart().StartsWith(".Lcompute:", StringComparison.Ordinal));
+        if (from < 0 || to < from)
+        {
+            return "no .Lfetch and .Lcompute";
+        }
+
+        bool decoded = false;
+        for (int i = from + 1; i < to; i++)
+        {
+            string line = lines[i].TrimStart();
+            if (line.StartsWith("s_branch", StringComparison.Ordinal))
+            {
+                decoded = false;                                           // the next wave's branch
+            }
+            else if (line.StartsWith("v_alignbit_b32", StringComparison.Ordinal) || line.StartsWith("v_bfe_", StringComparison.Ordinal)
+                     || line.StartsWith("v_cvt_f32", StringComparison.Ordinal))
+            {
+                decoded = true;
+            }
+            else if (decoded && line.StartsWith("global_load", StringComparison.Ordinal))
+            {
+                return $"line {i + 1}: {line}";
+            }
+        }
+
+        return null;
     }
 }
