@@ -243,13 +243,13 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         private bool _measured;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int n) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int n, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long row = (long)n * steps + step;
-            float* p = reads.Projected.At(projected, row * 4 * h, 4 * h) + row * 4 * h, q = reads.Recurrent.At(recurrent, (long)n * 4 * h, 4 * h) + (long)n * 4 * h;
-            float* cellIn = reads.State.At(_cellIn, (long)n * h, h) + (long)n * h;
+            float* p = reads.Projected.At(worker, projected, row * 4 * h, 4 * h) + row * 4 * h, q = reads.Recurrent.At(worker, recurrent, (long)n * 4 * h, 4 * h) + (long)n * 4 * h;
+            float* cellIn = reads.State.At(worker, _cellIn, (long)n * h, h) + (long)n * h;
             bool typedState = reads.StateType is not null && !_measured;
-            float* cellOut = typedState ? WorkRow(0, h) : _cell + (long)n * h;
+            float* cellOut = typedState ? worker.WorkRow(0, h) : _cell + (long)n * h;
             var map = new LstmMap(p, q, cellIn, cellOut, _hidden == null ? null : _hidden + (long)n * h,
                 _output + row * h, _gates == null ? null : _gates + row * 4 * h, _cells == null ? null : _cells + row * h, h);
             RowMap<TV, TF, LstmMap>(ref map, h);
@@ -311,7 +311,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         private float* _dCell = dCell, _dGates = dGates, _dStep = dStep;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int n) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int n, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long row = (long)n * steps + step;
             var map = new LstmBackMap(gates + row * 4 * h, cells + row * h, previous >= 0 ? cells + ((long)n * steps + previous) * h : null,
@@ -533,7 +533,8 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
             }
         }
 
-        run.Run(new FloatVector(new TypedInput(hiddenBias, words, 3, hiddenSize, operation).Range(0, hiddenSize)), true);
+        using var bias = new TypedInput(hiddenBias, words, 3, hiddenSize, operation);
+        run.Run(new FloatVector(bias.Range(0, hiddenSize)), true);
     }
 
     private readonly struct GruBias<TU>(TU run) : IVectorUser where TU : struct, IGruRun
@@ -598,13 +599,13 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         private bool _measured;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int n) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int n, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long row = (long)n * steps + step;
-            float* p = reads.Projected.At(projected, row * 3 * h, 3 * h) + row * 3 * h, q = reads.Recurrent.At(recurrent, (long)n * 3 * h, 3 * h) + (long)n * 3 * h;
-            float* before = hiddenIn == null ? null : reads.State.At(hiddenIn, n * stride, h) + n * stride;
+            float* p = reads.Projected.At(worker, projected, row * 3 * h, 3 * h) + row * 3 * h, q = reads.Recurrent.At(worker, recurrent, (long)n * 3 * h, 3 * h) + (long)n * 3 * h;
+            float* before = hiddenIn == null ? null : reads.State.At(worker, hiddenIn, n * stride, h) + n * stride;
             bool typedState = reads.StateType is not null && _hidden != null && !_measured;
-            float* after = _hidden == null ? null : typedState ? WorkRow(0, h) : _hidden + (long)n * h;
+            float* after = _hidden == null ? null : typedState ? worker.WorkRow(0, h) : _hidden + (long)n * h;
             var map = new GruMap<TB>(p, q, bias, biased, before, after, _output + row * h, _gates == null ? null : _gates + row * 4 * h, h);
             RowMap<TV, TF, GruMap<TB>>(ref map, h);
             if (typedState)
@@ -659,7 +660,7 @@ internal sealed unsafe partial class CpuBackend : IRecurrentKernels
         private float* _dHidden = dHidden, _dGates = dGates, _dRecurrent = dRecurrent, _dStep = dStep;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int n) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int n, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long row = (long)n * steps + step;
             var map = new GruBackMap(gates + row * 4 * h, previous >= 0 ? output + ((long)n * steps + previous) * h : null, dOutput == null ? null : dOutput + row * h,

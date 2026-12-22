@@ -56,7 +56,7 @@ internal sealed unsafe partial class CpuBackend
             }
 
             int step = Math.Max(TileRows, ChunkValues / Math.Max(1, k) / TileRows * TileRows);
-            var ta = new TypedInput(a, wa, 0, (long)Math.Min(step, m) * k, "MatMul");
+            using var ta = new TypedInput(a, wa, 0, (long)Math.Min(step, m) * k, "MatMul");
             for (int matrix = 0; matrix < batch; matrix++)
             {
                 for (int i = 0; i < m; i += step)
@@ -102,12 +102,12 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wa = D(a), wb = D(b), wbias = D(bias), pc = V(c))
         {
-            var tbias = new TypedInput(bias, wbias, 0, n, "MatMulBias");
+            using var tbias = new TypedInput(bias, wbias, 0, n, "MatMulBias");
             float* pbias = tbias.Range(0, n);
             var bType = NativeFloats(b) ? null : TypedB(b, "MatMulBias");
             // A typed A read through its type a block of rows at a time (each output row its own sum, from the bias).
             int step = NativeFloats(a) ? m : Math.Max(TileRows, ChunkValues / Math.Max(1, k) / TileRows * TileRows);
-            var ta = new TypedInput(a, wa, 1, (long)Math.Min(step, m) * k, "MatMulBias");
+            using var ta = new TypedInput(a, wa, 1, (long)Math.Min(step, m) * k, "MatMulBias");
             for (int i = 0; i < m; i += step)
             {
                 int rows = Math.Min(step, m - i);
@@ -220,6 +220,9 @@ internal sealed unsafe partial class CpuBackend
         public ProductShape Shape;
         public int Panels, RowGroups, RowsPerGroup;
 
+        // (Its items need no worker's buffers.)
+        void IRangeBody.Run(int first, int last, CpuWorker worker) => Run(first, last);
+
         public readonly void Run(int first, int last)
         {
             int panel = 2 * TF.Count;
@@ -321,6 +324,9 @@ internal sealed unsafe partial class CpuBackend
     {
         public ProductShape Shape;
         public int Width, Runs;
+
+        // (Its items need no worker's buffers.)
+        void IRangeBody.Run(int first, int last, CpuWorker worker) => Run(first, last);
 
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         public readonly void Run(int first, int last)
@@ -460,6 +466,9 @@ internal sealed unsafe partial class CpuBackend
     {
         public ProductShape Shape;
         public int Width, Runs;
+
+        // (Its items need no worker's buffers.)
+        void IRangeBody.Run(int first, int last, CpuWorker worker) => Run(first, last);
 
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         public readonly void Run(int first, int last)

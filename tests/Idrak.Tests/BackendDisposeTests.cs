@@ -19,6 +19,7 @@ internal abstract partial class DesktopTests : Tests
         ("backend dispose: a separate CPU backend gives its pool back; Allocate, Upload, Download and an operation after it throw ObjectDisposedException naming the backend; Return is a no-op and a second Dispose does nothing; the device's own backend ignores Dispose", d => { CpuOnly(d); SeparateCpuBackendDisposes(); }),
         ("backend dispose: a miss in the CPU pool while it caches more than is in use frees only as much as it needs, the least recently used sizes first (rule 77: in use plus cached does not grow past twice what is in use), so the sizes still in use stay cached and hit; while it caches no more than is in use, a miss frees nothing and every cached size hits again (a cycle of sizes, such as a prompt pass's layers between decoding steps, keeps its blocks)", d => { CpuOnly(d); CpuPoolFreesOnlyWhatAMissNeeds(); }),
         ("backend dispose: the CPU pool frees the sizes nobody holds when a model is released (ReleaseUnheld), a size still held keeping its block; a size untouched for the idle time goes (TrimIdle) while one taken or given back within it stays, and the pool's timer trims on its own (ComputeResources.CpuPoolIdle); a storage given back holds no array; the give-back's threshold (a sixty-fourth of the CPU's memory, 0 every free, negative never)", d => { CpuOnly(d); CpuPoolTrims(); }),
+        ("backend dispose: the CPU kernels' scratch buffers (the crew's caller's and members' workers, a pooled worker's) go back on the pool's idle time: a typed operation's rows read in parallel hold some, kept within the idle time and freed after it (TrimIdle on the CPU's own backend, counted in ScratchTrimmed), and the pool's timer frees them on its own (ComputeResources.CpuPoolIdle); the operation's results the same bits after", d => { CpuOnly(d); CpuScratchGivesBack(); }),
         ("backend dispose: a model released on the CPU frees the pool's sizes its tensors held (PretrainedModel.Dispose), and a load again gives the same logits", d => { CpuOnly(d); CpuPoolReleasedModel(); }),
         ("backend dispose: creating, using and disposing a separate backend of the GPU again and again leaves the driver's free memory where it started (within its granularity; not measured where the driver reports a CPU device, whose free memory is the host's), and each disposed one refuses calls", SeparateGpuBackendReturnsMemory),
     ];
@@ -176,6 +177,66 @@ internal abstract partial class DesktopTests : Tests
         {
             ComputeResources.CpuPoolIdle = idleBefore;
             backend.Dispose();
+        }
+    }
+
+    // The kernels' scratch (each CpuWorker's pinned buffers): a bfloat16 x summed over an axis row by row in parallel (each
+    // row's values read through its type into its worker's buffers, the sums in its working row) holds some; the CPU's own
+    // backend's idle trim frees every worker's once they are idle that long, and its timer does so on its own.
+    private static void CpuScratchGivesBack()
+    {
+        var cpu = Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance;
+        var idleBefore = ComputeResources.CpuPoolIdle;
+        const int Outer = 256, Dim = 8, Inner = 256;
+        var values = new float[Outer * Dim * Inner];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = MathF.Sin(i * 0.001f);
+        }
+
+        float[] SumRows()
+        {
+            using var x = Tensor.Stored(Idrak.Abstraction.Types.BF16.Type, values, [Outer, Dim, Inner], Device.Cpu);
+            using var y = Tensor.Zeros([Outer, Inner], Device.Cpu);
+            Device.Cpu.Backend.SumAxis(x.Storage, y.Storage, Outer, Dim, Inner, 1f, false);
+            return y.ToArray();
+        }
+
+        try
+        {
+            ComputeResources.CpuPoolIdle = TimeSpan.FromMinutes(10);           // the timer stays out of the explicit trims
+            var first = SumRows();
+            long held = Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes;
+            Check(held > 0, $"a typed operation's rows read in parallel hold scratch: {held:N0} B");
+
+            const long Idle = 60_000;
+            long now = Environment.TickCount64;
+            cpu.TrimIdle(now, Idle);
+            Check(Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes == held, $"within the idle time the workers keep theirs: {Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes:N0} of {held:N0} B");
+            long trimmedBefore = cpu.ScratchTrimmed;
+            cpu.TrimIdle(now + Idle + 1, Idle);
+            long trimmed = cpu.ScratchTrimmed - trimmedBefore;
+            Check(Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes == 0 && trimmed == held,
+                $"idle that long, every worker's buffers freed: {Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes:N0} B left, {trimmed:N0} of {held:N0} B counted freed");
+
+            // The timer, on its own: the idle time set short, the buffers grown again by the same operation (the same bits)
+            // are freed once it passes.
+            ComputeResources.CpuPoolIdle = TimeSpan.FromMilliseconds(100);
+            var again = SumRows();
+            Check(again.AsSpan().SequenceEqual(first), "the operation gives the same bits on buffers grown again");
+            Check(Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes > 0, "the operation grew them again");
+            var waited = Stopwatch.StartNew();
+            while (Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes > 0 && waited.Elapsed < TimeSpan.FromSeconds(20))
+            {
+                Thread.Sleep(20);
+            }
+
+            Check(Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes == 0,
+                $"the timer freed every worker's buffers idle for 100 ms within {waited.ElapsedMilliseconds} ms: {Idrak.Abstraction.Devices.Cpu.CpuBackend.ScratchBytes:N0} B left");
+        }
+        finally
+        {
+            ComputeResources.CpuPoolIdle = idleBefore;
         }
     }
 

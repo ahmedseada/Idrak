@@ -269,6 +269,11 @@ internal abstract partial class Tests
             return;
         }
 
+        // The pair pass against the products it fuses, by the same lanes: the CPU's ties held to their head to head's
+        // winners. Re-timed in the pass (CpuRetimes.GroupPoint), a tie may run its other lane on the pair's first call
+        // while the reference products took the first (float32's widths sum in other orders): allowed in use, not what
+        // this compares.
+        using var held = new HeldChoices(device);
         var backend = device.Backend;
         var types = new (string Name, IElementType Type, int K, int N)[]
         {

@@ -34,12 +34,12 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int p) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int p, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int c = p % channels, across = xTaps > 0 ? outWidth : width;
             long plane = (long)p * height * width;
             // A typed plane read through its type when its row runs (bytes: its values as the bytes, 0 to 255); else the words.
-            float* source = tx.At(x, plane, (long)height * width);
+            float* source = tx.At(worker, x, plane, (long)height * width);
             float* target = _y + (long)p * outHeight * outWidth;
             // Floats without a horizontal pass: the plane itself is the vertical pass's input.
             bool inPlace = xTaps == 0 && !bytes;

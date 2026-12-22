@@ -21,6 +21,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* pi = D(ids), pstep = D(step))
         {
             var into = IndicesOf(ids, pi);
+            using var lease = LeaseWorker();
             uint stepNumber = (uint)IndicesOf(step, pstep)[0];
             float[] e = ArrayPool<float>.Shared.Rent(Math.Max(1, vocabulary));
             float[] top = ArrayPool<float>.Shared.Rent(Math.Max(1, Math.Min(Math.Max(topK, 1), vocabulary)));
@@ -30,7 +31,7 @@ internal sealed unsafe partial class CpuBackend
                 for (int r = 0; r < rows; r++)
                 {
                     long first = (long)r * rowStride + rowOffset;
-                    var z = tz.Values(wz, first, vocabulary, out long shift);
+                    var z = tz.Values(lease.Worker, wz, first, vocabulary, out long shift);
                     var row = z.AsSpan((int)(shift + first), vocabulary);
                     var weights = e.AsSpan(0, vocabulary);
                     float sum = SamplingWeights.Compute(row, weights, temperature, topK, topP, minP, top, ref candidateScores, ref candidateWeights);
@@ -125,6 +126,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* ph = D(history), pl = D(length))
         {
             var ring = IndicesOf(history, ph);
+            using var lease = LeaseWorker();
             long count = IndicesOf(length, pl)[0];
             int window = (int)Math.Clamp(Math.Min(count, lastN), 0, capacity);
             int[] recent = ArrayPool<int>.Shared.Rent(Math.Max(1, window));
@@ -134,7 +136,7 @@ internal sealed unsafe partial class CpuBackend
                 {
                     var row = w.AsSpan(r * vocabulary, vocabulary);
                     long first = (long)r * rowStride + rowOffset;
-                    var z = tz.Values(wz, first, vocabulary, out long shift);
+                    var z = tz.Values(lease.Worker, wz, first, vocabulary, out long shift);
                     z.AsSpan((int)(shift + first), vocabulary).CopyTo(row);
                     int taken = 0;
                     for (long p = count - window; p < count; p++)
@@ -178,9 +180,10 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* pi = D(indices))
         {
             var into = IndicesOf(indices, pi);
+            using var lease = LeaseWorker();
             for (int r = 0; r < rows; r++)
             {
-                var px = tx.Values(wx, (long)r * cols, cols, out long offset);
+                var px = tx.Values(lease.Worker, wx, (long)r * cols, cols, out long offset);
                 var row = px.AsSpan((int)(offset + (long)r * cols), cols);
                 var best = pv.AsSpan(r * k, k);
                 best.Fill(float.NegativeInfinity);
@@ -246,7 +249,7 @@ internal sealed unsafe partial class CpuBackend
         {
             // The logits are overwritten with the gradient: typed logits read and written back through their type a chunk of
             // rows at a time (TypedInOut, rows of whole groups of its blocks); a typed weights vector read once, its own size.
-            var tw = new TypedInput(weights, ww, 0, rows, "SoftmaxCrossEntropyRows");
+            using var tw = new TypedInput(weights, ww, 0, rows, "SoftmaxCrossEntropyRows");
             float* pw = tw.Range(0, rows);
             var ids = IndicesOf(targets, pt);
             if (NativeFloats(logits))
@@ -256,7 +259,7 @@ internal sealed unsafe partial class CpuBackend
             }
 
             int step = RowStep(rows, vocabulary, true);
-            var tz = new TypedInOut(logits, wz, 0, (long)step * vocabulary, "SoftmaxCrossEntropyRows");
+            using var tz = new TypedInOut(logits, wz, 0, (long)step * vocabulary, "SoftmaxCrossEntropyRows");
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
@@ -274,7 +277,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _z = logits, _losses = losses;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             float* row = _z + (long)r * vocabulary;
             long t = targets[r];

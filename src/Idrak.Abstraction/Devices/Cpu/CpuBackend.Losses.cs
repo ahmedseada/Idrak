@@ -31,7 +31,7 @@ internal sealed unsafe partial class CpuBackend
         var l = V(losses);
         fixed (float* wx = D(logits), wt = D(targets))
         {
-            TypedInput tx = new(logits, wx, 0, ChunkValues, "SigmoidFocalLoss"), tt = new(targets, wt, 1, ChunkValues, "SigmoidFocalLoss");
+            using TypedInput tx = new(logits, wx, 0, ChunkValues, "SigmoidFocalLoss"), tt = new(targets, wt, 1, ChunkValues, "SigmoidFocalLoss");
             for (long i0 = 0, step = Step(count, tx.Typed || tt.Typed); i0 < count; i0 += step)
             {
                 long e = Math.Min(count, i0 + step);
@@ -49,7 +49,7 @@ internal sealed unsafe partial class CpuBackend
         var d = V(dLogits);
         fixed (float* wx = D(logits), wt = D(targets), wg = D(lossGrads))
         {
-            TypedInput tx = new(logits, wx, 0, ChunkValues, "SigmoidFocalLossBackward"), tt = new(targets, wt, 1, ChunkValues, "SigmoidFocalLossBackward"),
+            using TypedInput tx = new(logits, wx, 0, ChunkValues, "SigmoidFocalLossBackward"), tt = new(targets, wt, 1, ChunkValues, "SigmoidFocalLossBackward"),
                 tg = new(lossGrads, wg, 2, ChunkValues, "SigmoidFocalLossBackward");
             for (long i0 = 0, step = Step(count, tx.Typed || tt.Typed || tg.Typed); i0 < count; i0 += step)
             {
@@ -74,7 +74,7 @@ internal sealed unsafe partial class CpuBackend
         {
             bool typed = !NativeFloats(predicted) || !NativeFloats(target);
             int step = typed ? ChunkBoxes : Math.Max(1, count);
-            TypedInput tp = new(predicted, wp, 0, 4L * step, "BoxIouLoss"), tt = new(target, wt, 1, 4L * step, "BoxIouLoss");
+            using TypedInput tp = new(predicted, wp, 0, 4L * step, "BoxIouLoss"), tt = new(target, wt, 1, 4L * step, "BoxIouLoss");
             for (int i0 = 0; i0 < count; i0 += step)
             {
                 int e = Math.Min(count, i0 + step);
@@ -94,7 +94,7 @@ internal sealed unsafe partial class CpuBackend
             float* grad = stackalloc float[4];
             bool typed = !NativeFloats(predicted) || !NativeFloats(target) || !NativeFloats(lossGrads);
             int step = typed ? ChunkBoxes : Math.Max(1, count);
-            TypedInput tp = new(predicted, wp, 0, 4L * step, "BoxIouLossBackward"), tt = new(target, wt, 1, 4L * step, "BoxIouLossBackward"),
+            using TypedInput tp = new(predicted, wp, 0, 4L * step, "BoxIouLossBackward"), tt = new(target, wt, 1, 4L * step, "BoxIouLossBackward"),
                 tg = new(lossGrads, wg, 2, step, "BoxIouLossBackward");
             for (int i0 = 0; i0 < count; i0 += step)
             {

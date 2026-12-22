@@ -15,8 +15,8 @@ internal sealed partial class CpuBackend
     /// <summary>The work of one range of chunks [first, last) of a parallel loop (<see cref="CpuRanges"/>), as a struct.</summary>
     private interface IRangeBody
     {
-        /// <summary>Runs the items [<paramref name="first"/>, <paramref name="last"/>).</summary>
-        void Run(int first, int last);
+        /// <summary>Runs the items [<paramref name="first"/>, <paramref name="last"/>) on <paramref name="worker"/> (its scratch buffers, and whether it runs inside a call).</summary>
+        void Run(int first, int last, CpuWorker worker);
     }
 
     /// <summary>
@@ -24,72 +24,118 @@ internal sealed partial class CpuBackend
     /// <c>Parallel.For</c> allocates its tasks, replicas, queue segments and closures on every call (about 2 KB with four
     /// cores). The body is a struct read through a pointer; its helpers are the process's crew (<see cref="Crew"/>: threads
     /// of its own that watch for the next call, so the calls of a decoding step do not each wake the thread pool's workers),
-    /// or, while another caller holds the crew, work items made once per calling thread and queued to the thread pool again
-    /// on each call. The caller takes chunks too, so a call finishes even if no helper starts. Each chunk is
+    /// or, while another caller holds the crew, a job's work items (the job rented for the call) queued to the thread pool
+    /// again on each call. The caller takes chunks too, so a call finishes even if no helper starts. Each chunk is handed
+    /// the worker that runs it (<see cref="CpuWorker"/>: its scratch buffers, the crew's own for its caller and each
+    /// member, one rented for any other thread), so nothing is kept per thread. Each chunk is
     /// <c>[c · size, min((c + 1) · size, count))</c>, the chunks handed out in order to whoever asks next: the same ranges
     /// <c>Parallel.For</c> over the chunks runs, so a body whose chunks write apart gives the same result whichever thread
     /// runs each.
     /// </summary>
     private static unsafe class CpuRanges
     {
-        [ThreadStatic]
-        private static Job? t_job;
-
-        // Set on a crew member's thread, and on a caller's while its crew call runs: a loop inside a body runs in order there.
-        [ThreadStatic]
-        private static bool t_inside;
+        // Jobs for callers that find the crew held (each its thread pool helpers), taken and put back by index: no lock,
+        // nothing allocated once warm.
+        private static readonly Job?[] s_jobs = new Job?[Math.Max(1, Environment.ProcessorCount)];
 
         // (This loop's methods are compiled optimized from their first calls, as the bodies they run are: run by every thread
         // of a call, their unoptimized and then instrumented first code was what each thread ran around every chunk.)
 
         /// <summary>
         /// Runs <paramref name="body"/> over the <paramref name="chunks"/> chunks of <paramref name="size"/> items of
-        /// [0, <paramref name="count"/>), on up to <paramref name="threads"/> threads (the caller's among them). The body is
-        /// read in place through its address, so it must be a local of the caller (on its stack) for the whole call.
+        /// [0, <paramref name="count"/>), on up to <paramref name="threads"/> threads (the caller's among them), each chunk
+        /// handed the worker that runs it (its scratch buffers: the crew's own for its caller and members, one rented
+        /// elsewhere). The body is read in place through its address, so it must be a local of the caller (on its stack)
+        /// for the whole call. <paramref name="within"/>: the worker of the body this loop is started in, if any; inside a
+        /// call (<see cref="CpuWorker.Inside"/>) the chunks run in order on it.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public static void Run<TBody>(int chunks, int size, int count, int threads, ref TBody body) where TBody : struct, IRangeBody
+        public static void Run<TBody>(int chunks, int size, int count, int threads, ref TBody body, CpuWorker? within = null) where TBody : struct, IRangeBody
         {
             int helpers = Math.Min(Math.Min(chunks, threads), Environment.ProcessorCount) - 1;
-            if (helpers <= 0 || t_inside)
+            if (helpers <= 0 || within is { Inside: true })
             {
-                InOrder(chunks, size, count, ref body);
+                InOrder(chunks, size, count, ref body, within);
                 return;
             }
 
-            // The process's crew when no other caller holds it; else this thread's helpers from the thread pool.
+            // The process's crew when no other caller holds it; else a job's helpers from the thread pool.
             if (Crew.Shared.TryRun(&Invoke<TBody>, Unsafe.AsPointer(ref body), chunks, size, count, helpers))
             {
                 return;
             }
 
-            var job = t_job ??= new Job();
-            if (job.Busy)
+            var job = RentJob();
+            try
             {
-                InOrder(chunks, size, count, ref body);
-                return;
+                job.Run(&Invoke<TBody>, Unsafe.AsPointer(ref body), chunks, size, count, helpers);
             }
-
-            job.Run(&Invoke<TBody>, Unsafe.AsPointer(ref body), chunks, size, count, helpers);
+            finally
+            {
+                ReturnJob(job);
+            }
         }
 
-        // One thread, or a loop inside a body on this thread: the chunks in order here.
-        private static void InOrder<TBody>(int chunks, int size, int count, ref TBody body) where TBody : struct, IRangeBody
+        // One thread, or a loop inside a body: the chunks in order here, on the body's worker (else one rented for the loop).
+        private static void InOrder<TBody>(int chunks, int size, int count, ref TBody body, CpuWorker? within) where TBody : struct, IRangeBody
         {
-            for (int c = 0; c < chunks; c++)
+            var worker = within ?? RentWorker();
+            try
             {
-                int start = c * size;
-                if (start < count)
+                for (int c = 0; c < chunks; c++)
                 {
-                    body.Run(start, Math.Min(start + size, count));
+                    int start = c * size;
+                    if (start < count)
+                    {
+                        body.Run(start, Math.Min(start + size, count), worker);
+                    }
+                }
+            }
+            finally
+            {
+                if (within is null)
+                {
+                    ReturnWorker(worker);
                 }
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void Invoke<TBody>(void* body, int first, int last) where TBody : struct, IRangeBody => Unsafe.AsRef<TBody>(body).Run(first, last);
+        private static void Invoke<TBody>(void* body, int first, int last, CpuWorker worker) where TBody : struct, IRangeBody =>
+            Unsafe.AsRef<TBody>(body).Run(first, last, worker);
 
-        // One calling thread's loop: its helpers (work items queued again on each call) and the state of the call running.
+        private static Job RentJob()
+        {
+            var jobs = s_jobs;
+            for (int i = 0; i < jobs.Length; i++)
+            {
+                if (Volatile.Read(ref jobs[i]) is not null && Interlocked.Exchange(ref jobs[i], null) is { } job)
+                {
+                    return job;
+                }
+            }
+
+            return new Job();
+        }
+
+        private static void ReturnJob(Job job)
+        {
+            var jobs = s_jobs;
+            for (int i = 0; i < jobs.Length; i++)
+            {
+                if (Volatile.Read(ref jobs[i]) is null && Interlocked.CompareExchange(ref jobs[i], job, null) is null)
+                {
+                    return;
+                }
+            }
+        }
+
+        /// <summary>The crew's part of <see cref="TrimWorkers"/>: its buffers freed where no call has run on it for <paramref name="idle"/> ms and none runs now.</summary>
+        public static long TrimCrew(long now, long idle, ref long next) => Crew.TrimShared(now, idle, ref next);
+
+        // One caller's loop while the crew is held: its helpers (work items queued again on each call; one queued for an
+        // earlier call joins the one running now, or leaves when none is) and the state of the call running. Rented for
+        // a call (RentJob) and given back after it, so a calling thread keeps none.
         private sealed class Job
         {
             // Set in `_active` once the caller has finished its share: helpers arriving after it leave without working.
@@ -97,7 +143,7 @@ internal sealed partial class CpuBackend
 
             private readonly Helper[] _helpers;
             private readonly ManualResetEventSlim _done = new(false);
-            private delegate*<void*, int, int, void> _invoke;
+            private delegate*<void*, int, int, CpuWorker, void> _invoke;
             private void* _body;
             private int _chunks, _size, _count;
             private int _next;
@@ -115,40 +161,40 @@ internal sealed partial class CpuBackend
                 }
             }
 
-            public bool Busy { get; private set; }
-
+            // The caller's share on a worker rented for it; each helper rents its own (Help): none is the crew's.
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            public void Run(delegate*<void*, int, int, void> invoke, void* body, int chunks, int size, int count, int helpers)
+            public void Run(delegate*<void*, int, int, CpuWorker, void> invoke, void* body, int chunks, int size, int count, int helpers)
             {
-                Busy = true;
+                _invoke = invoke;
+                _body = body;
+                (_chunks, _size, _count, _next, _error) = (chunks, size, count, 0, null);
+                Volatile.Write(ref _active, 0);                                          // open: the fields above are seen by every helper that joins
+                for (int i = 0; i < helpers; i++)
+                {
+                    ThreadPool.UnsafeQueueUserWorkItem(_helpers[i], preferLocal: false);
+                }
+
+                var worker = RentWorker(inside: true);
                 try
                 {
-                    _invoke = invoke;
-                    _body = body;
-                    (_chunks, _size, _count, _next, _error) = (chunks, size, count, 0, null);
-                    Volatile.Write(ref _active, 0);                                      // open: the fields above are seen by every helper that joins
-                    for (int i = 0; i < helpers; i++)
-                    {
-                        ThreadPool.UnsafeQueueUserWorkItem(_helpers[i], preferLocal: false);
-                    }
-
-                    Work();
-                    if (Interlocked.Add(ref _active, Closed) != Closed)
-                    {
-                        _done.Wait();                                                    // helpers still inside: the last one out sets it
-                    }
-
-                    _done.Reset();
-                    _body = null;
-                    if (_error is { } error)
-                    {
-                        _error = null;
-                        error.Throw();
-                    }
+                    Work(worker);
                 }
                 finally
                 {
-                    Busy = false;
+                    ReturnWorker(worker);
+                }
+
+                if (Interlocked.Add(ref _active, Closed) != Closed)
+                {
+                    _done.Wait();                                                        // helpers still inside: the last one out sets it
+                }
+
+                _done.Reset();
+                _body = null;
+                if (_error is { } error)
+                {
+                    _error = null;
+                    error.Throw();
                 }
             }
 
@@ -173,7 +219,16 @@ internal sealed partial class CpuBackend
                     state = seen;
                 }
 
-                Work();
+                var worker = RentWorker(inside: true);
+                try
+                {
+                    Work(worker);
+                }
+                finally
+                {
+                    ReturnWorker(worker);
+                }
+
                 if (Interlocked.Decrement(ref _active) == Closed)
                 {
                     _done.Set();                                                         // the caller is waiting for the last helper
@@ -182,7 +237,7 @@ internal sealed partial class CpuBackend
 
             // Takes the next chunk until none is left.
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            private void Work()
+            private void Work(CpuWorker worker)
             {
                 try
                 {
@@ -192,7 +247,7 @@ internal sealed partial class CpuBackend
                         int start = c * _size;
                         if (start < _count)
                         {
-                            _invoke(_body, start, Math.Min(start + _size, _count));
+                            _invoke(_body, start, Math.Min(start + _size, _count), worker);
                         }
                     }
                 }
@@ -236,8 +291,12 @@ internal sealed partial class CpuBackend
             private static Crew? s_shared;
 
             private readonly Member?[] _members = new Member?[Math.Max(1, Environment.ProcessorCount - 1)];
+
+            // The crew's workers: the caller's at 0, member i's at i + 1 (each one thread's during a call, so their buffers
+            // are never shared), inside a call.
+            private readonly CpuWorker[] _workers;
             private readonly ManualResetEventSlim _done = new(false);
-            private delegate*<void*, int, int, void> _invoke;
+            private delegate*<void*, int, int, CpuWorker, void> _invoke;
             private void* _body;
             private int _chunks, _size, _count, _helpers;
             private Lone _next;
@@ -246,15 +305,62 @@ internal sealed partial class CpuBackend
             private int _owned;
             private ExceptionDispatchInfo? _error;
 
+            // When the last call opened (Environment.TickCount64): a crew idle that long gives its workers' buffers back.
+            private long _used;
+
             // How long a member watches for the next call before it sleeps, and between its yields (stopwatch ticks):
             // Calibrate's (none before it, so the members it makes sleep at once).
             private long _spinTicks, _yieldTicks;
 
             private Crew()
             {
+                _workers = new CpuWorker[_members.Length + 1];
+                for (int i = 0; i < _workers.Length; i++)
+                {
+                    _workers[i] = new CpuWorker { Inside = true };
+                }
             }
 
             public static Crew Shared => s_shared ?? Make();
+
+            // The shared crew's buffers freed where it is idle (TrimCrew); a crew in a call keeps them (looked at again later).
+            public static long TrimShared(long now, long idle, ref long next)
+            {
+                var crew = Volatile.Read(ref s_shared);
+                if (crew is null || Interlocked.CompareExchange(ref crew._owned, 1, 0) != 0)
+                {
+                    return 0;                                                            // none, or a call runs on it now
+                }
+
+                try
+                {
+                    long freed = 0;
+                    if (idle > 0 && now - crew._used < idle)
+                    {
+                        foreach (var worker in crew._workers)
+                        {
+                            if (worker.Held > 0)
+                            {
+                                next = Math.Min(next, crew._used + idle);
+                                break;
+                            }
+                        }
+
+                        return 0;
+                    }
+
+                    foreach (var worker in crew._workers)
+                    {
+                        freed += worker.Release();                                       // held by the trim: no call reads them
+                    }
+
+                    return freed;
+                }
+                finally
+                {
+                    Volatile.Write(ref crew._owned, 0);
+                }
+            }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             private static Crew Make()
@@ -334,7 +440,7 @@ internal sealed partial class CpuBackend
                 private readonly int _target = target;
                 private int _arrived;
 
-                public static void Invoke(void* at, int first, int last)
+                public static void Invoke(void* at, int first, int last, CpuWorker worker)
                 {
                     ref var a = ref Unsafe.AsRef<Arrivals>(at);
                     if (Interlocked.Increment(ref a._arrived) == a._target)
@@ -352,16 +458,16 @@ internal sealed partial class CpuBackend
 
             /// <summary>Runs the call on the crew, or false at once when another caller holds it.</summary>
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            public bool TryRun(delegate*<void*, int, int, void> invoke, void* body, int chunks, int size, int count, int helpers)
+            public bool TryRun(delegate*<void*, int, int, CpuWorker, void> invoke, void* body, int chunks, int size, int count, int helpers)
             {
                 if (Interlocked.CompareExchange(ref _owned, 1, 0) != 0)
                 {
                     return false;
                 }
 
-                t_inside = true;
                 try
                 {
+                    _used = Environment.TickCount64;
                     helpers = Math.Min(helpers, _members.Length);
                     for (int i = 0; i < helpers; i++)
                     {
@@ -379,7 +485,7 @@ internal sealed partial class CpuBackend
                         _members[i]!.Wake();
                     }
 
-                    Work();
+                    Work(_workers[0]);
                     if (Interlocked.Add(ref _active.Value, Closed) != Closed)
                     {
                         _done.Wait();                                                    // members still inside: the last one out sets it
@@ -395,7 +501,6 @@ internal sealed partial class CpuBackend
                 }
                 finally
                 {
-                    t_inside = false;
                     Volatile.Write(ref _owned, 0);
                 }
 
@@ -429,7 +534,7 @@ internal sealed partial class CpuBackend
                     state = seen;
                 }
 
-                Work();
+                Work(_workers[index + 1]);
                 if (Interlocked.Decrement(ref _active.Value) == Closed)
                 {
                     _done.Set();                                                         // the caller is waiting for the last member
@@ -438,9 +543,9 @@ internal sealed partial class CpuBackend
                 return true;
             }
 
-            // Takes the next chunk until none is left.
+            // Takes the next chunk until none is left, each on `worker` (the caller's or this member's own).
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            private void Work()
+            private void Work(CpuWorker worker)
             {
                 try
                 {
@@ -450,7 +555,7 @@ internal sealed partial class CpuBackend
                         int start = (int)c * _size;
                         if (start < _count)
                         {
-                            _invoke(_body, start, Math.Min(start + _size, _count));
+                            _invoke(_body, start, Math.Min(start + _size, _count), worker);
                         }
                     }
                 }
@@ -489,7 +594,6 @@ internal sealed partial class CpuBackend
                 [MethodImpl(MethodImplOptions.AggressiveOptimization)]
                 private void Loop()
                 {
-                    t_inside = true;
                     var crew = _crew;
                     long seen = Volatile.Read(ref crew._epoch.Value), since = Stopwatch.GetTimestamp();
                     while (true)

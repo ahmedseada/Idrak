@@ -68,7 +68,7 @@ internal sealed unsafe partial class CpuBackend
     {
         private float* _dx = dx;
 
-        public void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int c0 = r * run, width = Math.Min(run, k - c0), w = TF.Count;
             long first = type.ByteCount(c0), bytes = type.ByteCount(width);

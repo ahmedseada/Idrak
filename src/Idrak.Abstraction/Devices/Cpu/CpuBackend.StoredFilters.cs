@@ -72,7 +72,7 @@ internal sealed unsafe partial class CpuBackend
     private readonly struct PatchColumns(float* a, float* t, int m, int k) : IRowKernel
     {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int g = r / k, p = r % k;
             float* source = a + (long)g * m * k + p, target = t + ((long)g * k + p) * m;
@@ -105,7 +105,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _c = c;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int g = r / blocks, first = r % blocks * FilterBlock, last = Math.Min(m, first + FilterBlock);
             float* patches = t + (long)g * k * m, outputs = _c + (long)g * m * n;
@@ -216,7 +216,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _c = c;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int g = r / m;
             float* row = a + (long)r * lda, outputs = _c + (long)r * n;

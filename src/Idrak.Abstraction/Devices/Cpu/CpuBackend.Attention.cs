@@ -21,10 +21,10 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
     // otherwise). Typed keys and values (a typed cache) are read through their types a block of rows at a time where the
     // pass reads them (a chunk's worth of rows, one at least), never the whole cache.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float AttendRow<TV, TF>(float* q, RowsIn keys, RowsIn values, int start, int end, int dim, float scale, float cap, float* y, float* scores,
+    private static float AttendRow<TV, TF>(CpuWorker worker, float* q, RowsIn keys, RowsIn values, int start, int end, int dim, float scale, float cap, float* y, float* scores,
         long keyStep, long valueStep)
         where TV : unmanaged where TF : struct, IFloats<TV> =>
-        AttendRows<TV, TF, No>(q, null, keys, values, start, end, dim, scale, cap, y, null, scores, keyStep, valueStep, out _);
+        AttendRows<TV, TF, No>(worker, q, null, keys, values, start, end, dim, scale, cap, y, null, scores, keyStep, valueStep, out _);
 
     // AttendRow for one query row (TTwo No) or two (Yes: q1's row into y1, its scores after q0's n, its log-sum-exp into
     // `second`) over the same keys [start, end): each the same numbers by the same operations as alone. The keys' dot products
@@ -34,7 +34,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
     // stays small: in one method this size the JIT stopped inlining, and the vectors' operations were calls, compiled
     // unoptimized for their first calls).
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-    private static float AttendRows<TV, TF, TTwo>(float* q0, float* q1, RowsIn keys, RowsIn values, int start, int end, int dim, float scale, float cap,
+    private static float AttendRows<TV, TF, TTwo>(CpuWorker worker, float* q0, float* q1, RowsIn keys, RowsIn values, int start, int end, int dim, float scale, float cap,
         float* y0, float* y1, float* scores, long keyStep, long valueStep, out float second)
         where TV : unmanaged where TF : struct, IFloats<TV> where TTwo : struct, IFlag
     {
@@ -58,7 +58,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         for (int first = 0; first < n; first += block)
         {
             int last = Math.Min(n, first + block);
-            float* k0 = keys.Row((start + first) * keyStep, (last - first - 1) * keyStep + dim) - first * keyStep;
+            float* k0 = keys.Row(worker, (start + first) * keyStep, (last - first - 1) * keyStep + dim) - first * keyStep;
             ScoreKeys<TV, TF, TTwo>(q0, q1, k0, keyStep, first, last, dim, scale, cap, s0, s1, ref max0, ref max1);
         }
 
@@ -67,7 +67,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         for (int first = 0; first < n; first += block)
         {
             int last = Math.Min(n, first + block);
-            float* v0 = values.Row((start + first) * valueStep, (last - first - 1) * valueStep + dim) - first * valueStep;
+            float* v0 = values.Row(worker, (start + first) * valueStep, (last - first - 1) * valueStep + dim) - first * valueStep;
             WeightedRuns<TV, TF, TTwo>(v0, valueStep, s0, s1, first, last, y0, y1, dim);
         }
 
@@ -327,22 +327,6 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         public readonly void Step<TV, TF>(nint i) where TV : unmanaged where TF : struct, IFloats<TV> => TF.Store(y + i, TF.Fma(TF.All(w), TF.Load(x + i), TF.Load(y + i)));
     }
 
-    // A thread's scores buffer (at least `count` floats), kept for the thread.
-    [ThreadStatic]
-    private static float[]? t_scores;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float[] ScoresBuffer(int count)
-    {
-        var buffer = t_scores;
-        if (buffer is null || buffer.Length < count)
-        {
-            t_scores = buffer = GC.AllocateUninitializedArray<float>(Math.Max(count, 256), pinned: true);
-        }
-
-        return buffer;
-    }
-
     // ------------------------------------------------------------------ causal attention over a cache (decode and prompt)
 
     public override void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
@@ -403,7 +387,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         private float* _y = y, _lse = lse;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int unit) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int unit, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int row = unit, other = -1;
             if (paired > 0)
@@ -419,18 +403,18 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
             {
                 start = (int)Math.Clamp(Math.Max(start, starts[(long)(h / headsPerRow) * steps + i % steps]), 0, Math.Max(0, end));
             }
-            var scores = ScoresBuffer(Math.Max(1, end - start) * (other >= 0 ? 2 : 1));
+            var scores = worker.Scores(Math.Max(1, end - start) * (other >= 0 ? 2 : 1));
             fixed (float* ps = scores)
             {
                 long outRow = variant.OutputRow(row, rowsPerHead, steps);
                 var at = layout.QRow == 0 && layout.KRow == 0 && layout.VRow == 0
                     ? new HeadSteps((long)rowsPerHead * dim, dim, (long)capacity * dim, dim, (long)capacity * dim, dim)
                     : layout;
-                float* q0 = q.Row(h * at.QHead + i * at.QRow, dim);
+                float* q0 = q.Row(worker, h * at.QHead + i * at.QRow, dim);
                 if (other >= 0)
                 {
-                    float* q1 = q.Row(h * at.QHead + (i + steps) * at.QRow, dim);
-                    float l = AttendRows<TV, TF, Yes>(q0, q1, keys.Plus(h * at.KHead), values.Plus(h * at.VHead), start, end, dim, scale, variant.Softcap,
+                    float* q1 = q.Row(worker, h * at.QHead + (i + steps) * at.QRow, dim);
+                    float l = AttendRows<TV, TF, Yes>(worker, q0, q1, keys.Plus(h * at.KHead), values.Plus(h * at.VHead), start, end, dim, scale, variant.Softcap,
                         _y + outRow * dim, _y + variant.OutputRow(other, rowsPerHead, steps) * dim, ps, at.KRow, at.VRow, out float l1);
                     if (_lse != null)
                     {
@@ -440,7 +424,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
                 }
                 else
                 {
-                    float l = AttendRow<TV, TF>(q0, keys.Plus(h * at.KHead), values.Plus(h * at.VHead), start, end, dim, scale, variant.Softcap,
+                    float l = AttendRow<TV, TF>(worker, q0, keys.Plus(h * at.KHead), values.Plus(h * at.VHead), start, end, dim, scale, variant.Softcap,
                         _y + outRow * dim, ps, at.KRow, at.VRow);
                     if (_lse != null)
                     {
@@ -482,15 +466,15 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         private float* _y = y, _lse = lse;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int row) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int row, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int h = row / rows, i = row % rows, g = h / Math.Max(1, heads / kvHeads), b = h / headsPerTable;
             var (start, end) = SpanOf(starts, ends, (long)b * rows + i, keyRows);
-            var scores = ScoresBuffer(Math.Max(1, end - start));
+            var scores = worker.Scores(Math.Max(1, end - start));
             fixed (float* ps = scores)
             {
                 long head = (long)g * keyRows * dim;
-                float l = AttendRow<TV, TF>(q.Row((long)row * dim, dim), keys.Plus(head), values.Plus(head), start, end, dim, scale, cap, _y + (long)row * dim, ps, dim, dim);
+                float l = AttendRow<TV, TF>(worker, q.Row(worker, (long)row * dim, dim), keys.Plus(head), values.Plus(head), start, end, dim, scale, cap, _y + (long)row * dim, ps, dim, dim);
                 if (_lse != null)
                 {
                     _lse[row] = l;
@@ -571,7 +555,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         private float* _dq = dq, _dk = dkeys, _dv = dvalues;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int g) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int g, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int group = Math.Max(1, heads / kvHeads);
             long head = (long)g * keyRows * dim;
@@ -600,8 +584,8 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
                     }
 
                     long row = ((long)h * rows + i) * dim;
-                    RowGradient<TV, TF>(reads.Q.Row(row, dim), reads.Keys.Plus(head), reads.Values.Plus(head), reads.Output.Row(row, dim), lse[(long)h * rows + i],
-                        reads.DOutput.Row(row, dim), _dq + row, _dk + head, _dv + head, start, end, dim, scale, variant.Softcap);
+                    RowGradient<TV, TF>(worker, reads.Q.Row(worker, row, dim), reads.Keys.Plus(head), reads.Values.Plus(head), reads.Output.Row(worker, row, dim), lse[(long)h * rows + i],
+                        reads.DOutput.Row(worker, row, dim), _dq + row, _dk + head, _dv + head, start, end, dim, scale, variant.Softcap);
                 }
             }
         }
@@ -617,14 +601,14 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
     // One row's gradients: P_c = e^(s_c - lse), dP_c = dO · v_c, dS_c = P_c (dP_c - Δ) (times the cap's slope), Δ = dO · O;
     // dv_c += P_c dO, dq += scale Σ dS_c k_c, dk_c += scale dS_c q, the keys in order.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void RowGradient<TV, TF>(float* q, RowsIn keys, RowsIn values, float* o, float lse, float* dO, float* dq, float* dk, float* dv, int start, int end,
+    private static void RowGradient<TV, TF>(CpuWorker worker, float* q, RowsIn keys, RowsIn values, float* o, float lse, float* dO, float* dq, float* dk, float* dv, int start, int end,
         int dim, float scale, float cap) where TV : unmanaged where TF : struct, IFloats<TV>
     {
         var delta = new DotTerms(dO, o);
         float d = Reduce16<TV, TF, DotTerms>(ref delta, dim);
         for (int c = start; c < end; c++)
         {
-            float* k = keys.Row((long)c * dim, dim), v = values.Row((long)c * dim, dim);
+            float* k = keys.Row(worker, (long)c * dim, dim), v = values.Row(worker, (long)c * dim, dim);
             var scoreTerms = new DotTerms(q, k);
             float s = Reduce16<TV, TF, DotTerms>(ref scoreTerms, dim) * scale, slope = 1f;
             if (cap > 0f)
@@ -747,34 +731,46 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
             bool sameBytes = cacheType is not null && source.Typed && source.Type.Description == cacheType.Description;
             TypedRanges ts = sameBytes ? default : new(source, 0, "KeyValueWrite");
             long unit = cacheType is null ? 1 : Math.Max(1, cacheType.Description.UnitValues), piece = Math.Max(unit, ChunkValues / unit * unit);
-            for (int h = 0; h < heads; h++)
+            // A worker for a typed source's ranges alone (float32's own words are read where they lie).
+            var worker = ts.Typed ? RentWorker() : null;
+            try
             {
-                long from = (long)h * steps * dim, to = (h * (long)capacity + start) * dim;
-                if (cacheType is not null && (to % unit != 0 || count % unit != 0 || (sameBytes && from % unit != 0)))
+                for (int h = 0; h < heads; h++)
                 {
-                    throw new NotSupportedException($"The CPU's KeyValueWrite writes a cache of {cacheType.Name} whole groups of {unit} values: rows of {dim} from row {start} are not.");
-                }
-
-                if (sameBytes)
-                {
-                    long bytes = cacheType!.ByteCount(count);
-                    Buffer.MemoryCopy((byte*)ws + cacheType.ByteCount(from), (byte*)wc + cacheType.ByteCount(to), bytes, bytes);
-                    continue;
-                }
-
-                for (long c = 0; c < count; c += piece)
-                {
-                    int length = (int)Math.Min(piece, count - c);
-                    var values = new ReadOnlySpan<float>(ts.At(ws, from + c, length) + from + c, length);
-                    if (cacheType is null)
+                    long from = (long)h * steps * dim, to = (h * (long)capacity + start) * dim;
+                    if (cacheType is not null && (to % unit != 0 || count % unit != 0 || (sameBytes && from % unit != 0)))
                     {
-                        values.CopyTo(new Span<float>(wc + to + c, length));
+                        throw new NotSupportedException($"The CPU's KeyValueWrite writes a cache of {cacheType.Name} whole groups of {unit} values: rows of {dim} from row {start} are not.");
                     }
-                    else
+
+                    if (sameBytes)
                     {
-                        // Each row rounded once as every device's cache write rounds it (a scaled row by its largest value).
-                        Generation.KeyValueLayouts.RoundRows(cacheType, values, new Span<byte>((byte*)wc + cacheType.ByteCount(to + c), (int)cacheType.ByteCount(length)));
+                        long bytes = cacheType!.ByteCount(count);
+                        Buffer.MemoryCopy((byte*)ws + cacheType.ByteCount(from), (byte*)wc + cacheType.ByteCount(to), bytes, bytes);
+                        continue;
                     }
+
+                    for (long c = 0; c < count; c += piece)
+                    {
+                        int length = (int)Math.Min(piece, count - c);
+                        var values = new ReadOnlySpan<float>(ts.At(worker!, ws, from + c, length) + from + c, length);
+                        if (cacheType is null)
+                        {
+                            values.CopyTo(new Span<float>(wc + to + c, length));
+                        }
+                        else
+                        {
+                            // Each row rounded once as every device's cache write rounds it (a scaled row by its largest value).
+                            Generation.KeyValueLayouts.RoundRows(cacheType, values, new Span<byte>((byte*)wc + cacheType.ByteCount(to + c), (int)cacheType.ByteCount(length)));
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (worker is not null)
+                {
+                    ReturnWorker(worker);
                 }
             }
         }

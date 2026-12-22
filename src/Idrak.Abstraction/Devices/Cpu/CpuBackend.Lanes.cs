@@ -2929,6 +2929,9 @@ internal sealed partial class CpuBackend
         RowPart gate, LaneInput xg, RowPart up, LaneInput xu, nint hidden) : IRangeBody
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
     {
+        // (Its items need no worker's buffers.)
+        void IRangeBody.Run(int from, int to, CpuWorker worker) => Run(from, to);
+
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         public void Run(int from, int to)
         {
@@ -3099,6 +3102,9 @@ internal sealed partial class CpuBackend
         RowPart p0, LaneInput x0, RowPart p1, LaneInput x1, RowPart p2, LaneInput x2) : IRangeBody
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
     {
+        // (Its items need no worker's buffers.)
+        void IRangeBody.Run(int from, int to, CpuWorker worker) => Run(from, to);
+
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         public void Run(int from, int to)
         {
@@ -8229,6 +8235,9 @@ internal sealed partial class CpuBackend
         where TI : struct, IInstructions
     {
         private readonly int xRow = plan.CodesRow(k), lRow = plan.LanesRow(k);
+
+        // (Its items need no worker's buffers.)
+        void IRangeBody.Run(int first, int last, CpuWorker worker) => Run(first, last);
 
         public void Run(int first, int last)
         {

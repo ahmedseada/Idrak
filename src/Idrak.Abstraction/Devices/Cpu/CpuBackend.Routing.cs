@@ -27,9 +27,10 @@ internal sealed unsafe partial class CpuBackend
                 counts.Clear();
                 var chosen = best.AsSpan(0, k);
                 var tp = new TypedRanges(probabilities, 0, "RouteTopK");          // a typed token's row read through its type
+                using var lease = LeaseWorker();
                 for (int i = 0; i < tokens; i++)
                 {
-                    float* row = tp.At(pp, (long)i * experts, experts) + (long)i * experts;
+                    float* row = tp.At(lease.Worker, pp, (long)i * experts, experts) + (long)i * experts;
                     int count = 0;
                     for (int e = 0; e < experts; e++)
                     {
@@ -110,7 +111,7 @@ internal sealed unsafe partial class CpuBackend
             {
                 var bounds = IndicesOf(offsets, po);
                 int step = ExpertStep(x, rows, k);
-                var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertGatedPair");
+                using var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertGatedPair");
                 for (int e = 0; e < experts.Length; e++)
                 {
                     var (first, count) = ExpertRows(bounds, e, rows);
@@ -139,7 +140,7 @@ internal sealed unsafe partial class CpuBackend
         {
             var bounds = IndicesOf(offsets, po);
             int step = ExpertStep(x, rows, k);
-            var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertMatMul");
+            using var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertMatMul");
             for (int e = 0; e < experts.Length; e++)
             {
                 var (first, count) = ExpertRows(bounds, e, rows);
@@ -166,7 +167,7 @@ internal sealed unsafe partial class CpuBackend
             fixed (float* px = D(x), po = D(offsets), ph = V(hidden), pg = gated)
             {
                 var bounds = IndicesOf(offsets, po);
-                var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertStoredGatedPair");
+                using var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertStoredGatedPair");
                 for (int e = 0; e < experts.Length; e++)
                 {
                     var (first, count) = ExpertRows(bounds, e, rows);
@@ -194,7 +195,7 @@ internal sealed unsafe partial class CpuBackend
         {
             var bounds = IndicesOf(offsets, po);
             int step = ExpertStep(x, rows, k);
-            var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertStoredMatMul");
+            using var tx = new TypedInput(x, px, 0, (long)step * k, "ExpertStoredMatMul");
             for (int e = 0; e < experts.Length; e++)
             {
                 var (first, count) = ExpertRows(bounds, e, rows);
@@ -280,7 +281,8 @@ internal sealed unsafe partial class CpuBackend
         {
             // Each output's sum started from its bias, as MatMulBias does: a cold expert computed by a layer of its own
             // gives the grouped product's bits.
-            float* pbias = bias is null ? null : new TypedInput(bias, wb, 3, n, "the experts' product").Range(0, n);
+            using var tbias = bias is null ? default : new TypedInput(bias, wb, 3, n, "the experts' product");
+            float* pbias = bias is null ? null : tbias.Range(0, n);
             Product(a, pw, pbias, c, 1, rows, n, k, false, false, 0f, bType: NativeFloats(w) ? null : TypedB(w, "the experts' product"));
         }
     }

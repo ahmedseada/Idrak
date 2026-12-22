@@ -272,8 +272,8 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wx = D(x), wy = D(y))
         {
             // A typed output written through its type a chunk (whole groups of its blocks) at a time (TypedInOut.Into).
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "Unary");
-            var ty = new TypedInOut(y, wy, 0, ChunkValues, "Unary");
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "Unary");
+            using var ty = new TypedInOut(y, wy, 0, ChunkValues, "Unary");
             for (long i = 0, step = tx.Typed || ty.Typed ? ty.Piece(ChunkValues) : Math.Max(1, n); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -317,7 +317,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), wy = D(y), wdy = D(dy), pdx = V(dx))
         {
-            TypedInput tx = new(x, wx, 0, ChunkValues, "UnaryBackward"), ty = new(y, wy, 1, ChunkValues, "UnaryBackward"), tdy = new(dy, wdy, 2, ChunkValues, "UnaryBackward");
+            using TypedInput tx = new(x, wx, 0, ChunkValues, "UnaryBackward"), ty = new(y, wy, 1, ChunkValues, "UnaryBackward"), tdy = new(dy, wdy, 2, ChunkValues, "UnaryBackward");
             for (long i = 0, step = Step(n, tx.Typed || ty.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -359,8 +359,8 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wa = D(a), wb = D(b), wc = D(c))
         {
-            TypedInput ta = new(a, wa, 0, ChunkValues, "Binary"), tb = new(b, wb, 1, ChunkValues, "Binary");
-            var tc = new TypedInOut(c, wc, 0, ChunkValues, "Binary");              // a typed output written through its type
+            using TypedInput ta = new(a, wa, 0, ChunkValues, "Binary"), tb = new(b, wb, 1, ChunkValues, "Binary");
+            using var tc = new TypedInOut(c, wc, 0, ChunkValues, "Binary");              // a typed output written through its type
             for (long i = 0, step = ta.Typed || tb.Typed || tc.Typed ? tc.Piece(ChunkValues) : Math.Max(1, n); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -384,7 +384,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wa = D(a), wb = D(b), wdy = D(dy), pda = da is null ? null : V(da), pdb = db is null ? null : V(db))
         {
-            TypedInput ta = new(a, wa, 0, ChunkValues, "ExtremumBackward"), tb = new(b, wb, 1, ChunkValues, "ExtremumBackward"), tdy = new(dy, wdy, 2, ChunkValues, "ExtremumBackward");
+            using TypedInput ta = new(a, wa, 0, ChunkValues, "ExtremumBackward"), tb = new(b, wb, 1, ChunkValues, "ExtremumBackward"), tdy = new(dy, wdy, 2, ChunkValues, "ExtremumBackward");
             for (long i = 0, step = Step(n, ta.Typed || tb.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -431,7 +431,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), py = V(y))
         {
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "Pow");
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "Pow");
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -467,7 +467,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), wdy = D(dy), pdx = V(dx))
         {
-            TypedInput tx = new(x, wx, 0, ChunkValues, "PowBackward"), tdy = new(dy, wdy, 1, ChunkValues, "PowBackward");
+            using TypedInput tx = new(x, wx, 0, ChunkValues, "PowBackward"), tdy = new(dy, wdy, 1, ChunkValues, "PowBackward");
             for (long i = 0, step = Step(n, tx.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -504,7 +504,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), py = V(y))
         {
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "Clamp");
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "Clamp");
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -534,7 +534,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), wdy = D(dy), pdx = V(dx))
         {
-            TypedInput tx = new(x, wx, 0, ChunkValues, "ClampBackward"), tdy = new(dy, wdy, 1, ChunkValues, "ClampBackward");
+            using TypedInput tx = new(x, wx, 0, ChunkValues, "ClampBackward"), tdy = new(dy, wdy, 1, ChunkValues, "ClampBackward");
             for (long i = 0, step = Step(n, tx.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -569,7 +569,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), py = V(y))
         {
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "LeakyRelu");
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "LeakyRelu");
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -602,7 +602,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), wdy = D(dy), pdx = V(dx))
         {
-            TypedInput tx = new(x, wx, 0, ChunkValues, "LeakyReluBackward"), tdy = new(dy, wdy, 1, ChunkValues, "LeakyReluBackward");
+            using TypedInput tx = new(x, wx, 0, ChunkValues, "LeakyReluBackward"), tdy = new(dy, wdy, 1, ChunkValues, "LeakyReluBackward");
             for (long i = 0, step = Step(n, tx.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -636,7 +636,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wc = D(condition), wa = D(a), wb = D(b), py = V(y))
         {
-            TypedInput tc = new(condition, wc, 0, ChunkValues, "Where"), ta = new(a, wa, 1, ChunkValues, "Where"), tb = new(b, wb, 2, ChunkValues, "Where");
+            using TypedInput tc = new(condition, wc, 0, ChunkValues, "Where"), ta = new(a, wa, 1, ChunkValues, "Where"), tb = new(b, wb, 2, ChunkValues, "Where");
             for (long i = 0, step = Step(n, tc.Typed || ta.Typed || tb.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -660,7 +660,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wc = D(condition), wdy = D(dy), pda = da is null ? null : V(da), pdb = db is null ? null : V(db))
         {
-            TypedInput tc = new(condition, wc, 0, ChunkValues, "WhereBackward"), tdy = new(dy, wdy, 1, ChunkValues, "WhereBackward");
+            using TypedInput tc = new(condition, wc, 0, ChunkValues, "WhereBackward"), tdy = new(dy, wdy, 1, ChunkValues, "WhereBackward");
             for (long i = 0, step = Step(n, tc.Typed || tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -706,8 +706,8 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), wy = D(y))
         {
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "Affine");
-            var ty = new TypedInOut(y, wy, 0, ChunkValues, "Affine");              // a typed output written through its type
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "Affine");
+            using var ty = new TypedInOut(y, wy, 0, ChunkValues, "Affine");              // a typed output written through its type
             for (long i = 0, step = tx.Typed || ty.Typed ? ty.Piece(ChunkValues) : Math.Max(1, n); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -739,7 +739,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), py = V(y))
         {
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "Axpy");
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "Axpy");
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -769,7 +769,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wa = D(a), wb = D(b), pc = V(c))
         {
-            TypedInput ta = new(a, wa, 0, ChunkValues, "MulAdd"), tb = new(b, wb, 1, ChunkValues, "MulAdd");
+            using TypedInput ta = new(a, wa, 0, ChunkValues, "MulAdd"), tb = new(b, wb, 1, ChunkValues, "MulAdd");
             for (long i = 0, step = Step(n, ta.Typed || tb.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -796,7 +796,8 @@ internal sealed unsafe partial class CpuBackend
             double value;
             fixed (float* ws = D(s))
             {
-                ReadDoubles(s, ws, 0, 1, &value);
+                using var lease = LeaseWorker();
+                ReadDoubles(lease.Worker, s, ws, 0, 1, &value);
             }
 
             Elements64(CpuLaneSites.AddBroadcastScalarFloat64, Map64.AddScalar, 0, y, null, y, n, scale, value);
@@ -805,7 +806,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* ws = D(s), py = V(y))
         {
-            var ts = new TypedInput(s, ws, 0, 1, "AddBroadcastScalar");
+            using var ts = new TypedInput(s, ws, 0, 1, "AddBroadcastScalar");
             Elements(CpuLaneSites.AddBroadcastScalar, new AxpyScalarMap(py, scale, *ts.Range(0, 1), n), n);
         }
     }
@@ -826,7 +827,7 @@ internal sealed unsafe partial class CpuBackend
         var py = V(y);
         fixed (float* wx = D(x))
         {
-            var tx = new TypedInput(x, wx, 0, 1, "AxpyAt");
+            using var tx = new TypedInput(x, wx, 0, 1, "AxpyAt");
             py[offset] = MathF.FusedMultiplyAdd(alpha, *tx.Range(0, 1), py[offset]);
         }
     }
@@ -841,7 +842,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x), py = V(y))
         {
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "InvSqrt");
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "InvSqrt");
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -868,7 +869,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wg = D(gate), wu = D(up), py = V(y))
         {
-            TypedInput tg = new(gate, wg, 0, ChunkValues, "GatedActivation"), tu = new(up, wu, 1, ChunkValues, "GatedActivation");
+            using TypedInput tg = new(gate, wg, 0, ChunkValues, "GatedActivation"), tu = new(up, wu, 1, ChunkValues, "GatedActivation");
             for (long i = 0, step = Step(n, tg.Typed || tu.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -920,7 +921,7 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wg = D(gate), wu = D(up), wdy = D(dy), pdg = (flags & 1) != 0 ? V(dgate) : null, pdu = (flags & 2) != 0 ? V(dup) : null)
         {
-            TypedInput tg = new(gate, wg, 0, ChunkValues, "GatedActivationBackward"), tu = new(up, wu, 1, ChunkValues, "GatedActivationBackward"),
+            using TypedInput tg = new(gate, wg, 0, ChunkValues, "GatedActivationBackward"), tu = new(up, wu, 1, ChunkValues, "GatedActivationBackward"),
                 tdy = new(dy, wdy, 2, ChunkValues, "GatedActivationBackward");
             for (long i = 0, step = Step(n, tg.Typed || tu.Typed || tdy.Typed); i < n; i += step)
             {
@@ -1002,7 +1003,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wx = D(x), py = V(y))
         {
-            var tx = new TypedInput(x, wx, 0, ChunkValues, "Dropout");
+            using var tx = new TypedInput(x, wx, 0, ChunkValues, "Dropout");
             for (long i = 0, step = Step(n, tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -1015,7 +1016,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wdy = D(dy), pdx = V(dx))
         {
-            var tdy = new TypedInput(dy, wdy, 0, ChunkValues, "DropoutBackward");
+            using var tdy = new TypedInput(dy, wdy, 0, ChunkValues, "DropoutBackward");
             for (long i = 0, step = Step(n, tdy.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -1028,7 +1029,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wr = D(residual), wx = D(x), py = V(output))
         {
-            TypedInput tr = new(residual, wr, 0, ChunkValues, "AddDropout"), tx = new(x, wx, 1, ChunkValues, "AddDropout");
+            using TypedInput tr = new(residual, wr, 0, ChunkValues, "AddDropout"), tx = new(x, wx, 1, ChunkValues, "AddDropout");
             for (long i = 0, step = Step(n, tr.Typed || tx.Typed); i < n; i += step)
             {
                 long e = Math.Min(n, i + step);
@@ -1073,8 +1074,8 @@ internal sealed unsafe partial class CpuBackend
         // through their types a chunk at a time (TypedInOut).
         fixed (float* wp = D(p), wg = D(g), wv = v is null ? null : D(v))
         {
-            TypedInOut tp = new(p, wp, 0, ChunkValues, "SgdStep"), tv = v is null ? default : new(v, wv, 1, ChunkValues, "SgdStep");
-            var tg = new TypedInput(g, wg, 0, ChunkValues, "SgdStep");
+            using TypedInOut tp = new(p, wp, 0, ChunkValues, "SgdStep"), tv = v is null ? default : new(v, wv, 1, ChunkValues, "SgdStep");
+            using var tg = new TypedInput(g, wg, 0, ChunkValues, "SgdStep");
             long step = tp.Typed || tv.Typed || tg.Typed ? Math.Min(tp.Piece(ChunkValues), tv.Piece(ChunkValues)) : Math.Max(1, n);
             for (long i = 0; i < n; i += step)
             {
@@ -1118,8 +1119,8 @@ internal sealed unsafe partial class CpuBackend
         // through their types a chunk at a time (TypedInOut).
         fixed (float* wp = D(p), wg = D(g), wm = D(m), wv = D(v))
         {
-            TypedInOut tp = new(p, wp, 0, ChunkValues, "AdamStep"), tm = new(m, wm, 1, ChunkValues, "AdamStep"), tv = new(v, wv, 2, ChunkValues, "AdamStep");
-            var tg = new TypedInput(g, wg, 0, ChunkValues, "AdamStep");
+            using TypedInOut tp = new(p, wp, 0, ChunkValues, "AdamStep"), tm = new(m, wm, 1, ChunkValues, "AdamStep"), tv = new(v, wv, 2, ChunkValues, "AdamStep");
+            using var tg = new TypedInput(g, wg, 0, ChunkValues, "AdamStep");
             long step = tp.Typed || tm.Typed || tv.Typed || tg.Typed ? Math.Min(tp.Piece(ChunkValues), Math.Min(tm.Piece(ChunkValues), tv.Piece(ChunkValues))) : Math.Max(1, n);
             for (long i = 0; i < n; i += step)
             {
@@ -1162,7 +1163,8 @@ internal sealed unsafe partial class CpuBackend
         float s;
         fixed (float* w = D(sumSquares))
         {
-            s = *new TypedInput(sumSquares, w, 0, 1, "ClipFactor").Range(0, 1);
+            using var ts = new TypedInput(sumSquares, w, 0, 1, "ClipFactor");
+            s = *ts.Range(0, 1);
         }
 
         V(factor)[0] = s > 0f ? MathF.Min(1f, maxNorm / MathF.Sqrt(s)) : 1f;
@@ -1190,7 +1192,8 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x))
         {
-            V(result)[0] = scale * ChunkedSum(new TypedInput(x, wx, 0, SumChunk, "Sum"), n, squares: false);
+            using var tx = new TypedInput(x, wx, 0, SumChunk, "Sum");
+            V(result)[0] = scale * ChunkedSum(tx, n, squares: false);
         }
     }
 
@@ -1210,7 +1213,8 @@ internal sealed unsafe partial class CpuBackend
 
         fixed (float* wx = D(x))
         {
-            V(total)[0] += ChunkedSum(new TypedInput(x, wx, 0, SumChunk, "SumSquares"), n, squares: true);
+            using var tx = new TypedInput(x, wx, 0, SumChunk, "SumSquares");
+            V(total)[0] += ChunkedSum(tx, n, squares: true);
         }
     }
 
@@ -1252,7 +1256,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _sums = sums;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int c) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int c, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long start = c * (long)SumChunk;
             nint length = (nint)Math.Min(SumChunk, n - start);

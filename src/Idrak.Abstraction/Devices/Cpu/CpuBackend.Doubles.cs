@@ -255,25 +255,10 @@ internal sealed unsafe partial class CpuBackend
     // Whether any of an operation's inputs holds values that need float64.
     private static bool Wide(Storage? a, Storage? b = null) => a is { Typed: true } && WideValues(a.Type) || b is { Typed: true } && WideValues(b.Type);
 
-    [ThreadStatic]
-    private static double[]?[]? t_doubles;
-
-    // A pinned float64 buffer of the thread's (slot 0 to 7: 3 is ReadDoubles' own) holding at least `count` values.
-    private static double* DoubleBuffer(int slot, long count)
-    {
-        var buffers = t_doubles ??= new double[8][];
-        var buffer = buffers[slot];
-        if (buffer is null || buffer.Length < count)
-        {
-            buffers[slot] = buffer = GC.AllocateUninitializedArray<double>((int)Math.Max(count, ChunkValues), pinned: true);
-        }
-
-        return (double*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(buffer));
-    }
-
     // Values [first, + count) of an input (its words at `words`) as float64 into `into`: float32's own exactly, any other
-    // type through its type's float64 read (from the unit holding the first).
-    private static void ReadDoubles(Storage s, float* words, long first, int count, double* into)
+    // type through its type's float64 read (from the unit holding the first; a range from inside a unit through the
+    // worker's float64 slot 3).
+    private static void ReadDoubles(CpuWorker worker, Storage s, float* words, long first, int count, double* into)
     {
         if (!s.Typed)
         {
@@ -295,7 +280,7 @@ internal sealed unsafe partial class CpuBackend
             return;
         }
 
-        double* temp = DoubleBuffer(3, total);
+        double* temp = worker.Doubles(3, total);
         type.Read(bytes, new Span<double>(temp, total));
         new ReadOnlySpan<double>(temp + (first - start), count).CopyTo(new Span<double>(into, count));
     }
@@ -443,25 +428,27 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wx = D(x), wb = b is null ? null : D(b), wc = c is null ? null : D(c), wd = d is null ? null : D(d), wy = D(y))
         {
+            using var lease = LeaseWorker();
+            var worker = lease.Worker;
             for (long i = 0; i < n; i += ChunkValues)
             {
                 int count = (int)Math.Min(ChunkValues, n - i);
-                double* pa = DoubleBuffer(0, count), pb = b is null ? null : DoubleBuffer(1, count), py = DoubleBuffer(2, count);
-                double* pc = c is null ? null : DoubleBuffer(4, count), pd = d is null ? null : DoubleBuffer(5, count);
-                ReadDoubles(x, wx, i, count, pa);
+                double* pa = worker.Doubles(0, count), pb = b is null ? null : worker.Doubles(1, count), py = worker.Doubles(2, count);
+                double* pc = c is null ? null : worker.Doubles(4, count), pd = d is null ? null : worker.Doubles(5, count);
+                ReadDoubles(worker, x, wx, i, count, pa);
                 if (b is not null)
                 {
-                    ReadDoubles(b, wb, i, count, pb);
+                    ReadDoubles(worker, b, wb, i, count, pb);
                 }
 
                 if (c is not null)
                 {
-                    ReadDoubles(c, wc, i, count, pc);
+                    ReadDoubles(worker, c, wc, i, count, pc);
                 }
 
                 if (d is not null)
                 {
-                    ReadDoubles(d, wd, i, count, pd);
+                    ReadDoubles(worker, d, wd, i, count, pd);
                 }
 
                 var run = new Map64Run(kind, op, pa, pb, py, count, alpha, beta, pc, pd);
@@ -480,11 +467,13 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wa = D(a), wv = D(v), wc = D(c))
         {
-            double* vector = DoubleBuffer(1, Math.Max(1, cols)), row = DoubleBuffer(0, Math.Max(1, cols));
-            ReadDoubles(v, wv, 0, cols, vector);
+            using var lease = LeaseWorker();
+            var worker = lease.Worker;
+            double* vector = worker.Doubles(1, Math.Max(1, cols)), row = worker.Doubles(0, Math.Max(1, cols));
+            ReadDoubles(worker, v, wv, 0, cols, vector);
             for (int r = 0; r < rows; r++)
             {
-                ReadDoubles(a, wa, (long)r * cols, cols, row);
+                ReadDoubles(worker, a, wa, (long)r * cols, cols, row);
                 for (int j = 0; j < cols; j++)
                 {
                     double sum = row[j] + vector[j];
@@ -501,11 +490,13 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wx = D(x), wy = D(y))
         {
-            double* sums = DoubleBuffer(1, Math.Max(1, cols)), row = DoubleBuffer(0, Math.Max(1, cols));
+            using var lease = LeaseWorker();
+            var worker = lease.Worker;
+            double* sums = worker.Doubles(1, Math.Max(1, cols)), row = worker.Doubles(0, Math.Max(1, cols));
             new Span<double>(sums, cols).Clear();
             for (int r = 0; r < rows; r++)
             {
-                ReadDoubles(x, wx, offset + (long)r * ld, cols, row);
+                ReadDoubles(worker, x, wx, offset + (long)r * ld, cols, row);
                 for (int j = 0; j < cols; j++)
                 {
                     sums[j] += row[j];
@@ -522,11 +513,13 @@ internal sealed unsafe partial class CpuBackend
         double total = 0;
         fixed (float* wx = D(x))
         {
+            using var lease = LeaseWorker();
+            var worker = lease.Worker;
             for (long i = 0; i < n; i += SumChunk)
             {
                 int count = (int)Math.Min(SumChunk, n - i);
-                double* pa = DoubleBuffer(0, count);
-                ReadDoubles(x, wx, i, count, pa);
+                double* pa = worker.Doubles(0, count);
+                ReadDoubles(worker, x, wx, i, count, pa);
                 var run = new Sum64Run(pa, count, squares);
                 run.Run(ChosenLanes(squares ? CpuLaneSites.SumSquaresFloat64 : CpuLaneSites.SumFloat64, SizeClass(count), 0, ref run));
                 total += run.Result;
@@ -616,9 +609,11 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wa = D(a), wb = D(b), wc = D(c))
         {
             int rowsAt = Math.Max(1, ChunkValues / Math.Max(1, n)), kAt = Math.Max(1, ChunkValues / Math.Max(1, n));
-            double* acc = DoubleBuffer(2, (long)Math.Min(rowsAt, m) * n);
-            double* bBlock = DoubleBuffer(1, (long)Math.Min(kAt, k) * n);
-            double* aBlock = DoubleBuffer(0, (long)Math.Min(rowsAt, m) * Math.Min(kAt, k));
+            using var lease = LeaseWorker();
+            var worker = lease.Worker;
+            double* acc = worker.Doubles(2, (long)Math.Min(rowsAt, m) * n);
+            double* bBlock = worker.Doubles(1, (long)Math.Min(kAt, k) * n);
+            double* aBlock = worker.Doubles(0, (long)Math.Min(rowsAt, m) * Math.Min(kAt, k));
             for (int matrix = 0; matrix < batch; matrix++)
             {
                 for (int i0 = 0; i0 < m; i0 += rowsAt)
@@ -631,7 +626,7 @@ internal sealed unsafe partial class CpuBackend
                     }
                     else
                     {
-                        ReadDoubles(c, wc, at, rows * n, acc);
+                        ReadDoubles(worker, c, wc, at, rows * n, acc);
                         for (int j = 0; j < rows * n; j++)
                         {
                             acc[j] *= beta;
@@ -647,12 +642,12 @@ internal sealed unsafe partial class CpuBackend
                             {
                                 for (int j = 0; j < n; j++)
                                 {
-                                    ReadDoubles(b, wb, ((long)matrix * n + j) * k + k0 + kk, 1, bBlock + (long)kk * n + j);
+                                    ReadDoubles(worker, b, wb, ((long)matrix * n + j) * k + k0 + kk, 1, bBlock + (long)kk * n + j);
                                 }
                             }
                             else
                             {
-                                ReadDoubles(b, wb, ((long)matrix * k + k0 + kk) * n, n, bBlock + (long)kk * n);
+                                ReadDoubles(worker, b, wb, ((long)matrix * k + k0 + kk) * n, n, bBlock + (long)kk * n);
                             }
                         }
 
@@ -663,12 +658,12 @@ internal sealed unsafe partial class CpuBackend
                             {
                                 for (int kk = 0; kk < kc; kk++)
                                 {
-                                    ReadDoubles(a, wa, ((long)matrix * k + k0 + kk) * m + i0 + r, 1, aRow + kk);
+                                    ReadDoubles(worker, a, wa, ((long)matrix * k + k0 + kk) * m + i0 + r, 1, aRow + kk);
                                 }
                             }
                             else
                             {
-                                ReadDoubles(a, wa, ((long)matrix * m + i0 + r) * k + k0, kc, aRow);
+                                ReadDoubles(worker, a, wa, ((long)matrix * m + i0 + r) * k + k0, kc, aRow);
                             }
 
                             var run = new RowProduct64(aRow, bBlock, acc + (long)r * n, n, kc);

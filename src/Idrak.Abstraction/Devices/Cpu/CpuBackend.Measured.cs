@@ -311,16 +311,20 @@ internal sealed partial class CpuBackend
         public TK Kernel;
         public nint First;
 
+        // (Its elements read their inputs where they lie: no worker's buffer.)
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        public void Run(int first, int last) => Steps<TK, TV, TF>(ref Kernel, First + first, First + last);
+        public void Run(int first, int last, CpuWorker worker) => Steps<TK, TV, TF>(ref Kernel, First + first, First + last);
     }
 
     // ------------------------------------------------------------------ kernels a row at a time
 
-    /// <summary>A kernel a row at a time (a row's reductions and its outputs), and its outputs moved to scratch for measuring.</summary>
+    /// <summary>
+    /// A kernel a row at a time (a row's reductions and its outputs) on the worker running the row (its buffers: a typed
+    /// input's ranges, working rows, an attention row's scores), and its outputs moved to scratch for measuring.
+    /// </summary>
     internal interface IRowKernel
     {
-        void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>;
+        void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>;
 
         void Redirect(ref Scratch scratch);
     }
@@ -375,9 +379,17 @@ internal sealed partial class CpuBackend
         int threads = ComputeResources.MaxCpuThreads, rows = end - first;
         if (threads <= 1 || rows == 1 || rows * cost < ParallelThreshold)
         {
-            for (int r = first; r < end; r++)
+            var worker = RentWorker();
+            try
             {
-                kernel.Row<TV, TF>(r);
+                for (int r = first; r < end; r++)
+                {
+                    kernel.Row<TV, TF>(r, worker);
+                }
+            }
+            finally
+            {
+                ReturnWorker(worker);
             }
 
             return;
@@ -396,11 +408,11 @@ internal sealed partial class CpuBackend
         public int First;
 
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        public void Run(int first, int last)
+        public void Run(int first, int last, CpuWorker worker)
         {
             for (int r = First + first; r < First + last; r++)
             {
-                Kernel.Row<TV, TF>(r);
+                Kernel.Row<TV, TF>(r, worker);
             }
         }
     }

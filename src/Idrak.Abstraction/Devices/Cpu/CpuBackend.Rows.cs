@@ -89,7 +89,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wx = D(x), py = V(y))
         {
             int step = RowStep(rows, cols, !NativeFloats(x));
-            var tx = new TypedInput(x, wx, 0, (long)step * cols, "Softmax");
+            using var tx = new TypedInput(x, wx, 0, (long)step * cols, "Softmax");
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
@@ -103,7 +103,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV> =>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV> =>
             SoftmaxRow<TV, TF>(x + (long)r * cols, _y + (long)r * cols, cols, log);
 
         public void Redirect(ref Scratch scratch) => _y = scratch.Take((long)rows * cols);
@@ -115,7 +115,7 @@ internal sealed unsafe partial class CpuBackend
         {
             int masks = Math.Max(1, maskRows);
             int step = RowStep(rows, cols, !NativeFloats(x));
-            TypedInput tx = new(x, wx, 0, (long)step * cols, "ScaleMaskSoftmax"), tm = mask is null ? default : new(mask, wm, 1, (long)masks * cols, "ScaleMaskSoftmax");
+            using TypedInput tx = new(x, wx, 0, (long)step * cols, "ScaleMaskSoftmax"), tm = mask is null ? default : new(mask, wm, 1, (long)masks * cols, "ScaleMaskSoftmax");
             float* pm = mask is null ? null : tm.Range(0, (long)masks * cols);
             for (int r = 0; r < rows; r += step)
             {
@@ -131,7 +131,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             float* row = _y + (long)r * cols;
             var scaled = new ScaleMaskMap(x + (long)r * cols, mask == null ? null : mask + (long)(r % maskRows) * cols, row, scale);
@@ -147,7 +147,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wy = D(y), wdy = D(dy), pdx = V(dx))
         {
             int step = RowStep(rows, cols, !NativeFloats(y) || !NativeFloats(dy));
-            TypedInput ty = new(y, wy, 0, (long)step * cols, "SoftmaxBackward"), tdy = new(dy, wdy, 1, (long)step * cols, "SoftmaxBackward");
+            using TypedInput ty = new(y, wy, 0, (long)step * cols, "SoftmaxBackward"), tdy = new(dy, wdy, 1, (long)step * cols, "SoftmaxBackward");
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
@@ -163,7 +163,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _dx = dx;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             float s;
@@ -231,7 +231,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wx = D(x), py = V(y), pi = V(inv))
         {
             int step = RowStep(rows, cols, !NativeFloats(x));
-            var tx = new TypedInput(x, wx, 0, (long)step * cols, "RmsNorm");
+            using var tx = new TypedInput(x, wx, 0, (long)step * cols, "RmsNorm");
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
@@ -250,7 +250,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wx = D(x), wg = D(gain), py = V(y))
         {
             int step = RowStep(rows, cols, !NativeFloats(x));
-            TypedInput tx = new(x, wx, 0, (long)step * cols, "RmsNormAffine"), tg = new(gain, wg, 1, cols, "RmsNormAffine");
+            using TypedInput tx = new(x, wx, 0, (long)step * cols, "RmsNormAffine"), tg = new(gain, wg, 1, cols, "RmsNormAffine");
             float* pg = tg.Range(0, cols);
             for (int r = 0; r < rows; r += step)
             {
@@ -270,7 +270,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wa = D(a), wb = D(b), ps = V(sum), wg = D(gain), py = V(y))
         {
             int step = RowStep(rows, cols, !NativeFloats(a) || !NativeFloats(b));
-            TypedInput ta = new(a, wa, 0, (long)step * cols, "AddRmsNormAffine"), tb = new(b, wb, 1, (long)step * cols, "AddRmsNormAffine"),
+            using TypedInput ta = new(a, wa, 0, (long)step * cols, "AddRmsNormAffine"), tb = new(b, wb, 1, (long)step * cols, "AddRmsNormAffine"),
                 tg = new(gain, wg, 2, cols, "AddRmsNormAffine");
             float* pg = tg.Range(0, cols);
             for (int r = 0; r < rows; r += step)
@@ -309,7 +309,7 @@ internal sealed unsafe partial class CpuBackend
             fixed (float* wa = D(a), wb = b is null ? null : D(b), ps = sum is null ? null : V(sum), py = V(y))
             {
                 int step = RowStep(rows, cols, !NativeFloats(a) || b is not null && !NativeFloats(b));
-                TypedInput ta = new(a, wa, 0, (long)step * cols, operation.Name), tb = b is null ? default : new(b, wb, 1, (long)step * cols, operation.Name);
+                using TypedInput ta = new(a, wa, 0, (long)step * cols, operation.Name), tb = b is null ? default : new(b, wb, 1, (long)step * cols, operation.Name);
                 for (int r = 0; r < rows; r += step)
                 {
                     int e = Math.Min(rows, r + step);
@@ -330,7 +330,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y, _sum = sum;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             float* source = x + at;
@@ -375,7 +375,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y, _sum = sum, _inv = inv;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             float* source = x + at;
@@ -413,7 +413,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wdy = D(dy), wy = D(y), pi = V(inv), pdx = V(dx))
         {
             int step = RowStep(rows, cols, !NativeFloats(dy) || !NativeFloats(y));
-            TypedInput tdy = new(dy, wdy, 0, (long)step * cols, "RmsNormBackward"), ty = new(y, wy, 1, (long)step * cols, "RmsNormBackward");
+            using TypedInput tdy = new(dy, wdy, 0, (long)step * cols, "RmsNormBackward"), ty = new(y, wy, 1, (long)step * cols, "RmsNormBackward");
             for (int r = 0; r < rows; r += step)
             {
                 int e = Math.Min(rows, r + step);
@@ -429,7 +429,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _dx = dx;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             var terms = new DotTerms(dy + at, y + at);
@@ -466,7 +466,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wx = D(x), wg = D(gamma), wb = D(beta), py = V(y), ps = stats is null ? null : V(stats))
         {
             int step = RowStep(rows, cols, !NativeFloats(x));
-            TypedInput tx = new(x, wx, 0, (long)step * cols, "LayerNorm"), tg = new(gamma, wg, 1, cols, "LayerNorm"), tb = new(beta, wb, 2, cols, "LayerNorm");
+            using TypedInput tx = new(x, wx, 0, (long)step * cols, "LayerNorm"), tg = new(gamma, wg, 1, cols, "LayerNorm"), tb = new(beta, wb, 2, cols, "LayerNorm");
             float* pg = tg.Range(0, cols), pb = tb.Range(0, cols);
             for (int r = 0; r < rows; r += step)
             {
@@ -506,7 +506,7 @@ internal sealed unsafe partial class CpuBackend
             fixed (float* wx = D(x), py = V(y), ps = stats is null ? null : V(stats))
             {
                 int step = RowStep(rows, cols, !NativeFloats(x));
-                var tx = new TypedInput(x, wx, 0, (long)step * cols, "LayerNorm");
+                using var tx = new TypedInput(x, wx, 0, (long)step * cols, "LayerNorm");
                 for (int r = 0; r < rows; r += step)
                 {
                     int e = Math.Min(rows, r + step);
@@ -525,7 +525,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y, _stats = stats;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             var (mean, inv) = MeanInverse<TV, TF>(x + at, cols, eps);
@@ -574,7 +574,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y, _stats = stats;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             var (mean, inv) = MeanInverse<TV, TF>(x + at, cols, eps);
@@ -612,7 +612,7 @@ internal sealed unsafe partial class CpuBackend
         {
             bool typed = !NativeFloats(x) || !NativeFloats(dy);
             int step = RowStep(rows, cols, typed);
-            TypedInput tg = new(gamma, wg, 0, cols, "LayerNormBackward"), tdy = new(dy, wdy, 1, (long)step * cols, "LayerNormBackward"),
+            using TypedInput tg = new(gamma, wg, 0, cols, "LayerNormBackward"), tdy = new(dy, wdy, 1, (long)step * cols, "LayerNormBackward"),
                 tx = new(x, wx, 2, (long)step * cols, "LayerNormBackward");
             float* pg = tg.Range(0, cols);
             if (pdx != null)
@@ -636,9 +636,10 @@ internal sealed unsafe partial class CpuBackend
                 return;
             }
 
-            // A typed x or dy: its rows a chunk at a time, each column's sums carried in the thread's working rows from
-            // one chunk to the next (the same terms in the same order), then added to the gradients.
-            float* sumG = WorkRow(0, cols), sumB = WorkRow(1, cols);
+            // A typed x or dy: its rows a chunk at a time, each column's sums carried in the working rows of a worker rented
+            // for the call from one chunk to the next (the same terms in the same order), then added to the gradients.
+            using var lease = LeaseWorker();
+            float* sumG = lease.Worker.WorkRow(0, cols), sumB = lease.Worker.WorkRow(1, cols);
             new Span<float>(sumG, cols).Clear();
             new Span<float>(sumB, cols).Clear();
             for (int r = 0; r < rows; r += step)
@@ -670,7 +671,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _dx = dx;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             float mean = stats[r], inv = stats[rows + r];
@@ -772,7 +773,7 @@ internal sealed unsafe partial class CpuBackend
         fixed (float* wx = D(x), py = V(y), pc = D(cos), ps = D(sin), pp = D(positions))
         {
             int step = RowStep(rows, dim, !NativeFloats(x));
-            var tx = new TypedInput(x, wx, 0, (long)step * dim, "Rope");
+            using var tx = new TypedInput(x, wx, 0, (long)step * dim, "Rope");
             var ids = IndicesOf(positions, pp);
             TypedRanges tc = new(cos, 0, "Rope"), ts = new(sin, 1, "Rope");
             for (int r = 0; r < rows; r += step)
@@ -803,8 +804,8 @@ internal sealed unsafe partial class CpuBackend
                 return;
             }
 
-            float* pg = new TypedInput(gain, wg, 1, cols, "RmsNormRope").Range(0, cols);
-            norm.Run(new FloatVector(pg));
+            using var tg = new TypedInput(gain, wg, 1, cols, "RmsNormRope");
+            norm.Run(new FloatVector(tg.Range(0, cols)));
         }
     }
 
@@ -817,7 +818,7 @@ internal sealed unsafe partial class CpuBackend
             fixed (float* wx = D(x), pc = D(cos), ps = D(sin), pp = D(positions), py = V(y))
             {
                 int step = RowStep(rows, cols, !NativeFloats(x));
-                var tx = new TypedInput(x, wx, 0, (long)step * cols, "RmsNormRope");
+                using var tx = new TypedInput(x, wx, 0, (long)step * cols, "RmsNormRope");
                 var ids = IndicesOf(positions, pp);
                 TypedRanges tc = new(cos, 0, "RmsNormRope"), ts = new(sin, 1, "RmsNormRope");
                 for (int r = 0; r < rows; r += step)
@@ -842,7 +843,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * stride;
             float* source = x + at, target = _y + at;
@@ -856,7 +857,7 @@ internal sealed unsafe partial class CpuBackend
 
             int step = r / heads % steps;
             long position = positions[step];
-            float* c = tc.At(cos, position * half, half) + position * half, s = ts.At(sin, position * half, half) + position * half;
+            float* c = tc.At(worker, cos, position * half, half) + position * half, s = ts.At(worker, sin, position * half, half) + position * half;
             if (interleaved)
             {
                 for (int p = 0; p < half; p++)
@@ -928,9 +929,8 @@ internal sealed unsafe partial class CpuBackend
             var user = new HeadGainQ(run, gainK, (byte*)wgk);
             if (NativeFloats(gainQ) && NativeFloats(gainK) || !WithVector(gainQ, (byte*)wgq, ref user))
             {
-                float* pgq = new TypedInput(gainQ, wgq, 0, cols, "NormRopeHeads").Range(0, cols);
-                float* pgk = new TypedInput(gainK, wgk, 1, cols, "NormRopeHeads").Range(0, cols);
-                run.Rows(new FloatVector(pgq), new FloatVector(pgk), true);
+                using TypedInput tq = new(gainQ, wgq, 0, cols, "NormRopeHeads"), tk = new(gainK, wgk, 1, cols, "NormRopeHeads");
+                run.Rows(new FloatVector(tq.Range(0, cols)), new FloatVector(tk.Range(0, cols)), true);
             }
         }
 
@@ -989,7 +989,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _yq = yq, _yk = yk, _yv = yv;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int queries = batch * steps * heads, keys = batch * steps * kvHeads;
             int part = r < queries ? 0 : r < queries + keys ? 1 : 2;
@@ -997,24 +997,24 @@ internal sealed unsafe partial class CpuBackend
             int head = index % width, bs = index / width, s = bs % steps, b = bs / steps;
             long first = ((long)bs * width + head) * cols;
             var reader = part == 0 ? reads.Q : part == 1 ? reads.K : reads.V;
-            float* source = reader.At(part == 0 ? q : part == 1 ? k : v, first, cols) + first;
+            float* source = reader.At(worker, part == 0 ? q : part == 1 ? k : v, first, cols) + first;
             long slot = ((long)b * kvHeads + head) * capacity + start + s;
             if (part != 0 && cacheType is not null)
             {
-                RoundedRow<TV, TF>(part, source, slot, s);
+                RoundedRow<TV, TF>(worker, part, source, slot, s);
                 return;
             }
 
             float* target = part == 0 ? _yq + (((long)b * heads + head) * steps + s) * cols : (part == 1 ? _yk : _yv) + slot * stride;
-            Turn<TV, TF>(part, source, target, s);
+            Turn<TV, TF>(worker, part, source, target, s);
         }
 
         // A key or value row of a cache of stored rows: made in a buffer on the stack, then rounded once into its slot.
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        private readonly void RoundedRow<TV, TF>(int part, float* source, long slot, int s) where TV : unmanaged where TF : struct, IFloats<TV>
+        private readonly void RoundedRow<TV, TF>(CpuWorker worker, int part, float* source, long slot, int s) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             float* staged = stackalloc float[cols];
-            Turn<TV, TF>(part, source, staged, s);
+            Turn<TV, TF>(worker, part, source, staged, s);
             Generation.KeyValueLayouts.RoundRows(cacheType!, new ReadOnlySpan<float>(staged, cols),
                 new Span<byte>((byte*)(part == 1 ? _yk : _yv) + slot * rowBytes, checked((int)rowBytes)));
         }
@@ -1022,7 +1022,7 @@ internal sealed unsafe partial class CpuBackend
         // The row of part `part` (0 a query, 1 a key, 2 a value) of step s from source into target: normalized with its gain
         // (queries and keys, where the gains are given) or copied, then rotated (queries and keys, half > 0).
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private readonly void Turn<TV, TF>(int part, float* source, float* target, int s) where TV : unmanaged where TF : struct, IFloats<TV>
+        private readonly void Turn<TV, TF>(CpuWorker worker, int part, float* source, float* target, int s) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             if (norm && part == 0)
             {
@@ -1043,7 +1043,7 @@ internal sealed unsafe partial class CpuBackend
             }
 
             long at = positions[s];
-            float* c = reads.Cos.At(cos, at * half, half) + at * half, sn = reads.Sin.At(sin, at * half, half) + at * half;
+            float* c = reads.Cos.At(worker, cos, at * half, half) + at * half, sn = reads.Sin.At(worker, sin, at * half, half) + at * half;
             if (interleaved)
             {
                 for (int p = 0; p < half; p++)
@@ -1127,7 +1127,7 @@ internal sealed unsafe partial class CpuBackend
             var site = gelu ? CpuLaneSites.BiasGelu : CpuLaneSites.AddRowVector;
             string name = site.Name;
             int step = RowStep(rows, cols, !NativeFloats(a));
-            TypedInput ta = new(a, wa, 0, (long)step * cols, name), tv = new(v, wv, 1, cols, name);
+            using TypedInput ta = new(a, wa, 0, (long)step * cols, name), tv = new(v, wv, 1, cols, name);
             float* pv = tv.Range(0, cols);
             for (int r = 0; r < rows; r += step)
             {
@@ -1158,7 +1158,7 @@ internal sealed unsafe partial class CpuBackend
                 var site = gelu ? CpuLaneSites.BiasGelu : CpuLaneSites.AddRowVector;
                 string name = site.Name;
                 int step = RowStep(rows, cols, !NativeFloats(a));
-                var ta = new TypedInput(a, wa, 0, (long)step * cols, name);
+                using var ta = new TypedInput(a, wa, 0, (long)step * cols, name);
                 for (int r = 0; r < rows; r += step)
                 {
                     int e = Math.Min(rows, r + step);
@@ -1176,7 +1176,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _c = c;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             var map = new StoredVectorMap<TG>(a + at, v, _c + at, gelu);
@@ -1202,7 +1202,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _c = c;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * cols;
             var map = new RowVectorMap(a + at, v, _c + at, gelu);
@@ -1250,8 +1250,9 @@ internal sealed unsafe partial class CpuBackend
             }
 
             int step = Math.Max(1, ChunkValues / Math.Max(1, ld));
-            var tx = new TypedInput(x, wx, 0, (long)(Math.Min(step, rows) - 1) * ld + cols, site.Name);
-            float* sums = WorkRow(0, cols);
+            using var tx = new TypedInput(x, wx, 0, (long)(Math.Min(step, rows) - 1) * ld + cols, site.Name);
+            using var lease = LeaseWorker();
+            float* sums = lease.Worker.WorkRow(0, cols);
             new Span<float>(sums, cols).Clear();
             for (int r = 0; r < rows; r += step)
             {
@@ -1305,10 +1306,11 @@ internal sealed unsafe partial class CpuBackend
             // Values that need float64 (or a float64 destination): each row read in float64 and written (added) in dst's type.
             fixed (float* ws = D(src), wd = D(dst))
             {
-                double* row = DoubleBuffer(0, Math.Max(1, cols));
+                using var lease = LeaseWorker();
+                double* row = lease.Worker.Doubles(0, Math.Max(1, cols));
                 for (int r = 0; r < rows; r++)
                 {
-                    ReadDoubles(src, ws, srcOffset + (long)r * srcStride, cols, row);
+                    ReadDoubles(lease.Worker, src, ws, srcOffset + (long)r * srcStride, cols, row);
                     WriteDoubles(dst, wd, dstOffset + (long)r * dstStride, cols, row, accumulate);
                 }
             }
@@ -1325,7 +1327,7 @@ internal sealed unsafe partial class CpuBackend
             }
 
             // A typed source: each row's values read through its type, then copied (or added) as float32.
-            var ts = new TypedInput(src, ws, 0, cols, "Copy2D");
+            using var ts = new TypedInput(src, ws, 0, cols, "Copy2D");
             for (int r = 0; r < rows; r++)
             {
                 float* row = ts.Range(srcOffset + (long)r * srcStride, cols) + srcOffset + (long)r * srcStride;
@@ -1341,7 +1343,7 @@ internal sealed unsafe partial class CpuBackend
         private int _dstStride = dstStride;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             float* s = src + (long)r * srcStride, d = _dst + (long)r * _dstStride;
             if (!accumulate)
@@ -1376,7 +1378,7 @@ internal sealed unsafe partial class CpuBackend
         {
             var into = IndicesOf(y, py);
             int step = RowStep(rows, cols, !NativeFloats(x));
-            var tx = new TypedInput(x, wx, 0, (long)step * cols, "ArgMax");
+            using var tx = new TypedInput(x, wx, 0, (long)step * cols, "ArgMax");
             float* px = wx;
             for (int r = 0; r < rows; r++)
             {
@@ -1409,7 +1411,7 @@ internal sealed unsafe partial class CpuBackend
         {
             // Typed predictions or targets read through their types a chunk of rows at a time.
             int step = RowStep(rows, cols, !NativeFloats(predictions) || !NativeFloats(targets));
-            TypedInput tp = new(predictions, wp, 0, (long)step * cols, "ClassMatch"), tt = new(targets, wt, 1, (long)step * cols, "ClassMatch");
+            using TypedInput tp = new(predictions, wp, 0, (long)step * cols, "ClassMatch"), tt = new(targets, wt, 1, (long)step * cols, "ClassMatch");
             float* p = wp, t = wt;
             for (int r = 0; r < rows; r++)
             {
@@ -1490,7 +1492,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int i) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int i, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long index = indices[i];
             var target = new Span<float>(_y + (long)i * dim, dim);
@@ -1531,7 +1533,7 @@ internal sealed unsafe partial class CpuBackend
         {
             // A typed dy read through its type a chunk of rows at a time: each table element still takes its rows in order.
             int step = RowStep(count, dim, !NativeFloats(dy));
-            var tdy = new TypedInput(dy, wdy, 0, (long)step * dim, "ScatterAdd");
+            using var tdy = new TypedInput(dy, wdy, 0, (long)step * dim, "ScatterAdd");
             var ids = IndicesOf(indices, pi);
             for (int i = 0; i < count; i += step)
             {

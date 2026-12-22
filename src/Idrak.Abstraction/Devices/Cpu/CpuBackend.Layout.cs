@@ -273,7 +273,8 @@ internal sealed unsafe partial class CpuBackend
         long count = x.ElementCount, unit = x.Typed ? Math.Max(1, x.Type.Description.UnitValues) : 1;
         fixed (float* wx = D(x), wy = D(y))
         {
-            double* window = DoubleBuffer(0, ChunkValues + unit);
+            using var lease = LeaseWorker();
+            double* window = lease.Worker.Doubles(0, ChunkValues + unit);
             long from = 0, to = 0, at = offset, o = 0;
             for (long t = 0; t < total; t++)
             {
@@ -281,7 +282,7 @@ internal sealed unsafe partial class CpuBackend
                 {
                     from = at / unit * unit;
                     to = Math.Min(count, from + ChunkValues);
-                    ReadDoubles(x, wx, from, (int)(to - from), window);
+                    ReadDoubles(lease.Worker, x, wx, from, (int)(to - from), window);
                 }
 
                 double v = window[at - from];
@@ -358,11 +359,12 @@ internal sealed unsafe partial class CpuBackend
         var reader = new TypedRanges(x, 0, operation);
         fixed (float* words = D(x))
         {
+            using var lease = LeaseWorker();
             float* values = null;
             long from = 0, to = 0, at = offset, o = 0;
             for (long t = 0; t < total; t++)
             {
-                float v = reader.Windowed(words, at, ChunkValues, ref values, ref from, ref to);
+                float v = reader.Windowed(lease.Worker, words, at, ChunkValues, ref values, ref from, ref to);
                 y[o] = accumulate ? y[o] + v : v;
                 for (int q = rank - 1; q >= 0; q--)
                 {
@@ -421,15 +423,15 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int o) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int o, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
-            float* sums = WorkRow(0, Math.Max(1, inner));
+            float* sums = worker.WorkRow(0, Math.Max(1, inner));
             new Span<float>(sums, inner).Clear();
             long first = (long)o * dim * inner, count = (long)dim * inner;
             for (long c = 0; c < count; c += ChunkValues)
             {
                 long end = Math.Min(count, c + ChunkValues);
-                float* values = reader.At(x, first + c, end - c) + first;
+                float* values = reader.At(worker, x, first + c, end - c) + first;
                 for (long e = c; e < end;)
                 {
                     int i = (int)(e % inner), length = (int)Math.Min(inner - i, end - e);
@@ -464,13 +466,13 @@ internal sealed unsafe partial class CpuBackend
         private float* _dx = dx;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int o) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int o, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long first = (long)o * inner;
             for (int i0 = 0; i0 < inner; i0 += ChunkValues)
             {
                 int length = Math.Min(ChunkValues, inner - i0);
-                float* values = reader.At(dy, first + i0, length);
+                float* values = reader.At(worker, dy, first + i0, length);
                 var map = new AxisMap(values + i0, _dx + i0, o, dim, inner, scale, true, broadcast: true);
                 RowMap<TV, TF, AxisMap>(ref map, length);
             }
@@ -485,7 +487,7 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int o) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int o, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             var map = new AxisMap(x, _y, o, dim, inner, scale, accumulate, broadcast);
             RowMap<TV, TF, AxisMap>(ref map, inner);
@@ -531,7 +533,7 @@ internal sealed unsafe partial class CpuBackend
     // continue the run's).
     private const int GroupPiece = 4096;
 
-    private static float GroupSum<TV, TF>(float* a, float* b, int outer, int groups, int inner, int g, float mean, int kind, TypedRanges ta = default,
+    private static float GroupSum<TV, TF>(CpuWorker worker, float* a, float* b, int outer, int groups, int inner, int g, float mean, int kind, TypedRanges ta = default,
         TypedRanges tb = default) where TV : unmanaged where TF : struct, IFloats<TV>
     {
         float* lanes = stackalloc float[16];
@@ -549,7 +551,7 @@ internal sealed unsafe partial class CpuBackend
             for (int i0 = 0; i0 < inner; i0 += piece)
             {
                 int i1 = Math.Min(inner, i0 + piece);
-                float* ra = ta.At(a, run + i0, i1 - i0) + run, rb = b == null ? null : tb.At(b, run + i0, i1 - i0) + run;
+                float* ra = ta.At(worker, a, run + i0, i1 - i0) + run, rb = b == null ? null : tb.At(worker, b, run + i0, i1 - i0) + run;
                 int i = i0;
                 if (TF.Count > 1 && inner % 16 == 0)
                 {
@@ -603,11 +605,11 @@ internal sealed unsafe partial class CpuBackend
         private float* _m = mean, _v = variance, _i = invStd;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int g) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int g, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             float count = (float)outer * inner;
-            float m = GroupSum<TV, TF>(x, null, outer, groups, inner, g, 0f, 0, tx) / count;
-            float v = GroupSum<TV, TF>(x, null, outer, groups, inner, g, m, 1, tx) / count;
+            float m = GroupSum<TV, TF>(worker, x, null, outer, groups, inner, g, 0f, 0, tx) / count;
+            float v = GroupSum<TV, TF>(worker, x, null, outer, groups, inner, g, m, 1, tx) / count;
             _m[g] = m;
             _v[g] = v;
             _i[g] = 1f / MathF.Sqrt(v + eps);
@@ -635,12 +637,12 @@ internal sealed unsafe partial class CpuBackend
         private float* _sa = sumA, _sab = sumAB;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int g) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int g, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
-            _sa[g] += GroupSum<TV, TF>(a, null, outer, groups, inner, g, 0f, 0, ta);
+            _sa[g] += GroupSum<TV, TF>(worker, a, null, outer, groups, inner, g, 0f, 0, ta);
             if (_sab != null && b != null)
             {
-                _sab[g] += GroupSum<TV, TF>(a, b, outer, groups, inner, g, 0f, 2, ta, tb);
+                _sab[g] += GroupSum<TV, TF>(worker, a, b, outer, groups, inner, g, 0f, 2, ta, tb);
             }
         }
 
@@ -655,7 +657,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* px = D(x), wm = D(mean), wi = D(invStd), py = V(y))
         {
-            TypedInput tm = new(mean, wm, 0, groups, "NormApply"), ti = new(invStd, wi, 1, groups, "NormApply");
+            using TypedInput tm = new(mean, wm, 0, groups, "NormApply"), ti = new(invStd, wi, 1, groups, "NormApply");
             float* pm = tm.Range(0, groups), pi = ti.Range(0, groups);
             Rows(CpuLaneSites.NormApply, new GroupRows(px, null, pm, pi, null, py, groups, inner, 0, (long)outer * groups, 0f, new TypedRanges(x, 0, "NormApply")), outer * groups,
                 inner, 1);
@@ -666,7 +668,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* pd = D(dxhat), ph = D(xhat), w1 = D(sum1), w2 = D(sum2), wi = D(invStd), px = V(dx))
         {
-            TypedInput t1 = new(sum1, w1, 0, groups, "NormBackward"), t2 = new(sum2, w2, 1, groups, "NormBackward"), ti = new(invStd, wi, 2, groups, "NormBackward");
+            using TypedInput t1 = new(sum1, w1, 0, groups, "NormBackward"), t2 = new(sum2, w2, 1, groups, "NormBackward"), ti = new(invStd, wi, 2, groups, "NormBackward");
             float* p1 = t1.Range(0, groups), p2 = t2.Range(0, groups), pi = ti.Range(0, groups);
             Rows(CpuLaneSites.NormBackward, new GroupRows(pd, ph, p1, p2, pi, px, groups, inner, 1, (long)outer * groups, (float)outer * inner, new TypedRanges(dxhat, 0, "NormBackward"),
                 new TypedRanges(xhat, 1, "NormBackward")), outer * groups, inner, 2);
@@ -689,7 +691,7 @@ internal sealed unsafe partial class CpuBackend
                 }
             }
 
-            TypedInput ts = scale is null ? default : new(scale, ws, 0, groups, "GroupScaleShift"), tt = shift is null ? default : new(shift, wt, 1, groups, "GroupScaleShift");
+            using TypedInput ts = scale is null ? default : new(scale, ws, 0, groups, "GroupScaleShift"), tt = shift is null ? default : new(shift, wt, 1, groups, "GroupScaleShift");
             float* ps = scale is null ? null : ts.Range(0, groups), pt = shift is null ? null : tt.Range(0, groups);
             int runs = n / Math.Max(1, inner);
             Rows(CpuLaneSites.GroupScaleShift, new GroupRows(px, null, ps, pt, null, py, groups, inner, accumulate ? 3 : 2, runs, 0f, new TypedRanges(x, 0, "GroupScaleShift")), runs,
@@ -727,12 +729,12 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int run) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int run, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int g = run % groups;
             long at = (long)run * inner;
             float a = scaled ? scale.One(g) : 1f, b = shifted ? shift.One(g) : 0f;
-            var map = new GroupMap(tx.At(x, at, inner) + at, null, _y + at, kind, a, b, 0f, 0f);
+            var map = new GroupMap(tx.At(worker, x, at, inner) + at, null, _y + at, kind, a, b, 0f, 0f);
             RowMap<TV, TF, GroupMap>(ref map, inner);
         }
 
@@ -748,11 +750,11 @@ internal sealed unsafe partial class CpuBackend
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int run) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int run, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             int g = run % groups;
             long at = (long)run * inner;
-            var map = new GroupMap(tx.At(x, at, inner) + at, x2 == null ? null : tx2.At(x2, at, inner) + at, _y + at, kind,
+            var map = new GroupMap(tx.At(worker, x, at, inner) + at, x2 == null ? null : tx2.At(worker, x2, at, inner) + at, _y + at, kind,
                 kind == 0 ? p[g] : kind == 1 ? p[g] : p == null ? 1f : p[g],
                 kind == 0 ? q[g] : kind == 1 ? q[g] : q == null ? 0f : q[g],
                 kind == 1 ? inv[g] : 0f, count);
@@ -796,7 +798,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wg = D(gain), pd = D(direction), pw = V(weight))
         {
-            var tg = new TypedInput(gain, wg, 0, rows, "WeightNorm");
+            using var tg = new TypedInput(gain, wg, 0, rows, "WeightNorm");
             Rows(CpuLaneSites.WeightNorm, new WeightNormRows(tg.Range(0, rows), pd, pw, null, null, columns, rows, backward: false, new TypedRanges(direction, 0, "WeightNorm"), default),
                 rows, columns, 2);
         }
@@ -806,7 +808,7 @@ internal sealed unsafe partial class CpuBackend
     {
         fixed (float* wg = D(gain), pd = D(direction), pw = D(dweight), pdg = dgain is null ? null : V(dgain), pdd = ddirection is null ? null : V(ddirection))
         {
-            var tg = new TypedInput(gain, wg, 0, rows, "WeightNormBackward");
+            using var tg = new TypedInput(gain, wg, 0, rows, "WeightNormBackward");
             Rows(CpuLaneSites.WeightNormBackward, new WeightNormRows(tg.Range(0, rows), pd, pw, pdg, pdd, columns, rows, backward: true, new TypedRanges(direction, 0, "WeightNormBackward"),
                 new TypedRanges(dweight, 1, "WeightNormBackward")), rows, columns, 4);
         }
@@ -820,10 +822,10 @@ internal sealed unsafe partial class CpuBackend
         private float* _w = weight, _dg = dgain, _dd = ddirection;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public readonly void Row<TV, TF>(int r) where TV : unmanaged where TF : struct, IFloats<TV>
+        public readonly void Row<TV, TF>(int r, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             long at = (long)r * columns;
-            float* dir = td.At(direction, at, columns) + at;
+            float* dir = td.At(worker, direction, at, columns) + at;
             var squares = new SquareTerms(dir);
             float norm = MathF.Sqrt(Reduce16<TV, TF, SquareTerms>(ref squares, columns));
             if (!backward)
@@ -833,7 +835,7 @@ internal sealed unsafe partial class CpuBackend
                 return;
             }
 
-            float* dw = tw.At(_w, at, columns) + at;                 // backward: _w is dweight, never redirected
+            float* dw = tw.At(worker, _w, at, columns) + at;                 // backward: _w is dweight, never redirected
             var dotTerms = new DotTerms(dw, dir);
             float dot = Reduce16<TV, TF, DotTerms>(ref dotTerms, columns);
             if (_dg != null)

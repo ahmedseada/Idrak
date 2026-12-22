@@ -156,8 +156,8 @@ internal sealed unsafe partial class CpuBackend
     }
 
     // The product of views of any strides and types, never a copy of either: op(B) a block of k rows at a time and op(A) a
-    // block of rows of that block's columns, each gathered from where its values lie (GatherView) into the thread's working
-    // rows, the product over each block with β for the first block of k and 1 after it. Each output takes its terms in k's
+    // block of rows of that block's columns, each gathered from where its values lie (GatherView) into the working rows of a
+    // worker rented for the call, the product over each block with β for the first block of k and 1 after it. Each output takes its terms in k's
     // order from β · c (a fused multiply-add each, the blocks one after another), so its bits are those of the product over
     // the whole operands.
     private static void GatheredProduct(Storage a, TensorLayout aLayout, Storage b, TensorLayout bLayout, Storage c, int batch, int m, int n, int k, bool transA,
@@ -168,7 +168,9 @@ internal sealed unsafe partial class CpuBackend
             TypedRanges ra = new(a, 0, "BatchedMatMulStrided"), rb = new(b, 1, "BatchedMatMulStrided");
             int kc = (int)Math.Clamp(ChunkValues / Math.Max(1, n), 1, k);
             int rows = (int)Math.Clamp(ChunkValues / kc / TileRows * TileRows, TileRows, Math.Max(TileRows, m));
-            float* blockB = WorkRow(0, (long)kc * n), blockA = WorkRow(1, (long)rows * kc);
+            using var lease = LeaseWorker();
+            var worker = lease.Worker;
+            float* blockB = worker.WorkRow(0, (long)kc * n), blockA = worker.WorkRow(1, (long)rows * kc);
             for (int matrix = 0; matrix < batch; matrix++)
             {
                 long aBase = (long)matrix * m * k, bBase = (long)matrix * k * n;
@@ -180,12 +182,12 @@ internal sealed unsafe partial class CpuBackend
                     {
                         for (int j = 0; j < n; j++)
                         {
-                            GatherView(rb, wb, bLayout, bBase + (long)j * k + k0, depth, blockB + (long)j * depth);
+                            GatherView(worker, rb, wb, bLayout, bBase + (long)j * k + k0, depth, blockB + (long)j * depth);
                         }
                     }
                     else
                     {
-                        GatherView(rb, wb, bLayout, bBase + (long)k0 * n, (long)depth * n, blockB);
+                        GatherView(worker, rb, wb, bLayout, bBase + (long)k0 * n, (long)depth * n, blockB);
                     }
 
                     for (int i0 = 0; i0 < m; i0 += rows)
@@ -196,14 +198,14 @@ internal sealed unsafe partial class CpuBackend
                         {
                             for (int kk = 0; kk < depth; kk++)
                             {
-                                GatherView(ra, wa, aLayout, aBase + (long)(k0 + kk) * m + i0, taken, blockA + (long)kk * taken);
+                                GatherView(worker, ra, wa, aLayout, aBase + (long)(k0 + kk) * m + i0, taken, blockA + (long)kk * taken);
                             }
                         }
                         else
                         {
                             for (int i = 0; i < taken; i++)
                             {
-                                GatherView(ra, wa, aLayout, aBase + (long)(i0 + i) * k + k0, depth, blockA + (long)i * depth);
+                                GatherView(worker, ra, wa, aLayout, aBase + (long)(i0 + i) * k + k0, depth, blockA + (long)i * depth);
                             }
                         }
 
@@ -266,7 +268,9 @@ internal sealed unsafe partial class CpuBackend
             var reader = new TypedRanges(source, 0, "KeyValueWriteStrided");
             var cacheType = NativeFloats(cache) ? null : cache.Type;
             long unit = cacheType is null ? 1 : Math.Max(1, cacheType.Description.UnitValues), piece = Math.Max(unit, ChunkValues / unit * unit);
-            float* gathered = WorkRow(0, piece);
+            using var lease = LeaseWorker();
+            var worker = lease.Worker;
+            float* gathered = worker.WorkRow(0, piece);
             for (int h = 0; h < heads; h++)
             {
                 long from = (long)h * steps * dim, to = (h * (long)capacity + start) * dim;
@@ -278,7 +282,7 @@ internal sealed unsafe partial class CpuBackend
                 for (long c = 0; c < count; c += piece)
                 {
                     int length = (int)Math.Min(piece, count - c);
-                    GatherView(reader, ws, sourceLayout, from + c, length, gathered);
+                    GatherView(worker, reader, ws, sourceLayout, from + c, length, gathered);
                     var values = new ReadOnlySpan<float>(gathered, length);
                     if (cacheType is null)
                     {
@@ -305,7 +309,8 @@ internal sealed unsafe partial class CpuBackend
             {
                 fixed (float* pg = D(t.G))
                 {
-                    total += ChunkedSum(new TypedInput(t.G, pg, 0, SumChunk, "FusedAdamW"), t.N, squares: true);
+                    using var tg = new TypedInput(t.G, pg, 0, SumChunk, "FusedAdamW");
+                    total += ChunkedSum(tg, t.N, squares: true);
                 }
             }
 
@@ -318,7 +323,7 @@ internal sealed unsafe partial class CpuBackend
         {
             fixed (float* wp = D(t.P), wg = D(t.G), wm = D(t.M), wv = D(t.V))
             {
-                TypedInOut tp = new(t.P, wp, 0, ChunkValues, "FusedAdamW"), tg = new(t.G, wg, 1, ChunkValues, "FusedAdamW"), tm = new(t.M, wm, 2, ChunkValues, "FusedAdamW"),
+                using TypedInOut tp = new(t.P, wp, 0, ChunkValues, "FusedAdamW"), tg = new(t.G, wg, 1, ChunkValues, "FusedAdamW"), tm = new(t.M, wm, 2, ChunkValues, "FusedAdamW"),
                     tv = new(t.V, wv, 3, ChunkValues, "FusedAdamW");
                 long step = tp.Typed || tg.Typed || tm.Typed || tv.Typed
                     ? Math.Min(Math.Min(tp.Piece(ChunkValues), tg.Piece(ChunkValues)), Math.Min(tm.Piece(ChunkValues), tv.Piece(ChunkValues)))

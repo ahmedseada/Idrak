@@ -147,21 +147,19 @@ internal sealed unsafe partial class CpuBackend
         };
     }
 
-    // Each thread's pinned buffers for its operations' typed inputs (a slot an input), grown as asked, kept for the thread.
-    [ThreadStatic]
-    private static float[]?[]? t_stage;
-
     /// <summary>
-    /// A typed input of an operation read a range of its values at a time into a buffer of its own (pinned, the thread's):
-    /// through its type (IElementType.Read, the type's default), or, for a 16-bit float of a machine format, by its bits in
-    /// the vector lanes where that is measured faster (the same bits: NativeRead); never the whole operand at once. A native
-    /// float32 input is its own words.
+    /// A typed input of an operation read a range of its values at a time into a buffer of its own (pinned: a staging slot
+    /// of a worker rented for the input, <see cref="RentWorker"/>, given back on <see cref="Dispose"/>): through its type
+    /// (IElementType.Read, the type's default), or, for a 16-bit float of a machine format, by its bits in the vector lanes
+    /// where that is measured faster (the same bits: NativeRead); never the whole operand at once. A native float32 input is
+    /// its own words (nothing rented). Declared with <c>using</c>: its ranges are valid until it is disposed.
     /// </summary>
-    internal readonly struct TypedInput
+    internal readonly struct TypedInput : IDisposable
     {
         private readonly Storage _storage;
         private readonly float* _words, _buffer;
         private readonly int _unit;
+        private readonly CpuWorker? _worker;
 
         /// <summary>The input <paramref name="s"/> (its words pinned by the caller at <paramref name="words"/>), read into slot <paramref name="slot"/> (0 to 3) for ranges of up to <paramref name="most"/> values.</summary>
         public TypedInput(Storage s, float* words, int slot, long most, string operation)
@@ -186,18 +184,21 @@ internal sealed unsafe partial class CpuBackend
                 throw new NotSupportedException($"The CPU's {operation} reads {most} values of {s.Type.Name} at once: past one buffer.");
             }
 
-            var buffers = t_stage ??= new float[4][];
-            var buffer = buffers[slot];
-            if (buffer is null || buffer.Length < size)
-            {
-                buffers[slot] = buffer = GC.AllocateUninitializedArray<float>((int)Math.Max(size, ChunkValues + _unit), pinned: true);
-            }
-
-            _buffer = (float*)Unsafe.AsPointer(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(buffer));
+            _worker = RentWorker();
+            _buffer = _worker.Stage(slot, size, ChunkValues + _unit);
         }
 
         /// <summary>Whether the input is read through its type (else its words are float32's own).</summary>
         public bool Typed => _buffer != null;
+
+        /// <summary>Gives the worker its buffer is of back (nothing for a float32 input).</summary>
+        public void Dispose()
+        {
+            if (_worker is not null)
+            {
+                ReturnWorker(_worker);
+            }
+        }
 
         /// <summary>
         /// A pointer p such that p[i] is value i for i in [<paramref name="first"/>, <paramref name="first"/> +
@@ -222,28 +223,25 @@ internal sealed unsafe partial class CpuBackend
 
     // ------------------------------------------------------------------ typed inputs read a range at a time where a kernel reads them
 
-    // Each thread's pinned buffers for the ranges its kernels read (a slot an operand, and the slots of its working rows),
-    // grown as asked and kept for the thread.
-    [ThreadStatic]
-    private static float[]?[]? t_ranges;
-
-    // Slots a thread's kernels take: 0 to 7 an input's ranges (TypedRanges), 8 to 11 a kernel's working rows (WorkRow),
-    // 12 to 19 the rows gathered from a view of the input of slot s - 12 (GatherView through RowsIn), 20 to 23 an operand
-    // read and written in place (TypedInOut).
+    // Slots of a worker's ranges (CpuWorker.Ranges) its kernels take: 0 to 7 an input's ranges (TypedRanges), 8 to 11 a
+    // kernel's working rows (CpuWorker.WorkRow), 12 to 19 the rows gathered from a view of the input of slot s - 12
+    // (GatherView through RowsIn), 20 to 23 an operand read and written in place (TypedInOut).
     private const int RangeSlots = 24;
 
     /// <summary>
     /// An operand an operation reads and writes in place (a parameter and an optimizer's moments, logits overwritten with
     /// their gradient, a gradient zeroed): float32's own words, or its values read through its type a range at a time
-    /// (whole groups of its blocks) into the calling thread's buffer of slot 20 + <c>slot</c>, the range's kernel run over
-    /// them, and written back through its type (<see cref="Store"/>): never the whole operand at once. Refused where its
-    /// values need float64 (its float64 lane is not built), naming the operation.
+    /// (whole groups of its blocks) into a buffer of its own (slot 20 + <c>slot</c> of a worker rented for it, given back on
+    /// <see cref="Dispose"/>), the range's kernel run over them, and written back through its type (<see cref="Store"/>):
+    /// never the whole operand at once. Refused where its values need float64 (its float64 lane is not built), naming the
+    /// operation. Declared with <c>using</c>.
     /// </summary>
-    internal readonly struct TypedInOut
+    internal readonly struct TypedInOut : IDisposable
     {
         private readonly IElementType? _type;
         private readonly float* _words, _buffer;
         private readonly long _unit;
+        private readonly CpuWorker? _worker;
 
         /// <summary>The operand <paramref name="s"/> (its words pinned by the caller at <paramref name="words"/>), for ranges of up to <paramref name="most"/> values.</summary>
         public TypedInOut(Storage s, float* words, int slot, long most, string operation)
@@ -262,11 +260,21 @@ internal sealed unsafe partial class CpuBackend
 
             _type = s.Type;
             _unit = Math.Max(1, s.Type.Description.UnitValues);
-            _buffer = ThreadBuffer(20 + slot, most + _unit);
+            _worker = RentWorker();
+            _buffer = _worker.Ranges(20 + slot, most + _unit);
         }
 
         /// <summary>Whether the operand is read and written through its type.</summary>
         public bool Typed => _type is not null;
+
+        /// <summary>Gives the worker its buffer is of back (nothing for float32's own words).</summary>
+        public void Dispose()
+        {
+            if (_worker is not null)
+            {
+                ReturnWorker(_worker);
+            }
+        }
 
         /// <summary>The values a range takes at most: <paramref name="most"/>, in whole groups of the type's blocks where typed.</summary>
         public long Piece(long most) => _type is null ? most : Math.Max(_unit, most / _unit * _unit);
@@ -287,7 +295,7 @@ internal sealed unsafe partial class CpuBackend
 
         /// <summary>
         /// Where an output's range [<paramref name="first"/>, ...) is written (p[i] value i): the words themselves, or the
-        /// thread's buffer, nothing read (an output only written); <see cref="Store"/> writes it through the type.
+        /// operand's own buffer, nothing read (an output only written); <see cref="Store"/> writes it through the type.
         /// </summary>
         public float* Into(long first)
         {
@@ -320,34 +328,13 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
-    // The calling thread's pinned buffer of `slot`, at least `count` floats.
-    private static float* ThreadBuffer(int slot, long count)
-    {
-        if (count > int.MaxValue)
-        {
-            throw new NotSupportedException($"The CPU reads {count} values of an operand at once: past one buffer.");
-        }
-
-        var buffers = t_ranges ??= new float[RangeSlots][];
-        var buffer = buffers[slot];
-        if (buffer is null || buffer.Length < count)
-        {
-            buffers[slot] = buffer = GC.AllocateUninitializedArray<float>((int)Math.Max(count, 256), pinned: true);
-        }
-
-        return (float*)Unsafe.AsPointer(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(buffer));
-    }
-
-    /// <summary>A working row of the calling thread (slot 0 to 3) of at least <paramref name="count"/> floats: a kernel's partial sums kept across the ranges it reads.</summary>
-    internal static float* WorkRow(int slot, long count) => ThreadBuffer(8 + slot, count);
-
     /// <summary>
     /// An input an operation's kernels read a range at a time, where and when they read it (a row, a run of a group, a plane,
     /// a head's keys, a window of a strided view): float32's own words where they lie, or another type's values read
     /// through the type (its default read, or its native kind's lane where that is measured faster: the same bits) into
-    /// the calling thread's own buffer of the operand's slot (0 to 7), from the unit holding the range's first value; never
-    /// the whole operand at once. Each thread reads into its own buffers, so the kernels of every thread read at once; a
-    /// range is valid until the same thread reads the same slot again.
+    /// the reading worker's own buffer of the operand's slot (0 to 7: <see cref="CpuWorker.Ranges"/>), from the unit
+    /// holding the range's first value; never the whole operand at once. Each worker reads into its own buffers, so the
+    /// kernels of every worker read at once; a range is valid until the same worker reads the same slot again.
     /// </summary>
     internal readonly struct TypedRanges
     {
@@ -387,17 +374,17 @@ internal sealed unsafe partial class CpuBackend
         /// <summary>
         /// A pointer p such that p[i] is value i for i in [<paramref name="first"/>, <paramref name="first"/> +
         /// <paramref name="count"/>): the words themselves (pinned by the caller at <paramref name="words"/>), or those
-        /// values read into the thread's buffer, p placed so element i lands on its value.
+        /// values read into <paramref name="worker"/>'s buffer, p placed so element i lands on its value.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public float* At(float* words, long first, long count) => _type is null ? words : Read(words, first, count);
+        public float* At(CpuWorker worker, float* words, long first, long count) => _type is null ? words : Read(worker, words, first, count);
 
         /// <summary>
         /// The array holding values [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) at
-        /// <paramref name="shift"/> + i for value i: the words themselves (shift 0), or the thread's buffer they were read
-        /// into through the type. For kernels written over managed arrays.
+        /// <paramref name="shift"/> + i for value i: the words themselves (shift 0), or <paramref name="worker"/>'s buffer
+        /// they were read into through the type. For kernels written over managed arrays.
         /// </summary>
-        public float[] Values(float[] words, long first, long count, out long shift)
+        public float[] Values(CpuWorker worker, float[] words, long first, long count, out long shift)
         {
             shift = 0;
             if (_type is null)
@@ -406,8 +393,7 @@ internal sealed unsafe partial class CpuBackend
             }
 
             long start = first / _unit * _unit, total = first + count - start;
-            ThreadBuffer(_slot, total);
-            var buffer = t_ranges![_slot]!;
+            var buffer = worker.RangesArray(_slot, total);
             var bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.AsSpan()).Slice((int)_type.ByteCount(start), (int)_type.ByteCount(total));
             ReadValues(_type, bytes, buffer.AsSpan(0, (int)total));
             shift = -start;
@@ -415,11 +401,11 @@ internal sealed unsafe partial class CpuBackend
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private float* Read(float* words, long first, long count)
+        private float* Read(CpuWorker worker, float* words, long first, long count)
         {
             long start = first / _unit * _unit;
             long total = first + count - start;
-            float* buffer = ThreadBuffer(_slot, total);
+            float* buffer = worker.Ranges(_slot, total);
             var type = _type!;
             var bytes = new ReadOnlySpan<byte>((byte*)words + type.ByteCount(start), (int)type.ByteCount(total));
             ReadValues(type, bytes, new Span<float>(buffer, (int)total));
@@ -433,13 +419,13 @@ internal sealed unsafe partial class CpuBackend
         /// whose addresses run on through the input reads each window once.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public float Windowed(float* words, long at, long window, ref float* values, ref long from, ref long to)
+        public float Windowed(CpuWorker worker, float* words, long at, long window, ref float* values, ref long from, ref long to)
         {
             if (at < from || at >= to)
             {
                 from = at / _unit * _unit;
                 to = Math.Min(_count, from + Math.Max(window, _unit));
-                values = At(words, from, to - from);
+                values = At(worker, words, from, to - from);
             }
 
             return values[at];
@@ -450,27 +436,27 @@ internal sealed unsafe partial class CpuBackend
     /// The rows of an input from element <paramref name="offset"/> of its words (pinned at <paramref name="words"/>): a
     /// head's or a view's plane, read where it lies (float32's own) or through its type (<see cref="TypedRanges"/>); or,
     /// with <paramref name="view"/>, element <c>offset + i</c> of that view in its row-major order, each row gathered from
-    /// where its values lie (<see cref="GatherView"/>) into the thread's buffer of the reader's view slot: a view of any
-    /// strides read in place, never copied whole.
+    /// where its values lie (<see cref="GatherView"/>) into the reading worker's buffer of the reader's view slot: a view of
+    /// any strides read in place, never copied whole.
     /// </summary>
     internal readonly struct RowsIn(TypedRanges reader, float* words, long offset, TensorLayout? view = null)
     {
         /// <summary>Whether its values are read through their type, or gathered from a view (a row read into a buffer either way).</summary>
         public bool Typed => reader.Typed || view is not null;
 
-        /// <summary>A pointer to element <paramref name="element"/> (from the offset) and the <paramref name="count"/> after it, as float32.</summary>
+        /// <summary>A pointer to element <paramref name="element"/> (from the offset) and the <paramref name="count"/> after it, as float32 (read into <paramref name="worker"/>'s buffers where it must be).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public float* Row(long element, long count)
+        public float* Row(CpuWorker worker, long element, long count)
         {
             long at = offset + element;
-            return view is null ? reader.At(words, at, count) + at : Gathered(at, count);
+            return view is null ? reader.At(worker, words, at, count) + at : Gathered(worker, at, count);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private float* Gathered(long at, long count)
+        private float* Gathered(CpuWorker worker, long at, long count)
         {
-            float* into = ThreadBuffer(12 + reader.Slot, Math.Max(1, count));
-            GatherView(reader, words, view!, at, count, into);
+            float* into = worker.Ranges(12 + reader.Slot, Math.Max(1, count));
+            GatherView(worker, reader, words, view!, at, count, into);
             return into;
         }
 
@@ -484,7 +470,7 @@ internal sealed unsafe partial class CpuBackend
     /// <paramref name="words"/>), float32's own or through its type a window at a time (TypedRanges.Windowed: a window of
     /// the input read once while the view's addresses stay in it); the view never copied whole.
     /// </summary>
-    internal static void GatherView(TypedRanges reader, float* words, TensorLayout view, long first, long count, float* into)
+    internal static void GatherView(CpuWorker worker, TypedRanges reader, float* words, TensorLayout view, long first, long count, float* into)
     {
         var shape = view.Shape;
         var strides = view.Strides;
@@ -503,7 +489,7 @@ internal sealed unsafe partial class CpuBackend
         long from = 0, to = 0;
         for (long t = 0; t < count; t++)
         {
-            into[t] = reader.Typed ? reader.Windowed(words, at, ChunkValues, ref values, ref from, ref to) : words[at];
+            into[t] = reader.Typed ? reader.Windowed(worker, words, at, ChunkValues, ref values, ref from, ref to) : words[at];
             for (int d = rank - 1; d >= 0; d--)
             {
                 at += strides[d];

@@ -8,8 +8,9 @@ namespace Idrak.Abstraction.Devices.Cpu;
 // and a gradient adds into each input position in window order, so the results do not depend on the threads.
 internal sealed unsafe partial class CpuBackend
 {
-    // Runs body(first, last) over [0, count) on the threads where the work passes the cut-over.
-    private static void Planes(int count, long workEach, Action<int, int> body)
+    // Runs body(first, last, worker) over [0, count) on the threads where the work passes the cut-over, each range on a
+    // worker rented for it (its buffers: a typed input's ranges read through its type).
+    private static void Planes(int count, long workEach, Action<int, int, CpuWorker> body)
     {
         if (count <= 0)
         {
@@ -18,11 +19,31 @@ internal sealed unsafe partial class CpuBackend
 
         if (ComputeResources.MaxCpuThreads <= 1 || count == 1 || count * workEach < ParallelThreshold)
         {
-            body(0, count);
+            var worker = RentWorker();
+            try
+            {
+                body(0, count, worker);
+            }
+            finally
+            {
+                ReturnWorker(worker);
+            }
+
             return;
         }
 
-        HostParallel.For(count, 1, body);
+        HostParallel.For(count, 1, (first, last) =>
+        {
+            var worker = RentWorker(inside: true);
+            try
+            {
+                body(first, last, worker);
+            }
+            finally
+            {
+                ReturnWorker(worker);
+            }
+        });
     }
 
     // Each kernel reads a typed input through its type where it reads it (TypedRanges): a plane when its thread takes it, the
@@ -34,7 +55,7 @@ internal sealed unsafe partial class CpuBackend
         var geometry = g;
         var tx = new TypedRanges(x, 0, "Im2Col");
         int oh = g.OH, ow = g.OW, patch = g.PatchSize;
-        Planes(g.N * oh, (long)ow * patch, (first, last) =>
+        Planes(g.N * oh, (long)ow * patch, (first, last, worker) =>
         {
             var s = geometry;
             for (int row = first; row < last; row++)
@@ -51,7 +72,7 @@ internal sealed unsafe partial class CpuBackend
                         var values = px;
                         if (bottom > top)
                         {
-                            values = tx.Values(px, (plane + top) * s.W, (long)(bottom - top) * s.W, out shift);
+                            values = tx.Values(worker, px, (plane + top) * s.W, (long)(bottom - top) * s.W, out shift);
                         }
 
                         for (int xo = 0; xo < ow; xo++)
@@ -99,7 +120,7 @@ internal sealed unsafe partial class CpuBackend
         var s = g;
         var tc = new TypedRanges(dcols, 0, "Col2Im");
         int oh = g.OH, ow = g.OW, patch = g.PatchSize;
-        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last) =>
+        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
@@ -110,7 +131,7 @@ internal sealed unsafe partial class CpuBackend
                     for (int xo = 0; xo < ow; xo++)
                     {
                         long at = ((long)(n * oh + y) * ow + xo) * patch + (long)c * s.KH * s.KW;
-                        var values = tc.Values(pc, at, (long)s.KH * s.KW, out long shift);   // the window's values of this plane
+                        var values = tc.Values(worker, pc, at, (long)s.KH * s.KW, out long shift);   // the window's values of this plane
                         for (int kh = 0; kh < s.KH; kh++)
                         {
                             int ih = y * s.SH - s.PH + kh * s.DH;
@@ -137,12 +158,12 @@ internal sealed unsafe partial class CpuBackend
         var s = g;
         var tx = new TypedRanges(x, 0, "MaxPool");
         int oh = g.OH, ow = g.OW;
-        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last) =>
+        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
                 long image = (long)plane * s.H * s.W;
-                var px = tx.Values(wx, image, (long)s.H * s.W, out long shift);
+                var px = tx.Values(worker, wx, image, (long)s.H * s.W, out long shift);
                 for (int yo = 0; yo < oh; yo++)
                 {
                     for (int xo = 0; xo < ow; xo++)
@@ -189,10 +210,12 @@ internal sealed unsafe partial class CpuBackend
         var pa = D(argmax);
         var px = V(dx);
         var td = new TypedRanges(dy, 0, "MaxPoolBackward");
+        using var lease = LeaseWorker();
+        var worker = lease.Worker;
         for (int i0 = 0; i0 < count; i0 += ChunkValues)
         {
             int i1 = Math.Min(count, i0 + ChunkValues);
-            var pd = td.Values(wd, i0, i1 - i0, out long shift);
+            var pd = td.Values(worker, wd, i0, i1 - i0, out long shift);
             for (int i = i0; i < i1; i++)
             {
                 int at = BitConverter.SingleToInt32Bits(pa[i]);
@@ -217,12 +240,12 @@ internal sealed unsafe partial class CpuBackend
         var pa = D(argmax);
         var px = V(dx);
         var td = new TypedRanges(dy, 0, "MaxPoolBackward");
-        Planes(planes, outputs, (first, last) =>
+        Planes(planes, outputs, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
                 long from = (long)plane * outputs;
-                var pd = td.Values(wd, from, outputs, out long shift);
+                var pd = td.Values(worker, wd, from, outputs, out long shift);
                 for (long i = from; i < from + outputs; i++)
                 {
                     int at = BitConverter.SingleToInt32Bits(pa[i]);
@@ -251,11 +274,11 @@ internal sealed unsafe partial class CpuBackend
         var s = g;
         var tx = new TypedRanges(x, 0, "AvgPool");
         int oh = g.OH, ow = g.OW;
-        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last) =>
+        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
-                var px = tx.Values(wx, (long)plane * s.H * s.W, (long)s.H * s.W, out long shift);
+                var px = tx.Values(worker, wx, (long)plane * s.H * s.W, (long)s.H * s.W, out long shift);
                 long image = shift + (long)plane * s.H * s.W;
                 for (int yo = 0; yo < oh; yo++)
                 {
@@ -286,12 +309,12 @@ internal sealed unsafe partial class CpuBackend
         var s = g;
         var td = new TypedRanges(dy, 0, "AvgPoolBackward");
         int oh = g.OH, ow = g.OW;
-        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last) =>
+        Planes(g.N * g.C, (long)oh * ow * g.KH * g.KW, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
                 long image = (long)plane * s.H * s.W;
-                var pd = td.Values(wd, (long)plane * oh * ow, (long)oh * ow, out long shift);
+                var pd = td.Values(worker, wd, (long)plane * oh * ow, (long)oh * ow, out long shift);
                 for (int yo = 0; yo < oh; yo++)
                 {
                     var (h0, h1, hc) = Window(yo, s.SH, s.PH, s.KH, s.H, padBottom, countIncludePad);
@@ -321,11 +344,11 @@ internal sealed unsafe partial class CpuBackend
         var wx = D(x);
         var py = V(y);
         var tx = new TypedRanges(x, 0, "AdaptiveAvgPool");
-        Planes(planes, (long)height * width, (first, last) =>
+        Planes(planes, (long)height * width, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
-                var px = tx.Values(wx, (long)plane * height * width, (long)height * width, out long shift);
+                var px = tx.Values(worker, wx, (long)plane * height * width, (long)height * width, out long shift);
                 long image = shift + (long)plane * height * width;
                 for (int yo = 0; yo < outHeight; yo++)
                 {
@@ -354,12 +377,12 @@ internal sealed unsafe partial class CpuBackend
         var wd = D(dy);
         var px = V(dx);
         var td = new TypedRanges(dy, 0, "AdaptiveAvgPoolBackward");
-        Planes(planes, (long)height * width, (first, last) =>
+        Planes(planes, (long)height * width, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
                 long image = (long)plane * height * width;
-                var pd = td.Values(wd, (long)plane * outHeight * outWidth, (long)outHeight * outWidth, out long shift);
+                var pd = td.Values(worker, wd, (long)plane * outHeight * outWidth, (long)outHeight * outWidth, out long shift);
                 for (int yo = 0; yo < outHeight; yo++)
                 {
                     var (h0, h1) = Adaptive(yo, height, outHeight);
@@ -386,12 +409,12 @@ internal sealed unsafe partial class CpuBackend
         var py = V(y);
         var pa = D(argmax);
         var tx = new TypedRanges(x, 0, "AdaptiveMaxPool");
-        Planes(planes, (long)height * width, (first, last) =>
+        Planes(planes, (long)height * width, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
                 long image = (long)plane * height * width;
-                var px = tx.Values(wx, image, (long)height * width, out long shift);
+                var px = tx.Values(worker, wx, image, (long)height * width, out long shift);
                 for (int yo = 0; yo < outHeight; yo++)
                 {
                     var (h0, h1) = Adaptive(yo, height, outHeight);
@@ -443,11 +466,11 @@ internal sealed unsafe partial class CpuBackend
         var wx = D(x);
         var py = V(y);
         var tx = new TypedRanges(x, 0, "Interpolate2d");
-        Planes(planes, (long)outHeight * outWidth * 4, (first, last) =>
+        Planes(planes, (long)outHeight * outWidth * 4, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
-                var px = tx.Values(wx, (long)plane * height * width, (long)height * width, out long shift);
+                var px = tx.Values(worker, wx, (long)plane * height * width, (long)height * width, out long shift);
                 long image = shift + (long)plane * height * width;
                 for (int yo = 0; yo < outHeight; yo++)
                 {
@@ -480,12 +503,12 @@ internal sealed unsafe partial class CpuBackend
         var wd = D(dy);
         var px = V(dx);
         var td = new TypedRanges(dy, 0, "Interpolate2dBackward");
-        Planes(planes, (long)outHeight * outWidth * 4, (first, last) =>
+        Planes(planes, (long)outHeight * outWidth * 4, (first, last, worker) =>
         {
             for (int plane = first; plane < last; plane++)
             {
                 long image = (long)plane * height * width;
-                var pd = td.Values(wd, (long)plane * outHeight * outWidth, (long)outHeight * outWidth, out long shift);
+                var pd = td.Values(worker, wd, (long)plane * outHeight * outWidth, (long)outHeight * outWidth, out long shift);
                 for (int yo = 0; yo < outHeight; yo++)
                 {
                     var (h0, h1, hl) = Source(yo, height, scaleHeight, mode, alignCorners);
@@ -546,7 +569,7 @@ internal sealed unsafe partial class CpuBackend
             }
         }
 
-        Planes(batch, (long)steps * 64, (first, last) =>
+        Planes(batch, (long)steps * 64, (first, last, worker) =>
         {
             for (int n = first; n < last; n++)
             {
@@ -562,7 +585,7 @@ internal sealed unsafe partial class CpuBackend
                 {
                     if (tlp.Typed && t != rowStep)
                     {
-                        rowValues = tlp.Values(lp, At(t, 0), classes, out rowShift);
+                        rowValues = tlp.Values(worker, lp, At(t, 0), classes, out rowShift);
                         rowStep = t;
                     }
 

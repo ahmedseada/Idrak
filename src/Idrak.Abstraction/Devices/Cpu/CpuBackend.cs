@@ -250,6 +250,17 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
                 Arm(now + idle, now);                                      // the idle trim looks at it then
             }
         }
+
+        // The kernels' scratch grew since (WorkerPool.Grown): the CPU's own backend's idle trim looks at it, armed by its own
+        // give-backs as above and here by a separate backend's.
+        if (WorkerPool.Grown)
+        {
+            WorkerPool.Grown = false;
+            if (_name is not null)
+            {
+                Instance.ArmScratchTrim();
+            }
+        }
     }
 
     // ------------------------------------------------------------------ trims: a released model, the idle time, the give-back
@@ -381,8 +392,53 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
         }
 
         _trimmedIdle += freed;
+        if (_name is null)
+        {
+            // The kernels' scratch (every CpuWorker's buffers: the crew's, the pool's) idle as long goes too, toward the same
+            // give-back, so an idle process holds none.
+            long scratch = TrimWorkers(now, idle, out long scratchNext);
+            _trimmedScratch += scratch;
+            freed += scratch;
+            next = Math.Min(next, scratchNext);
+        }
+
         Trimmed(freed, now);
         return next;
+    }
+
+    // Bytes of the kernels' scratch the trims freed (TrimWorkers: on the idle time, on an explicit release).
+    private long _trimmedScratch;
+
+    /// <summary>The bytes of the CPU kernels' scratch buffers the device's own backend freed on their idle time and on an explicit release (<see cref="TrimWorkers"/>).</summary>
+    internal long ScratchTrimmed
+    {
+        get
+        {
+            lock (_pool)
+            {
+                return _trimmedScratch;
+            }
+        }
+    }
+
+    // A worker's buffer grew (WorkerPool.Grown, seen by a separate backend's give-back): the CPU's own backend's idle trim
+    // looks at the workers an idle time from now, its timer armed for it unless something earlier is due.
+    internal void ArmScratchTrim()
+    {
+        long idle = IdleMilliseconds;
+        if (idle <= 0)
+        {
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        lock (_pool)
+        {
+            if (!IsDisposed && now + idle < _timerDue)
+            {
+                Arm(now + idle, now);
+            }
+        }
     }
 
     /// <summary>
@@ -519,6 +575,13 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
             }
 
             _trimmedReleased += freed;
+            if (_name is null)
+            {
+                long scratch = TrimWorkers(Environment.TickCount64, 0, out _);   // every idle worker's buffers (none in a call)
+                _trimmedScratch += scratch;
+                freed += scratch;
+            }
+
             Trimmed(freed, Environment.TickCount64);
         }
     }
@@ -605,11 +668,12 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
             var type = y.Type;
             bool direct = !y.Typed || type.Native is NativeKind.Float32 or NativeKind.Float64;
             long unit = direct ? 1 : Math.Max(1, type.Description.UnitValues), piece = Math.Max(unit, ChunkValues / unit * unit);
-            double* values = DoubleBuffer(6, piece);
+            using var lease = LeaseWorker();
+            double* values = lease.Worker.Doubles(6, piece);
             for (long i = 0; i < n; i += piece)
             {
                 int count = (int)Math.Min(piece, n - i);
-                ReadDoubles(x, wx, i, count, values);
+                ReadDoubles(lease.Worker, x, wx, i, count, values);
                 if (direct)
                 {
                     WriteDoubles(y, wy, i, count, values);
