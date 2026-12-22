@@ -142,8 +142,26 @@ internal sealed unsafe partial class HipBackend
 
     public IDisposable? Stage(IReadOnlyList<Storage> storages)
     {
-        if (OffloadedCount == 0 || storages.Count == 0 || StageHidden)
+        if (OffloadedCount == 0 || storages.Count == 0)
         {
+            return null;
+        }
+
+        if (StageHidden)
+        {
+            // No device copies (IDRAK_HIP_HIDE's stage): the layer's kernels read its offloaded weights over the bus, counted
+            // as mapped traffic as a weight with no room for a copy is (OffloadTraffic: the run's bus section shows them).
+            lock (_pool)
+            {
+                foreach (var storage in storages)
+                {
+                    if (Mine(storage) is { } s && s.Alive && !s.Evicted && s.Host is not null && _away.Holds(s))
+                    {
+                        OffloadTraffic.CountMapped(BlockBytes(s.Length));
+                    }
+                }
+            }
+
             return null;
         }
 

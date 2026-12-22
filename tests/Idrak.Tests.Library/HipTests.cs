@@ -741,7 +741,10 @@ internal abstract partial class Tests
             }
 
             HipBackend.StageHidden = true;
+            long mapped0 = Idrak.Abstraction.Devices.OffloadTraffic.MappedBytes;
             Check(offload.Stage([s]) is null && HipBackend.OnHost(s), $"{device}: IDRAK_HIP_HIDE's stage makes no device copies");
+            Check(Idrak.Abstraction.Devices.OffloadTraffic.MappedBytes - mapped0 >= (long)N * sizeof(float),
+                $"{device}: the weight read in place counted as mapped traffic ({Idrak.Abstraction.Devices.OffloadTraffic.MappedBytes - mapped0} B)");
             HipBackend.StageHidden = false;
 
             var held = offload.Stage([t]);
