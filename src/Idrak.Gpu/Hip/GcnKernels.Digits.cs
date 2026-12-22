@@ -476,33 +476,44 @@ internal static partial class GcnKernels
                     w.L($"v_fma_f32 {joined[i]}, {next}, {inverseRadix}, {joined[i]}");
                 }
 
-                xScales[i] = temps.Load();
+                // The chunk's factors at its block's x scale, every lane on (a register written under a narrowed EXEC
+                // would be held through the loop, its other lanes kept).
+                string xScale = temps.Load();
                 string nearScale = Near(w, blockByte, 4 * (c0 / 32), out int scaleImm);
-                w.L($"global_load_dword {xScales[i]}, {nearScale}, {scaleRows[i]}{ProductWriter.Offset(scaleImm)}");
-                if (sumRows is not null)
+                w.L($"global_load_dword {xScale}, {nearScale}, {scaleRows[i]}{ProductWriter.Offset(scaleImm)}");
+                xScales[i] = xScale;
+                if (scale is not null)
                 {
-                    xSums[i] = temps.Load();
+                    xScales[i] = temps.Alu();
+                    w.L($"v_mul_f32_e32 {xScales[i]}, {scale}, {xScale}");
+                }
+
+                if (sumRows is not null && min is not null)
+                {
+                    string xSum = temps.Load(), minFactor = temps.Alu();
                     string nearSum = Near(w, chunkByte, 4 * (c0 / chunk), out int sumImm);
-                    w.L($"global_load_dword {xSums[i]}, {nearSum}, {sumRows[i]}{ProductWriter.Offset(sumImm)}");
+                    w.L($"global_load_dword {xSum}, {nearSum}, {sumRows[i]}{ProductWriter.Offset(sumImm)}");
+                    w.L($"v_mul_f32_e32 {minFactor}, {min}, {xScale}");
+                    xSums[i] = temps.Alu();
+                    w.L($"v_mul_f32_e32 {xSums[i]}, {minFactor}, {xSum}");
                 }
             }
 
+            // The sums' adds alone under the valid lanes.
             w.L($"s_and_saveexec_b64 {whole}, {valid}");
             for (int i = 0; i < rows; i++)
             {
-                string factor = xScales[i];
-                if (scale is not null)
-                {
-                    factor = temps.Alu();
-                    w.L($"v_mul_f32_e32 {factor}, {scale}, {xScales[i]}");
-                }
-
-                w.L($"v_fma_f32 {acc[i]}, {factor}, {joined[i]}, {acc[i]}");
+                w.L($"v_fma_f32 {acc[i]}, {xScales[i]}, {joined[i]}, {acc[i]}");
                 if (min is not null && sumRows is not null)
                 {
-                    string minFactor = temps.Alu();
-                    w.L($"v_mul_f32_e32 {minFactor}, {min}, {xScales[i]}");
-                    w.L($"v_fma_f32 {acc[i]}, {(plan.MinsAdded ? "" : "-")}{minFactor}, {xSums[i]}, {acc[i]}");
+                    if (plan.MinsAdded)
+                    {
+                        w.L($"v_add_f32_e32 {acc[i]}, {acc[i]}, {xSums[i]}");
+                    }
+                    else
+                    {
+                        w.L($"v_sub_f32_e32 {acc[i]}, {acc[i]}, {xSums[i]}");
+                    }
                 }
             }
 

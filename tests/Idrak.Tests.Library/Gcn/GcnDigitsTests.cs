@@ -209,7 +209,7 @@ internal abstract partial class Tests
             var isa = GcnIsaVersion.Parse(DigitsTargets[target++ % DigitsTargets.Length]);
             var rounding = DigitsBuilt(GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0), isa);
             double worst = 0;
-            foreach (var (lanes, m, rows) in ((int, int, int)[])[(8, 1, 1), (64, 3, 4)])
+            foreach (var (lanes, m, rows) in ((int, int, int)[])[(8, 1, 1), (64, 3, 4), (16, 8, 8)])
             {
                 var kernel = DigitsBuilt(GcnKernels.DescribedDigitsKernel(plan, rows, lanes), isa);
                 worst = Math.Max(worst, DigitsCase(name, plan, kernel, rounding, isa, stored, weights, random, m, N, k, rows, lanes));
@@ -219,6 +219,23 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine($"    products: {string.Join(", ", done)}");
+
+        // Every row class assembles within the processor's registers on each family: the 8-row launch's pointers (each
+        // digit's row, each row's scales and sums) and its sums held through its loop, for the types of most of them.
+        foreach (string name in (ReadOnlySpan<string>)["q4_k", "q8_0"])
+        {
+            var plan = HipTypePlan.Of(BuiltInTypes.All.Types.First(t => t.Name == name).Description);
+            foreach (string cpu in DigitsTargets)
+            {
+                foreach (int rows in GcnKernels.DescribedRows)
+                {
+                    foreach (int lanes in GcnKernels.DescribedLanes)
+                    {
+                        _ = DigitsBuilt(GcnKernels.DescribedDigitsKernel(plan, rows, lanes), GcnIsaVersion.Parse(cpu));
+                    }
+                }
+            }
+        }
 
         // The processors without the dot products of four bytes refuse the lane's kernel, naming them.
         var q8 = HipTypePlan.Of(BuiltInTypes.All.Types.First(t => t.Name == "q8_0").Description);
