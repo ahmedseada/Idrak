@@ -22,7 +22,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] StoredLayerGroup =
     [
-        ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows, and through the device's gradient product every GGUF block type, int8's rows and int8; on CUDA, Vulkan and HIP q4_0, q8_0, q4_k and q6_k on the device's own kernel, and the types read a value at a time on rows of whole pattern blocks through its own gradient kernel where it takes them, StoredGradientTakes, never the CPU's) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; short LoRA runs over a float16 checkpoint and over q8_0 and q4_0 projections lower the loss", StoredInputGradient),
+        ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows, and through the device's gradient product every GGUF block type, int8's rows and int8; on CUDA, Vulkan and HIP q4_0, q8_0, q4_k and q6_k on the device's own kernel, and the types read a value at a time on rows of whole pattern blocks through its own gradient kernel where it takes them, StoredGradientTakes, never the CPU's; HIP's also their rows of 40, whole words, by its plan of 8 values a pattern) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; short LoRA runs over a float16 checkpoint and over q8_0 and q4_0 projections lower the loss", StoredInputGradient),
         ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
         ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit where both run one lane (within float32's rounding on HIP, whose stored lane sums in its own order), VITS and OpenVoice through their stored products", StoredModelsSpeak),
         ("stored layers: a decoding step's output projection and a feed-forward block's down projection (q4_k, q8_0; 1 and 3 rows) with their residual addition and the next RMS norm (Linear.StoredAddRmsNorm, FeedForward.DownAddNorm) run as one StoredMatMulAddRmsNorm call where the device offers it (CUDA; Vulkan with its memory model) and give the composition's sum and norm within the products' rounding, the norm that of its own sum; the CPU and a device without the pass leave the composition to the caller", StoredProjectionNorms),
@@ -46,9 +46,10 @@ internal abstract partial class Tests
             return worst;
         }
 
-        // The types read a value at a time on rows of 40 values (the device's product of a B kept as stored: no gradient
-        // kernel reads rows that are not whole pattern blocks) and of 64 (the device's gradient product where its own kernel
-        // takes them, StoredGradientTakes); every GGUF block type, int8's rows and int8 (the device's gradient product) on
+        // The types read a value at a time on rows of 40 values (the device's product of a B kept as stored, but on HIP, whose
+        // gradient kernel reads rows of whole words that are not whole pattern blocks by the plan of 8 values a pattern,
+        // HipTypePlan.For) and of 64 (the device's gradient product where its own kernel takes them, StoredGradientTakes);
+        // every GGUF block type, int8's rows and int8 (the device's gradient product) on
         // rows of whole units: 64 values, 256 for the 256-value blocks. Every one on the CPU; on CUDA, Vulkan and HIP the types read a value
         // at a time and the four GGUF types the device's own gradient kernel is checked on (the others share its generator, their
         // reading proven by the stored products' tests, and the CPU run covers the operation over every type).
@@ -77,13 +78,15 @@ internal abstract partial class Tests
             using (var x = Tensor.From(xv, [Rows, hidden], device, requiresGrad: true))
             using (var dy = Tensor.From(r, [Rows, Out], device))
             {
-                // CUDA's and Vulkan's own gradient product over the common GGUF types they read: no host fallback. A type read
-                // a value at a time takes the gradient product where the device's own kernel takes it (on a device that is not the
-                // CPU and reads the type, its rows of 64: whole pattern blocks), else the product of a B kept as stored.
-                bool own = device.Type is DeviceType.Cuda or DeviceType.Vulkan && type.Name is "q4_0" or "q8_0" or "q4_k" or "q6_k" && device.Backend.Reads(type.Description);
+                // CUDA's, Vulkan's and HIP's own gradient product over the common GGUF types they read: no host fallback. A type
+                // read a value at a time takes the gradient product where the device's own kernel takes it (on a device that is
+                // not the CPU and reads the type, its rows of 64: whole pattern blocks; on HIP its rows of 40 too), else the
+                // product of a B kept as stored.
+                bool own = device.Type is DeviceType.Cuda or DeviceType.Vulkan or DeviceType.Hip && type.Name is "q4_0" or "q8_0" or "q4_k" or "q6_k"
+                           && device.Backend.Reads(type.Description);
                 bool perElement = type.Name is "float16" or "bfloat16" or "float8_e4m3" or "float8_e5m2";
                 bool takes = perElement && device.Backend.StoredGradientTakes(frozen.Stored!.Storage, Rows, Out, hidden);
-                Check(!perElement || takes == (device.Type != DeviceType.Cpu && hidden == 64 && device.Backend.Reads(type.Description)),
+                Check(!perElement || takes == (device.Type != DeviceType.Cpu && (hidden == 64 || device.Type == DeviceType.Hip) && device.Backend.Reads(type.Description)),
                     $"{type.Name} rows of {hidden}: {device}'s own gradient kernel {(takes ? "takes" : "does not take")} them");
                 long fallbacks = 0, gradients = 0;
                 using (var trace = Kernels.Trace(device.Backend))
