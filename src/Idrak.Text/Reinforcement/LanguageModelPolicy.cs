@@ -319,9 +319,10 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
     /// <summary>
     /// One optimizer step on the episodes <paramref name="episodes"/> of <paramref name="batch"/> with <paramref name="loss"/>
     /// (and the teacher term when <see cref="LanguageModelPolicyOptions.TeacherWeight"/> is set). The first update on a
-    /// batch lays its episodes out and computes, for all of them at once, the reference log-probabilities and (with
-    /// <see cref="LanguageModelPolicyOptions.Recompute"/>) the behaviour ones, before any weight moves; later mini-batches
-    /// and epochs of the same batch reuse them.
+    /// batch lays its episodes out and computes, before any weight moves, the reference log-probabilities and (with
+    /// <see cref="LanguageModelPolicyOptions.Recompute"/>) the behaviour ones: its own episodes in one pass, in the batches
+    /// its step then makes of them, and the others in another, so its ratios are exactly 1 on any device; later
+    /// mini-batches and epochs of the same batch reuse them.
     /// </summary>
     public UpdateStats Update(RolloutBatch<ChatObservation, ChatMessage> batch, IPolicyLoss loss, IReadOnlyList<int>? episodes = null,
         IReadOnlyDictionary<string, string>? lossOptions = null)
@@ -329,12 +330,13 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(batch);
         ArgumentNullException.ThrowIfNull(loss);
-        Prepare(batch, loss.NeedsReference(lossOptions));
         IReadOnlyList<int> chosen = episodes ?? [.. Enumerable.Range(0, batch.Episodes)];
         if (chosen.Count == 0 || chosen.Any(e => (uint)e >= (uint)batch.Episodes))
         {
             throw new ArgumentException($"The mini-batch names episodes of the batch's {batch.Episodes} (at least one).", nameof(episodes));
         }
+
+        Prepare(batch, loss.NeedsReference(lossOptions), chosen);
 
         var sequences = chosen.SelectMany(e => _sequences[e]).ToList();
         var objective = FineTuningLosses.Policy(loss, lossOptions);
@@ -355,11 +357,11 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
         return new UpdateStats(step.Loss, chosen.Count, units, metrics);
     }
 
-    // Lays out every episode of a batch once (the first update on it): its sequences, each trained token's advantage (its
-    // turn's), the reference's log-probabilities when the loss reads them, and the behaviour's (recomputed by the training
-    // forward before any step on the batch, or as sampled). The reference (the adapters off) does not move with the steps,
-    // so a later update whose loss reads it adds it then.
-    private void Prepare(RolloutBatch<ChatObservation, ChatMessage> batch, bool needsReference)
+    // Lays out every episode of a batch once (the first update on it, on `first`): its sequences, each trained token's
+    // advantage (its turn's), the reference's log-probabilities when the loss reads them, and the behaviour's (recomputed by
+    // the training forward before any step on the batch, or as sampled). The reference (the adapters off) does not move
+    // with the steps, so a later update whose loss reads it adds it then.
+    private void Prepare(RolloutBatch<ChatObservation, ChatMessage> batch, bool needsReference, IReadOnlyList<int> first)
     {
         if (ReferenceEquals(batch, _batch))
         {
@@ -382,16 +384,14 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
         }
 
         var layouts = new EpisodeLayout[batch.Episodes];
-        var all = new List<TrainingSequence>();
         for (int e = 0; e < batch.Episodes; e++)
         {
             layouts[e] = EpisodeTurns.Lay(batch.Trajectories[e].Records, Options.Turns);
-            all.AddRange(layouts[e].Sequences);
         }
 
         bool recompute = Options.Behavior.Equals(LanguageModelPolicyOptions.Recompute, StringComparison.OrdinalIgnoreCase);
-        var behavior = recompute ? LogProbabilities(all, adapters: true) : null;
-        var reference = needsReference ? LogProbabilities(all, adapters: false) : null;
+        var behavior = recompute ? FirstUpdateShaped(layouts, first, adapters: true) : null;
+        var reference = needsReference ? FirstUpdateShaped(layouts, first, adapters: false) : null;
         var advantages = batch.Advantages;
         var offsets = batch.Offsets;
         var sequences = new List<TrainingSequence>[batch.Episodes];
@@ -446,6 +446,39 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
     // world-th to each rank, and every rank's values gathered in the order it computed them: each sequence gets the values
     // its batch gives in one process, whichever rank ran it (another way of cutting the sequences would pack other batches,
     // whose shapes may pick other kernels and so other last bits than the update's forward).
+    // The log-probabilities of every episode's sequences (in episode order, as Prepare reads them), computed in the shapes
+    // the first update's step makes: the first update's episodes in one pass (MakeBatches of exactly its sequences, as its
+    // step makes them: a device whose kernels follow a batch's rows sums them as that step does, so its ratios are exactly
+    // 1), the other episodes in another. One pass where the first update takes every episode.
+    private float[][] FirstUpdateShaped(EpisodeLayout[] layouts, IReadOnlyList<int> first, bool adapters)
+    {
+        var taken = new bool[layouts.Length];
+        foreach (int e in first)
+        {
+            taken[e] = true;
+        }
+
+        int[] rest = [.. Enumerable.Range(0, layouts.Length).Where(e => !taken[e])];
+        var perEpisode = new float[layouts.Length][][];
+        foreach (var group in (IReadOnlyList<int>[])[first, rest])
+        {
+            if (group.Count == 0)
+            {
+                continue;
+            }
+
+            var values = LogProbabilities([.. group.SelectMany(e => layouts[e].Sequences)], adapters);
+            int at = 0;
+            foreach (int e in group)
+            {
+                perEpisode[e] = values[at..(at + layouts[e].Sequences.Count)];
+                at += layouts[e].Sequences.Count;
+            }
+        }
+
+        return [.. perEpisode.SelectMany(v => v)];
+    }
+
     private float[][] LogProbabilities(List<TrainingSequence> all, bool adapters)
     {
         if (Session.Sync is not { WorldSize: > 1 } sync || !Options.SpreadPasses)
