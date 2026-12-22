@@ -453,7 +453,13 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         long bytes = CopiedBytes(x, y, n);                                 // n values: a typed storage's stored bytes
         if (bytes < 0)
         {
-            base.Copy(x, y, n);                                            // one type's values written in another's: the host's
+            // One type's values written in another's: on the device for the pairs its kernels take (HipBackend.Convert.cs),
+            // else the host's.
+            if (!ConvertCopy(x, y, n))
+            {
+                base.Copy(x, y, n);
+            }
+
             return;
         }
 

@@ -100,6 +100,7 @@ internal abstract partial class Tests
         ("index words: scatter-add over ids outside the table (int32: negative, the vocabulary and past it, int32's ends, repeated; float32: -1, NaN, infinities, past the table) adds nothing for them, as the CPU's; the rest the CPU's bits on every device, with no host fallback on a device over int32 ids or float32 ones (made words on the device)", ScatterAddOutsideTable),
         ("index words: one-hot rows over float32 ids (whole, 2.7, -0.5, 4.99, -1, NaN, infinities, the classes and past them) and over int32 ids outside the classes give the CPU's rows (truncated toward zero, a zero row outside) on every device, bit for bit, with no host fallback on a device", OneHotIdForms),
         ("attention: tiled attention with its log-sum-exp (training) past a device's own head sizes (CUDA past its flash kernel's 128, Vulkan past its kernels' 256, HIP past its kernels' 1,024) runs through the host's pass instead of a missing kernel, its output, log-sum-exp and gradients the CPU's (heads of 64, 160, 300 and 1,100)", AttentionTiledWideHeads),
+        ("copies between element types: float32 to and from float16, bfloat16 and int32 give the CPU's words on every device (ties, subnormals, the overflow, NaNs of either sign, int32's range, an odd count leaving the last 16-bit word's other half), on CUDA, Vulkan and HIP on their own kernels with no host fallback", CopyAcrossTypes),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
         {
@@ -1023,6 +1024,78 @@ internal abstract partial class Tests
             AssertClose(cpu.Dq, mine.Dq, 2e-4f, $"head {dim}: the query gradient");
             AssertClose(cpu.Dk, mine.Dk, 2e-4f, $"head {dim}: the key gradient");
             AssertClose(cpu.Dv, mine.Dv, 2e-4f, $"head {dim}: the value gradient");
+        }
+    }
+
+    // Copies between element types (Backend.Copy, x's values written in y's type) on the device against the CPU's, word for
+    // word: float32's edges to each type, each type's codes to float32; on CUDA, Vulkan and HIP none through the host.
+    internal static void CopyAcrossTypes(Device device)
+    {
+        var random = new Random(47);
+        float B(uint bits) => BitConverter.UInt32BitsToSingle(bits);
+        float[] floats =
+        [
+            0f, -0f, 1f, -1f, 65504f, 65519.996f, 65520f, -65520f, float.PositiveInfinity, float.NegativeInfinity, float.NaN, B(0x7fa12345), B(0xff812345), 5.9604645e-08f,
+            2.9802322e-08f, 8.940697e-08f, 6.097555e-05f, 1e-40f, B(0x3f808000), B(0x3f818000), 3.3961775e38f, 0.5f, 1.5f, 2.5f, -2.5f, 2147483648f, -2147483904f, 1e10f, 16777217f,
+            .. Enumerable.Range(0, 300).Select(_ => (float)((random.NextDouble() * 2 - 1) * 5000)),
+        ];
+        int n = floats.Length | 1;
+        floats = [.. floats, .. new float[n - floats.Length]];
+        float[] codes = [.. Enumerable.Range(0, 2048).Select(i => B((uint)(31 * i % 65536) | (uint)((31 * i + 7) % 65536) << 16)), B(0x7c01fc00), B(0x7fc1ff80)];
+        float[] ints = [.. new[] { int.MinValue, int.MaxValue, 16777217, -16777219, 0, -1 }.Select(BitConverter.Int32BitsToSingle),
+            .. Enumerable.Range(0, 301).Select(_ => BitConverter.Int32BitsToSingle(random.Next(int.MinValue, int.MaxValue)))];
+
+        // y's words after a copy on `on`: x (of `from`, null floats) given as words, y's words before.
+        float[] Copied(Device on, IElementType? from, float[] source, int count, IElementType? to, float[] before)
+        {
+            var backend = on.Backend;
+            var x = from is null ? backend.Allocate(count, false) : backend.Allocate(from, count, false);
+            var y = to is null ? backend.Allocate(count, false) : backend.Allocate(to, count, false);
+            try
+            {
+                backend.Upload(source, x);
+                backend.Upload(before, y);
+                backend.Copy(x, y, count);
+                var words = new float[before.Length];
+                backend.Download(y, words);
+                return words;
+            }
+            finally
+            {
+                x.Release();
+                y.Release();
+            }
+        }
+
+        var f16 = Idrak.Abstraction.Types.F16.Type;
+        var bf16 = Idrak.Abstraction.Types.BF16.Type;
+        var i32 = Idrak.Abstraction.Types.I32.Type;
+        foreach (var (from, to, source, count, words) in new (IElementType? From, IElementType? To, float[] Source, int Count, int Words)[]
+                 {
+                     (null, f16, floats, n, (n + 1) / 2), (null, bf16, floats, n, (n + 1) / 2), (f16, null, codes, 2 * codes.Length, 2 * codes.Length),
+                     (bf16, null, codes, 2 * codes.Length, 2 * codes.Length), (null, i32, floats, n, n), (i32, null, ints, ints.Length, ints.Length),
+                 })
+        {
+            string what = $"{from?.Name ?? "float32"} to {to?.Name ?? "float32"}";
+            float[] before = [.. Enumerable.Range(0, words).Select(_ => (float)random.NextDouble())];
+            float[] cpu = Copied(Device.Cpu, from, source, count, to, before);
+            long host = Idrak.Abstraction.Operations.Kernels.HostCalls(device.Backend);
+            float[] mine = Copied(device, from, source, count, to, before);
+            long hosted = Idrak.Abstraction.Operations.Kernels.HostCalls(device.Backend) - host;
+            Check(device.Backend is Idrak.Abstraction.Devices.Cpu.CpuBackend || hosted == 0, $"{what} on {device}: {hosted} operations ran on the host");
+            var want = System.Runtime.InteropServices.MemoryMarshal.Cast<float, uint>(cpu.AsSpan());
+            var got = System.Runtime.InteropServices.MemoryMarshal.Cast<float, uint>(mine.AsSpan());
+            int differ = 0, at = -1;
+            for (int i = 0; i < want.Length; i++)
+            {
+                if (want[i] != got[i])
+                {
+                    differ++;
+                    at = at < 0 ? i : at;
+                }
+            }
+
+            Check(differ == 0, $"{what} on {device}: {differ} of {want.Length} words differ from the CPU's; the first, word {at}: 0x{(at < 0 ? 0 : got[at]):X8}, the CPU's 0x{(at < 0 ? 0 : want[at]):X8}");
         }
     }
 }

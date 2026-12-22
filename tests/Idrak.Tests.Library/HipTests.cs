@@ -256,10 +256,10 @@ internal abstract partial class Tests
         var all = GcnKernels.All;
         Check(all.Select(k => k.Name).Distinct().Count() == all.Count
               && all.Count == 1 + GcnKernels.Pointwise.Count + GcnKernels.Rows.Count + GcnKernels.Products.Count + GcnKernels.Attention.Count + GcnKernels.Shapes.Count
-                 + GcnKernels.StoredCache.Count + GcnKernels.Decoding.Count + GcnKernels.Training.Count + GcnKernels.Convolution.Count + GcnKernels.Ctc.Count
+                 + GcnKernels.StoredCache.Count + GcnKernels.Conversions.Count + GcnKernels.Decoding.Count + GcnKernels.Training.Count + GcnKernels.Convolution.Count + GcnKernels.Ctc.Count
                  + GcnKernels.Recurrent.Count + GcnKernels.Parity.Count + GcnKernels.Routing.Count
               && all[0].Name == "fill_f32",
-            $"GcnKernels.All: fill_f32, then the element-wise, row, product, attention, shape, stored-cache, decoding, training, convolution, CTC, recurrent, parity and routing kernels, each once ({all.Count})");
+            $"GcnKernels.All: fill_f32, then the element-wise, row, product, attention, shape, stored-cache, conversion, decoding, training, convolution, CTC, recurrent, parity and routing kernels, each once ({all.Count})");
         foreach (string processor in new[] { "gfx900", "gfx906", "gfx908", "gfx90c" })
         {
             var isa = GcnIsaVersion.Parse(processor);

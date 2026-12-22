@@ -71,10 +71,11 @@ internal static partial class GcnKernels
     // operations alone (see the file's remarks): a normal float16 (from 2^-14) rebases the exponent and rounds the 13 dropped
     // bits to the even last one (a carry is the next binade's first number); a subnormal (or zero) shifts the significand
     // with its leading bit to units of 2^-24 and rounds it the same way (a shift held to [1, 31]: 31 leaves 0, everything
-    // below 2^-25); 65520 and past, infinity; a NaN, the quiet NaN of its payload's leading bits; the sign put back.
+    // below 2^-25); 65520 and past, infinity; a NaN, the quiet NaN of its payload's leading bits (.NET's (Half)), or with
+    // `payload` false the plain quiet NaN (the type's described rounding, a copy into float16's type); the sign put back.
     // The writer's registers and lines come as its methods (`v` a fresh vector register, `pair` a fresh scalar pair, `l`
     // lines), so an element or a row kernel writes it.
-    private static string HalfBits(Func<string> v, Func<string> pair, Action<FormattableString> l, string x)
+    private static string HalfBits(Func<string> v, Func<string> pair, Action<FormattableString> l, string x, bool payload = true)
     {
         string a = v(), sign = v(), odd = v(), normal = v(), shift = v(), significand = v(), kept = v(), mask = v(), dropped = v();
         string halfway = v(), last = v(), up = v(), subnormal = v(), nan = v(), infinity = v(), bits = v();
@@ -108,8 +109,7 @@ internal static partial class GcnKernels
             s_or_b64 {above}, {above}, {tie}
             v_cndmask_b32_e64 {up}, 0, 1, {above}
             v_add_u32_e32 {subnormal}, {kept}, {up}
-            v_bfe_u32 {nan}, {a}, 13, 10
-            v_or_b32_e32 {nan}, 0x7e00, {nan}
+            {(payload ? $"v_bfe_u32 {nan}, {a}, 13, 10\nv_or_b32_e32 {nan}, 0x7e00, {nan}" : $"v_mov_b32_e32 {nan}, 0x7e00")}
             v_mov_b32_e32 {infinity}, 0x7c00
             v_cmp_le_u32_e32 vcc, 0x38800000, {a}
             v_cndmask_b32_e32 {bits}, {subnormal}, {normal}, vcc

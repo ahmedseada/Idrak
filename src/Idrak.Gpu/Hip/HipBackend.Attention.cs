@@ -157,6 +157,8 @@ internal sealed unsafe partial class HipBackend
         "attention_tiled_r4_f32" => (4, 2),
         "attention_tiled_r8_f32" => (4, 1),
         "kv_write_f32" or "gather_f32" or "index_words_f32" => (0, 8),
+        "convert_f32_f16" or "convert_f32_bf16" or "convert_f16_f32" or "convert_bf16_f32" => (0, 6),   // per value: 4 bytes one way, 2 the other
+        "convert_f32_i32" or "convert_i32_f32" => (1, 8),
         "decoder_mask_f32" => (0, 4),
         "permute_f32" or "copy2d_f32" => variant ? (1, 12) : (0, 8),             // variant: adding into the output
         _ => TrainingCost(kernel),                                          // GcnKernels.Training.cs's table

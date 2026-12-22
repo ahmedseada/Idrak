@@ -28,6 +28,7 @@ internal abstract partial class Tests
         ("gcn kernels: shapes: gather_f32 (int32 indices; an odd width, the last row; indices outside the table, negative or past it: rows of zeros) equals the CPU's gather bit for bit, the same bits on two grids and wave orders", GcnShapesGather),
         ("gcn kernels: shapes: index_words_f32 makes float ids the CPU's int32 index words bit for bit (whole numbers, fractions toward zero of either sign, -0, NaN as -1, infinities and values past int32 saturated, denormals), the same bits on two grids and wave orders", GcnShapesIndexWords),
         ("gcn kernels: shapes: permute_f32 (ranks 1, 4 and 6; adding) and copy2d_f32 (pitches, adding) equal the CPU's bit for bit, the same bits on two grids and wave orders", GcnShapesPermute),
+        ("gcn kernels: shapes: convert_f32_f16, convert_f32_bf16, convert_f16_f32, convert_bf16_f32, convert_f32_i32 and convert_i32_f32 give the CPU's Copy between the types word for word (every float16 and bfloat16 code read; float32's rounding edges written: ties, subnormals, the overflow, NaNs of either sign, int32's range; an odd count leaving the last 16-bit word's other half), the same bits on two grids and wave orders", GcnConvertCopies),
         ("gcn kernels: float16 cache: kv_write_h rounds keys and values to the CPU's float16 bit for bit ((Half): ties to even, subnormals and their ties, the largest float16 and the overflow past it, infinities, signed zeros, NaNs quieted with their payload), two to a word at the device position, slots past the capacity not written, the same bits on two grids and wave orders", GcnHalfWrite),
         ("gcn kernels: float16 cache: attention_decode_h equals the CPU's decoding and tiled attention over the values the cache holds (one position to a few tiles, heads of 38, 64 and 300, rows of several steps, a window, a soft-cap, the log-sum-exp; one split, and two merged by attention_merge_f32 and by the last split block), the same bits on two grids and wave orders", GcnHalfDecode),
         ("gcn kernels: stored cache: kv_write_sb and kv_write_s8 round each key and value row bit for bit as KeyValueLayouts.RoundRows (bfloat16: ties to even, its largest and the overflow past it, infinities, signed zeros, NaNs, float32 subnormals; int8: the row's largest magnitude over 127, codes held to 127, ties to even, a row of zeros, a NaN row's first NaN as its scale, an infinity, tiny values), at the device position, slots past the capacity not written, the same bits on two grids and wave orders", GcnStoredWrite),
@@ -40,7 +41,7 @@ internal abstract partial class Tests
 
     private static readonly Dictionary<(string, GcnIsaVersion), (GcnKernelCode Code, GcnKernelImage Image)> attentionKernels = [];
 
-    private static IEnumerable<GcnKernelSource> AttentionAndShapes => GcnKernels.Attention.Concat(GcnKernels.Shapes).Concat(GcnKernels.StoredCache);
+    private static IEnumerable<GcnKernelSource> AttentionAndShapes => GcnKernels.Attention.Concat(GcnKernels.Shapes).Concat(GcnKernels.StoredCache).Concat(GcnKernels.Conversions);
 
     // The kernel assembled for isa, written into a code object and read back (once a process).
     private static (GcnKernelCode Code, GcnKernelImage Image) AttentionKernel(string name, GcnIsaVersion isa)
@@ -140,7 +141,7 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = AttentionAndShapes.Select(k => k.Name).ToArray();
-        Check(names.Length == 19 && names.Distinct().Count() == names.Length, $"19 attention, shape and stored-cache kernels, each once: {string.Join(", ", names)}");
+        Check(names.Length == 25 && names.Distinct().Count() == names.Length, $"25 attention, shape, stored-cache and conversion kernels, each once: {string.Join(", ", names)}");
         foreach (string name in names)
         {
             Check(GcnKernels.All.Count(k => k.Name == name) == 1, $"GcnKernels.All lists {name} once");
