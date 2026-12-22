@@ -147,12 +147,22 @@ internal static partial class GcnKernels
         "add_rowvec_f32", "bias_gelu_f32", "rms_norm_affine_f32", "layernorm_fused_f32", "layernorm_train_f32", "layernorm_bwd_f32", "matmul_stored_f32",
         "conv_dw_f32", "conv_dw_bwd_input_f32", "conv_fwd_tile_f32", "conv_bwd_input_tile_f32", "conv_fwd_f32", "conv_bwd_input_f32", "group_scale_shift_f32",
         "gru_cell_f32", "lstm_step_f32", "gru_step_f32", "lstm_seq_f32", "gru_seq_f32",
+        "add_rms_norm_affine_f32", "rms_norm_rope_f32", "rms_norm_rope2_f32", "norm_rope_heads_f32", "norm_rope_heads_h", "norm_rope_heads_sb", "norm_rope_heads_s8",
     ];
 
     /// <summary>Places in <see cref="StoredOperandNames"/>.</summary>
     internal const int StoredAddRow = 0, StoredBiasGelu = 1, StoredRmsNormAffine = 2, StoredLayerNorm = 3, StoredLayerNormTrain = 4, StoredLayerNormBackward = 5,
         StoredMatMul = 6, StoredDepthwise = 7, StoredDepthwiseInput = 8, StoredGroupScaleShift = 13, StoredGruCell = 14, StoredLstmStep = 15, StoredGruStep = 16,
-        StoredLstmSequence = 17, StoredGruSequence = 18;
+        StoredLstmSequence = 17, StoredGruSequence = 18, StoredAddRmsNormAffine = 19, StoredRmsNormRope = 20, StoredRmsNormRopePair = 21;
+
+    /// <summary>The place in <see cref="StoredOperandNames"/> of the norm_rope_heads kernel <paramref name="kernel"/> (its cache's form) over stored gains.</summary>
+    internal static int StoredNormRopeHeads(string kernel) => kernel switch
+    {
+        "norm_rope_heads_h" => 23,
+        "norm_rope_heads_sb" => 24,
+        "norm_rope_heads_s8" => 25,
+        _ => 22,
+    };
 
     /// <summary>
     /// The flags' bit of a GRU step or sequence kernel over stored weights whose candidate bias is read through the
@@ -201,6 +211,13 @@ internal static partial class GcnKernels
             StoredGruStep => GruStepKernel(read),
             StoredLstmSequence => LstmSequenceKernel(read),
             StoredGruSequence => GruSequenceKernel(read),
+            StoredAddRmsNormAffine => AddRmsNormAffine(read),
+            StoredRmsNormRope => NormRope(NormRopeForm.Single, AttentionCache.Float32, read),
+            StoredRmsNormRopePair => NormRope(NormRopeForm.Pair, AttentionCache.Float32, read),
+            22 => NormRope(NormRopeForm.Heads, AttentionCache.Float32, read),
+            23 => NormRope(NormRopeForm.Heads, AttentionCache.Half16, read),
+            24 => NormRope(NormRopeForm.Heads, AttentionCache.Brain16, read),
+            25 => NormRope(NormRopeForm.Heads, AttentionCache.Codes8, read),
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, "not a stored operand's kernel"),
         };
     }

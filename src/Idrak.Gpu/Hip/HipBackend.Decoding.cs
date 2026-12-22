@@ -184,10 +184,17 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(predictions), P(targets), P(y), U(cols), F(threshold), U(rows));
     }
 
-    // The norm kernels read the gain as float32 words: a gain stored as its type (bf16, f16, ...) takes the host's path,
-    // which reads it through its type, never its words as float bits.
+    // The norm kernels read the gain as float32 words: a gain stored as a per-element type (bf16, f16, ...) takes its type's
+    // own copy (HipBackend.StoredOperands.cs: the gain read through its type in registers; two gains of one type), else the
+    // host's path, which reads it through its type, never its words as float bits.
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
+        if (cols > 0 && StoredOperand(gain) && StoredOperandKernel(gain, GcnKernels.StoredAddRmsNormAffine) is ({ } typed, var tables))
+        {
+            LaunchRows(typed, rows, cols, Cost(typed.Name).Flops, WithTables([P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)], 5, tables));
+            return;
+        }
+
         if (StoredOperand(gain) || RowKernel("add_rms_norm_affine_f32", cols) is not { } f)
         {
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
@@ -200,6 +207,14 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
+        if (cols > 0 && heads > 0 && steps > 0 && half >= 0 && 2L * half <= cols && StoredOperand(gain)
+            && StoredOperandKernel(gain, GcnKernels.StoredRmsNormRope) is ({ } typed, var tables))
+        {
+            LaunchRows(typed, rows, cols, Cost(typed.Name).Flops, WithTables([P(x), P(gain), P(cos), P(sin), P(positions), P(y), U(cols), F(eps), F(offset), U(heads),
+                U(steps), U(half), U(interleaved ? 1 : 0), U(rows)], 6, tables));
+            return;
+        }
+
         if (StoredOperand(gain) || heads <= 0 || steps <= 0 || half < 0 || 2L * half > cols || RowKernel("rms_norm_rope_f32", cols) is not { } f)
         {
             base.RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
@@ -214,22 +229,41 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
     {
-        if (StoredOperand(gain) || StoredOperand(gain2) || rows1 < 0 || rows2 < 0 || heads <= 0 || heads2 <= 0 || steps <= 0 || half < 0 || 2L * half > cols
-            || !ShapeFits((long)rows1 * cols, (long)rows2 * cols) || RowKernel("rms_norm_rope2_f32", cols) is not { } f)
+        if (StoredGains(gain, gain2, GcnKernels.StoredRmsNormRopePair) is not { } stored || rows1 < 0 || rows2 < 0 || heads <= 0 || heads2 <= 0 || steps <= 0
+            || half < 0 || 2L * half > cols || !ShapeFits((long)rows1 * cols, (long)rows2 * cols) || RowKernel("rms_norm_rope2_f32", cols) is not { } f)
         {
             base.RmsNormRopePairKernel(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
             return;
         }
 
-        LaunchRows(f, rows1 + rows2, cols, Cost(f.Name).Flops, P(x), P(gain), P(cos), P(sin), P(positions), P(y), P(x2), P(gain2), P(y2), U(cols), F(eps), F(offset),
-            U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows1), F(eps2), F(offset2), U(heads2), U(rows1 + rows2));
+        LaunchRows(stored.Function ?? f, rows1 + rows2, cols, Cost(f.Name).Flops, WithTables([P(x), P(gain), P(cos), P(sin), P(positions), P(y), P(x2), P(gain2),
+            P(y2), U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows1), F(eps2), F(offset2), U(heads2), U(rows1 + rows2)], 9,
+            stored.Tables));
+    }
+
+    // The kernel of a pass over two gains (queries' and keys'): float32's (Function null) where neither is kept as stored;
+    // their type's copy `which` where both are, of one description; else null (the host's, or the steps one by one).
+    private (GcnFunction? Function, Storage? Tables)? StoredGains(Storage? first, Storage? second, int which)
+    {
+        if (!StoredOperand(first) && !StoredOperand(second))
+        {
+            return (null, null);
+        }
+
+        if (!StoredOperand(first) || !StoredOperand(second) || !Equals(first!.Description, second!.Description))
+        {
+            return null;
+        }
+
+        return StoredOperandKernel(first, which) is ({ } function, var tables) ? (function, tables) : null;
     }
 
     // The attention layer's queries, keys and values into the layouts attention reads in one launch (norm_rope_heads_f32,
     // CUDA's flags: 1 the norms, 4 a cache position; into a float16 cache or one of stored rows, norm_rope_heads_h, _sb or
-    // _s8 with the row's words as its stride, NormRopeCache); false where the kernel cannot take it (the same
-    // refusals as Vulkan's, a tensor of 2^30 elements or more, a gain stored as its type: the kernel reads float32 words),
-    // so callers run the steps one by one.
+    // _s8 with the row's words as its stride, NormRopeCache); gains kept as stored (both, of one per-element type) by that
+    // kernel's copy of their type (StoredGains), which reads them through it in registers; false where the kernel cannot
+    // take it (the same refusals as Vulkan's, a tensor of 2^30 elements or more, one gain stored and the other not, gains
+    // of two types or of a type of blocks), so callers run the steps one by one.
     public override bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,
         Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions,
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
@@ -241,7 +275,8 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             return false;                           // a cache no kernel here writes: the layout's write rounds the rows (HipBackend.Stored.cs)
         }
 
-        if (StoredOperand(gainQ) || StoredOperand(gainK) || cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0
+        if (StoredGains(gainQ, gainK, GcnKernels.StoredNormRopeHeads(kernel)) is not { } stored
+            || cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0
             || (gainQ is null) != (gainK is null)
             || (cos is null) != (sin is null) || cos is not null && positions is null || rot < 0 || 2L * rot > cols
             || rows1 + 2 * rows2 > int.MaxValue || !ShapeFits(rows1 * cols, rows2 * cols, (long)batch * kvHeads * capacity * words)
@@ -252,9 +287,9 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
 
         static ulong Optional(Storage? s) => s is null ? 0UL : P(s);
         int flags = (gainQ is not null ? 1 : 0) | (position is not null ? 4 : 0);
-        LaunchRows(f, (int)(rows1 + 2 * rows2), cols, Cost(f.Name).Flops, P(q), Optional(gainQ), P(k), Optional(gainK), P(v), Optional(cos), Optional(sin),
-            Optional(positions), Optional(position), P(yq), P(yk), P(yv), U(cols), F(epsQ), F(offsetQ), U(heads), F(epsK), F(offsetK), U(kvHeads), U(steps), U(rot),
-            U(interleaved ? 1 : 0), U((int)rows1), U((int)rows2), U(flags), U(capacity), U(words), U((int)(rows1 + 2 * rows2)));
+        LaunchRows(stored.Function ?? f, (int)(rows1 + 2 * rows2), cols, Cost(f.Name).Flops, WithTables([P(q), Optional(gainQ), P(k), Optional(gainK), P(v), Optional(cos),
+            Optional(sin), Optional(positions), Optional(position), P(yq), P(yk), P(yv), U(cols), F(epsQ), F(offsetQ), U(heads), F(epsK), F(offsetK), U(kvHeads),
+            U(steps), U(rot), U(interleaved ? 1 : 0), U((int)rows1), U((int)rows2), U(flags), U(capacity), U(words), U((int)(rows1 + 2 * rows2))], 12, stored.Tables));
         return true;
     }
 

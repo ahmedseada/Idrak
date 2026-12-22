@@ -17,7 +17,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnStoredOperandGroup =
     [
-        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, the product by a stored B (matmul_stored_f32, B and Bᵀ, batched), the convolutions over stored filters (depthwise and the implicit products on both tiles, forward with a bias of the filters' type, a float32 bias and none, and the input gradient) group_scale_shift over a stored scale and shift, and the recurrent kernels (a GRU cell's stored candidate bias; the LSTM and GRU step and sequence kernels over stored weights, a GRU's candidate bias of their type or float32) give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
+        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, the product by a stored B (matmul_stored_f32, B and Bᵀ, batched), the convolutions over stored filters (depthwise and the implicit products on both tiles, forward with a bias of the filters' type, a float32 bias and none, and the input gradient) group_scale_shift over a stored scale and shift, the recurrent kernels (a GRU cell's stored candidate bias; the LSTM and GRU step and sequence kernels over stored weights, a GRU's candidate bias of their type or float32), and the decoding norms' stored gains (add_rms_norm_affine, rms_norm_rope, rms_norm_rope2, norm_rope_heads into float32 rows and into a float16, bfloat16 or int8 cache) give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
     ];
 
     internal static void GcnStoredOperands(Device device)
@@ -60,6 +60,12 @@ internal abstract partial class Tests
         if (which >= GcnKernels.StoredDepthwise && which < GcnKernels.StoredGroupScaleShift)
         {
             StoredConvolutionCase(isa, type, read, which, low, high, random);
+            return;
+        }
+
+        if (which >= GcnKernels.StoredAddRmsNormAffine)
+        {
+            StoredDecodingCase(isa, type, read, which, low, high, random);
             return;
         }
 
@@ -452,6 +458,108 @@ internal abstract partial class Tests
                     t.Dispose();
                 }
             }
+        }
+    }
+
+    // A decoding norm over gains kept as stored (`which`: add_rms_norm_affine_f32, rms_norm_rope_f32, rms_norm_rope2_f32,
+    // norm_rope_heads_f32 and its forms into a float16, bfloat16 or int8 cache) on `isa`: against the float32 kernel over
+    // the values the gains hold as the type reads them (its bits, every storage it writes), and against the CPU's over the
+    // stored gains within the row kernels' tolerance (the heads' pass: its float32 kernel's bits, which the decoding group
+    // holds to the CPU's; its gains are read by rms_norm_rope2_f32's generator, checked against the CPU here).
+    private static void StoredDecodingCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, int which, float low, float high, Random random)
+    {
+        const float Eps = 1e-5f, Offset = 0.25f, Eps2 = 1e-6f, Offset2 = 0.5f;
+        const int Heads = 3, Steps = 2, Cols = 40, Half = 16, Rows1 = Heads * Steps;
+        string name = GcnKernels.StoredOperandNames[which];
+        var plan = HipTypePlan.Of(type.Description!);
+        ulong Bits(float value) => BitConverter.SingleToUInt32Bits(value);
+        float[] Random(int count, float scale) => TrainingRandom(random, count, -scale, scale);
+        float[] cos = Random(10 * Half, 1f), sin = Random(10 * Half, 1f), positions = [5f, 7f];
+        bool wide = which == GcnKernels.StoredAddRmsNormAffine;
+        int cols = wide ? 1037 : Cols;
+        var (gStored, gValues) = StoredValues(type, cols, low, high, random);
+        var (g2Stored, g2Values) = StoredValues(type, cols, low, high, random);
+        string what = $"{name} over {type.Name} gains ({isa})";
+
+        // Each kernel's storages (typed run's, float32 run's), the written ones, its values.
+        (byte[] Typed, byte[] Float)[] buffers;
+        int[] written;
+        ulong[] values;
+        (byte[], byte[]) Same(float[] v) => (OperandBytes(v), OperandBytes(v));
+        (byte[], byte[]) Out(int floats) => (new byte[4 * floats], new byte[4 * floats]);
+        (byte[], byte[]) Gain = (gStored, OperandBytes(gValues)), Gain2 = (g2Stored, OperandBytes(g2Values));
+        const int Rows2 = Steps, KvHeads = 1, Capacity = 4, Start = 1;
+        switch (which)
+        {
+            case GcnKernels.StoredAddRmsNormAffine:
+                buffers = [Same(Random(3 * cols, 2f)), Same(Random(3 * cols, 1f)), Out(3 * cols), Gain, Out(3 * cols)];
+                (written, values) = ([2, 4], [(ulong)cols, Bits(Eps), Bits(Offset), 3]);
+                break;
+            case GcnKernels.StoredRmsNormRope:
+                buffers = [Same(Random(Rows1 * Cols, 2f)), Gain, Same(cos), Same(sin), Same(positions), Out(Rows1 * Cols)];
+                (written, values) = ([5], [Cols, Bits(Eps), Bits(Offset), Heads, Steps, Half, 1, Rows1]);
+                break;
+            case GcnKernels.StoredRmsNormRopePair:
+                buffers = [Same(Random(Rows1 * Cols, 2f)), Gain, Same(cos), Same(sin), Same(positions), Out(Rows1 * Cols), Same(Random(Rows2 * Cols, 2f)), Gain2,
+                    Out(Rows2 * Cols)];
+                (written, values) = ([5, 8], [Cols, Bits(Eps), Bits(Offset), Heads, Steps, Half, 0, Rows1, Bits(Eps2), Bits(Offset2), 1, Rows1 + Rows2]);
+                break;
+            default:
+            {
+                // One sequence of 2 steps: 3 query heads, 1 key and value head, into rows of 40 words of a cache of 4 at row 1.
+                int keys = KvHeads * Capacity * Cols;
+                buffers = [Same(Random(Rows1 * Cols, 2f)), Gain, Same(Random(Rows2 * Cols, 2f)), Gain2, Same(Random(Rows2 * Cols, 2f)), Same(cos), Same(sin),
+                    Same(positions), Same([Start]), Out(Rows1 * Cols), Out(keys), Out(keys)];
+                (written, values) = ([9, 10, 11], [Cols, Bits(Eps), Bits(Offset), Heads, Bits(Eps2), Bits(Offset2), KvHeads, Steps, Half, 1, Rows1, Rows2, 1 | 4,
+                    Capacity, Cols, Rows1 + 2 * Rows2]);
+                break;
+            }
+        }
+
+        var typedSource = GcnKernels.StoredOperandKernel(read, which);
+        var floatSource = GcnKernels.Decoding.Single(k => k.Name == name);
+        byte[][] typedBuffers = [.. buffers.Select(b => b.Typed), .. read.Table ? [OperandBytes(plan.Tables)] : Array.Empty<byte[]>()];
+        byte[][] floatBuffers = [.. buffers.Select(b => b.Float)];
+        var typed = OperandDispatch(typedSource, isa, typedBuffers, at => [.. at, .. values], (2, 1), GcnKernels.RowThreads, what);
+        var plain = OperandDispatch(floatSource, isa, floatBuffers, at => [.. at, .. values], (2, 1), GcnKernels.RowThreads, what + ", the float32 kernel");
+        foreach (int o in written)
+        {
+            Check(typed[o].AsSpan().SequenceEqual(plain[o]), $"{what}: storage {o} is not the float32 kernel's bits over the values the type reads");
+        }
+
+        if (which > GcnKernels.StoredRmsNormRopePair)
+        {
+            return;
+        }
+
+        // The CPU's over the stored gains: the same storages, its result in each written one.
+        var cpu = CpuBackend.Instance;
+        using var gains = Tensor.Stored(type, gStored.AsSpan(0, (int)type.ByteCount(cols)), [cols], Device.Cpu);
+        using var gains2 = Tensor.Stored(type, g2Stored.AsSpan(0, (int)type.ByteCount(cols)), [cols], Device.Cpu);
+        var held = buffers.Select((b, i) => Tensor.From(OperandFloats(b.Float), [b.Float.Length / 4], Device.Cpu)).ToArray();
+        Storage S(int i) => held[i].Storage;
+        switch (which)
+        {
+            case GcnKernels.StoredAddRmsNormAffine:
+                cpu.AddRmsNormAffine(S(0), S(1), S(2), gains.Storage, S(4), 3, cols, Eps, Offset);
+                break;
+            case GcnKernels.StoredRmsNormRope:
+                cpu.RmsNormRope(S(0), gains.Storage, S(2), S(3), S(4), S(5), Rows1, Cols, Eps, Offset, Heads, Steps, Half, interleaved: true);
+                break;
+            default:
+                cpu.RmsNormRopePair(S(0), gains.Storage, S(5), Rows1, Eps, Offset, Heads, S(6), gains2.Storage, S(8), Rows2, Eps2, Offset2, 1, S(2), S(3), S(4), Cols, Steps,
+                    Half, interleaved: false);
+                break;
+        }
+
+        foreach (int o in written)
+        {
+            OperandNear($"{what}, storage {o}", OperandFloats(typed[o]), held[o].ToArray());
+        }
+
+        foreach (var t in held)
+        {
+            t.Dispose();
         }
     }
 

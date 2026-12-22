@@ -244,11 +244,12 @@ internal static partial class GcnKernels
         return w.Source();
     }
 
-    // sum = a + b, y = sum's RMS normalization · (gain + offset) per row (CpuBackend.AddRmsNormAffine's order).
-    private static GcnKernelSource AddRmsNormAffine()
+    // sum = a + b, y = sum's RMS normalization · (gain + offset) per row (CpuBackend.AddRmsNormAffine's order). `read`: a
+    // gain kept as stored, read through its type (GcnKernels.StoredOperands.cs; a table type's table buffer after y).
+    private static GcnKernelSource AddRmsNormAffine(ElementRead? read = null)
     {
         var w = new RowWriter("add_rms_norm_affine_f32", arrays: 1);
-        var a = w.Arguments(["a", "b", "sum", "gain", "y"], ["cols", "eps", "offset", "n"]);
+        var a = w.Arguments(read is { Table: true } ? ["a", "b", "sum", "gain", "y", "tables"] : ["a", "b", "sum", "gain", "y"], ["cols", "eps", "offset", "n"]);
         string cols = a.Scalar("cols"), rc = w.ReciprocalOf(cols);
         w.BeginRows(a.Scalar("n"));
         int offset = w.RowOffset(cols);
@@ -273,17 +274,21 @@ internal static partial class GcnKernels
         w.L($"v_mul_f32_e32 {r}, {acc}, {rc}");
         w.L($"v_add_f32_e32 {r}, {a.Scalar("eps")}, {r}");
         w.L($"v_rsq_f32_e32 {r}, {r}");
+        string[] bits = read is null ? [] : w.Vs();
+        string address = read is null ? "" : w.V(), tables = read is { Table: true } ? a.Pointer("tables") : "";
         w.Columns(cols,
-            e => $"""
-                global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm}
-                global_load_dword {xs[e.K]}, {e.Off}, {gain}{e.Imm}
-                """,
-            e => $"""
+            e => read is null
+                ? $"""
+                    global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm}
+                    global_load_dword {xs[e.K]}, {e.Off}, {gain}{e.Imm}
+                    """
+                : $"global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm}\n" + read.Load(xs[e.K], bits[e.K], address, e.Column!, gain),
+            e => (read is null ? "" : read.Make(xs[e.K], bits[e.K], tables)) + $"""
                 v_add_f32_e32 {xs[e.K]}, {a.Scalar("offset")}, {xs[e.K]}
                 v_mul_f32_e32 {ys[e.K]}, {ss[e.K]}, {r}
                 v_mul_f32_e32 {ys[e.K]}, {ys[e.K]}, {xs[e.K]}
                 global_store_dword {e.Off}, {ys[e.K]}, {yb}{e.Imm}
-                """);
+                """, columns: read is not null);
         w.EndRows();
         return w.Source();
     }
@@ -414,14 +419,17 @@ internal static partial class GcnKernels
     //   row's words): each row's outputs staged in LDS as floats, then queries stored as floats and each key and value row
     //   rounded once into the cache's form: the float16 cache's pairs as kv_write_h rounds them, bfloat16 pairs as
     //   kv_write_sb, an int8 row's scale and codes as kv_write_s8 (CodesRow): the bytes the write gives the same floats.
-    private static GcnKernelSource NormRope(NormRopeForm form, AttentionCache cache = AttentionCache.Float32)
+    // `read`: gains kept as stored (both, of one type), each read through its type where the norm uses it (the loads all
+    // issued, then made float32; a table type's table buffer after the pointers).
+    private static GcnKernelSource NormRope(NormRopeForm form, AttentionCache cache = AttentionCache.Float32, ElementRead? read = null)
     {
         bool pair = form == NormRopeForm.Pair, heads3 = form == NormRopeForm.Heads, staged = heads3 && cache != AttentionCache.Float32;
         bool codes = cache == AttentionCache.Codes8;
         var w = new RowWriter(heads3 ? NormRopeHeadsKernel(cache) : NormRopeKernel(form), arrays: codes ? 3 : 1, extraLds: staged ? 4 * AttentionMaxDim : 0);
         int stageLds = w.ExtraLdsBase;
         var (pointerNames, scalarNames) = NormRopeNames(form);
-        var a = w.Arguments(pointerNames, scalarNames);
+        var a = w.Arguments(read is { Table: true } ? [.. pointerNames, "tables"] : pointerNames, scalarNames);
+        string tables = read is { Table: true } ? a.Pointer("tables") : "";
         string cols = a.Scalar("cols"), half = a.Scalar("half"), steps = a.Scalar("steps");
         string rc = w.ReciprocalOf(cols), bySteps = AttentionReciprocal(w, steps), byHeads = AttentionReciprocal(w, a.Scalar("heads"));
         string byHeads2 = form == NormRopeForm.Single ? "" : AttentionReciprocal(w, a.Scalar("heads2"));
@@ -574,16 +582,31 @@ internal static partial class GcnKernels
                 global_store_dword {at}, {value}, {yb}
                 """;
 
-        // The gains at the given byte offsets (gain + offset, the loads first), or 1 without the norm.
-        string Gains(params (string At, string Gain)[] items)
+        // The gains at the given byte offsets (gain + offset, the loads first), or 1 without the norm; a stored gain's at
+        // the given element (its word loaded, then made float32 through its type).
+        string Gains(params (string At, string Index, string Gain)[] items)
         {
             var loads = new StringBuilder();
-            foreach (var (atOffset, g) in items)
+            var shifts = new string[items.Length];
+            for (int k = 0; k < items.Length; k++)
             {
-                loads.Append("global_load_dword ").Append(g).Append(", ").Append(atOffset).Append(", ").Append(gain).Append('\n');
+                var (atOffset, index, g) = items[k];
+                if (read is null)
+                {
+                    loads.Append("global_load_dword ").Append(g).Append(", ").Append(atOffset).Append(", ").Append(gain).Append('\n');
+                    continue;
+                }
+
+                shifts[k] = w.V();
+                loads.Append(read.Load(g, shifts[k], w.V(), index, gain));
             }
 
-            foreach (var (_, g) in items)
+            for (int k = 0; read is not null && k < items.Length; k++)
+            {
+                loads.Append(read.Make(items[k].Gain, shifts[k], tables));
+            }
+
+            foreach (var (_, _, g) in items)
             {
                 loads.Append("v_add_f32_e32 ").Append(g).Append(", ").Append(offset).Append(", ").Append(g).Append('\n');
             }
@@ -595,7 +618,7 @@ internal static partial class GcnKernels
 
             string n = (stores++).ToString(CultureInfo.InvariantCulture);
             var ones = new StringBuilder();
-            foreach (var (_, g) in items)
+            foreach (var (_, _, g) in items)
             {
                 ones.Append("v_mov_b32_e32 ").Append(g).Append(", 1.0\n");
             }
@@ -637,7 +660,7 @@ internal static partial class GcnKernels
             global_load_dword {xj}, {jAt}, {xb}
             global_load_dword {c}, {pairAt}, {cb}
             global_load_dword {s}, {pairAt}, {sb}
-            {Gains((iAt, gi), (jAt, gj))}
+            {Gains((iAt, i, gi), (jAt, j, gj))}
             v_mul_f32_e32 {xi}, {xi}, {r}
             v_mul_f32_e32 {xi}, {xi}, {gi}
             v_mul_f32_e32 {xj}, {xj}, {r}
@@ -666,7 +689,7 @@ internal static partial class GcnKernels
             s_and_saveexec_b64 {saved}, vcc
             v_lshlrev_b32_e32 {columnAt}, 2, {column}
             global_load_dword {value}, {columnAt}, {xb}
-            {Gains((columnAt, g))}
+            {Gains((columnAt, column, g))}
             v_mul_f32_e32 {value}, {value}, {r}
             v_mul_f32_e32 {value}, {value}, {g}
             {Store(column, value)}

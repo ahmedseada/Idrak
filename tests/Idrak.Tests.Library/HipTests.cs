@@ -705,6 +705,15 @@ internal abstract partial class Tests
             cpu.RmsNormAffine(On(cpu, x2), cpuStoredGain, cy2, rows, cols, 1e-6f, 1f);
             AssertClose(Read(cpu, cy2, rows * cols), Read(hip, hy2, rows * cols), 1e-4f, "RMS norm with a bf16 gain");
 
+            // The residual's addition and the norm over that bf16 gain (add_rms_norm_affine_f32's copy of its type), on the device.
+            float[] residual = Values(rows * cols);
+            var hipSum = Keep(hip.Allocate(rows * cols, zeroed: true));
+            var cpuSum = Keep(cpu.Allocate(rows * cols, zeroed: true));
+            Wired("an added RMS norm with a bf16 gain", () => hip.AddRmsNormAffine(hx, On(hip, residual), hipSum, hipStoredGain, hy2, rows, cols, 1e-6f, 1f));
+            cpu.AddRmsNormAffine(On(cpu, x2), On(cpu, residual), cpuSum, cpuStoredGain, cy2, rows, cols, 1e-6f, 1f);
+            AssertClose(Read(cpu, cpuSum, rows * cols), Read(hip, hipSum, rows * cols), 0f, "an added RMS norm with a bf16 gain: the sum");
+            AssertClose(Read(cpu, cy2, rows * cols), Read(hip, hy2, rows * cols), 1e-4f, "an added RMS norm with a bf16 gain");
+
             // A product by a B stored as bf16 (a recurrent layer's weights): its type's own product (matmul_stored_f32) on the
             // device, B read through its type in registers.
             const int Depth = 24, Outputs = 19;
