@@ -1005,8 +1005,10 @@ internal sealed unsafe partial class CudaBackend
         return PtxKernels.DescribedRowCounts[^1];
     }
 
-    // The measured sizes of a stored product's rows lane at its shape (StoredRouted's key).
-    private PtxKernels.RowsSizes? RoutedSizes(int lane, DescribedPlan plan, Storage x, Storage weight, Storage y, int m, int n, int k)
+    // The measured sizes of a stored product's rows lane at its shape (StoredRouted's key). `keyN`: the product's n where
+    // x · W here is a measurement's slice of it (MeasuredSlice), so the sizes are kept for the whole product; 0 where it
+    // is the product itself (its sizes then measured on a slice of it where its weight is very large).
+    private PtxKernels.RowsSizes? RoutedSizes(int lane, DescribedPlan plan, Storage x, Storage weight, Storage y, int m, int n, int k, int keyN = 0)
     {
         bool generation = IsGenerationLane(lane), direct = generation ? DirectOf(lane) : lane >= DescribedDirectLane;
         if (!RowsRow(plan, weight.Description!, k, out _, out int align))
@@ -1015,12 +1017,66 @@ internal sealed unsafe partial class CudaBackend
         }
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
-        var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, 0, 0, plan.Owner!.KeyNumber);
+        var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), keyN > 0 ? keyN : n, k, 0, 0, plan.Owner!.KeyNumber);
         var kind = generation ? PtxKernels.FormKind(FormOf(lane), direct) : direct ? PtxKernels.RowsKind.Direct : PtxKernels.RowsKind.Plain;
-        RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k),
-            (Backend: this, plan, x, weight, y, m, n, k, lane),
-            static (st, z, w) => st.Backend.RunSized(st.lane, st.plan, st.x, w?[0] ?? st.weight, st.y, st.m, st.n, st.k, z), out var sizes, [weight]);
-        return sizes;
+        if (keyN <= 0 && RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var known))
+        {
+            return known;                                                  // every size known (or none to measure): no slice made
+        }
+
+        var (w, o, rows) = keyN > 0 ? (weight, y, n) : MeasuredSlice(plan, weight, y, m, n, k);
+        try
+        {
+            RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k),
+                (Backend: this, plan, x, w, o, m, rows, k, lane),
+                static (st, z, ws) => st.Backend.RunSized(st.lane, st.plan, st.x, ws?[0] ?? st.w, st.o, st.m, st.rows, st.k, z), out var sizes, [w]);
+            return sizes;
+        }
+        finally
+        {
+            ReleaseSlice(w, o, weight);
+        }
+    }
+
+    // A product whose weight reaches past SliceCaches times the device's last cache is measured on a slice of it: its
+    // weight's first rows, whole SliceGrain rows at a time, at least that many bytes, and the first m · rows floats of y as
+    // the slice's output (each run writes the y the caller writes again). Every run still reads its weight from memory as
+    // the real call does (more than the cache holds, as the whole weight is), and the slice's choices are kept for the
+    // whole product's shape (its keys hold the product's n). The 151,936-row head of a vocabulary, measured whole, took
+    // about a minute a row class.
+    private const int SliceCaches = 4, SliceGrain = 256;
+
+    // The operands a measurement of x · Wᵀ (W n rows of k) runs on: the product's own, or a slice of its weight's rows
+    // (views over their memory, released by ReleaseSlice) and their count.
+    private (Storage Weight, Storage Y, int Rows) MeasuredSlice(DescribedPlan? plan, Storage weight, Storage y, int m, int n, int k)
+    {
+        long cache = Math.Max(0, _limits.L2Bytes);
+        if (plan is null || cache == 0 || m <= 0 || n <= SliceGrain || weight.Description is not { } description
+            || !DescribedRow(plan, description, k, out int rowBytes, out _) || rowBytes <= 0)
+        {
+            return (weight, y, n);
+        }
+
+        long rows = (SliceCaches * cache + rowBytes - 1) / rowBytes;
+        rows = (rows + SliceGrain - 1) / SliceGrain * SliceGrain;
+        if (rows >= n || (long)m * rows > y.Length)
+        {
+            return (weight, y, n);
+        }
+
+        var view = new CudaStorage(this, P(weight), (int)((rows * rowBytes + 3) / 4)) { Float4Base = ((CudaStorage)weight).Float4Base };
+        view.SetType(weight.Type, rows * k);
+        return (view, new CudaStorage(this, P(y), (int)(m * rows)), (int)rows);
+    }
+
+    // Releases a measurement's slice (MeasuredSlice: views, which give no memory back); nothing where it ran on `weight` itself.
+    private static void ReleaseSlice(Storage sliced, Storage output, Storage weight)
+    {
+        if (!ReferenceEquals(sliced, weight))
+        {
+            sliced.Release();
+            output.Release();
+        }
     }
 
     // A rows lane (staged, direct, or a generation lane's) in sizes `z`.
@@ -2020,8 +2076,16 @@ internal sealed unsafe partial class CudaBackend
             if (!LaneCarveoutKnown(laneKey, plan, chosenLane, out carveout))
             {
                 using var from = MeasuredFrom();
-                carveout = LaneCarveout(laneKey, plan, chosenLane, m, () => RunRouted(chosenLane, plan, x, weight, y, m, n, k, sized: true),
-                    w => RunRouted(chosenLane, plan, x, w[0], y, m, n, k, sized: true), [weight], Spacer(x, m, k));
+                var (sliced, output, rows) = MeasuredSlice(plan, weight, y, m, n, k);
+                try
+                {
+                    carveout = LaneCarveout(laneKey, plan, chosenLane, m, () => RunRouted(chosenLane, plan, x, sliced, output, m, rows, k, sized: true, keyN: n),
+                        w => RunRouted(chosenLane, plan, x, w[0], output, m, rows, k, sized: true, keyN: n), [sliced], Spacer(x, m, k));
+                }
+                finally
+                {
+                    ReleaseSlice(sliced, output, weight);
+                }
             }
         }
 
@@ -2290,24 +2354,34 @@ internal sealed unsafe partial class CudaBackend
     {
         var plan = DescribedOf(weight.Description);
         var spacer = Spacer(x, m, k);
-        // Each candidate rounds x itself where it takes x as digits, as a product alone does in the step: timed alike.
-        return Tune(key, candidates, 0, c => RunRouted(c, plan, x, weight, y, m, n, k, sized: true), cold: true, before: spacer,
-            replay: ProductReplay([weight], (c, w) => RunRouted(c, plan, x, w[0], y, m, n, k, sized: true), spacer, m), inPass: true);
+        // Each candidate rounds x itself where it takes x as digits, as a product alone does in the step: timed alike. A
+        // very large weight measured on a slice of its rows (MeasuredSlice), its choices the whole product's.
+        var (w, o, rows) = MeasuredSlice(plan, weight, y, m, n, k);
+        try
+        {
+            return Tune(key, candidates, 0, c => RunRouted(c, plan, x, w, o, m, rows, k, sized: true, keyN: n), cold: true, before: spacer,
+                replay: ProductReplay([w], (c, ws) => RunRouted(c, plan, x, ws[0], o, m, rows, k, sized: true, keyN: n), spacer, m), inPass: true);
+        }
+        finally
+        {
+            ReleaseSlice(w, o, weight);
+        }
     }
 
     // One variant of the described lane's product (StoredRouted's candidates); `sized`: a rows lane in the sizes measured
     // for it at the shape (RoutedSizes), else the module's own.
     // `rounded`: x's digits in the lane's layout made already (a group's rounding, or a writer's: WrittenFor), read by a
     // lane that takes x as digits (dp4a, the narrow lanes, the float4 lane) instead of rounding x itself.
+    // `keyN`: the product's n where this is a measurement's slice of it (MeasuredSlice: the sizes kept for the product).
     private bool RunRouted(int lane, DescribedPlan? plan, Storage x, Storage weight, Storage y, int m, int n, int k, bool sized = false,
-        (ulong Codes, ulong Scales, ulong Sums)? rounded = null) => lane switch
+        (ulong Codes, ulong Scales, ulong Sums)? rounded = null, int keyN = 0) => lane switch
     {
         _ when IsGenerationLane(lane) => RunDescribedForm(plan!, FormOf(lane), x, weight, y, m, n, k, GenerationSplit(lane), DirectOf(lane),
-            sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k) : null, IsDotLane(lane) ? rounded : null),
+            sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null, IsDotLane(lane) ? rounded : null),
         >= DescribedRowsLane and < DescribedRowsLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedRowsLane,
-            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k) : null),
+            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null),
         >= DescribedDirectLane and < DescribedDirectLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedDirectLane, direct: true,
-            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k) : null),
+            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null),
         >= DescribedMmaLane and < DescribedMmaLane + 16 => RunDescribedMma(plan!, (lane - DescribedMmaLane) / 4, DescribedSplits[(lane - DescribedMmaLane) % 4], false, x, weight, y, m, n, k),
         >= DescribedHalfLane and < DescribedHalfLane + 16 => RunDescribedMma(plan!, (lane - DescribedHalfLane) / 4, DescribedSplits[(lane - DescribedHalfLane) % 4], true, x, weight, y, m, n, k),
         >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
