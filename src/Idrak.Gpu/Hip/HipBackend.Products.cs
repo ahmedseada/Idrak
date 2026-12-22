@@ -2,13 +2,15 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using Idrak.Gpu.Cuda;
 
 namespace Idrak.Gpu.Hip;
 
 // HIP's matrix products on its own GCN kernels (GcnKernels.Products.cs), where CUDA overrides them and with CUDA's rules:
-// the float32 product (every transposition, beta, batches; a bias through MatMulBias), few rows (decoding: up to two
-// groups of 8 rows, b not transposed in a, n·k of 65,536 or more, as CUDA's gemv_nn_f32 / gemv_nt_f32) on the few-row
-// kernels and the rest on the tiled one; up to three float32 products of one input of few rows in one launch
+// the float32 product (every transposition, beta, batches; a bias through MatMulBias) on the tiled kernel or, for few rows
+// (up to two groups of 8 rows, a not transposed, no bias), the few-row kernels (CUDA's gemv_nn_f32 / gemv_nt_f32), which of
+// them measured once a shape (TuneOp.FloatTile, the tie rule; CUDA's formula while nothing can be measured: n·k of 65,536
+// or more takes the few-row kernel); up to three float32 products of one input of few rows in one launch
 // (MatMulManyKernel, gemv_multi_f32, as CUDA's). Batches run in grid z up to the device's reported limit (rule 84), each launch
 // labelled for --profile as CUDA's ("matmul_nn m x n x k" with 2·m·n·k operations). Unavailable kernels, matrices of 2^30
 // elements or more (the kernels' 32-bit byte offsets) and grids past the device's limits have no pass here.
@@ -105,8 +107,26 @@ internal sealed unsafe partial class HipBackend
         LaunchProduct(function, blocks, products.Length, 1, values);
     }
 
+    // The float32 product's candidates: the tiled kernel, and the few-row kernel where it takes the product (no bias, a not
+    // transposed, at most two groups of 8 rows).
+    internal const int FloatTiled = 0, FloatFewRows = 1;
+
+    /// <summary>
+    /// The float32 product's candidates at a shape, the formula's (CUDA's rule: few rows over n·k of 65,536 or more take the
+    /// few-row kernel) at <paramref name="formula"/>: the tiled kernel always, the few-row kernel where it takes the product.
+    /// Pure, so tests read it.
+    /// </summary>
+    internal static int[] FloatCandidates(int m, int n, int k, bool transA, bool hasBias, out int formula)
+    {
+        bool few = !hasBias && !transA && m <= FewRowGroups * GcnKernels.GemvRows;
+        formula = few && (long)k * n >= 1 << 16 ? 1 : 0;
+        return few ? [FloatTiled, FloatFewRows] : [FloatTiled];
+    }
+
     // c[i] = op(a[i]) · op(b[i]) + beta · c[i] (+ bias) for each batch entry on the GCN kernels: false when they cannot
-    // take it (unavailable, a matrix too large, a grid past the device's limits).
+    // take it (unavailable, a matrix too large, a grid past the device's limits). Which kernel takes a shape is measured
+    // once on the device (TuneOp.FloatTile: TuneTiming's comparison and the tie rule), each candidate timed into scratch
+    // memory (c read where beta is not 0, never written), the formula's while nothing can be measured.
     private bool FloatProduct(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta, Storage? bias)
     {
         long mk = (long)m * k, kn = (long)k * n, mn = (long)m * n;
@@ -115,21 +135,65 @@ internal sealed unsafe partial class HipBackend
             return false;
         }
 
-        bool few = bias is null && m <= FewRowGroups * GcnKernels.GemvRows && !transA && kn >= 1 << 16;
-        string name = few ? (transB ? "gemv_nt_f32" : "gemv_nn_f32") : "matmul_f32";
-        if (Gcn(name) is not { } function)
+        int[] shaped = FloatCandidates(m, n, k, transA, bias is not null, out int formula);
+        int preferred = shaped[formula];
+        int[] candidates = [.. shaped.Where(candidate => FloatFits(candidate, m, n, transB))];
+        if (candidates.Length == 0)
+        {
+            return false;
+        }
+
+        int chosen = candidates[0];
+        if (candidates.Length > 1)
+        {
+            int at = Math.Max(0, Array.IndexOf(candidates, preferred));
+            int flags = (transA ? 1 : 0) | (transB ? 2 : 0) | (beta != 0f ? 4 : 0) | (bias is null ? 0 : 8);
+            var key = new TuneKey(TuneOp.FloatTile, flags, TuneSizes.Class(m), n, k, TuneSizes.Class(batch));
+            int most = Math.Max(1, DeviceLimits.MaxGridDimZ);
+            int timed = (int)Math.Clamp(Math.Min(batch, most), 1, Math.Max(1, (MostProductElements >> 2) / mn));
+            Storage? scratch = null;
+            try
+            {
+                chosen = Tune(key, candidates, at, candidate =>
+                {
+                    scratch ??= Allocate((int)(timed * mn), zeroed: true);
+                    LaunchFloat(candidate, a, b, scratch, timed, m, n, k, transA, transB, beta, bias);
+                });
+            }
+            finally
+            {
+                scratch?.Release();                                            // reused in stream order
+            }
+        }
+
+        LaunchFloat(chosen, a, b, c, batch, m, n, k, transA, transB, beta, bias);
+        return true;
+    }
+
+    // Whether `candidate`'s kernel is loaded and its grid within the device's.
+    private bool FloatFits(int candidate, int m, int n, bool transB)
+    {
+        bool few = candidate == FloatFewRows;
+        if (Gcn(few ? (transB ? "gemv_nt_f32" : "gemv_nn_f32") : "matmul_f32") is null)
         {
             return false;
         }
 
         int columns = few ? (transB ? GcnKernels.GemvNtColumns : GcnKernels.GemvNnColumns) : GcnKernels.MatMulTile;
         int rowsPerBlock = few ? GcnKernels.GemvRows : GcnKernels.MatMulTile;
-        long blocks = (n + columns - 1) / columns, blocksY = (m + rowsPerBlock - 1) / rowsPerBlock;
-        if (blocks > DeviceLimits.MaxGridDimX || blocksY > DeviceLimits.MaxGridDimY)
-        {
-            return false;
-        }
+        return (n + columns - 1) / columns <= DeviceLimits.MaxGridDimX && (m + rowsPerBlock - 1) / rowsPerBlock <= DeviceLimits.MaxGridDimY;
+    }
 
+    // The float32 product by `candidate` (its kernel loaded and its grid within the device's: FloatFits), batches in grid z
+    // up to the device's limit.
+    private void LaunchFloat(int candidate, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta, Storage? bias)
+    {
+        bool few = candidate == FloatFewRows;
+        var function = Gcn(few ? (transB ? "gemv_nt_f32" : "gemv_nn_f32") : "matmul_f32")!;
+        long mk = (long)m * k, kn = (long)k * n, mn = (long)m * n;
+        int columns = few ? (transB ? GcnKernels.GemvNtColumns : GcnKernels.GemvNnColumns) : GcnKernels.MatMulTile;
+        int rowsPerBlock = few ? GcnKernels.GemvRows : GcnKernels.MatMulTile;
+        long blocks = (n + columns - 1) / columns, blocksY = (m + rowsPerBlock - 1) / rowsPerBlock;
         int most = Math.Max(1, DeviceLimits.MaxGridDimZ);
         for (int first = 0; first < batch; first += most)
         {
@@ -152,8 +216,5 @@ internal sealed unsafe partial class HipBackend
             LaunchProduct(function, (int)blocks, (int)blocksY, count, P(a) + at * (ulong)mk, P(b) + at * (ulong)kn, P(c) + at * (ulong)mn, U(m), U(n), U(k),
                 transA ? 1UL : 0UL, transB ? 1UL : 0UL, F(beta), (ulong)mk, (ulong)kn, (ulong)mn, F(1f), bias is null ? 0UL : P(bias));
         }
-
-        return true;
     }
-
 }
