@@ -698,6 +698,10 @@ internal sealed class DescribedEncoder
     private readonly ulong[] sharedValues;
     private readonly double top, bottom, topStep, bottomStep;
 
+    // The working arrays an encode rents (RentWork) and gives back (ReturnWork): a slot a core, each taken and given back
+    // by exchange; an encode finding every slot taken makes its own for the call.
+    private readonly Work?[] works = new Work?[Math.Max(1, Environment.ProcessorCount)];
+
     private DescribedEncoder(TypeDescription d)
     {
         this.d = d;
@@ -755,22 +759,32 @@ internal sealed class DescribedEncoder
             .Select(p => DigitPlane.Of(d.Planes[p], lows[p], digitSlots[p], size) ?? throw Unwritten(d, $"its plane of base-{d.Planes[p].Radix} digits has numbers of digits no byte reads as"))];
 
         int[]? partition = null;
+        var sortedKeys = new long[slots];
+        var sortedSlots = new int[slots];
         for (int p = 0; p < planes; p++)
         {
-            var first = new Dictionary<long, int>();
+            // Each slot's leader: the first slot whose field is its (the slots sorted by their field's key, the least slot
+            // of each run of one key).
             var lead = new int[slots];
             bool shared = false;
             for (int s = 0; s < slots; s++)
             {
-                if (first.TryGetValue(keys[p, s], out int l))
+                (sortedKeys[s], sortedSlots[s]) = (keys[p, s], s);
+            }
+
+            Array.Sort(sortedKeys, sortedSlots);
+            for (int from = 0, to; from < slots; from = to)
+            {
+                int least = sortedSlots[from];
+                for (to = from + 1; to < slots && sortedKeys[to] == sortedKeys[from]; to++)
                 {
-                    lead[s] = l;
-                    shared = true;
+                    least = Math.Min(least, sortedSlots[to]);
                 }
-                else
+
+                shared |= to - from > 1;
+                for (int i = from; i < to; i++)
                 {
-                    first[keys[p, s]] = s;
-                    lead[s] = s;
+                    lead[sortedSlots[i]] = least;
                 }
             }
 
@@ -1117,7 +1131,20 @@ internal sealed class DescribedEncoder
             return;
         }
 
-        var w = Work.For(this);
+        var w = RentWork();
+        try
+        {
+            EncodeGroups(source, destination, chosen, w);
+        }
+        finally
+        {
+            ReturnWork(w);
+        }
+    }
+
+    // Encode's groups of a type not of whole bytes, with the working arrays `w`.
+    private void EncodeGroups(ReadOnlySpan<float> source, Span<byte> destination, Span<float> chosen, Work w)
+    {
         for (int g = 0; g < source.Length / n; g++)
         {
             if (direct)
@@ -1181,19 +1208,54 @@ internal sealed class DescribedEncoder
             return;
         }
 
-        var w = Work.For(this);
-        for (int g = 0; g * n < source.Length; g++)
+        var w = RentWork();
+        try
         {
-            for (int v = 0; v < n; v++)
+            for (int g = 0; g * n < source.Length; g++)
             {
-                int i = g * n + v;
-                w.CodeBits[v] = Round(i < source.Length ? source[i] : 0);
-            }
+                for (int v = 0; v < n; v++)
+                {
+                    int i = g * n + v;
+                    w.CodeBits[v] = Round(i < source.Length ? source[i] : 0);
+                }
 
-            WriteCodes(w, destination.Slice(g * size, size));
-            if (sums.Length > 0)
+                WriteCodes(w, destination.Slice(g * size, size));
+                if (sums.Length > 0)
+                {
+                    WriteSums(destination.Slice(g * size, size));
+                }
+            }
+        }
+        finally
+        {
+            ReturnWork(w);
+        }
+    }
+
+    // Working arrays for one encode: a slot's (taken from it), else made for the call.
+    private Work RentWork()
+    {
+        var held = works;
+        for (int i = 0; i < held.Length; i++)
+        {
+            if (Volatile.Read(ref held[i]) is not null && Interlocked.Exchange(ref held[i], null) is { } w)
             {
-                WriteSums(destination.Slice(g * size, size));
+                return w;
+            }
+        }
+
+        return new Work(this);
+    }
+
+    // The working arrays given back to a free slot (none free: left to the collector).
+    private void ReturnWork(Work w)
+    {
+        var held = works;
+        for (int i = 0; i < held.Length; i++)
+        {
+            if (Volatile.Read(ref held[i]) is null && Interlocked.CompareExchange(ref held[i], w, null) is null)
+            {
+                return;
             }
         }
     }
@@ -1788,15 +1850,26 @@ internal sealed class DescribedEncoder
         // listed again whole is the same field: codes sharing it).
         public bool Claim(bool[] owned, bool repeats = false)
         {
-            var seen = new HashSet<(int, int)>();
+            // With repeats, the pieces sorted by (bit, width) and each claimed once.
+            var pieces = new (int Bit, int Width)[bits.Length];
             for (int p = 0; p < bits.Length; p++)
             {
-                if (repeats && !seen.Add((bits[p], widths[p])))
+                pieces[p] = (bits[p], widths[p]);
+            }
+
+            if (repeats)
+            {
+                Array.Sort(pieces);
+            }
+
+            for (int p = 0; p < pieces.Length; p++)
+            {
+                if (repeats && p > 0 && pieces[p] == pieces[p - 1])
                 {
                     continue;
                 }
 
-                for (int b = bits[p]; b < bits[p] + widths[p]; b++)
+                for (int b = pieces[p].Bit; b < pieces[p].Bit + pieces[p].Width; b++)
                 {
                     if (b < 0 || b >= owned.Length || owned[b])
                     {
@@ -2994,15 +3067,11 @@ internal sealed class DescribedEncoder
         }
     }
 
-    // A thread's working arrays for one encoder.
+    // An encode's working arrays (rented from its encoder: RentWork).
     private sealed class Work
     {
-        [ThreadStatic]
-        private static Work? last;
-
-        private Work(DescribedEncoder e)
+        public Work(DescribedEncoder e)
         {
-            Owner = e;
             int n = e.n;
             X = new float[n];
             G = new float[n];
@@ -3032,8 +3101,6 @@ internal sealed class DescribedEncoder
             CodeBits = new ulong[n];
             Digits = new int[8 * e.size];
         }
-
-        public DescribedEncoder Owner { get; }
 
         // Each code slot's bits as written, and a plane of digits' digits a byte.
         public ulong[] CodeBits { get; }
@@ -3087,7 +3154,5 @@ internal sealed class DescribedEncoder
         public float[][] LevelWeights { get; }
 
         public CodeQuantizer Quantizer { get; }
-
-        public static Work For(DescribedEncoder e) => last is { } w && w.Owner == e ? w : last = new Work(e);
     }
 }

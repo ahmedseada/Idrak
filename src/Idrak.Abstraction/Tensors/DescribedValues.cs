@@ -227,20 +227,35 @@ internal sealed class DescribedReader
         }
     }
 
-    // A group's factors' numbers a call holds at most on the stack (beyond it, the thread's own buffer).
+    // A group's factors' numbers a call holds at most on the stack (beyond it, a buffer rented for the call).
     private const int StackNumbers = 256;
 
-    // Each thread's buffer for a group's factors' numbers past StackNumbers, grown as asked and kept for the thread.
-    [ThreadStatic]
-    private static double[]? t_numbers;
-
     // The values group by group (floats or doubles, whichever is given), each as ValueOf reads it. A group's factors'
-    // numbers (most a factor, the plan's) are held on the stack or in the thread's own buffer: nothing allocated a call.
+    // numbers (most a factor, the plan's) are held on the stack, or past StackNumbers in a buffer rented from the shared
+    // pool for the call and given back after it: nothing allocated a call, nothing kept for a thread.
     private void Units(ReadOnlySpan<byte> stored, int count, Span<float> floats, Span<double> doubles)
     {
         int need = Math.Max(1, most * (scales.Length + mins.Length));
-        Span<double> chunk = need <= StackNumbers ? stackalloc double[StackNumbers]
-            : (t_numbers is { } kept && kept.Length >= need ? kept : t_numbers = new double[need]);
+        if (need <= StackNumbers)
+        {
+            Units(stored, count, floats, doubles, stackalloc double[StackNumbers]);
+            return;
+        }
+
+        var rented = ArrayPool<double>.Shared.Rent(need);
+        try
+        {
+            Units(stored, count, floats, doubles, rented);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(rented);
+        }
+    }
+
+    // Units' groups, each group's factors' numbers in `chunk` (at least most of each factor).
+    private void Units(ReadOnlySpan<byte> stored, int count, Span<float> floats, Span<double> doubles, Span<double> chunk)
+    {
         for (int g = 0; g * n < count; g++)
         {
             var unit = stored.Slice(g * size, size);
