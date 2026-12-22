@@ -52,7 +52,7 @@ internal sealed unsafe partial class HipBackend
     // Whether this device's processor has the dot products of four bytes (its family's features by version, GcnFeatures.
     // Dot), which the digits lane's kernel needs: read once.
     private bool HasDots => _hasDots ??= TargetUnavailable(Name, DeviceLimits.Architecture, out var isa, out var target) is null
-                                         && target is IGcnInstructionSet set && set.Features(isa).HasFlag(GcnFeatures.Dot);
+                                         && target is IGcnInstructionSet set && (set.Features(isa) & GcnFeatures.Dot) != 0;   // a bitwise test: HasFlag boxes (rule 89)
 
     private bool? _hasDots;
 
