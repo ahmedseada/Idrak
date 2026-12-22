@@ -907,13 +907,17 @@ internal abstract partial class Tests
         {
             ComputeResources.OffloadToHostMemory = true;
             HipBackend.OffloadHidden = false;
-            ComputeResources.GpuMemoryLimit = LimitPast(device, 64L << 10);   // room for device-only counters a kernel may take; a storage's 76 KiB past it
+            // The device at its limit (no room above the bytes in use): every new storage past it, the small ones too (the
+            // weights of 18 KiB, the gain of 2 KiB and the product of 1 KiB fit any room left for the kernels' counters).
+            ComputeResources.GpuMemoryLimit = LimitPast(device, 0);
             const int Rows = 37, Cols = 515, N = Rows * Cols;
             Storage Spilled(float[] values)
             {
                 var s = hip.Allocate(values.Length, zeroed: false);
                 owned.Add(s);
-                Check(HipBackend.OnHost(s), $"{device}: a storage past the limit lives in pinned system memory");
+                var usage = ComputeResources.GetMemoryUsage(device);
+                Check(HipBackend.OnHost(s), $"{device}: a storage of {values.Length} floats past the limit lives in pinned system memory "
+                                            + $"({usage.InUse:N0} bytes in use, a limit of {usage.Limit:N0})");
                 hip.Upload(values, s);
                 return s;
             }
@@ -921,6 +925,7 @@ internal abstract partial class Tests
             float[] a = Values(N), b = Values(N), w = Values(Cols * 9), gain = Values(Cols);
             Storage ha = Spilled(a), hb = Spilled(b), hw = Spilled(w), hg = Spilled(gain), hy = Spilled(new float[N]), hp = Spilled(new float[Rows * 9]);
             Check(ComputeResources.GetMemoryUsage(device).Offloaded > 0, $"{device}: the pinned blocks counted as offloaded");
+            ComputeResources.GpuMemoryLimit = LimitPast(device, 64L << 10);   // room for the device-only counters a kernel over them may take
             float[] Down(Storage s, int n)
             {
                 var values = new float[n];
