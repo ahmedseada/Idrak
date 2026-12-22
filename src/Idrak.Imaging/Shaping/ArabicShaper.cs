@@ -101,11 +101,8 @@ internal sealed class ArabicShaper : OpenTypeShaper
 
             bool joinsPrevious = type is JoiningType.R or JoiningType.D or JoiningType.C && previous is JoiningType.L or JoiningType.D or JoiningType.C;
             bool joinsNext = type is JoiningType.L or JoiningType.D or JoiningType.C && following is JoiningType.R or JoiningType.D or JoiningType.C;
-            string form = joinsPrevious && joinsNext ? "medi" : joinsPrevious ? "fina" : joinsNext ? "init" : "isol";
-            if (plan.Masks.TryGetValue(form, out uint mask))
-            {
-                span[i].Mask |= mask;
-            }
+            int form = joinsPrevious && joinsNext ? 3 : joinsPrevious ? 1 : joinsNext ? 2 : 0;    // medi, fina, init, isol (ShapingPlan.Forms)
+            span[i].Mask |= plan.FormMasks[form];                                                 // 0 where the plan has no feature for the form
         }
     }
 
@@ -223,10 +220,10 @@ internal sealed class ArabicShaper : OpenTypeShaper
     // 0 isolated, 1 final, 2 initial, 3 medial, or -1 when the glyph has no positional form.
     private static int FormOf(ShapingPlan plan, uint mask)
     {
-        (string Tag, int Form)[] forms = [("isol", 0), ("fina", 1), ("init", 2), ("medi", 3)];
-        foreach (var (tag, form) in forms)
+        for (int form = 0; form < plan.FormMasks.Length; form++)
         {
-            if (plan.Masks.TryGetValue(tag, out uint m) && (mask & m) != 0 && m != plan.GlobalMask)
+            uint m = plan.FormMasks[form];
+            if (m != 0 && (mask & m) != 0 && m != plan.GlobalMask)
             {
                 return form;
             }

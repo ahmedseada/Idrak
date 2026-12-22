@@ -1,18 +1,24 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Idrak.Abstraction.Text;
 
 namespace Idrak.Imaging.Shaping;
 
-/// <summary>A font's layout tables, read once per face (kept with it).</summary>
+/// <summary>A font's layout tables, read once per face while the face lives.</summary>
 internal sealed class FontLayout
 {
-    private static readonly ConditionalWeakTable<IFontFace, FontLayout> Cache = [];
+    // The faces read and their layouts, the newest first: a list walked in order, each face held weakly (a face no one
+    // holds any more is dropped at the next read that finds none, its layout with it), so it keeps no face alive. Read
+    // without a lock; a read that finds none makes the layout and publishes a new list.
+    private static (WeakReference<IFontFace> Face, FontLayout Layout)[] s_recent = [];
+    private static readonly Lock s_gate = new();
+
+    // The plans made so far (Plan), the newest last: a list walked in order, published whole when one is added.
+    private PlanEntry[] _plans = [];
+    private readonly Lock _plansGate = new();
 
     private FontLayout(IFontFace font)
     {
@@ -22,7 +28,43 @@ internal sealed class FontLayout
         SpaceGlyph = font.Glyph(' ');
     }
 
-    public static FontLayout For(IFontFace font) => Cache.GetValue(font, f => new FontLayout(f));
+    /// <summary>The layout of <paramref name="font"/>: read once while the face lives (kept with it in the faces read).</summary>
+    public static FontLayout For(IFontFace font)
+    {
+        foreach (var (face, layout) in Volatile.Read(ref s_recent))
+        {
+            if (face.TryGetTarget(out var held) && ReferenceEquals(held, font))
+            {
+                return layout;
+            }
+        }
+
+        var made = new FontLayout(font);
+        lock (s_gate)
+        {
+            var recent = s_recent;
+            var kept = new List<(WeakReference<IFontFace> Face, FontLayout Layout)>(recent.Length + 1);
+            foreach (var entry in recent)
+            {
+                if (entry.Face.TryGetTarget(out var held) && ReferenceEquals(held, font))
+                {
+                    return entry.Layout;                                       // another thread read it meanwhile
+                }
+            }
+
+            kept.Add((new WeakReference<IFontFace>(font), made));
+            foreach (var entry in recent)
+            {
+                if (entry.Face.TryGetTarget(out _))
+                {
+                    kept.Add(entry);
+                }
+            }
+
+            Volatile.Write(ref s_recent, [.. kept]);
+            return made;
+        }
+    }
 
     public GlyphDefinitions Definitions { get; }
 
@@ -32,8 +74,64 @@ internal sealed class FontLayout
 
     public int SpaceGlyph { get; }
 
-    /// <summary>Plans by script, language, shaper and features, made once each.</summary>
-    public ConcurrentDictionary<(string Script, string? Language, string Shaper, string Features), ShapingPlan> Plans { get; } = new();
+    // A plan and what it was made for: the run's script, language and direction, the shaper's name and the features.
+    private sealed record PlanEntry(string Script, string? Language, bool RightToLeft, string Shaper, string[] Features, ShapingPlan Plan);
+
+    /// <summary>
+    /// The plan made for <paramref name="script"/>, <paramref name="language"/>, the direction, <paramref name="shaper"/>
+    /// and <paramref name="features"/> (null as none; compared element by element), or null before one is (Keep).
+    /// </summary>
+    public ShapingPlan? Known(string script, string? language, bool rightToLeft, string shaper, IReadOnlyCollection<string>? features) =>
+        Find(Volatile.Read(ref _plans), script, language, rightToLeft, shaper, features);
+
+    /// <summary>Keeps <paramref name="plan"/>, made for what Known was asked; the plan kept (another thread's, if it kept one meanwhile).</summary>
+    public ShapingPlan Keep(string script, string? language, bool rightToLeft, string shaper, IReadOnlyCollection<string>? features, ShapingPlan plan)
+    {
+        lock (_plansGate)
+        {
+            var plans = _plans;
+            if (Find(plans, script, language, rightToLeft, shaper, features) is { } meanwhile)
+            {
+                return meanwhile;
+            }
+
+            Volatile.Write(ref _plans, [.. plans, new PlanEntry(script, language, rightToLeft, shaper, features is null ? [] : [.. features], plan)]);
+            return plan;
+        }
+    }
+
+    private static ShapingPlan? Find(PlanEntry[] plans, string script, string? language, bool rightToLeft, string shaper, IReadOnlyCollection<string>? features)
+    {
+        foreach (var entry in plans)
+        {
+            if (entry.RightToLeft == rightToLeft && entry.Script == script && entry.Language == language && entry.Shaper == shaper && Same(entry.Features, features))
+            {
+                return entry.Plan;
+            }
+        }
+
+        return null;
+    }
+
+    // Whether the features are the same, one by one in order (none and an empty list alike).
+    private static bool Same(string[] kept, IReadOnlyCollection<string>? asked)
+    {
+        if ((asked?.Count ?? 0) != kept.Length)
+        {
+            return false;
+        }
+
+        int i = 0;
+        foreach (string feature in asked ?? [])
+        {
+            if (kept[i++] != feature)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 /// <summary>A feature a shaper asks for: in which GSUB stage, whether every glyph gets it, and whether ZWJ / ZWNJ are matched by hand.</summary>
@@ -49,13 +147,18 @@ internal sealed class ShapingPlan
 
     public required uint GlobalMask { get; init; }
 
-    public required Dictionary<string, uint> Masks { get; init; }
+    // The positional forms' masks (isol, fina, init, medi: ArabicShaper's), 0 for a form the plan has no feature for.
+    public required uint[] FormMasks { get; init; }
 
     public required bool HasPositioning { get; init; }
 
     public required bool HasMarkPositioning { get; init; }
 
-    public required HashSet<string> SubstitutionFeatures { get; init; }
+    // Whether the font's GSUB has any of the plan's features (else the shaper's own fallback substitutes).
+    public required bool HasSubstitutionFeatures { get; init; }
+
+    /// <summary>The positional forms in FormMasks' order (0 isol, 1 fina, 2 init, 3 medi).</summary>
+    public static readonly string[] Forms = ["isol", "fina", "init", "medi"];
 }
 
 /// <summary>
@@ -121,9 +224,8 @@ internal class OpenTypeShaper : ITextShaper
         }
 
         var layout = FontLayout.For(font);
-        string featureKey = features is null ? "" : string.Join(",", features);
-        var plan = layout.Plans.GetOrAdd((run.Script, run.Language, Name + (run.RightToLeft ? ":rtl" : ":ltr"), featureKey),
-            key => MakePlan(layout, run, features));
+        var plan = layout.Known(run.Script, run.Language, run.RightToLeft, Name, features)
+                   ?? layout.Keep(run.Script, run.Language, run.RightToLeft, Name, features, MakePlan(layout, run, features));
 
         var glyphs = Characters(font, text, run, layout);
         foreach (ref var g in CollectionsMarshal.AsSpan(glyphs))
@@ -134,7 +236,7 @@ internal class OpenTypeShaper : ITextShaper
         SetupMasks(plan, glyphs, text, run);
 
         var context = new LayoutContext(font, layout.Definitions, glyphs, run.RightToLeft) { Seed = run.Seed };
-        if (plan.SubstitutionFeatures.Count == 0)
+        if (!plan.HasSubstitutionFeatures)
         {
             FallbackSubstitution(font, plan, glyphs, text, run);
         }
@@ -207,7 +309,7 @@ internal class OpenTypeShaper : ITextShaper
             return null;
         }
 
-        bool rtl = RightToLeftScripts.Contains(script);
+        bool rtl = RightToLeftScript(script);
         if (rtl && !run.RightToLeft)
         {
             // Digits in a right-to-left script's run set left to right are left to right by nature.
@@ -226,12 +328,18 @@ internal class OpenTypeShaper : ITextShaper
         return rtl;
     }
 
-    private static readonly HashSet<string> RightToLeftScripts = new(StringComparer.OrdinalIgnoreCase)
+    // Whether an ISO 15924 script (four letters, any case) is written right to left: a fixed switch.
+    private static bool RightToLeftScript(string script)
     {
-        "Arab", "Hebr", "Syrc", "Thaa", "Cprt", "Khar", "Phnx", "Nkoo", "Lydi", "Avst", "Armi", "Phli", "Prti", "Sarb", "Orkh", "Samr", "Mand",
-        "Merc", "Mero", "Mani", "Mend", "Nbat", "Narb", "Palm", "Phlp", "Hatr", "Hung", "Adlm", "Rohg", "Sogo", "Sogd", "Elym", "Chrs", "Yezi",
-        "Ougr",
-    };
+        Span<char> code = stackalloc char[4];
+        return script.Length == 4 && script.AsSpan().ToLowerInvariant(code) == 4 && (ReadOnlySpan<char>)code switch
+        {
+            "arab" or "hebr" or "syrc" or "thaa" or "cprt" or "khar" or "phnx" or "nkoo" or "lydi" or "avst" or "armi" or "phli" or "prti" or "sarb"
+                or "orkh" or "samr" or "mand" or "merc" or "mero" or "mani" or "mend" or "nbat" or "narb" or "palm" or "phlp" or "hatr" or "hung"
+                or "adlm" or "rohg" or "sogo" or "sogd" or "elym" or "chrs" or "yezi" or "ougr" => true,
+            _ => false,
+        };
+    }
 
     // The text with its grapheme clusters (a character and the marks and joiners after it) in reverse order, and for
     // each new index the old one.
@@ -590,22 +698,57 @@ internal class OpenTypeShaper : ITextShaper
         var scriptTags = OpenTypeTags.Scripts(run.Script);
         string? languageTag = OpenTypeTags.Language(run.Language);
 
-        // Requested features merged by tag (the earliest stage, global if any asks so), then the caller's changes.
-        var requests = new Dictionary<string, FeatureRequest>(StringComparer.Ordinal);
+        // Requested features merged by tag (the earliest stage, global if any asks so), then the caller's changes: lists
+        // walked in order by tag (a plan's twenty or so features; made once a plan).
+        var requests = new List<FeatureRequest>();
+        int RequestOf(string tag) => requests.FindIndex(r => r.Tag == tag);
         foreach (var f in SubstitutionFeatures(run.RightToLeft))
         {
-            requests[f.Tag] = requests.TryGetValue(f.Tag, out var old)
-                ? old with { Stage = Math.Min(old.Stage, f.Stage), Global = old.Global || f.Global, ManualZwj = old.ManualZwj && f.ManualZwj }
-                : f;
+            int at = RequestOf(f.Tag);
+            if (at >= 0)
+            {
+                var old = requests[at];
+                requests[at] = old with { Stage = Math.Min(old.Stage, f.Stage), Global = old.Global || f.Global, ManualZwj = old.ManualZwj && f.ManualZwj };
+            }
+            else
+            {
+                requests.Add(f);
+            }
         }
 
-        int lastStage = requests.Count == 0 ? 0 : requests.Values.Max(f => f.Stage);
+        int lastStage = requests.Count == 0 ? 0 : requests.Max(f => f.Stage);
         var positionTags = new List<string>(PositionFeatures(run.RightToLeft));
 
         // A feature's value, as HarfBuzz reads "tag=value": 0 turns it off; for an alternate substitution it chooses the
         // alternate (1, the default, the first; 2 the second; past the last, none), so "salt=2" takes a glyph's second;
         // "random" picks one per glyph (itself or an alternate) from the run's seed (LayoutEngine.RandomAlternate).
-        var alternates = new Dictionary<string, int>(StringComparer.Ordinal);
+        var alternates = new List<(string Tag, int Alternate)>();
+        int AlternateOf(string tag)
+        {
+            foreach (var (t, alternate) in alternates)
+            {
+                if (t == tag)
+                {
+                    return alternate;
+                }
+            }
+
+            return 0;
+        }
+
+        void SetAlternate(string tag, int alternate)
+        {
+            int at = alternates.FindIndex(a => a.Tag == tag);
+            if (at >= 0)
+            {
+                alternates[at] = (tag, alternate);
+            }
+            else
+            {
+                alternates.Add((tag, alternate));
+            }
+        }
+
         foreach (string change in features ?? [])
         {
             int equals = change.IndexOf('=', StringComparison.Ordinal);
@@ -620,21 +763,29 @@ internal class OpenTypeShaper : ITextShaper
 
             if (random)
             {
-                alternates[tag] = LayoutEngine.RandomAlternate;
+                SetAlternate(tag, LayoutEngine.RandomAlternate);
             }
             else if (value > 1)
             {
-                alternates[tag] = value - 1;
+                SetAlternate(tag, value - 1);
             }
 
             if (change.StartsWith('-') || value == 0)
             {
-                requests.Remove(tag);
+                if (RequestOf(tag) is var removed and >= 0)
+                {
+                    requests.RemoveAt(removed);
+                }
+
                 positionTags.Remove(tag);
             }
             else
             {
-                requests.TryAdd(tag, new FeatureRequest(tag, lastStage));
+                if (RequestOf(tag) < 0)
+                {
+                    requests.Add(new FeatureRequest(tag, lastStage));
+                }
+
                 if (!positionTags.Contains(tag))
                 {
                     positionTags.Add(tag);
@@ -642,42 +793,60 @@ internal class OpenTypeShaper : ITextShaper
             }
         }
 
-        // A mask bit per feature: the global ones together form the mask every glyph starts with.
-        var masks = new Dictionary<string, uint>(StringComparer.Ordinal);
+        // A mask bit per feature (the features in tag order): the global ones together form the mask every glyph starts
+        // with. A list walked by tag (MaskOf).
+        var masks = new List<(string Tag, uint Mask)>();
+        uint MaskOf(string tag)
+        {
+            foreach (var (t, mask) in masks)
+            {
+                if (t == tag)
+                {
+                    return mask;
+                }
+            }
+
+            throw new InvalidOperationException($"No mask for the feature '{tag}'.");
+        }
+
         uint global = 1, next = 2;
-        foreach (var f in requests.Values.OrderBy(f => f.Tag, StringComparer.Ordinal))
+        foreach (var f in requests.OrderBy(f => f.Tag, StringComparer.Ordinal))
         {
             if (f.Global)
             {
-                masks[f.Tag] = 1;
+                masks.Add((f.Tag, 1));
             }
             else
             {
-                masks[f.Tag] = next;
+                masks.Add((f.Tag, next));
                 next <<= 1;
             }
         }
 
         var stages = new List<List<(Lookup Lookup, uint Mask, bool AutoZwj, bool AutoZwnj, int Alternate)>>();
-        var substitutionFeatures = new HashSet<string>(StringComparer.Ordinal);
+        bool hasSubstitution = false;
         var gsub = layout.Substitutions;
         if (gsub.LanguageSystem(scriptTags, languageTag) is var (indices, required))
         {
+            // A stage's lookups by their index (an entry a lookup of the table, set where the stage takes it), walked in
+            // index order.
+            var byLookup = new (Lookup Lookup, uint Mask, bool AutoZwj, bool AutoZwnj, int Alternate)[gsub.Lookups.Length];
+            var taken = new bool[gsub.Lookups.Length];
             for (int stage = 0; stage <= lastStage; stage++)
             {
-                var byLookup = new SortedDictionary<int, (Lookup Lookup, uint Mask, bool AutoZwj, bool AutoZwnj, int Alternate)>();
+                Array.Clear(taken);
                 if (stage == 0 && required >= 0)
                 {
                     foreach (int l in gsub.FeatureLookups(required))
                     {
                         if (l < gsub.Lookups.Length)
                         {
-                            byLookup[l] = (gsub.Lookups[l], global, true, true, 0);
+                            (byLookup[l], taken[l]) = ((gsub.Lookups[l], global, true, true, 0), true);
                         }
                     }
                 }
 
-                foreach (var f in requests.Values.Where(f => f.Stage == stage))
+                foreach (var f in requests.Where(f => f.Stage == stage))
                 {
                     int feature = FirstFeature(gsub, indices, f.Tag);
                     if (feature < 0)
@@ -685,9 +854,9 @@ internal class OpenTypeShaper : ITextShaper
                         continue;
                     }
 
-                    substitutionFeatures.Add(f.Tag);
-                    uint mask = masks[f.Tag];
-                    int alternate = alternates.GetValueOrDefault(f.Tag);
+                    hasSubstitution = true;
+                    uint mask = MaskOf(f.Tag);
+                    int alternate = AlternateOf(f.Tag);
                     foreach (int l in gsub.FeatureLookups(feature))
                     {
                         if (l >= gsub.Lookups.Length)
@@ -695,9 +864,11 @@ internal class OpenTypeShaper : ITextShaper
                             continue;
                         }
 
-                        byLookup[l] = byLookup.TryGetValue(l, out var old)
+                        var old = byLookup[l];
+                        byLookup[l] = taken[l]
                             ? (old.Lookup, old.Mask | mask, old.AutoZwj && !f.ManualZwj, old.AutoZwnj && !f.ManualZwnj, Math.Max(old.Alternate, alternate))
                             : (gsub.Lookups[l], mask, !f.ManualZwj, !f.ManualZwnj, alternate);
+                        taken[l] = true;
                     }
                 }
 
@@ -705,20 +876,29 @@ internal class OpenTypeShaper : ITextShaper
                 // feature of its plan up in both tables).
                 if (stage == lastStage)
                 {
-                    foreach (string tag in positionTags.Where(t => !requests.ContainsKey(t)))
+                    foreach (string tag in positionTags.Where(t => RequestOf(t) < 0))
                     {
                         int feature = FirstFeature(gsub, indices, tag);
                         foreach (int l in feature < 0 ? [] : gsub.FeatureLookups(feature))
                         {
-                            if (l < gsub.Lookups.Length && !byLookup.ContainsKey(l))
+                            if (l < gsub.Lookups.Length && !taken[l])
                             {
-                                byLookup[l] = (gsub.Lookups[l], global, true, true, alternates.GetValueOrDefault(tag));
+                                (byLookup[l], taken[l]) = ((gsub.Lookups[l], global, true, true, AlternateOf(tag)), true);
                             }
                         }
                     }
                 }
 
-                stages.Add([.. byLookup.Values]);
+                var lookups = new List<(Lookup Lookup, uint Mask, bool AutoZwj, bool AutoZwnj, int Alternate)>();
+                for (int l = 0; l < byLookup.Length; l++)
+                {
+                    if (taken[l])
+                    {
+                        lookups.Add(byLookup[l]);
+                    }
+                }
+
+                stages.Add(lookups);
             }
         }
 
@@ -727,14 +907,17 @@ internal class OpenTypeShaper : ITextShaper
         var gpos = layout.Positions;
         if (gpos.LanguageSystem(scriptTags, languageTag) is var (posIndices, posRequired))
         {
-            var byLookup = new SortedDictionary<int, (Lookup Lookup, uint Mask)>();
+            // The lookups by their index (set where a feature takes it), walked in index order.
+            var byLookup = new (Lookup Lookup, uint Mask)[gpos.Lookups.Length];
+            var taken = new bool[gpos.Lookups.Length];
             void Add(int feature, uint mask)
             {
                 foreach (int l in gpos.FeatureLookups(feature))
                 {
                     if (l < gpos.Lookups.Length)
                     {
-                        byLookup[l] = byLookup.TryGetValue(l, out var old) ? (old.Lookup, old.Mask | mask) : (gpos.Lookups[l], mask);
+                        byLookup[l] = taken[l] ? (byLookup[l].Lookup, byLookup[l].Mask | mask) : (gpos.Lookups[l], mask);
+                        taken[l] = true;
                     }
                 }
             }
@@ -756,23 +939,38 @@ internal class OpenTypeShaper : ITextShaper
 
             // A substitution feature the font has in GPOS too (Reem Kufi's rclt kerning) is applied there, with its mask
             // (HarfBuzz looks every feature of its plan up in both tables).
-            foreach (var f in requests.Values.Where(f => !positionTags.Contains(f.Tag)))
+            foreach (var f in requests.Where(f => !positionTags.Contains(f.Tag)))
             {
                 int feature = FirstFeature(gpos, posIndices, f.Tag);
                 if (feature >= 0)
                 {
-                    Add(feature, masks[f.Tag]);
+                    Add(feature, MaskOf(f.Tag));
                 }
             }
 
-            positionLookups.AddRange(byLookup.Values.Select(v => (v.Lookup, v.Mask)));
+            for (int l = 0; l < byLookup.Length; l++)
+            {
+                if (taken[l])
+                {
+                    positionLookups.Add((byLookup[l].Lookup, byLookup[l].Mask));
+                }
+            }
+        }
+
+        var forms = new uint[ShapingPlan.Forms.Length];
+        for (int i = 0; i < forms.Length; i++)
+        {
+            foreach (var (tag, mask) in masks)
+            {
+                forms[i] = tag == ShapingPlan.Forms[i] ? mask : forms[i];
+            }
         }
 
         return new ShapingPlan
         {
             SubstitutionStages = stages,
-            PositionLookups = positionLookups, GlobalMask = global, Masks = masks, HasPositioning = positionLookups.Count > 0,
-            HasMarkPositioning = hasMark, SubstitutionFeatures = substitutionFeatures,
+            PositionLookups = positionLookups, GlobalMask = global, FormMasks = forms, HasPositioning = positionLookups.Count > 0,
+            HasMarkPositioning = hasMark, HasSubstitutionFeatures = hasSubstitution,
         };
     }
 }
@@ -780,28 +978,55 @@ internal class OpenTypeShaper : ITextShaper
 /// <summary>OpenType script and language tags for ISO 15924 scripts and BCP 47 languages.</summary>
 internal static class OpenTypeTags
 {
-    private static readonly Dictionary<string, string[]> Special = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// The OpenType script tags to try for an ISO 15924 code (any case), the newer first: a fixed switch of the scripts
+    /// whose tags differ from the code; any other four-letter code its lower-case self, anything else DFLT.
+    /// </summary>
+    public static IReadOnlyList<string> Scripts(string iso)
     {
-        ["Beng"] = ["bng2", "beng"], ["Deva"] = ["dev2", "deva"], ["Gujr"] = ["gjr2", "gujr"], ["Guru"] = ["gur2", "guru"], ["Knda"] = ["knd2", "knda"],
-        ["Mlym"] = ["mlm2", "mlym"], ["Orya"] = ["ory2", "orya"], ["Taml"] = ["tml2", "taml"], ["Telu"] = ["tel2", "telu"], ["Mymr"] = ["mym2", "mymr"],
-        ["Hira"] = ["kana"], ["Kana"] = ["kana"], ["Hrkt"] = ["kana"], ["Laoo"] = ["lao "], ["Yiii"] = ["yi  "], ["Nkoo"] = ["nko "], ["Vaii"] = ["vai "],
-        ["Zyyy"] = ["DFLT"], ["Zinh"] = ["DFLT"], ["Zzzz"] = ["DFLT"], ["Hang"] = ["hang"], ["Hani"] = ["hani"], ["Copt"] = ["copt"],
-    };
+        Span<char> code = stackalloc char[4];
+        if (iso.Length != 4)
+        {
+            return ["DFLT"];
+        }
 
-    private static readonly Dictionary<string, string> Languages = new(StringComparer.OrdinalIgnoreCase)
+        iso.AsSpan().ToLowerInvariant(code);
+        return (ReadOnlySpan<char>)code switch
+        {
+            "beng" => ["bng2", "beng"], "deva" => ["dev2", "deva"], "gujr" => ["gjr2", "gujr"], "guru" => ["gur2", "guru"], "knda" => ["knd2", "knda"],
+            "mlym" => ["mlm2", "mlym"], "orya" => ["ory2", "orya"], "taml" => ["tml2", "taml"], "telu" => ["tel2", "telu"], "mymr" => ["mym2", "mymr"],
+            "hira" or "kana" or "hrkt" => ["kana"], "laoo" => ["lao "], "yiii" => ["yi  "], "nkoo" => ["nko "], "vaii" => ["vai "],
+            "zyyy" or "zinh" or "zzzz" => ["DFLT"], "hang" => ["hang"], "hani" => ["hani"], "copt" => ["copt"],
+            _ => [iso.ToLowerInvariant()],
+        };
+    }
+
+    /// <summary>The OpenType language tag of a BCP 47 language (its primary subtag, any case), or null for the default: a fixed switch.</summary>
+    public static string? Language(string? bcp47)
     {
-        ["ar"] = "ARA ", ["fa"] = "FAR ", ["ur"] = "URD ", ["ps"] = "PAS ", ["sd"] = "SND ", ["ug"] = "UYG ", ["ku"] = "KUR ", ["he"] = "IWR ",
-        ["yi"] = "JII ", ["en"] = "ENG ", ["fr"] = "FRA ", ["de"] = "DEU ", ["es"] = "ESP ", ["it"] = "ITA ", ["pt"] = "PTG ", ["tr"] = "TRK ",
-        ["ru"] = "RUS ", ["uk"] = "UKR ", ["bg"] = "BGR ", ["sr"] = "SRB ", ["el"] = "ELL ", ["hi"] = "HIN ", ["mr"] = "MAR ", ["ne"] = "NEP ",
-        ["bn"] = "BEN ", ["ta"] = "TAM ", ["te"] = "TEL ", ["th"] = "THA ", ["zh"] = "ZHS ", ["ja"] = "JAN ", ["ko"] = "KOR ", ["vi"] = "VIT ",
-        ["pl"] = "PLK ", ["nl"] = "NLD ", ["ro"] = "ROM ", ["ms"] = "MLY ", ["id"] = "IND ",
-    };
+        if (bcp47 is null)
+        {
+            return null;
+        }
 
-    /// <summary>The OpenType script tags to try for an ISO 15924 code, the newer first.</summary>
-    public static IReadOnlyList<string> Scripts(string iso) =>
-        Special.TryGetValue(iso, out var tags) ? tags : iso.Length == 4 ? [iso.ToLowerInvariant()] : ["DFLT"];
+        var primary = bcp47.AsSpan();
+        int end = primary.IndexOfAny('-', '_');
+        primary = end < 0 ? primary : primary[..end];
+        if (primary.Length != 2)
+        {
+            return null;
+        }
 
-    /// <summary>The OpenType language tag of a BCP 47 language (its primary subtag), or null for the default.</summary>
-    public static string? Language(string? bcp47) =>
-        bcp47 is null ? null : Languages.GetValueOrDefault(bcp47.Split('-', '_')[0]);
+        Span<char> code = stackalloc char[2];
+        primary.ToLowerInvariant(code);
+        return (ReadOnlySpan<char>)code switch
+        {
+            "ar" => "ARA ", "fa" => "FAR ", "ur" => "URD ", "ps" => "PAS ", "sd" => "SND ", "ug" => "UYG ", "ku" => "KUR ", "he" => "IWR ",
+            "yi" => "JII ", "en" => "ENG ", "fr" => "FRA ", "de" => "DEU ", "es" => "ESP ", "it" => "ITA ", "pt" => "PTG ", "tr" => "TRK ",
+            "ru" => "RUS ", "uk" => "UKR ", "bg" => "BGR ", "sr" => "SRB ", "el" => "ELL ", "hi" => "HIN ", "mr" => "MAR ", "ne" => "NEP ",
+            "bn" => "BEN ", "ta" => "TAM ", "te" => "TEL ", "th" => "THA ", "zh" => "ZHS ", "ja" => "JAN ", "ko" => "KOR ", "vi" => "VIT ",
+            "pl" => "PLK ", "nl" => "NLD ", "ro" => "ROM ", "ms" => "MLY ", "id" => "IND ",
+            _ => null,
+        };
+    }
 }
