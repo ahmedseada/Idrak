@@ -34,6 +34,7 @@ internal abstract partial class Tests
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row) and the decoding ones (attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
         ("hip device: offload: with ComputeResources.OffloadToHostMemory on and the device at its limit (ComputeResources.GpuMemoryLimit), new storages go to pinned system memory the device reads and writes in place: uploads, downloads, copies, fills, element-wise, row and product kernels over them give the CPU's values; the completion counters and the grid barrier never go there (device memory, or a failure naming them); IDRAK_HIP_HIDE's offload keeps the hard cap (an allocation past the limit fails); on HIP devices", HipOffloadSpills),
         ("hip device: offload moves (IMemoryOffload, HipBackend.Moves.cs): a storage moved to pinned system memory and back keeps its values and kernels read it in place there; one moved with keep stays at a Rebalance; after an allocation spilled past the limit, a cold storage (optimizer state) moves out first at the next Rebalance, its values kept; device-only storages never move; on HIP devices", HipOffloadMoves),
+        ("hip device: offloaded blocks' kinds (HipBackend.HostMemory.cs): the kind chosen at the first new block (measured, or read from the device's tuning; IDRAK_HIP_HOST_MEMORY overrides), every later block of it; a storage in a coherent and in a non-coherent block keeps its values out and back, and kernels read, reduce and write it in place there", HipHostBlockKindsOnDevice),
         ("hip device: offload staging (HipBackend.Staging.cs): offloaded storages staged get device copies a kernel reads, still offloaded, and go back to their pinned blocks when the token is disposed, the copies given back; prefetched ones are staged from the background copies; a prefetch never staged is dropped at the next Rebalance; IDRAK_HIP_HIDE's stage stages nothing; a storage released while staged gives both blocks back; on HIP devices", HipOffloadStaging),
         ("hip device: offload lookup tables (HipBackend.LookupTables.cs): an allocation past the limit with a marked lookup table on the device places the table in pinned system memory for good, its values kept, and then fits in device memory; a placed table never comes back on its own and is never staged; PlaceOnHost places one at once; on HIP devices", HipLookupTables),
         ("hip device: every address read inside an operation or a move (HipBackend.CheckAddressReads, the move guard offloading turns on) while the device test, the offload test, the moves, the staging and the lookup tables run; on HIP devices", HipAddressReads),
@@ -609,6 +610,89 @@ internal abstract partial class Tests
         float[] got = Shapes(device, out long calls);
         AssertClose(Shapes(Device.Cpu, out _), got, 0f, $"{device}: the permutation, the slice and the broadcast");
         Check(calls == 0, $"{device}: the permutation, the slice and the broadcast took the host fallback ({calls} host calls)");
+    }
+
+    // The two kinds of HIP's offloaded blocks (HipBackend.HostMemory.cs): the auto choice made (and named) at the first new
+    // block, then each setting's kind on blocks made after it, a storage's values kept through the moves and kernels
+    // reading, reducing and writing it in place in a block of each kind. Prints the choice and the device's host access.
+    internal static void HipHostBlockKindsOnDevice(Device device)
+    {
+        if (device.Type != DeviceType.Hip)
+        {
+            return;
+        }
+
+        var hip = (HipBackend)device.Backend;
+        var offload = hip.Offload!;
+        string? setting = HipBackend.HostMemorySetting;
+        var owned = new List<Storage>();
+        var random = new Random(31);
+        const int N = 300_007;                                              // several sum blocks, a partial last one
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 4 - 2)];
+        float[] Down(Storage s, int n)
+        {
+            var values = new float[n];
+            hip.Download(s, values);
+            return values;
+        }
+
+        Storage Up(float[] values)
+        {
+            var s = hip.Allocate(values.Length, zeroed: false);
+            owned.Add(s);
+            hip.Upload(values, s);
+            return s;
+        }
+
+        try
+        {
+            HipBackend.HostMemorySetting = null;
+            hip.ForgetHostBlockKind();
+            var first = Up(Values(N));
+            Check(offload.MoveToHost(first, keep: true) && hip.HostBlockKind >= 0 && HipBackend.HostBlockCoherent(first) == (hip.HostBlockKind == HipBackend.CoherentHostBlocks),
+                $"{device}: the first new block chose the kind ({hip.HostBlockKind}) and took it");
+            var facts = hip.Hardware.Facts!;
+            Console.WriteLine($"    {device}: offloaded blocks {facts.First(f => f.Key == "offloaded blocks").Value}; host memory: {facts.First(f => f.Key == "host memory").Value}");
+            foreach (var (text, coherent) in new[] { ("coherent", true), ("noncoherent", false) })
+            {
+                HipBackend.HostMemorySetting = text;
+                hip.ForgetHostBlockKind();
+                float[] a = Values(N), b = Values(N);
+                var s = Up(a);
+                var written = Up(b);
+                Check(offload.MoveToHost(s, keep: true) && offload.MoveToHost(written, keep: true) && HipBackend.HostBlockCoherent(s) == coherent && HipBackend.HostBlockCoherent(written) == coherent,
+                    $"{device}: {text}: storages moved to blocks of the kind ({HipBackend.HostBlockCoherent(s)})");
+                AssertClose(a, Down(s, N), 0f, $"{device}: {text}: the values kept through the move out");
+                var y = hip.Allocate(N, zeroed: false);
+                owned.Add(y);
+                hip.Binary(BinaryOp.Add, s, s, y, N);
+                AssertClose([.. a.Select(v => v + v)], Down(y, N), 0f, $"{device}: {text}: a kernel reads it in place");
+                hip.Binary(BinaryOp.Mul, s, s, written, N);
+                AssertClose([.. a.Select(v => v * v)], Down(written, N), 0f, $"{device}: {text}: a kernel writes a block in place");
+                var sum = hip.Allocate(1, zeroed: true);
+                owned.Add(sum);
+                hip.Sum(s, sum, N, 1f);
+                double expected = 0;
+                foreach (float v in a)
+                {
+                    expected += v;
+                }
+
+                Check(Math.Abs(Down(sum, 1)[0] - expected) <= 1e-3 * Math.Max(1, Math.Abs(expected)) + 0.05, $"{device}: {text}: a sum over it in place ({Down(sum, 1)[0]} against {expected})");
+                Check(offload.MoveToDevice(s) && !HipBackend.OnHost(s), $"{device}: {text}: moved back to device memory");
+                AssertClose(a, Down(s, N), 0f, $"{device}: {text}: the values kept through the move back");
+            }
+        }
+        finally
+        {
+            HipBackend.HostMemorySetting = setting;
+            foreach (var s in owned)
+            {
+                s.Release();
+            }
+
+            hip.ForgetHostBlockKind();
+        }
     }
 
     // With offloading on and the HIP device at its limit, storages go to pinned system memory (HipBackend.Offload.cs) and

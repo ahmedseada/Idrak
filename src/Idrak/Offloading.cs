@@ -129,6 +129,65 @@ internal static class Offloading
     /// <summary>Off: layers read offloaded weights over PCIe as they compute instead of staging them (for --bench-offload).</summary>
     internal static bool StageWeights = true;
 
+    // The devices whose layers in system memory a pass of a few rows reads in place (their weight placement measured it
+    // faster than staging, or was asked to: WeightPlan.Staged false), by their offload: few, found by reference, the
+    // array replaced whole under the lock.
+    private static IMemoryOffload[] s_inPlace = [];
+    private static readonly Lock s_inPlaceLock = new();
+
+    /// <summary>
+    /// How <paramref name="offload"/>'s device reads the layers it keeps in system memory from now on: staged before each
+    /// layer computes (false, the default), or (true) read in place where they live by a pass of a few rows, as the weight
+    /// placement measured (<see cref="Models.Abstractions.WeightPlan.Staged"/>).
+    /// </summary>
+    internal static void ReadInPlace(IMemoryOffload offload, bool inPlace)
+    {
+        lock (s_inPlaceLock)
+        {
+            bool listed = Listed(s_inPlace, offload);
+            if (inPlace && !listed)
+            {
+                Volatile.Write(ref s_inPlace, [.. s_inPlace, offload]);
+            }
+            else if (!inPlace && listed)
+            {
+                Volatile.Write(ref s_inPlace, [.. s_inPlace.Where(o => !ReferenceEquals(o, offload))]);
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="offload"/>'s device reads its layers in system memory in place for a pass of a few rows (tests and diagnostics).</summary>
+    internal static bool ReadsInPlace(IMemoryOffload offload) => Listed(Volatile.Read(ref s_inPlace), offload);
+
+    private static bool Listed(IMemoryOffload[] listed, IMemoryOffload offload)
+    {
+        foreach (var o in listed)
+        {
+            if (ReferenceEquals(o, offload))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Whether this pass reads `offload`'s layers in system memory in place: its device chose to (ReadInPlace), and the
+    // pass has at most the rows of the device's few-row products (a decoding step's), which read each weight once, as the
+    // placement's in-place reading measured; a longer pass's products read a weight again for each tile of rows, which
+    // staging's one copy serves.
+    private static bool InPlace(IMemoryOffload offload, Tensor input)
+    {
+        var listed = Volatile.Read(ref s_inPlace);
+        if (listed.Length == 0 || !Listed(listed, offload) || input.Rank == 0)
+        {
+            return false;
+        }
+
+        long rows = input.Size / Math.Max(1, input.Shape[^1]);
+        return rows <= Math.Max(1, input.Device.Backend.Capabilities.FewRows);
+    }
+
     /// <summary>The layer (or fused layers) whose forward runs on this thread while weights are offloaded (null otherwise).</summary>
     public static object? Current => TensorOffloading.CurrentLayer;
 
@@ -151,7 +210,7 @@ internal static class Offloading
             return default;
         }
 
-        if (!StageWeights)
+        if (!StageWeights || InPlace(offload, input))
         {
             CountMapped(module, offload);
             return default;
@@ -204,7 +263,7 @@ internal static class Offloading
             return default;
         }
 
-        if (!StageWeights)
+        if (!StageWeights || InPlace(offload, input))
         {
             foreach (var layer in layers)
             {

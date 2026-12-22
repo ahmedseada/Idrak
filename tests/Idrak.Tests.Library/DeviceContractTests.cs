@@ -21,7 +21,7 @@ internal abstract partial class Tests
         ("device contracts: a host fallback takes a storage in host memory (IHostStorage) from its values in place, with no copy from its device; a copy to another backend goes straight there only where the device's IPeerCopyBackend reaches it, else through host memory", HostStorageAndPeerCopies),
         ("device contracts: the library's offloading hooks are Idrak's (ITensorOffloadingHooks)", ProvidersAndOffloadingHooks),
         ("device contracts: a plug-in's kernel runs on a backend that launches its type (IKernelLauncher, IVulkanKernelDispatcher), not on others; a Vulkan kernel in the common launch shape refuses shared memory and a storage at an offset", DeviceKernelsLaunch),
-        ("device contracts: what a device measured is kept on the device itself (its bus once; each measured link's profile once a device), no table keyed by the device", MeasurementsOnTheDevice),
+        ("device contracts: what a device measured is kept on the device itself (its bus once; each measured link's profile once a device; each type's in-place reading once, none where it keeps no weights in system memory), no table keyed by the device", MeasurementsOnTheDevice),
         ("device proof: a device proves itself as it opens (seeded cases against the CPU's results: copies, gathers, permutes and int32 indices bit for bit, the rest within tolerance; a stored type's words, type and bytes through an upload, a device copy and a move to the CPU; the float32 product and each type it reads), each difference refused; the full proof runs every case and type handed in on odd shapes, timed on both sides, and is recorded as it ran", DeviceProvesItself),
         ("device proof: the kernels that round x for a stored product as they write it (a norm's, a gated activation's) give the product's own rounding of their outputs bit for bit, and the host's, for every type a device rounds x for so (its proof's XRounding case alone)", DeviceRoundsXAsItWrites),
         ("device proof: an operation whose results differ from the CPU's is refused (its host path from then on, the refusal reported), a basic copy that differs refuses the whole device, and IDRAK_DEVICE_PROOF reads open, full, off and throw", DeviceProofRefuses),
@@ -45,6 +45,15 @@ internal abstract partial class Tests
         var other = new Idrak.Abstraction.Cluster.LinkProfile("other", 1, TimeSpan.Zero);
         Check(ReferenceEquals(fresh.Link(other, () => other), other) && ReferenceEquals(fresh.Link(other, () => throw new InvalidOperationException("measured twice")), other),
             "each link's own profile, kept by the device's measurements");
+        var bf16 = Idrak.Abstraction.Types.BF16.Type.Description;
+        var f16 = Idrak.Abstraction.Types.F16.Type.Description;
+        int readings = 0;
+        Check(fresh.InPlaceRead(bf16, () => { readings++; return 5e9; }) == 5e9 && fresh.InPlaceRead(bf16, () => throw new InvalidOperationException("measured twice")) == 5e9
+              && fresh.InPlaceRead(f16, () => { readings++; return null; }) is null && fresh.InPlaceRead(f16, () => throw new InvalidOperationException("measured twice")) is null && readings == 2,
+            "a type's in-place reading measured once a device and type, a type it cannot read there (null) kept too");
+        Check(Idrak.Models.Abstractions.WeightPlacements.MeasureInPlace(minimal, Idrak.Abstraction.Types.F32.Type, 1 << 20) is null
+              && Idrak.Models.Abstractions.WeightPlacements.MeasureInPlace(Device.Cpu, Idrak.Abstraction.Types.F32.Type, 1 << 20) is null,
+            "no in-place reading where the device keeps no weights in system memory (no offload), nor on the CPU");
     }
 
     internal static void DeviceCapabilitiesRead(Device device)

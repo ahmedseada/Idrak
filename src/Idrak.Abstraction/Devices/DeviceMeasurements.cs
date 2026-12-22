@@ -67,6 +67,51 @@ public sealed class DeviceMeasurements
         }
     }
 
+    // The in-place readings measured here, by stored type, in the order first asked (NaN: the device cannot read the type
+    // where it lives in system memory): few, each found by its type's description.
+    private (TypeDescription Type, double Rate)[] _inPlace = [];
+
+    /// <summary>
+    /// The bytes a second the device's own stored product reads a weight of <paramref name="description"/> in place where
+    /// it lives in system memory (mapped into the device's address space, no copy to the device first): measured by
+    /// <paramref name="measure"/> the first time (null: the device keeps no weights there, or cannot read this one there),
+    /// then kept here.
+    /// </summary>
+    public double? InPlaceRead(TypeDescription description, Func<double?> measure)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(measure);
+        if (Find(Volatile.Read(ref _inPlace), description) is { } known)
+        {
+            return double.IsNaN(known) ? null : known;
+        }
+
+        lock (_gate)
+        {
+            if (Find(_inPlace, description) is { } again)
+            {
+                return double.IsNaN(again) ? null : again;
+            }
+
+            double? made = measure();
+            Volatile.Write(ref _inPlace, [.. _inPlace, (description, made ?? double.NaN)]);
+            return made;
+        }
+    }
+
+    private static double? Find((TypeDescription Type, double Rate)[] readings, TypeDescription description)
+    {
+        foreach (var (type, rate) in readings)
+        {
+            if (ReferenceEquals(type, description))
+            {
+                return rate;
+            }
+        }
+
+        return null;
+    }
+
     private static Cluster.ILinkProfile? Find((Cluster.ILinkProfile Link, Cluster.ILinkProfile Profile)[] links, Cluster.ILinkProfile link)
     {
         foreach (var (l, profile) in links)

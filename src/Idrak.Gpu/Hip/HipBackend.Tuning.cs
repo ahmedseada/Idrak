@@ -453,6 +453,31 @@ internal sealed class HipTuningTable
         return false;
     }
 
+    /// <summary>
+    /// A measured value held for <paramref name="key"/> (measured here or read from the file), not a choice among
+    /// candidates: a stored type's in-place reading (TuneOp.InPlaceRead, InPlaceReadings); false where none is held.
+    /// </summary>
+    internal bool TryMeasured(TuneKey key, out int value)
+    {
+        lock (_gate)
+        {
+            if (_tuned.TryGetValue(key, out value) && value > 0 && !HipRetimes.IsCode(value))
+            {
+                return true;
+            }
+
+            _persisted ??= _path is null ? [] : TuningCache.Load(_path, Identity);
+            if (_persisted.TryGetValue(key, out value) && value > 0)
+            {
+                _tuned[key] = value;
+                return true;
+            }
+        }
+
+        value = 0;
+        return false;
+    }
+
     /// <summary>Keeps a choice measured here (or a tie's code while the pass re-times it) and writes the file (the choices measured here, merged with what others stored).</summary>
     internal void Record(TuneKey key, int value)
     {

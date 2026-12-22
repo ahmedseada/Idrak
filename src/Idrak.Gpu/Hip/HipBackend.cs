@@ -139,7 +139,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     };
 
     // What else the device reports, for listings (idrak devices -v): its target, its compute units' peak clock (to set a
-    // profile's rates against), its L2 and its LDS a block.
+    // profile's rates against), its L2 and its LDS a block; how it reaches host memory (HipDeviceLimits.DescribeHostAccess)
+    // and the kind its offloaded blocks take (HipBackend.HostMemory.cs).
     private KeyValuePair<string, string>[] HardwareFacts()
     {
         var limits = DeviceLimits;
@@ -149,6 +150,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             new("clock", limits.ClockKhz > 0 ? string.Create(CultureInfo.InvariantCulture, $"{limits.ClockKhz / 1000.0:0.#} MHz") : "not reported"),
             new("L2", string.Create(CultureInfo.InvariantCulture, $"{limits.L2CacheBytes / 1024} KiB")),
             new("LDS a block", string.Create(CultureInfo.InvariantCulture, $"{limits.SharedMemoryPerBlock / 1024} KiB")),
+            new("host memory", limits.DescribeHostAccess()),
+            new("offloaded blocks", DescribeHostBlocks()),
         ];
     }
 

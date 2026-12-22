@@ -29,8 +29,13 @@ namespace Idrak.Models.Abstractions;
 /// their readings on the device and the CPU (<see cref="WeightPlacements.Read"/>), or null when the checkpoint was not
 /// counted (every figure then float32's).
 /// </param>
+/// <param name="Staging">
+/// How layers kept in system memory are read when the placement streams (<see cref="WeightPlan.Staged"/>): true staged on
+/// the device each pass, false read in place where they live, null whichever the readings measure faster
+/// (<see cref="WeightPlacements.DefaultStaging"/>: IDRAK_WEIGHT_STAGING).
+/// </param>
 public sealed record WeightPlacementRequest(Device Device, int Layers, long LayerBytes, long FixedBytes, long LayerCacheBytes, long WorkingBytes, long? AvailableBytes,
-    int? DeviceLayers, bool CanStream, IReadOnlyList<StoredLayerWeights>? Stored = null)
+    int? DeviceLayers, bool CanStream, IReadOnlyList<StoredLayerWeights>? Stored = null, bool? Staging = null)
 {
     /// <summary>
     /// The stored types of <see cref="Stored"/> the device's own product does not read where they live
@@ -65,13 +70,18 @@ public sealed record WeightPlacementRequest(Device Device, int Layers, long Laye
 /// <summary>
 /// One stored type of a decoder layer's matrices (<see cref="WeightPlacementRequest.Stored"/>): the bytes it takes in one
 /// layer, as stored, and how fast the device and the CPU read it in a product of one row (bytes a second, measured on
-/// each: <see cref="WeightPlacements.MeasureRead"/>), null before they are read.
+/// each: <see cref="WeightPlacements.MeasureRead"/>; the device's also where the weight lives in system memory:
+/// <see cref="WeightPlacements.MeasureInPlace"/>), null before they are read.
 /// </summary>
 /// <param name="Type">The type.</param>
 /// <param name="LayerBytes">Its bytes in one layer.</param>
 /// <param name="DeviceRate">The device's reading of it, or null (not measured, or the device does not read it).</param>
 /// <param name="CpuRate">The CPU's reading of it, or null.</param>
-public sealed record StoredLayerWeights(IElementType Type, long LayerBytes, double? DeviceRate = null, double? CpuRate = null);
+/// <param name="InPlaceRate">
+/// The device's reading of it in place where it lives in system memory (no copy to the device first), or null (not
+/// measured, or the device keeps no weights there).
+/// </param>
+public sealed record StoredLayerWeights(IElementType Type, long LayerBytes, double? DeviceRate = null, double? CpuRate = null, double? InPlaceRate = null);
 
 /// <summary>
 /// Where a decoder's weights go (<see cref="IWeightPlacement.Place"/>): its first <paramref name="DeviceLayers"/> layers on
@@ -81,9 +91,15 @@ public sealed record StoredLayerWeights(IElementType Type, long LayerBytes, doub
 /// <param name="Placement">The placement that chose it.</param>
 /// <param name="DeviceLayers">The layers on the device (the rest on the CPU).</param>
 /// <param name="Layers">The decoder's layers.</param>
-/// <param name="Stream">Whether weights that do not fit are staged from system memory (offload) instead of computed by the CPU.</param>
+/// <param name="Stream">Whether weights that do not fit are kept in system memory for the device (offload) instead of computed by the CPU.</param>
 /// <param name="Reason">Why, for people: what was measured.</param>
-public sealed record WeightPlan(string Placement, int DeviceLayers, int Layers, bool Stream, string Reason)
+/// <param name="Staged">
+/// With <paramref name="Stream"/>: whether the weights kept in system memory are staged on the device before a layer
+/// computes (copied in each pass), or read in place where they live by a pass of a few rows (a decoding step's, the
+/// device's few-row products: <see cref="BackendCapabilities.FewRows"/>; a longer pass still stages them), whichever the
+/// readings measured faster or the request asked (<see cref="WeightPlacementRequest.Staging"/>).
+/// </param>
+public sealed record WeightPlan(string Placement, int DeviceLayers, int Layers, bool Stream, string Reason, bool Staged = true)
 {
     /// <summary>Whether some layers are computed by the CPU.</summary>
     public bool Split => !Stream && DeviceLayers < Layers;
@@ -188,8 +204,11 @@ public static class WeightPlacements
 
     /// <summary>
     /// The bytes a second <paramref name="device"/> takes from system memory, measured once per device and process and kept
-    /// on the device (<see cref="DeviceMeasurements.Bus"/>): a block of <paramref name="probeBytes"/> uploaded once to warm
-    /// the path, then timed (the fastest of three).
+    /// on the device (<see cref="DeviceMeasurements.Bus"/>): a block of <paramref name="probeBytes"/> copied in once to warm
+    /// the path, then timed (the fastest of three). The copy comes from a pinned slot of the device's
+    /// (<see cref="Backend.CreateHostStaging"/>), as a staged weight's does from its pinned block, so the figure is the
+    /// transfer's, not a pageable array's extra copy through the runtime's own buffer; from an array where the device has
+    /// no pinned slots.
     /// </summary>
     public static double MeasureBus(Device device, long probeBytes)
     {
@@ -197,17 +216,32 @@ public static class WeightPlacements
         return device.Measured.Bus(() =>
         {
             int count = Probe(probeBytes);
-            var values = new float[count];
             var backend = device.Backend;
             var storage = backend.Allocate(count, zeroed: false);
+            using var staging = backend.CreateHostStaging(1, count);
+            float[]? values = staging is null ? new float[count] : null;
+            if (staging is not null)
+            {
+                staging.Slot(0).Clear();
+            }
+
             try
             {
                 double best = double.MaxValue;
                 for (int i = 0; i < 4; i++)
                 {
                     long start = Stopwatch.GetTimestamp();
-                    backend.Upload(values, storage);
-                    backend.Synchronize();
+                    if (staging is not null)
+                    {
+                        staging.Upload(0, storage, 0, count);
+                        staging.Wait(0);
+                    }
+                    else
+                    {
+                        backend.Upload(values!, storage);
+                        backend.Synchronize();
+                    }
+
                     double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
                     if (i > 0)
                     {
@@ -245,55 +279,102 @@ public static class WeightPlacements
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(type);
         var backend = device.Backend;
-        return backend.ReadRate(type.Description, () =>
+        return backend.ReadRate(type.Description, () => TimeRead(backend, type, probeBytes, inPlace: null)!.Value);
+    }
+
+    /// <summary>
+    /// The bytes of a weight of <paramref name="type"/> a second <paramref name="device"/>'s own stored product reads in a
+    /// decoding step's product where the weight lives in system memory, in place (mapped into the device's address space,
+    /// no copy to the device first): <see cref="MeasureRead"/>'s timing with the weight moved to system memory first
+    /// (<see cref="IMemoryOffload.MoveToHost"/>, kept there). Null where the device keeps no weights in system memory
+    /// (no <see cref="Backend.Offload"/>), does not read the type, or cannot move the weight now. Kept with the device's
+    /// measured choices where it keeps them in a file (<see cref="Backend.InPlaceReadRate"/>: CUDA's and HIP's tuning, so
+    /// it is measured once per machine, device, type and probe size, and later processes read it), and on the device for
+    /// the rest of the process (<see cref="DeviceMeasurements.InPlaceRead"/>).
+    /// </summary>
+    public static double? MeasureInPlace(Device device, IElementType type, long probeBytes)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(type);
+        var backend = device.Backend;
+        if (device.Type == DeviceType.Cpu || backend.Offload is not { } offload
+            || type.Native != NativeKind.Float32 && !backend.Reads(type.Description))
         {
-            int unit = Math.Max(1, type.Description.UnitValues);
-            int k = Math.Max(unit, 4096 / unit * unit);
-            long rowBytes = Math.Max(1, type.ByteCount(k));
-            int n = (int)Math.Clamp(Math.Clamp(probeBytes, 1L << 20, 64L << 20) / rowBytes, 1, int.MaxValue / k);
-            var weight = backend.Allocate(type, (long)n * k, zeroed: true);
-            var x = backend.Allocate(k, zeroed: true);
-            var y = backend.Allocate(n, zeroed: false);
-            try
+            return null;
+        }
+
+        var (_, n, rowBytes) = ProbeShape(type, probeBytes);
+        return device.Measured.InPlaceRead(type.Description,
+            () => backend.InPlaceReadRate(type.Description, n * rowBytes, () => TimeRead(backend, type, probeBytes, offload)));
+    }
+
+    // A reading's probe for about `probeBytes` of `type` (within a megabyte to 64 MB): k values a row (4096, whole units
+    // of the type), n rows, each row's bytes as stored.
+    private static (int K, int N, long RowBytes) ProbeShape(IElementType type, long probeBytes)
+    {
+        int unit = Math.Max(1, type.Description.UnitValues);
+        int k = Math.Max(unit, 4096 / unit * unit);
+        long rowBytes = Math.Max(1, type.ByteCount(k));
+        int n = (int)Math.Clamp(Math.Clamp(probeBytes, 1L << 20, 64L << 20) / rowBytes, 1, int.MaxValue / k);
+        return (k, n, rowBytes);
+    }
+
+    // MeasureRead's timing on `backend`: the weight on the device (`inPlace` null), or moved to system memory by
+    // `inPlace` first (null where it does not move).
+    private static double? TimeRead(Backend backend, IElementType type, long probeBytes, IMemoryOffload? inPlace)
+    {
+        var (k, n, rowBytes) = ProbeShape(type, probeBytes);
+        var weight = backend.Allocate(type, (long)n * k, zeroed: true);
+        var x = backend.Allocate(k, zeroed: true);
+        var y = backend.Allocate(n, zeroed: false);
+        try
+        {
+            if (inPlace is not null && !inPlace.MoveToHost(weight, keep: true))
             {
-                double Once()
+                return null;                                               // it cannot move now: no reading
+            }
+
+            double Once()
+            {
+                long start = Stopwatch.GetTimestamp();
+                backend.StoredMatMul(x, weight, y, 1, n, k);
+                backend.Synchronize();
+                return Stopwatch.GetElapsedTime(start).TotalSeconds;
+            }
+
+            int calls = (int)Math.Clamp(Math.Ceiling(ReadRoundMs / 1e3 / Math.Max(Settle(Once), 1e-9)), 1, 1000);
+            var rounds = new double[ReadRounds];
+            for (int i = 0; i < rounds.Length; i++)
+            {
+                Once();                                                    // untimed
+                double seconds = 0;
+                for (int c = 0; c < calls; c++)
                 {
-                    long start = Stopwatch.GetTimestamp();
-                    backend.StoredMatMul(x, weight, y, 1, n, k);
-                    backend.Synchronize();
-                    return Stopwatch.GetElapsedTime(start).TotalSeconds;
+                    seconds += Once();
                 }
 
-                int calls = (int)Math.Clamp(Math.Ceiling(ReadRoundMs / 1e3 / Math.Max(Settle(Once), 1e-9)), 1, 1000);
-                var rounds = new double[ReadRounds];
-                for (int i = 0; i < rounds.Length; i++)
-                {
-                    Once();                                                    // untimed
-                    double seconds = 0;
-                    for (int c = 0; c < calls; c++)
-                    {
-                        seconds += Once();
-                    }
-
-                    rounds[i] = seconds / calls;
-                }
-
-                Array.Sort(rounds);
-                return n * (double)rowBytes / Math.Max(rounds[rounds.Length / 2], 1e-9);
+                rounds[i] = seconds / calls;
             }
-            finally
-            {
-                weight.Release();
-                x.Release();
-                y.Release();
-            }
-        });
+
+            Array.Sort(rounds);
+            return n * (double)rowBytes / Math.Max(rounds[rounds.Length / 2], 1e-9);
+        }
+        finally
+        {
+            weight.Release();
+            x.Release();
+            y.Release();
+        }
     }
 
     /// <summary>
     /// <paramref name="request"/> with each stored type's readings (<see cref="StoredLayerWeights"/>): the CPU's of every
-    /// type, the device's of each type it reads, measured where the request does not give them (each once per device and
-    /// type, kept in the type's plans), on a layer's bytes of the type.
+    /// type, the device's of each type it reads, and, where the device can keep weights in system memory
+    /// (<see cref="WeightPlacementRequest.CanStream"/>) and the request does not fix them staged
+    /// (<see cref="WeightPlacementRequest.Staging"/>), the device's reading of each in place there; measured where the
+    /// request does not give them (each once per device and type, kept in the type's plans and on the device), on a
+    /// layer's bytes of the type. The device's reading comes before the in-place one, so a product's measured choices for
+    /// the probe's shape are made with the weight in device memory, and the in-place timing takes them.
     /// </summary>
     public static WeightPlacementRequest Read(WeightPlacementRequest request)
     {
@@ -304,39 +385,114 @@ public static class WeightPlacements
         }
 
         var unread = request.Unread;
+        bool inPlace = request.CanStream && request.Staging != true && request.Device.Type != DeviceType.Cpu;
         return request with
         {
-            Stored = [.. stored.Select(s => s with
+            Stored = [.. stored.Select(s =>
             {
-                CpuRate = s.CpuRate ?? MeasureCpu(s.Type, s.LayerBytes),
-                DeviceRate = s.DeviceRate ?? (unread.Contains(s.Type) ? null : MeasureRead(request.Device, s.Type, s.LayerBytes)),
+                var read = s with
+                {
+                    CpuRate = s.CpuRate ?? MeasureCpu(s.Type, s.LayerBytes),
+                    DeviceRate = s.DeviceRate ?? (unread.Contains(s.Type) ? null : MeasureRead(request.Device, s.Type, s.LayerBytes)),
+                };
+
+                return read.InPlaceRate is null && inPlace && !unread.Contains(s.Type)
+                    ? read with { InPlaceRate = MeasureInPlace(request.Device, s.Type, s.LayerBytes) }
+                    : read;
             })],
         };
     }
 
     /// <summary>
     /// A token's time over one layer each way a weight can be read, from the request's readings (<see cref="Read"/>):
-    /// on the device (its reading of each type), streamed (each type's bytes over the bus, then the device's reading), and
-    /// computed by the CPU from system memory (the CPU's reading). Null where a reading is missing.
+    /// on the device (its reading of each type), streamed (each type's bytes over the bus, then the device's reading), in
+    /// place where it lives in system memory (the device's reading there), and computed by the CPU from system memory (the
+    /// CPU's reading). Null where a reading is missing.
     /// </summary>
-    public static (double? Device, double? Streamed, double? Cpu) SecondsPerLayer(WeightPlacementRequest request, double bus)
+    public static (double? Device, double? Streamed, double? InPlace, double? Cpu) SecondsPerLayer(WeightPlacementRequest request, double bus)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Stored is not { Count: > 0 } stored)
         {
-            return (null, null, null);
+            return (null, null, null, null);
         }
 
-        double? device = 0, cpu = 0;
+        double? device = 0, inPlace = 0, cpu = 0;
         foreach (var s in stored)
         {
             device = s.DeviceRate is { } d && d > 0 ? device + s.LayerBytes / d : null;
+            inPlace = s.InPlaceRate is { } p && p > 0 ? inPlace + s.LayerBytes / p : null;
             cpu = s.CpuRate is { } c && c > 0 ? cpu + s.LayerBytes / c : null;
         }
 
         double weights = stored.Sum(s => (double)s.LayerBytes);
-        return (device, device + weights / Math.Max(bus, 1e-9), cpu);
+        return (device, device + weights / Math.Max(bus, 1e-9), inPlace, cpu);
     }
+
+    /// <summary>
+    /// How a streaming plan reads the layers it keeps in system memory, from <paramref name="request"/>'s readings
+    /// (<see cref="Read"/>) and the bus: staged (true) only where staging measured faster than reading in place, or where
+    /// no in-place reading was made; the request's own <see cref="WeightPlacementRequest.Staging"/> where it gives one.
+    /// Also the seconds a layer kept there takes the chosen way (null where its readings are missing), and the measured
+    /// figures for the plan's reason: a layer's time in device memory, staged, in place and on the CPU, and the bus.
+    /// </summary>
+    public static (bool Staged, double? Seconds, string Measured) Offloaded(WeightPlacementRequest request, double bus)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (device, streamed, inPlace, cpu) = SecondsPerLayer(request, bus);
+        bool staged = request.Staging ?? !(inPlace is { } p && (streamed is not { } s || p <= s));
+        string Ms(double seconds) => string.Create(CultureInfo.InvariantCulture, $"{seconds * 1e3:0.###} ms");
+        var parts = new List<string>(4);
+        if (device is { } d)
+        {
+            parts.Add($"{Ms(d)} in device memory");
+        }
+
+        if (streamed is { } st)
+        {
+            parts.Add($"{Ms(st)} staged");
+        }
+
+        if (inPlace is { } ip)
+        {
+            parts.Add($"{Ms(ip)} in place");
+        }
+
+        if (cpu is { } c)
+        {
+            parts.Add($"{Ms(c)} on the CPU");
+        }
+
+        string how = request.Staging is { } asked ? $"; {(asked ? "staged" : "in place")} as asked" : "";
+        string measured = parts.Count == 0 ? $"bus {Rate(bus)} measured{how}" : $"a layer {string.Join(", ", parts)}; bus {Rate(bus)} measured{how}";
+        return (staged, staged ? streamed : inPlace ?? streamed, measured);
+    }
+
+    /// <summary>
+    /// The variable fixing how a streaming placement reads the layers it keeps in system memory: "IDRAK_WEIGHT_STAGING"
+    /// (on: staged on the device each pass; off: read in place; auto or unset: whichever measures faster).
+    /// </summary>
+    public const string StagingVariable = "IDRAK_WEIGHT_STAGING";
+
+    /// <summary>
+    /// How a streaming placement reads the layers it keeps in system memory when a load gives no choice: true staged, false
+    /// in place, null measured (<see cref="StagingVariable"/>).
+    /// </summary>
+    /// <exception cref="ArgumentException">The variable is neither on, off nor auto.</exception>
+    public static bool? DefaultStaging => ParseStaging(Environment.GetEnvironmentVariable(StagingVariable), StagingVariable);
+
+    /// <summary>
+    /// A staging setting: true for 1, true, on, yes or staged; false for 0, false, off, no or inplace; null for auto (or
+    /// nothing given); <paramref name="where"/> names it in the error.
+    /// </summary>
+    /// <exception cref="ArgumentException">None of those.</exception>
+    public static bool? ParseStaging(string? value, string where) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "auto" => null,
+        "1" or "true" or "on" or "yes" or "staged" => true,
+        "0" or "false" or "off" or "no" or "inplace" or "in-place" => false,
+        _ => throw new ArgumentException($"{where} '{value}': on (staged each pass), off (read in place) or auto (measured)."),
+    };
 
     // A probe's floats: a layer's bytes, within what a quick measurement can move (a megabyte to 64 MB).
     private static int Probe(long bytes) => (int)(Math.Clamp(bytes, 1L << 20, 64L << 20) / sizeof(float));
@@ -448,7 +604,10 @@ public static class WeightPlacements
         public int Adjust(WeightPlacementRequest request, int current) => Follow(request, current);
     }
 
-    /// <summary>Every layer on the device; what does not fit kept in system memory and staged each pass (offload).</summary>
+    /// <summary>
+    /// Every layer on the device; what does not fit kept in system memory (offload), staged each pass or read in place by a
+    /// decoding step, whichever the device's readings measure faster (or the request asks: <see cref="WeightPlacementRequest.Staging"/>).
+    /// </summary>
     public sealed class StreamPlacement : IWeightPlacement
     {
         /// <inheritdoc />
@@ -456,14 +615,16 @@ public static class WeightPlacements
 
         /// <inheritdoc />
         public WeightPlan Place(WeightPlacementRequest request) => request.CanStream
-            ? new(Stream, request.Layers, request.Layers, true,
-                $"every layer on {request.Device}, {Math.Max(0, request.Layers - request.LayersThatFit)} of them kept in system memory and staged each pass")
+            ? StreamPlan(request, Stream)
             : request.Fits
                 ? new(Stream, request.Layers, request.Layers, false, $"every layer on {request.Device} (it fits; the device cannot stream weights)")
                 : throw new NotSupportedException($"{request.Device} cannot keep weights in system memory (no offload support) and the model does not fit it: use the '{Split}' placement there.");
     }
 
-    /// <summary>The device when the model fits; else split or stream, whichever the bus and the CPU measured at load make faster.</summary>
+    /// <summary>
+    /// The device when the model fits; else split or stream, whichever the bus, the device's readings (staged and in place)
+    /// and the CPU's measured at load make faster.
+    /// </summary>
     public sealed class AutoPlacement : IWeightPlacement
     {
         /// <inheritdoc />
@@ -490,21 +651,52 @@ public static class WeightPlacements
                 return SplitPlan(request, Auto, "the device cannot stream weights");
             }
 
-            // The layers that do not fit, a token's time over each: streamed (its stored bytes over the bus, then the
-            // device's reading of each type) or computed by the CPU from system memory (the CPU's reading of each type),
-            // every reading measured on the model's own types. Whichever is faster here wins.
+            // The layers that do not fit, a token's time over each: kept in system memory for the device, staged (its
+            // stored bytes over the bus, then the device's reading of each type) or read in place there (the device's
+            // reading of each type where it lives), whichever is faster (Offloaded), or computed by the CPU from system
+            // memory (the CPU's reading of each type), every reading measured on the model's own types. Whichever is
+            // faster here wins.
             long probe = Math.Max(1, request.LayerBytes);
             double bus = MeasureBus(request.Device, probe);
             var read = Read(request);
-            var (_, streamed, cpu) = SecondsPerLayer(read, bus);
-            string measured = streamed is { } s && cpu is { } c
-                ? string.Create(CultureInfo.InvariantCulture, $"a layer {s * 1e3:0.###} ms streamed, {c * 1e3:0.###} ms on the CPU; bus {Rate(bus)} measured")
-                : $"bus {Rate(bus)}, CPU {Rate(MeasureCpu(Idrak.Abstraction.Types.F32.Type, probe))} measured";
-            bool split = streamed is { } st && cpu is { } cp ? cp <= st : MeasureCpu(Idrak.Abstraction.Types.F32.Type, probe) >= bus;
+            var (staged, offloaded, measured) = Offloaded(read, bus);
+            var (_, _, _, cpu) = SecondsPerLayer(read, bus);
+            if (offloaded is null || cpu is null)
+            {
+                measured = $"{measured}, CPU {Rate(MeasureCpu(Idrak.Abstraction.Types.F32.Type, probe))} for float32";
+            }
+
+            bool split = offloaded is { } o && cpu is { } cp ? cp <= o : MeasureCpu(Idrak.Abstraction.Types.F32.Type, probe) >= bus;
             return split
                 ? SplitPlan(read, Auto, measured)
                 : new(Auto, request.Layers, request.Layers, true,
-                    $"every layer on {request.Device}, {request.Layers - request.LayersThatFit} kept in system memory and staged each pass ({measured})");
+                    $"every layer on {request.Device}, {request.Layers - request.LayersThatFit} kept in system memory and {ReadEachPass(staged)} ({measured})", staged);
         }
     }
+
+    // A streaming plan (the stream placement's): every layer on the device, what does not fit kept in system memory and
+    // read the way Offloaded measures faster (or the request asks); nothing measured where every layer fits.
+    private static WeightPlan StreamPlan(WeightPlacementRequest request, string placement)
+    {
+        int away = Math.Max(0, request.Layers - request.LayersThatFit);
+        if (away == 0)
+        {
+            return new(placement, request.Layers, request.Layers, true, $"every layer on {request.Device}, none of them kept in system memory", request.Staging ?? true);
+        }
+
+        if (request.Staging is not null || request.Stored is null)
+        {
+            bool staged = request.Staging ?? true;
+            return new(placement, request.Layers, request.Layers, true,
+                $"every layer on {request.Device}, {away} of them kept in system memory and {ReadEachPass(staged)}{(request.Staging is null ? "" : " (as asked)")}", staged);
+        }
+
+        var read = Read(request);
+        var (best, _, measured) = Offloaded(read, MeasureBus(request.Device, Math.Max(1, request.LayerBytes)));
+        return new(placement, request.Layers, request.Layers, true,
+            $"every layer on {request.Device}, {away} of them kept in system memory and {ReadEachPass(best)} ({measured})", best);
+    }
+
+    // How a plan's layers in system memory are read each pass, for its reason.
+    private static string ReadEachPass(bool staged) => staged ? "staged each pass" : "read in place by a decoding step (staged for a longer pass)";
 }

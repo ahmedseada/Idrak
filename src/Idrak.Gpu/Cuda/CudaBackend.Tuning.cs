@@ -52,6 +52,19 @@ internal enum TuneOp : byte
     /// token loop (variant 0; then the step graph's nodes).
     /// </summary>
     TokenLoop,
+
+    /// <summary>
+    /// The kind of HIP's offloaded blocks in system memory (HipBackend.HostMemory.cs): 0 coherent (fine-grained), 1
+    /// non-coherent (coarse-grained, the device's caches kept), whichever a kernel reads in place faster (variant 0).
+    /// </summary>
+    HostMemory,
+
+    /// <summary>
+    /// A stored type's in-place reading (Backend.InPlaceReadRate), not a choice: the bytes a second the device's stored
+    /// product reads a weight of the type where it lives in system memory, kept as megabytes a second (variant: the kind
+    /// of the blocks it was read from, HIP's HostMemory; A the type's key number; B the probe's size class in MiB).
+    /// </summary>
+    InPlaceRead,
 }
 
 /// <summary>
@@ -375,6 +388,40 @@ internal sealed unsafe partial class CudaBackend
     // Launches of each candidate's untimed run, for the log (IDRAK_TUNE_LOG: a tie's lanes, whatever their launches): set by
     // TuneMeasuredTimed for the measurement it makes.
     private int[]? _candidateLaunches;
+
+    /// <summary>
+    /// The placements' in-place reading of <paramref name="description"/> (Backend.InPlaceReadRate), kept with this
+    /// device's measured choices (TuneOp.InPlaceRead: once per machine, device, driver, build, type and probe size): the
+    /// record (this process's, else the cache file's) where one is held, else measured and kept (saved to the file).
+    /// </summary>
+    public override double? InPlaceReadRate(TypeDescription description, long probeBytes, Func<double?> measure)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(measure);
+        var key = InPlaceReadings.Key(0, description, probeBytes);
+        lock (_tuned)
+        {
+            if (_tuned.TryGetValue(key, out int kept) && kept > 0)
+            {
+                return InPlaceReadings.Rate(kept);
+            }
+
+            _persisted ??= TuningFileLocked() is { } file ? TuningCache.Load(file.Path, file.Identity) : [];
+            if (_persisted.TryGetValue(key, out kept) && kept > 0)
+            {
+                _tuned[key] = kept;
+                return InPlaceReadings.Rate(kept);
+            }
+        }
+
+        double? rate = measure();
+        if (rate is { } r && r > 0)
+        {
+            KeepChoice(key, InPlaceReadings.Record(r));
+        }
+
+        return rate;
+    }
 
     // Keeps `value` for `key` as this backend's measured choice, and saves it (a choice settled by a measurement of the
     // whole it belongs to: RowsSizesFor's WholeSizes).

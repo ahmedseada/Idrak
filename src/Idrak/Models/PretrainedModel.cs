@@ -280,6 +280,15 @@ public sealed record PretrainedOptions
     public bool? FollowMemory { get; init; }
 
     /// <summary>
+    /// How a streaming placement (<see cref="WeightPlacement"/> stream, or auto when it streams) reads the layers it keeps
+    /// in system memory: true staged on the device before each layer computes, false read in place where they live by a
+    /// decoding step (a longer pass still stages them); null takes <see cref="WeightPlacements.DefaultStaging"/>
+    /// (IDRAK_WEIGHT_STAGING; unset: whichever the device's readings measure faster at load).
+    /// <see cref="PretrainedModel.Placement"/> says what was chosen (<see cref="WeightPlan.Staged"/>).
+    /// </summary>
+    public bool? StageOffloadedWeights { get; init; }
+
+    /// <summary>
     /// Build each decoder layer on its first use (plan 37 W2): the load reads the token table, the final norm, the head and
     /// each layer's attention norm, and each layer's weights are read when it first computes, so a model of any size starts
     /// at once; the checkpoint stays open until the model is disposed. Not with <see cref="Deferred"/>, a merged adapter,
@@ -557,6 +566,7 @@ public sealed class PretrainedModel : IDisposable
             int context = loadContext;
             var request = AutoWeights.PlacementRequest(spec, context, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
                 options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, reader, options.Weights);
+            request = request with { Staging = options.StageOffloadedWeights ?? WeightPlacements.DefaultStaging };
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
                 // A layer holds only the experts kept on the device: the others live in system memory.
@@ -579,6 +589,10 @@ public sealed class PretrainedModel : IDisposable
             if (plan.Stream)
             {
                 ComputeResources.OffloadToHostMemory = true;                  // today's staging (IMemoryOffload) holds what does not fit
+                if (placementTarget.Backend.Offload is { } offload)
+                {
+                    Offloading.ReadInPlace(offload, !plan.Staged);            // staged, or read in place by a decoding step, as measured
+                }
             }
         }
 

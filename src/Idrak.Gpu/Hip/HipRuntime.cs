@@ -233,6 +233,14 @@ internal static unsafe class HipRuntime
         AttributePciBusId = 67, AttributePciDeviceId = 68, AttributePciDomainId = 69, AttributeMaxSharedMemoryPerBlock = 74,
         AttributeWarpSize = 87;
 
+    // What a device reports about reaching system memory (the same CUDA-compatible numbering; shown by `idrak devices -v`,
+    // HipDeviceLimits.DescribeHostAccess): mapping host memory, a registered host pointer used as the device's, the host's
+    // native atomics, managed memory (concurrent access, direct access from the host), pageable memory (through the host's
+    // page tables).
+    public const int AttributeCanMapHostMemory = 3, AttributeCanUseHostPointerForRegisteredMem = 4, AttributeConcurrentManagedAccess = 9,
+        AttributeDirectManagedMemAccessFromHost = 13, AttributeHostNativeAtomicSupported = 15, AttributeManagedMemory = 24,
+        AttributePageableMemoryAccess = 65, AttributePageableMemoryAccessUsesHostPageTables = 66;
+
     public static delegate* unmanaged<uint, int> hipInit;
     public static delegate* unmanaged<int*, int> hipDriverGetVersion;
     public static delegate* unmanaged<int*, int> hipRuntimeGetVersion;

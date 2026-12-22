@@ -55,6 +55,34 @@ internal sealed record HipDeviceLimits
 
     public required bool Integrated { get; init; }
 
+    // What the device reports about reaching system memory (hipDeviceGetAttribute): 1 yes, 0 no, −1 where the runtime
+    // gives no answer. Shown by `idrak devices -v` (DescribeHostAccess); CanMapHostMemory also decides whether HIP's
+    // offloaded blocks have a second kind to measure (HipBackend.HostMemory.cs).
+
+    /// <summary>Whether the device maps pinned host memory into its address space (hipDeviceAttributeCanMapHostMemory).</summary>
+    public int CanMapHostMemory { get; init; } = -1;
+
+    /// <summary>Whether a registered host pointer serves as the device's own (hipDeviceAttributeCanUseHostPointerForRegisteredMem).</summary>
+    public int HostPointerForRegisteredMemory { get; init; } = -1;
+
+    /// <summary>Whether the link between the device and the host supports native atomics (hipDeviceAttributeHostNativeAtomicSupported).</summary>
+    public int HostNativeAtomics { get; init; } = -1;
+
+    /// <summary>Whether the device reads pageable host memory without registering it (hipDeviceAttributePageableMemoryAccess).</summary>
+    public int PageableMemoryAccess { get; init; } = -1;
+
+    /// <summary>Whether that access goes through the host's page tables (hipDeviceAttributePageableMemoryAccessUsesHostPageTables).</summary>
+    public int PageableMemoryUsesHostPageTables { get; init; } = -1;
+
+    /// <summary>Whether the device allocates managed memory (hipDeviceAttributeManagedMemory).</summary>
+    public int ManagedMemory { get; init; } = -1;
+
+    /// <summary>Whether the host and the device may touch managed memory at once (hipDeviceAttributeConcurrentManagedAccess).</summary>
+    public int ConcurrentManagedAccess { get; init; } = -1;
+
+    /// <summary>Whether the host reaches managed memory directly, without migrating it (hipDeviceAttributeDirectManagedMemAccessFromHost).</summary>
+    public int DirectManagedAccessFromHost { get; init; } = -1;
+
     /// <summary>"domain:bus:device" as reported (for a stable identity in caches), or "" when not reported.</summary>
     public required string PciAddress { get; init; }
 
@@ -108,6 +136,26 @@ internal sealed record HipDeviceLimits
         return null;
     }
 
+    /// <summary>
+    /// What the device reports about reaching system memory, for people: whether it is integrated (shares system memory
+    /// with the host), maps host memory, takes a registered host pointer as its own, has the host's native atomics, reads
+    /// pageable memory (through the host's page tables) and managed memory (with concurrent access, direct from the host).
+    /// The attributes are separated by semicolons, so the line of facts they join (commas between facts) stays readable.
+    /// </summary>
+    public string DescribeHostAccess() =>
+        $"integrated {(Integrated ? "yes" : "no")}; maps host memory {Answer(CanMapHostMemory)}; host pointer for registered memory {Answer(HostPointerForRegisteredMemory)}; "
+        + $"host native atomics {Answer(HostNativeAtomics)}; pageable memory access {Answer(PageableMemoryAccess)} (through the host's page tables {Answer(PageableMemoryUsesHostPageTables)}); "
+        + $"managed memory {Answer(ManagedMemory)} (concurrent access {Answer(ConcurrentManagedAccess)}; direct access from the host {Answer(DirectManagedAccessFromHost)})";
+
+    // An attribute's answer: yes (1), no (0), not reported (−1), else the number the runtime gave.
+    private static string Answer(int value) => value switch
+    {
+        1 => "yes",
+        0 => "no",
+        < 0 => "not reported",
+        _ => value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+    };
+
     /// <summary>Reads device <paramref name="ordinal"/>'s limits (the runtime is loaded and initialized).</summary>
     public static unsafe HipDeviceLimits Read(int ordinal)
     {
@@ -123,6 +171,12 @@ internal sealed record HipDeviceLimits
         {
             int value = 0;
             return hipDeviceGetAttribute(&value, attribute, ordinal) == Success ? value : 0;
+        }
+
+        int Reported(int attribute)
+        {
+            int value = 0;
+            return hipDeviceGetAttribute(&value, attribute, ordinal) == Success ? value : -1;
         }
 
         Guid? uuid = null;
@@ -156,6 +210,14 @@ internal sealed record HipDeviceLimits
             Major = Attribute(AttributeComputeCapabilityMajor),
             Minor = Attribute(AttributeComputeCapabilityMinor),
             Integrated = Attribute(AttributeIntegrated) != 0,
+            CanMapHostMemory = Reported(AttributeCanMapHostMemory),
+            HostPointerForRegisteredMemory = Reported(AttributeCanUseHostPointerForRegisteredMem),
+            HostNativeAtomics = Reported(AttributeHostNativeAtomicSupported),
+            PageableMemoryAccess = Reported(AttributePageableMemoryAccess),
+            PageableMemoryUsesHostPageTables = Reported(AttributePageableMemoryAccessUsesHostPageTables),
+            ManagedMemory = Reported(AttributeManagedMemory),
+            ConcurrentManagedAccess = Reported(AttributeConcurrentManagedAccess),
+            DirectManagedAccessFromHost = Reported(AttributeDirectManagedMemAccessFromHost),
             PciAddress = (domain | bus | slot) == 0 ? "" : $"{domain:x}:{bus:x}:{slot:x}",
             Uuid = uuid,
         };

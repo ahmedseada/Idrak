@@ -17,6 +17,7 @@ internal abstract partial class DesktopTests : Tests
         ("devices: the memory a device reports available is bounded by the user's limit (ComputeResources.GpuMemoryLimit: the limit less the bytes in use), on any device, so a placement sized by it keeps every layer it plans within the limit (the stream placement's layers kept in system memory counted against it)", AvailableWithinLimit),
         ("offload telemetry: the counts add up, a snapshot's difference is what crossed since, the line and the JSON give per-token figures", OffloadTrafficCounts),
         ("offload telemetry: staging a layer's offloaded weights allocates nothing once warm (its storages found once, the forward's scope pooled), the weights staged on every pass and the next layer prefetched", StagingAllocatesNothing),
+        ("offload telemetry: a device whose placement chose to read its layers in system memory in place (WeightPlan.Staged false) reads them there in a pass of its few-row products' rows (no staging, counted as read over the bus) and still stages them in a longer pass; staged again once it chooses staging", InPlaceForFewRows),
         ("offload telemetry: a split model's activations are counted at each crossing (both ways, a step's positions × width × 4 bytes), no weight crosses; idrak run -v -j prints the placement and a \"bus\" object", SplitTrafficCounted),
     ];
 
@@ -25,7 +26,7 @@ internal abstract partial class DesktopTests : Tests
         ("weight placement: device, split, stream and auto plan from the request (the layers the free memory holds beside the fixed weights, the working memory and each layer's cache; the user's count; stream refused where the device cannot and the model does not fit; auto keeps a model that fits on the device); device layers parse", PlacementPlans),
         ("weight placement: layers follow the free memory at step boundaries (more on the device when it frees, fewer under pressure, a user's count kept), their weights and caches moved, the run going on with the all-CPU logits; FollowMemory off keeps them", LayersFollowMemory),
         ("weight placement: a type's reading is measured on the model's own type as stored, once per device and type, kept in the type's plan of the device (the CPU's slot, CUDA's plan of each device); the request counts a checkpoint's layers as stored, a type at a time", PlacementReadsTypes),
-        ("weight placement: a type the device does not read sends every layer to the CPU as stored (the reason names it; following the memory keeps them there; a user's count kept); split or stream by the measured time a layer takes each way", PlacementByMeasurement),
+        ("weight placement: a type the device does not read sends every layer to the CPU as stored (the reason names it; following the memory keeps them there; a user's count kept); split or stream by the measured time a layer takes each way; a layer kept in system memory staged only where staging measures faster than reading it in place, or as asked (IDRAK_WEIGHT_STAGING)", PlacementByMeasurement),
     ];
 
     private static string PlacementModel => PretrainData("tiny-llama");
@@ -132,8 +133,37 @@ internal abstract partial class DesktopTests : Tests
         // A token's time over one layer each way, from the readings: the device's, streamed (the bus, then the device),
         // the CPU's.
         var read = unread with { Device = Device.Cpu, Stored = [new StoredLayerWeights(q4, 1000, DeviceRate: 1000, CpuRate: 250), new StoredLayerWeights(Idrak.Types.Q6_K.Type, 500, DeviceRate: 500, CpuRate: 100)] };
-        var (onDevice, streamed, onCpu) = WeightPlacements.SecondsPerLayer(read, bus: 500);
-        Check(onDevice == 2 && streamed == 5 && onCpu == 9, $"a layer: {onDevice} s on the device, {streamed} s streamed, {onCpu} s on the CPU");
+        var (onDevice, streamed, inPlace, onCpu) = WeightPlacements.SecondsPerLayer(read, bus: 500);
+        Check(onDevice == 2 && streamed == 5 && inPlace is null && onCpu == 9, $"a layer: {onDevice} s on the device, {streamed} s streamed, {inPlace} s in place, {onCpu} s on the CPU");
+
+        // Kept in system memory, a layer is staged only where staging measures faster than reading it in place (a tie
+        // reads in place); the request's own choice wins; no in-place reading: staged.
+        var mapped = read with { Stored = [new StoredLayerWeights(q4, 1000, DeviceRate: 1000, CpuRate: 250, InPlaceRate: 400), new StoredLayerWeights(Idrak.Types.Q6_K.Type, 500, DeviceRate: 500, CpuRate: 100, InPlaceRate: 250)] };
+        var (_, _, mappedSeconds, _) = WeightPlacements.SecondsPerLayer(mapped, bus: 500);
+        var faster = WeightPlacements.Offloaded(mapped, bus: 500);
+        var slower = WeightPlacements.Offloaded(mapped, bus: 5000);
+        var tie = WeightPlacements.Offloaded(mapped with { Stored = [new StoredLayerWeights(q4, 1000, DeviceRate: 1000, CpuRate: 250, InPlaceRate: 200)] }, bus: 250);
+        var askedStaged = WeightPlacements.Offloaded(mapped with { Staging = true }, bus: 500);
+        var none = WeightPlacements.Offloaded(read, bus: 500);
+        Check(mappedSeconds == 4.5 && faster is { Staged: false, Seconds: 4.5 } && slower is { Staged: true } && slower.Seconds is { } st && Math.Abs(st - 2.3) < 1e-9
+              && tie.Staged == false && askedStaged is { Staged: true, Seconds: 5 } && none is { Staged: true, Seconds: 5 }
+              && faster.Measured == "a layer 2000 ms in device memory, 5000 ms staged, 4500 ms in place, 9000 ms on the CPU; bus 0 GB/s measured"
+              && askedStaged.Measured.EndsWith("staged as asked", StringComparison.Ordinal),
+            $"staged or in place: in place faster {faster}; staging faster {slower}; a tie {tie}; asked {askedStaged}; no in-place reading {none}");
+        Check(WeightPlacements.ParseStaging(null, "x") is null && WeightPlacements.ParseStaging(" auto ", "x") is null && WeightPlacements.ParseStaging("on", "x") == true
+              && WeightPlacements.ParseStaging("staged", "x") == true && WeightPlacements.ParseStaging("OFF", "x") == false && WeightPlacements.ParseStaging("inplace", "x") == false,
+            "staging settings: on, staged; off, inplace; auto or nothing: measured");
+        bool badStaging = false;
+        try
+        {
+            WeightPlacements.ParseStaging("sometimes", WeightPlacements.StagingVariable);
+        }
+        catch (ArgumentException e) when (e.Message.Contains(WeightPlacements.StagingVariable, StringComparison.Ordinal))
+        {
+            badStaging = true;
+        }
+
+        Check(badStaging, "a staging setting that is none of them fails naming the variable");
         var measured = WeightPlacements.Read(read with { Stored = [new StoredLayerWeights(q4, 1 << 20)] });
         Check(measured.Stored is [{ DeviceRate: > 0, CpuRate: > 0 }], "the readings measured where the request gives none");
     }
@@ -544,5 +574,42 @@ internal abstract partial class DesktopTests : Tests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Check(allocated == 0 && backend.Stages - stages == 200 && backend.Prefetches - prefetches == 200,
             $"100 passes of two layers: {allocated} bytes allocated, {backend.Stages - stages} stagings, {backend.Prefetches - prefetches} prefetches");
+    }
+
+    private static void InPlaceForFewRows(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(InPlaceForFewRows)))
+        {
+            return;
+        }
+
+        var staging = StagingKind.Devices[0];
+        var backend = StagingBackend.Instance;
+        IMemoryOffload offload = backend;
+        int few = Math.Max(1, backend.Capabilities.FewRows);
+        using var layer = new Linear(8, 8, device: staging, random: new Random(3));
+        using var step = Tensor.From(new float[8], [1, 8], staging);
+        using var longer = Tensor.From(new float[(few + 1) * 8], [few + 1, 8], staging);
+        var hooks = TensorOffloading.Hooks!;
+        try
+        {
+            Idrak.Offloading.ReadInPlace(offload, true);
+            long stages = backend.Stages;
+            var start = OffloadTraffic.Read();
+            hooks.EnterForward(layer, step)?.Dispose();
+            long stepStages = backend.Stages - stages, stepMapped = OffloadTraffic.Read().Since(start).MappedBytes;
+            hooks.EnterForward(layer, longer)?.Dispose();
+            long longerStages = backend.Stages - stages - stepStages;
+            Idrak.Offloading.ReadInPlace(offload, false);
+            hooks.EnterForward(layer, step)?.Dispose();
+            long againStages = backend.Stages - stages - stepStages - longerStages;
+            Check(stepStages == 0 && stepMapped >= 8 * 8 * sizeof(float) && longerStages == 1 && againStages == 1 && !Idrak.Offloading.ReadsInPlace(offload),
+                $"in place: a step of 1 row {stepStages} stagings, {stepMapped} bytes read over the bus; a pass of {few + 1} rows {longerStages} stagings; staging chosen again: {againStages} stagings");
+        }
+        finally
+        {
+            Idrak.Offloading.ReadInPlace(offload, false);
+        }
     }
 }

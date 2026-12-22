@@ -116,8 +116,90 @@ internal abstract partial class Tests
         }
     }
 
+    // HIP's offloaded blocks' kind without a HIP device (HipBackend.HostMemory.cs): the setting's text, the flags of each
+    // kind, the tuning record's op, and the host access attributes as `idrak devices -v` lists them.
+    private static void HipHostBlockKinds()
+    {
+        Check(HipBackend.ParseHostMemory(null) is null && HipBackend.ParseHostMemory(" Auto ") is null && HipBackend.ParseHostMemory("coherent") == HipBackend.CoherentHostBlocks
+              && HipBackend.ParseHostMemory("NonCoherent") == HipBackend.NonCoherentHostBlocks && HipBackend.ParseHostMemory("non-coherent") == HipBackend.NonCoherentHostBlocks,
+            "IDRAK_HIP_HOST_MEMORY: auto or nothing measured; coherent; noncoherent");
+        bool refused = false;
+        try
+        {
+            HipBackend.ParseHostMemory("cached");
+        }
+        catch (ArgumentException e) when (e.Message.Contains(HipBackend.HostMemoryVariable, StringComparison.Ordinal))
+        {
+            refused = true;
+        }
+
+        Check(refused && HipBackend.HostMemoryVariable == "IDRAK_HIP_HOST_MEMORY", "any other text fails naming the variable");
+        Check(HipBackend.HostMallocNonCoherent == 0x80000000u && Enum.TryParse("HostMemory", out TuneOp op) && Enum.IsDefined(op),
+            "the non-coherent kind is hipHostMallocNonCoherent; its measured choice is a tuning record of its own (TuneOp.HostMemory, by name in the cache file)");
+        var limits = HipLimits(64, 1024, 65536) with { Integrated = true, CanMapHostMemory = 1, HostNativeAtomics = 0 };
+        string described = limits.DescribeHostAccess();
+        Check(described.StartsWith("integrated yes; maps host memory yes; host pointer for registered memory not reported; host native atomics no; ", StringComparison.Ordinal)
+              && !described.Contains(',', StringComparison.Ordinal)
+              && described.Contains("pageable memory access not reported", StringComparison.Ordinal) && HipLimits(64, 1024, 65536).CanMapHostMemory == -1,
+            $"the host access attributes: yes, no or not reported ({described})");
+    }
+
+    // A stored type's in-place reading as a record of a device's tuning (InPlaceReadings: its key and value), and a device
+    // keeping no tuning file measuring it each time it is asked (Backend.InPlaceReadRate's default).
+    private static void InPlaceReadingRecords()
+    {
+        var bf16 = Idrak.Abstraction.Types.BF16.Type.Description;
+        var key = Idrak.Gpu.InPlaceReadings.Key(1, bf16, 3L << 20);
+        Check(key.Op == TuneOp.InPlaceRead && key.Variant == 1 && key.A == bf16.KeyNumber && key.B == Idrak.Gpu.TuneSizes.Class(3)
+              && Idrak.Gpu.InPlaceReadings.Key(0, bf16, 100).B == Idrak.Gpu.TuneSizes.Class(1) && Enum.IsDefined(TuneOp.InPlaceRead),
+            "the record's key: the kind of block, the type's key number, the probe's size class in MiB");
+        Check(Idrak.Gpu.InPlaceReadings.Record(5.4e9) == 5400 && Idrak.Gpu.InPlaceReadings.Rate(5400) == 5.4e9 && Idrak.Gpu.InPlaceReadings.Record(1) == 1
+              && Idrak.Gpu.InPlaceReadings.Record(1e18) == (1 << 30) - 1,
+            "its value: megabytes a second, at least 1 and below HIP's lent mark");
+        int calls = 0;
+        _ = Device.Cpu.Backend.InPlaceReadRate(bf16, 1 << 20, () => ++calls);
+        _ = Device.Cpu.Backend.InPlaceReadRate(bf16, 1 << 20, () => ++calls);
+        Check(calls == 2, "a device keeping no tuning file measures each time it is asked");
+    }
+
+    // On CUDA, the in-place reading is kept with the device's measured choices (CudaBackend.InPlaceReadRate,
+    // TuneOp.InPlaceRead): measured once per type and probe size, no reading kept nowhere. The cache file is left alone
+    // (PersistTuning off while it runs; a probe size no placement asks). HIP's: the laptop's run reads its tuning file.
+    internal static void InPlaceReadingKept(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            return;
+        }
+
+        bool persist = CudaBackend.PersistTuning;
+        var bf16 = Idrak.Abstraction.Types.BF16.Type.Description;
+        var f16 = Idrak.Abstraction.Types.F16.Type.Description;
+        const long Probe = 1L << 40;                                        // past any probe (at most 64 MB): its record meets no real one
+        try
+        {
+            cuda.ForgetMeasurements(TuneOp.InPlaceRead);                    // the file read first, as it stands
+            CudaBackend.PersistTuning = false;                              // nothing written while it runs
+            int calls = 0;
+            double? first = cuda.InPlaceReadRate(bf16, Probe, () => { calls++; return 7.5e9; });
+            double? again = cuda.InPlaceReadRate(bf16, Probe, () => { calls++; return 1e9; });
+            double? none = cuda.InPlaceReadRate(f16, Probe, () => { calls++; return null; });
+            double? noneAgain = cuda.InPlaceReadRate(f16, Probe, () => { calls++; return null; });
+            Check(first == 7.5e9 && again == 7.5e9 && none is null && noneAgain is null && calls == 3,
+                $"{device}: a reading measured once and kept ({first}, then {again}); none kept nowhere ({calls} measurements)");
+        }
+        finally
+        {
+            CudaBackend.PersistTuning = persist;
+            cuda.ForgetMeasurements(TuneOp.InPlaceRead);
+        }
+    }
+
     internal static readonly (string Name, Action<Device> Run)[] OffloadingGroup =
     [
+        ("offloading: a stored type's in-place reading is a record of the device's tuning (TuneOp.InPlaceRead: the kind of block, the type's key number, the probe's size class; megabytes a second), measured each time it is asked on a device keeping no tuning file", d => { CpuOnly(d); InPlaceReadingRecords(); }),
+        ("offloading: on CUDA a stored type's in-place reading is kept with the device's measured choices (measured once per type and probe size, read by later processes from its tuning file; no reading kept nowhere)", InPlaceReadingKept),
+        ("offloading: HIP's offloaded blocks are coherent or non-coherent as measured (IDRAK_HIP_HOST_MEMORY: auto, coherent, noncoherent; anything else fails naming it; the choice a tuning record of its own), and the attributes a HIP device reports about host memory are listed as yes, no or not reported", d => { CpuOnly(d); HipHostBlockKinds(); }),
         ("offloading: the memory a device keeps free and keeps free when tensors come back: the setting where given, else the larger of the device's share (a sixteenth, an eighth) and the floor (its own setting, else measured); the driver's growth beyond Idrak's own allocations; a step's transient taken at its boundary (MemoryAccountant.TakeTransient), apart from the profile's peak", d => { CpuOnly(d); DeviceMemoryFloorFormulas(); }),
         ("offloading: on CUDA, Vulkan and HIP the reserve's floor is measured as the backend starts and loads its kernels (what its driver took beyond Idrak's own allocations) and, on CUDA and HIP, the return headroom's at each step's boundary (a step's transient); unset, each is the larger of the share and the measured floor, its floor's setting or its own setting taking over", DeviceMemoryFloorsMeasured),
         ("offloading: HostOptimizer (AdamW, Adam, SGD with momentum, run on the CPU) gives the weights of the same optimizer on the device, with and without clipping", HostOptimizerMatches),

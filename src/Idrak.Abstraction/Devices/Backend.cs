@@ -953,6 +953,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     }
 
     /// <summary>
+    /// The bytes a second this device's own stored product reads a weight of <paramref name="description"/> in place where
+    /// it lives in system memory, on a probe of about <paramref name="probeBytes"/> (a decoding step's product; the
+    /// placements' in-place reading): measured by <paramref name="measure"/> the first time and kept with the device's
+    /// measured choices where it keeps them in a file (CUDA's and HIP's tuning: once per machine, device, driver, build,
+    /// type and probe size, read there by later processes); measured each time it is asked where it keeps none (the
+    /// default). Null: no reading, kept nowhere (a later ask measures again).
+    /// </summary>
+    public virtual double? InPlaceReadRate(TypeDescription description, long probeBytes, Func<double?> measure)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(measure);
+        return measure();
+    }
+
+    /// <summary>
     /// Stops this device's own stored product reading <paramref name="description"/> where it lives: from then on
     /// <see cref="Reads"/> is false for it and its products go through the host (each call copies the weight to the CPU),
     /// as a type it never read. What a device's proof (<see cref="DeviceProof"/>) does with a type whose stored product

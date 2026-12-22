@@ -8,8 +8,9 @@ namespace Idrak.Gpu.Hip;
 
 // Offloading on HIP, as CUDA's (ComputeResources.OffloadToHostMemory, IDRAK_OFFLOAD; a separate backend's own choice):
 // an allocation that finds the HIP device at its limit or full goes to pinned system memory mapped into the device's
-// address space (hipHostMalloc's mapped memory, its device address from hipHostGetDevicePointer), which every kernel reads
-// and writes in place over the bus, slower, instead of failing. The blocks come in the size classes of SizeClasses, kept
+// address space (hipHostMalloc's mapped memory, its device address from hipHostGetDevicePointer; coherent or
+// non-coherent, as measured: HipBackend.HostMemory.cs), which every kernel reads and writes in place over the bus, slower,
+// instead of failing. The blocks come in the size classes of SizeClasses, kept
 // by class when freed (an array of stacks: a step's allocations reuse them), and are given back to the runtime by
 // ReleaseCachedMemory and the dispose. Storages the kernels reach with device-scope atomics (the completion counters, the
 // recurrent sequences' grid barrier) are device-only: never in system memory, where atomics would cross the bus, and a
@@ -20,8 +21,11 @@ internal sealed unsafe partial class HipBackend
     /// <summary>hipHostMalloc's flag of memory mapped into the device's address space.</summary>
     private const uint HostMallocMapped = 2;
 
-    // Pinned system blocks not in use, by size class (SizeClasses), under the pool lock.
-    private readonly Stack<HipHostBlock>?[] _hostPool = new Stack<HipHostBlock>?[SizeClasses.Count];
+    // Pinned system blocks not in use, by kind and size class (HostPoolIndex: the coherent kind's classes, then the
+    // non-coherent kind's), under the pool lock: a block is reused only for the kind new blocks take.
+    private readonly Stack<HipHostBlock>?[] _hostPool = new Stack<HipHostBlock>?[2 * SizeClasses.Count];
+
+    private static int HostPoolIndex(int cls, bool coherent) => coherent ? cls : SizeClasses.Count + cls;
 
     // Every pinned system block this backend took (in use or pooled): what a dispose frees. Under the pool lock.
     private readonly HipHostBlocks _hostBlocks = new();
@@ -81,13 +85,17 @@ internal sealed unsafe partial class HipBackend
         return storage;
     }
 
-    // A pinned system block for `length` floats, of the length's size class (from the pool, else new).
+    // A pinned system block for `length` floats, of the length's size class and the kind new blocks take (from the pool,
+    // else new).
     private HipHostBlock TakeHostBlock(int length)
     {
         int cls = SizeClasses.Of(length);
+        int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
+        long bytes = BlockBytes(capacity);
+        uint flags = HostBlockFlags(bytes, out bool coherent);             // the kind, measured at the first block (HipBackend.HostMemory.cs)
         lock (_pool)
         {
-            if (_hostPool[cls] is { Count: > 0 } bucket)
+            if (_hostPool[HostPoolIndex(cls, coherent)] is { Count: > 0 } bucket)
             {
                 var pooled = bucket.Pop();
                 _memory.HostCachedBlocks(-BlockBytes(pooled.Capacity));   // no longer kept for reuse: its taker counts it
@@ -95,12 +103,10 @@ internal sealed unsafe partial class HipBackend
             }
         }
 
-        int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
-        long bytes = BlockBytes(capacity);
         nuint before = 0, after = 0, total = 0;
         bool probe = Volatile.Read(ref _pinnedInFree) == 0 && bytes >= PinProbeBytes && hipMemGetInfo(&before, &total) == Success;
         void* host;
-        Check(hipHostMalloc(&host, (nuint)bytes, HostMallocPortable | HostMallocMapped), nameof(hipHostMalloc));
+        Check(hipHostMalloc(&host, (nuint)bytes, flags), nameof(hipHostMalloc));
         if (probe && hipMemGetInfo(&after, &total) == Success)
         {
             // The runtime's free figure dropped by about the block (within a factor of two either way, so another thread's
@@ -117,7 +123,7 @@ internal sealed unsafe partial class HipBackend
             Check(result, nameof(hipHostGetDevicePointer));
         }
 
-        var block = new HipHostBlock((IntPtr)host, (ulong)device, capacity);
+        var block = new HipHostBlock((IntPtr)host, (ulong)device, capacity, coherent);
         lock (_pool)
         {
             _hostBlocks.Add(block);                                        // freed by the dispose if still held then
@@ -138,7 +144,7 @@ internal sealed unsafe partial class HipBackend
     // pool lock.
     private void PushHostBlockLocked(HipHostBlock block)
     {
-        (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<HipHostBlock>()).Push(block);
+        (_hostPool[HostPoolIndex(SizeClasses.Below(block.Capacity), block.Coherent)] ??= new Stack<HipHostBlock>()).Push(block);
         _memory.HostCachedBlocks(BlockBytes(block.Capacity));
     }
 
@@ -183,11 +189,14 @@ internal sealed unsafe partial class HipBackend
 }
 
 /// <summary>A pinned system block mapped into the HIP device's address space: its host address, its device address, the floats it holds.</summary>
-internal sealed class HipHostBlock(IntPtr host, ulong pointer, int capacity)
+internal sealed class HipHostBlock(IntPtr host, ulong pointer, int capacity, bool coherent = true)
 {
     public readonly IntPtr Host = host;
     public readonly ulong Pointer = pointer;
     public readonly int Capacity = capacity;
+
+    /// <summary>Whether the block is coherent (fine-grained) rather than non-coherent (coarse-grained): HipBackend.HostMemory.cs.</summary>
+    public readonly bool Coherent = coherent;
 
     /// <summary>Its place in <see cref="HipHostBlocks"/> (−1: none).</summary>
     public int HeldPlace = -1;
