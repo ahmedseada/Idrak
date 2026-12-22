@@ -8541,6 +8541,7 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SampleRows(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
+        CheckSampleRows(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
         if (_storedReads is { } storedReads && (((logits.OtherWords ? 1UL : 0UL) | (ids.OtherWords ? 2UL : 0UL) | (stats.OtherWords ? 4UL : 0UL) | (step.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.SampleRows]) != 0)
         {
             SampleRowsStored(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);

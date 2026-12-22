@@ -249,6 +249,9 @@ def generate():
         sys.exit(f"no `public virtual ... NameKernel(` in {BACKEND}")
     members = set(re.findall(r"^    public (?:abstract |virtual |override |static )*[\w<>?,\[\]() ]+? (\w+)[(\s]", source, re.M))
     members |= {name for name, *_ in ops}
+    # An operation's own argument check: a static Check<Name> beside its kernel in Backend, with the operation's
+    # parameters, called first by the operation's public method, so every device runs it before any kernel or path.
+    checks = set(re.findall(r"^    (?:private|internal) static void (Check\w+)\(", source, re.M))
 
     # Overloads share the method name; their descriptors and delegates are numbered (MaxPoolBackward, MaxPoolBackward2).
     seen, named, bodies, fields = {}, [], {}, {}
@@ -344,6 +347,8 @@ def generate():
         d.append("    [MethodImpl(MethodImplOptions.AggressiveInlining)]")
         d.append(f"    public {returns} {method}({parameters})")
         d.append("    {")
+        if f"Check{method}" in checks and method not in overloaded:
+            d.append(f"        Check{method}({arguments});")
         storages = stored_operands(parameters)
         guard = bool(storages) and fields[op] is None and not (returns == "void" and default == "None")
         if guard:

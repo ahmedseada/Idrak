@@ -2575,6 +2575,30 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         Cpu.CpuBackend.Instance.KeyValueWrite(h[source], h[cache], h[position], heads, steps, capacity, dim);
     }
 
+    // The statistics SampleRows writes for each row (13 a row, at (step · rows + row) · 13) and the id it writes for each
+    // row: an ids or statistics storage smaller than its rows need fails here, on every device, naming its sizes, before
+    // any kernel could write past it (SampleRows' public method calls this first).
+    private const int SampleStatsPerRow = 13;
+
+    private static void CheckSampleRows(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, int rowStride, int rowOffset,
+        float temperature, int topK, float topP, float minP, uint seed)
+    {
+        if (rows <= 0)
+        {
+            return;
+        }
+
+        if (stats.Length < (long)rows * SampleStatsPerRow)
+        {
+            throw new ArgumentException($"SampleRows: the statistics hold {stats.Length} floats, fewer than its {rows} rows' {(long)rows * SampleStatsPerRow} ({SampleStatsPerRow} a row).", nameof(stats));
+        }
+
+        if (ids.ElementCount < rows)
+        {
+            throw new ArgumentException($"SampleRows: the ids hold {ids.ElementCount} values, fewer than its {rows} rows.", nameof(ids));
+        }
+    }
+
     /// <summary>
     /// Draws one token per row from softmax(logits / temperature), restricted in turn to the top-k scores (topK &gt; 0),
     /// to the smallest set holding topP of the probability (0 &lt; topP &lt; 1; the cut-off is found by bisection on the

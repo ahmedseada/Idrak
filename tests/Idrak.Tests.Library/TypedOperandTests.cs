@@ -150,7 +150,8 @@ internal abstract partial class Tests
             ["ScatterAdd"] = o => backend.ScatterAdd(Floats(48), Words([1, 4, 7], o == "indices"), Zeros(160), 3, 16, 10),
             ["HistoryPush"] = o => backend.HistoryPush(Words([3, 5], o == "ids"), Words(new int[8], o == "history"), Words([0, 0], o == "length"), 2, 4),
             ["PenalizeRows"] = o => backend.PenalizeRows(Floats(20), Zeros(20), Words([1, 2, 3, 4, 5, 6, 7, 8], o == "history"), Words([4, 4], o == "length"), 2, 10, 10, 0, 4, 4, 1.1f, 0f, 0f),
-            ["SampleRows"] = o => backend.SampleRows(Floats(20), Words([0, 0], o == "ids"), Zeros(8), Words([0], o == "step"), 2, 10, 10, 0, 1f, 0, 1f, 0f, 7u),
+            // The sampler's own ids (int32 words, Tensor.ZeroIndices) and statistics of 13 a row, whichever operand is the one declared.
+            ["SampleRows"] = o => backend.SampleRows(Floats(20), Words([0, 0], true), Zeros(2 * 13), Words([0], o == "step"), 2, 10, 10, 0, 1f, 0, 1f, 0f, 7u),
             ["RouteTopK"] = o => backend.RouteTopK(Floats(12, 0f, 1f), Zeros(6), Words(new int[4], true), Words(new int[6], true), Words(new int[6], true), 3, 3, 2, true),
             ["LogSoftmaxTopK"] = o => backend.LogSoftmaxTopK(Floats(20), Zeros(4), Words(new int[4], o == "indices"), 2, 10, 2),
             // A permutation and a strided copy move words: int32 words on both sides (CpuBackend.PermutesWords), a bfloat16

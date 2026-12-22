@@ -10,6 +10,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] Decoding =
     [
+        ("decoding: SampleRows refuses ids or statistics smaller than its rows need (13 statistics a row), on every device, before any kernel could write past them, naming the sizes", SampleRowsRefusesShortBuffers),
         ("fused kernels match their unfused equivalents", FusedKernels),
         ("KV-cache decoding matches the full forward pass at every position", CachedDecodingMatchesFull),
         ("batched cached decoding matches sequences decoded one by one", BatchedDecoding),
@@ -24,6 +25,40 @@ internal abstract partial class Tests
         ("cuda: every kernel's declared parameter count is known (launch argument check)", KernelSignatures),
         ("cuda tuning: a type's CUDA plan is held by its description (made once; a copy makes its own) and its key number comes from the description's fields (equal descriptions made apart give the same number, another type another)", CudaPlanSlots),
     ];
+
+    // SampleRows' argument check (Backend.CheckSampleRows, called first by its public method on every device): statistics
+    // or ids too small for its rows fail loudly, and nothing is written into them.
+    internal static void SampleRowsRefusesShortBuffers(Device device)
+    {
+        const int Rows = 2, Vocabulary = 10;
+        using var z = Tensor.From([.. Enumerable.Range(0, Rows * Vocabulary).Select(i => (float)(i % 7))], [Rows, Vocabulary], device);
+        using var ids = Tensor.ZeroIndices(Rows, device, track: false);
+        using var fewIds = Tensor.ZeroIndices(Rows - 1, device, track: false);
+        using var stats = Tensor.Zeros([Rows * 13], device);
+        using var fewStats = Tensor.Zeros([Rows * 13 - 1], device);
+        using var step = Tensor.From([0f], [1], device);
+        string? Refusal(Storage idsOf, Storage statsOf)
+        {
+            try
+            {
+                device.Backend.SampleRows(z.Storage, idsOf, statsOf, step.Storage, Rows, Vocabulary, Vocabulary, 0, 1f, 0, 1f, 0f, 3u);
+                return null;
+            }
+            catch (ArgumentException e)
+            {
+                return e.Message;
+            }
+        }
+
+        string? shortStats = Refusal(ids.Storage, fewStats.Storage), shortIds = Refusal(fewIds.Storage, stats.Storage);
+        const string None = "no refusal";
+        Check(shortStats?.Contains("statistics hold 25 floats, fewer than its 2 rows' 26", StringComparison.Ordinal) == true,
+            $"{device}: statistics of 25 floats for 2 rows refused, naming the sizes (got {shortStats ?? None})");
+        Check(fewStats.ToArray().All(v => v == 0f), $"{device}: nothing written into the refused statistics");
+        Check(shortIds?.Contains("ids hold 1 values, fewer than its 2 rows", StringComparison.Ordinal) == true,
+            $"{device}: ids of 1 value for 2 rows refused (got {shortIds ?? None})");
+        Check(Refusal(ids.Storage, stats.Storage) is null, $"{device}: ids and statistics of its rows' sizes taken");
+    }
 
     internal static void CudaPlanSlots(Device device)
     {
