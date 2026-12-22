@@ -34,7 +34,11 @@
 //                                                   happen (its folder made; test-output/ is where runs write, CLAUDE.md):
 //                                                   … -- --progress --failures-only --failures-file test-output/fails.txt
 //   IDRAK_TEST_MEMORY=1 …  after each test a line with the CPU tensors in use and how much more than at its start (a test that
-//                                                   holds tensors past its scope leaves them counted in use for the tests after it)
+//                                                   holds tensors past its scope leaves them counted in use for the tests after it),
+//                                                   then the managed heap after a full compacting collection (its size and committed
+//                                                   bytes), the process's private bytes and working set, and each GPU device of the run
+//                                                   opened by then as its backend reports it (in use, cached): native memory is the
+//                                                   private bytes the heap and the devices do not account for
 //   IDRAK_TEST_REPOSITORY=folder (default: the checkout above this program)  where the tests read the repository's files (api/,
 //                                                   plans/, src/); IDRAK_TEST_DATA=folder (default: its tests/Idrak.Tests/data) the test data.
 //                                                   Where there is no repository, a test that needs it is a NOT RUN line ("not run here: needs the

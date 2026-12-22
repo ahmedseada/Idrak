@@ -184,6 +184,45 @@ public static class TestRunner
     // Whether each test's end reports the CPU tensors in use (IDRAK_TEST_MEMORY=1).
     private static readonly bool MemoryReport = Environment.GetEnvironmentVariable("IDRAK_TEST_MEMORY") is "1";
 
+    // The memory IDRAK_TEST_MEMORY's line shows beyond the counted CPU tensors, to tell managed memory from native: the
+    // managed heap after a full collection that compacts the large-object heap too (its size and what it has committed),
+    // the process's private bytes and working set, and each GPU device of the run opened by now (those before `current`
+    // and `current`; a later one is not opened for this) as its backend reports itself: in use, cached, and the system
+    // memory it pins or stages when it has any. Run only with the switch on: the collections cost time.
+    private static string MemoryBeyondTensors(IReadOnlyList<Device> devices, Device current)
+    {
+        for (int pass = 0; pass < 2; pass++)                                         // again after the finalizers it ran
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
+
+        var heap = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+        using var self = Process.GetCurrentProcess();
+        var line = new System.Text.StringBuilder(string.Create(CultureInfo.InvariantCulture,
+            $"managed heap {heap.HeapSizeBytes:N0} bytes, {heap.TotalCommittedBytes:N0} committed; process private bytes {self.PrivateMemorySize64:N0}, working set {self.WorkingSet64:N0}"));
+        foreach (var d in devices)
+        {
+            if (d.Type != DeviceType.Cpu)
+            {
+                var usage = d.Backend.GetMemoryUsage();
+                line.Append(CultureInfo.InvariantCulture, $"; {d}: in use {usage.InUse:N0}, cached {usage.Cached:N0}");
+                if (usage.Offloaded > 0 || usage.HostCached > 0 || usage.HostStaging > 0)
+                {
+                    line.Append(CultureInfo.InvariantCulture, $", offloaded {usage.Offloaded:N0}, pinned cached {usage.HostCached:N0}, host staging {usage.HostStaging:N0}");
+                }
+            }
+
+            if (ReferenceEquals(d, current))
+            {
+                break;
+            }
+        }
+
+        return line.ToString();
+    }
+
     public static TestRunSummary Run(IEnumerable<(string Name, Action<Device> Run)> tests, TestRunOptions options)
     {
         var outer = t_progressed;                                          // (a run inside a test: its own watchdog, then the outer one again)
@@ -431,12 +470,13 @@ public static class TestRunner
                     }
 
                     // IDRAK_TEST_MEMORY=1: the CPU tensors in use after each test, and how much more than at its start (a test
-                    // holding tensors past its scope leaves them counted as in use for every test after it).
+                    // holding tensors past its scope leaves them counted as in use for every test after it); then what the
+                    // counted tensors do not show (MemoryBeyondTensors).
                     if (MemoryReport)
                     {
                         long inUse = Device.Cpu.Backend.GetMemoryUsage().InUse;
                         Report(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                            $"  memory: {inUse:N0} bytes of CPU tensors in use after the test, {inUse - cpuBefore:N0} more than at its start: {name}"));
+                            $"  memory: {inUse:N0} bytes of CPU tensors in use after the test, {inUse - cpuBefore:N0} more than at its start; {MemoryBeyondTensors(devices, device)}: {name}"));
                     }
 
                     watch?.End().Write(runnerLines);
