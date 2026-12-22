@@ -155,17 +155,25 @@ public sealed class Checkpoint(string directory, int everyEpochs = 1, bool keepB
     /// <inheritdoc />
     public void OnEpochEnd(TrainerContext context, EpochCompleted epoch)
     {
+        bool last = epoch.Epoch % EveryEpochs == 0, best = keepBest && epoch.IsBest;
+        if (!last && !best)
+        {
+            return;
+        }
+
+        // A sharded run's weights gathered by every rank alike (each holds only its share between steps), given back after.
+        using var whole = context.GatherWeights?.Invoke();
         if (context.Rank != 0)
         {
             return;                                                         // data parallel: rank 0 writes, every rank holds the same weights
         }
 
-        if (epoch.Epoch % EveryEpochs == 0)
+        if (last)
         {
             Save(context.Model, LastPath);
         }
 
-        if (keepBest && epoch.IsBest)
+        if (best)
         {
             Save(context.Model, BestPath);
         }

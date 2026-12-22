@@ -27,6 +27,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cluster: sharded optimizer state equals the unsharded weights after 3 steps: optimizer, gradients and parameters shards bit for bit with naive (3 ranks, Adam, buckets sent during the backward pass), within float rounding with ring and clipping; each rank's optimizer holds its own parameters' moments only", ClusterShardedEqualsUnsharded),
         ("cluster: a model whose training state is over the cap of one carved device trains across four with Shard = parameters, each rank holding its share (InUse per rank against the share, not growing over steps), the weights as the unsharded run's", ClusterShardedOverCap),
+        ("cluster: a sharded Trainer's Checkpoint callback writes the whole weights (Shard = parameters, 3 ranks: every rank gathers them alike, rank 0 writes): last.ikw and best.ikw load as the unsharded run's weights bit for bit", ClusterShardedCheckpointCallback),
         ("cluster: a sharded run resumes at the same world size: the pretrainer's checkpoint holds every rank's share of the optimizer state, and the resumed run's losses and weights are the uninterrupted run's", ClusterShardedResume),
         ("cluster: a late joiner in a sharded run takes its share (the weights and momentum moved from the ranks that held them): the run equals the run without the fault", ClusterShardedLateJoin),
         ("cluster: a bucket finished during the backward pass is staged to the host in the background, waited for by the reducing thread: the gradients bit-identical to the synchronous copy, the training thread not waiting for the copies", ClusterAsyncStaging),
@@ -172,6 +173,51 @@ internal abstract partial class DesktopTests : Tests
 
         model.Add(new Linear(256, 3, device: device, random: init));
         return model;
+    }
+
+    // The Checkpoint callback reads the model's weights as an epoch ends; a parameters-sharded rank holds only its share
+    // between steps, so the callback gathers them first, on every rank (a collective), and gives them back after.
+    private static void ClusterShardedCheckpointCallback(Device device)
+    {
+        var data = Spirals(30, 3, 1);                                        // 90 samples: 3 steps of 30 an epoch
+        string root = TempFolder("cluster-sharded-checkpoint");
+        try
+        {
+            float[] Fit(ClusterRank rank, ClusterOptions options, string folder)
+            {
+                using var model = ShardModel(rank.Device);
+                using var optimizer = new Adam(model.Parameters(), 0.01f);
+                var trainer = new Trainer(model, optimizer, Losses.CrossEntropy) { Cluster = rank.Collectives, ClusterOptions = options, Callbacks = { new Checkpoint(folder) } };
+                trainer.Fit(new DataLoader(data, 30 / rank.Collectives.WorldSize, shuffle: true, device: rank.Device, seed: 7), 2);
+                return [.. model.Parameters().SelectMany(p => p.ToArray())];
+            }
+
+            float[] Saved(string path)
+            {
+                using var model = ShardModel(device);
+                model.Load(path);
+                return [.. model.Parameters().SelectMany(p => p.ToArray())];
+            }
+
+            var naive = DpOptions() with { Collective = "naive", BucketBytes = 512 };
+            var sharded = naive with { Shard = ShardMode.Parameters };
+            string plainFolder = Path.Combine(root, "plain"), shardedFolder = Path.Combine(root, "sharded");
+            var plain = DpRun(DpTopology(device, 3), naive, rank => Fit(rank, naive, plainFolder));
+            var shards = DpRun(DpTopology(device, 3), sharded, rank => Fit(rank, sharded, shardedFolder));
+            foreach (string name in new[] { "last.ikw", "best.ikw" })
+            {
+                Check(File.Exists(Path.Combine(shardedFolder, name)), $"the sharded run wrote {name}");
+                float[] written = Saved(Path.Combine(shardedFolder, name)), alone = Saved(Path.Combine(plainFolder, name));
+                Check(written.SequenceEqual(alone), $"the sharded run's {name} loads as the unsharded run's (largest gap {Gap(written, alone):G3})");
+            }
+
+            Check(Saved(Path.Combine(shardedFolder, "last.ikw")).SequenceEqual(shards[0]) && shards[0].SequenceEqual(plain[0]),
+                "last.ikw holds the weights the sharded run ends with, those of the unsharded run");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private static void ClusterShardedOverCap(Device device)

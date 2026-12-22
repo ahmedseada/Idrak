@@ -303,7 +303,12 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
         var stepShares = sync is not null && train is IShardableBatchSource { StepShares: { } shares } ? shares : null;
         int fullWorld = sync?.WorldSize ?? 1;                               // before any step: every rank
 
-        var context = new TrainerContext(Model, Optimizer, epochs, history, cancellationToken) { Rank = sync?.Rank ?? 0, WorldSize = sync?.WorldSize ?? 1 };
+        var context = new TrainerContext(Model, Optimizer, epochs, history, cancellationToken)
+        {
+            Rank = sync?.Rank ?? 0,
+            WorldSize = sync?.WorldSize ?? 1,
+            GatherWeights = sharded is null ? null : sharded.Gather,
+        };
         bool batchCallbacks = callbacks.Length > 0;
         bool callbacksNeedLoss = callbacks.Any(c => c.NeedsBatchLoss);
         bool lead = sync is null || sync.Rank == 0;                         // the rank that publishes telemetry

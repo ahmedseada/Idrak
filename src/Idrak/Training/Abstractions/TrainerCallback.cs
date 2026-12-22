@@ -120,6 +120,10 @@ public sealed class TrainerContext
     /// <summary>The number of ranks training together (1 in one process).</summary>
     public int WorldSize { get; internal init; } = 1;
 
+    // A sharded run's weights whole until the returned scope is disposed (each rank holds only its share between steps):
+    // a collective, so every rank asks alike. Null without a sharded run.
+    internal Func<IDisposable?>? GatherWeights { get; init; }
+
     /// <summary>Whether <see cref="Stop"/> was called.</summary>
     public bool StopRequested { get; private set; }
 
