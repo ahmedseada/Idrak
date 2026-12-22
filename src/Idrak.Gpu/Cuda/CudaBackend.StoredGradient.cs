@@ -17,27 +17,37 @@ internal sealed partial class CudaBackend
         }
     }
 
+    /// <summary>Whether the gradient kernel takes W at m × n × k (<see cref="GradientLaunch"/>): a type its plan reads, whole pattern blocks a row, within the grid.</summary>
+    public override bool StoredGradientTakes(Storage weight, int m, int n, int k) => GradientLaunch(weight, m, n, k) is not null;
+
     // dx += dy · W on this device: false where it does not read the type or the shapes do not fit.
     private bool DescribedGradient(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        if (GradientLaunch(weight, m, n, k) is not var (gradient, plan, rowBytes, groupsY))
+        {
+            return false;
+        }
+
+        t_sharedBytes = (uint)PtxKernels.GradientShared(plan);
+        Launch(gradient, (uint)(k / plan.PatternValues), groupsY, PtxKernels.GradientThreads, 1, P(weight), P(dy), P(dx), U(m), U(n), U(k), U(rowBytes));
+        return true;
+    }
+
+    // The gradient kernel, its plan, W's row bytes and the grid's rows for W at m × n × k: null where this device does not
+    // read the type or the shapes do not fit.
+    private (CudaFunction Gradient, DescribedPlan Plan, int RowBytes, uint GroupsY)? GradientLaunch(Storage weight, int m, int n, int k)
     {
         var description = weight.Description;
         if (m <= 0 || n <= 0 || k <= 0 || DescribedOf(description) is not { } plan || !PtxKernels.GradientReads(plan) || k % plan.PatternValues != 0
             || (long)m * k > int.MaxValue || (long)m * n > int.MaxValue || !DescribedRow(plan, description!, k, out int rowBytes, out int align)
             || Described(plan, align, k % 2 == 0) is not { } functions || GradientOf(plan, align, k % 2 == 0, functions) is not { } gradient)
         {
-            return false;
+            return null;
         }
 
         int rows = PtxKernels.GradientDyRows(plan);
         long groupsY = (m + rows - 1) / rows;
-        if (groupsY > 65535)
-        {
-            return false;
-        }
-
-        t_sharedBytes = (uint)PtxKernels.GradientShared(plan);
-        Launch(gradient, (uint)(k / plan.PatternValues), (uint)groupsY, PtxKernels.GradientThreads, 1, P(weight), P(dy), P(dx), U(m), U(n), U(k), U(rowBytes));
-        return true;
+        return groupsY > 65535 ? null : (gradient, plan, rowBytes, (uint)groupsY);
     }
 
     // The gradient module of a plan's kernels for rows of `align` (DescribedFunctions.Gradient), loaded once; null where it

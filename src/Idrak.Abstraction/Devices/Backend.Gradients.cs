@@ -20,4 +20,16 @@ public abstract partial class Backend
         using var h = new HostCall(this, Ops.StoredGradient);
         Cpu.CpuBackend.Instance.StoredGradient(h[dy], h[weight], h[dx], m, n, k);
     }
+
+    /// <summary>
+    /// Whether this device's own gradient kernel computes <see cref="StoredGradientKernel"/> for <paramref name="weight"/>
+    /// at m × n × k (not the host's): asked by a layer whose weight another product on the device also reads (a type read a
+    /// value at a time, which the product of a B kept as stored takes), which takes the gradient kernel where this is true.
+    /// Default: false.
+    /// </summary>
+    /// <param name="weight">W's values, n rows of k as stored.</param>
+    /// <param name="m">Rows of dy and dx.</param>
+    /// <param name="n">Rows of W, columns of dy.</param>
+    /// <param name="k">Columns of W and dx.</param>
+    public virtual bool StoredGradientTakes(Storage weight, int m, int n, int k) => false;
 }

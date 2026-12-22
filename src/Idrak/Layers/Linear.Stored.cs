@@ -103,11 +103,12 @@ public sealed partial class Linear
         if (Autograd.IsEnabled && x.RequiresGrad)
         {
             // The input's gradient through the frozen weight, dx = dy · W (W [n, k] as stored), never a widened copy of W:
-            // over float32's own words the device's product reads them where they are; over a type read a value at a time
-            // (float16, bfloat16, the float8s) the device's product of a B kept as stored reads each value through its type
-            // where the term uses it, written beside and added to the gradient; over any other type (blocks, rows with
-            // their scales, int8: the GGUF types among them) the device's gradient product (Backend.StoredGradient) reads W
-            // by its description and adds to the gradient.
+            // over float32's own words the device's product reads them where they are; over any type but float32 the
+            // device's gradient product (Backend.StoredGradient) reads W by its description and adds to the gradient, where
+            // the device's own kernel takes it (StoredGradientTakes) or the type is not read a value at a time (blocks, rows
+            // with their scales, int8: the GGUF types among them); else, over a type read a value at a time (float16,
+            // bfloat16, the float8s), the device's product of a B kept as stored reads each value through its type where
+            // the term uses it, written beside and added to the gradient.
             y.Record("stored_matmul", g =>
             {
                 var backend = input.Backend;
@@ -117,7 +118,7 @@ public sealed partial class Linear
                     return;
                 }
 
-                if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.ElementReadable(stored.Storage))
+                if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.ElementReadable(stored.Storage) || backend.StoredGradientTakes(stored.Storage, m, n, k))
                 {
                     backend.StoredGradient(g.Storage, stored.Storage, x.GradStorage(), m, n, k);
                     return;

@@ -312,6 +312,9 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
+    /// <summary>Whether the described gradient takes W at m × n × k (<see cref="GradientLaunch"/>): a type the plan reads, rows it holds, within the kernels' offsets and the device's grid.</summary>
+    public override bool StoredGradientTakes(Storage weight, int m, int n, int k) => m > 0 && n > 0 && k > 0 && GradientLaunch(weight, m, n, k) is not null;
+
     private bool DescribedGradient(Storage dy, Storage weight, Storage dx, int m, int n, int k)
     {
         if (m <= 0 || n <= 0 || k <= 0)
@@ -319,16 +322,34 @@ internal sealed unsafe partial class HipBackend
             return true;
         }
 
-        if (!weight.Typed || weight.Description is not { } description || dy.Length < (long)m * n || dx.Length < (long)m * k
-            || 4L * m * Math.Max(n, k) > uint.MaxValue)
+        if (dy.Length < (long)m * n || dx.Length < (long)m * k || GradientLaunch(weight, m, n, k) is not var (function, tables, blocksX, blocksY, blocksZ, units, rowBytes))
         {
             return false;
+        }
+
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        if (Profiling)
+        {
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{n}x{k}"), 2.0 * m * n * k);
+        }
+
+        LaunchPacked(function, blocksX, blocksY, blocksZ, [P(dy), P(weight), P(dx), P(tables), U(m), U(n), U(k), U(units), U(rowBytes)]);
+        return true;
+    }
+
+    // The described gradient's kernel, tables and grid for W at m × n × k (m, n, k positive): null where this device does not
+    // take it (a type the plan does not read, a row it does not hold, the kernels' offsets or the device's grid).
+    private (GcnFunction Function, Storage Tables, uint BlocksX, uint BlocksY, uint BlocksZ, int Units, int RowBytes)? GradientLaunch(Storage weight, int m, int n, int k)
+    {
+        if (!weight.Typed || weight.Description is not { } description || 4L * m * Math.Max(n, k) > uint.MaxValue)
+        {
+            return null;
         }
 
         var plan = HipTypePlan.Of(description);
         if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
         {
-            return false;
+            return null;
         }
 
         var state = Described(plan);
@@ -347,17 +368,10 @@ internal sealed unsafe partial class HipBackend
             || blocksY > DeviceLimits.MaxGridDimY || blocksZ > DeviceLimits.MaxGridDimZ || DescribedKernel(state, plan, DescribedGradientFirst + r) is not { } function
             || DescribedTables(state, plan) is not { } tables)
         {
-            return false;
+            return null;
         }
 
-        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
-        if (Profiling)
-        {
-            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{n}x{k}"), 2.0 * m * n * k);
-        }
-
-        LaunchPacked(function, (uint)blocksX, (uint)blocksY, (uint)blocksZ, [P(dy), P(weight), P(dx), P(tables), U(m), U(n), U(k), U((int)units), U((int)rowBytes)]);
-        return true;
+        return (function, tables, (uint)blocksX, (uint)blocksY, (uint)blocksZ, (int)units, (int)rowBytes);
     }
 
     // ------------------------------------------------------------------ a mixture's experts kept as stored

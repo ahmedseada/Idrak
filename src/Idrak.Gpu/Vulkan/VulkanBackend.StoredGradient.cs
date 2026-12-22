@@ -47,35 +47,50 @@ internal sealed unsafe partial class VulkanBackend
         return (Math.Min(GradientValues / pattern, pattern), rows);
     }
 
+    /// <summary>Whether the gradient kernel takes W at m × n × k (<see cref="GradientLaunch"/>): a type the reader reads, whole pattern blocks a row, within workgroup memory and the grid.</summary>
+    public override bool StoredGradientTakes(Storage weight, int m, int n, int k) => GradientLaunch(weight, m, n, k) is not null;
+
     // dx += dy · W on this device: false where it does not read the type or the shapes do not fit (the host's then).
     private bool DescribedGradient(Storage dy, Storage weight, Storage dx, int m, int n, int k)
     {
-        var description = weight.Description;
-        if (m <= 0 || n <= 0 || k <= 0 || ReaderOf(description) is not { } reader || GradientShape(reader) is not var (step, rows)
-            || k % reader.PatternValues != 0 || (long)m * k > int.MaxValue || (long)m * n > int.MaxValue || !Fit(dy, weight, dx))
+        if (!Fit(dy, dx) || GradientLaunch(weight, m, n, k) is not var (kernel, rowBytes, blocks, groupsY))
         {
             return false;
         }
 
+        Span<byte> b = stackalloc byte[16];
+        var push = new Push(b).I(m).I(n).I(k).U(rowBytes).Bytes;
+        Dispatch(kernel, blocks, groupsY, 1, [dy, weight, dx], push);
+        return true;
+    }
+
+    // The gradient kernel (built once for the type), W's row bytes and the grid for W at m × n × k: null where this device
+    // does not read the type or the shapes do not fit.
+    private (VulkanKernel Kernel, uint RowBytes, uint Blocks, uint GroupsY)? GradientLaunch(Storage weight, int m, int n, int k)
+    {
+        var description = weight.Description;
+        if (m <= 0 || n <= 0 || k <= 0 || ReaderOf(description) is not { } reader || GradientShape(reader) is not var (step, rows)
+            || k % reader.PatternValues != 0 || (long)m * k > int.MaxValue || (long)m * n > int.MaxValue || !Fit(weight))
+        {
+            return null;
+        }
+
         if (4L * (step * reader.PatternValues + rows * step + reader.TableWords.Length) > Limits.SharedBytes)
         {
-            return false;
+            return null;
         }
 
         long rowBytes = (long)k / description!.UnitValues * description.UnitBytes;
         long blocks = k / reader.PatternValues, groupsY = (m + rows - 1) / rows;
         if (rowBytes * n > weight.Length * 4L || rowBytes * n > uint.MaxValue || blocks > Limits.MaxGroupsX || groupsY > Limits.MaxGroupsY)
         {
-            return false;
+            return null;
         }
 
         var kernels = Kept(VulkanTypePlan.Of(description)).Form(VulkanForm.Gradient,
             () => new GradientKernels(GradientKernel(reader, step, rows, aligned: true), GradientKernel(reader, step, rows, aligned: false)));
         bool aligned = rowBytes % 4 == 0 && reader.PatternBytes % 4 == 0;
-        Span<byte> b = stackalloc byte[16];
-        var push = new Push(b).I(m).I(n).I(k).U((uint)rowBytes).Bytes;
-        Dispatch(aligned ? kernels.Aligned : kernels.Any, (uint)blocks, (uint)groupsY, 1, [dy, weight, dx], push);
-        return true;
+        return (aligned ? kernels.Aligned : kernels.Any, (uint)rowBytes, (uint)blocks, (uint)groupsY);
     }
 
     // The gradient kernel of a reader: workgroup (p, g) takes pattern block p's columns of k and dy's rows g · rows on; a step
