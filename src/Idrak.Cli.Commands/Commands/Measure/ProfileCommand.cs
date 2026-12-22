@@ -11,6 +11,7 @@ using Idrak.Cluster;
 using Idrak.Diagnostics;
 using Idrak.Layers;
 using Idrak.Layers.Abstractions;
+using Idrak.Text;
 using Idrak.Training;
 
 namespace Idrak.Cli.Commands.Measure;
@@ -98,7 +99,12 @@ internal sealed class ProfileCommand : Command
         var network = model.Network;
         var random = new Random(context.Seed ?? 1);
         float Token() => random.Next(Math.Min(model.Spec.Vocabulary, 1000));
-        var cache = ModelChoices.CacheLayout(choice);                    // --kv, else the cache in the run's type
+        // The cache holds the prompt, the first step, the timed steps and the two recorded after. Its layout is the one a
+        // generator of this model makes for that window (--kv, IDRAK_KV_CACHE_TYPE, else auto: the precision gate's choice
+        // over the model's attention layers, TextGenerator.ChosenCacheLayout), the cache bench and run take; a context made
+        // from auto itself would hold float32 (no layers to judge).
+        int capacity = promptTokens + timedPasses + 4;
+        var cache = model.CreateGenerator(ModelChoices.CacheLayout(choice), capacity).ChosenCacheLayout;
         string kv = KeyValueLayouts.NameOf(cache);
         TensorOffloading.BeforeInference(device, network);                               // as generation does: room when offloaded
         using var noGrad = Autograd.NoGrad();
@@ -108,9 +114,7 @@ internal sealed class ProfileCommand : Command
         // precision, each layer's intermediate results freed once the next layer has its input, and with only the last
         // position past the last cached layer (TextGenerator's LastPositionOnly: the head reads one row of a prompt, not
         // every row). The pass timed: one decoding step after the prompt (the median of --steps of them), or (--pass prompt)
-        // the prompt itself into a fresh cache. The cache holds the prompt, the first step, the timed steps and the two
-        // recorded after.
-        int capacity = promptTokens + timedPasses + 4;
+        // the prompt itself into a fresh cache (capacity and layout above).
         var decoding = new DecodingContext(device, 1, capacity, cache) { LastPositionOnly = true };
         try
         {
@@ -342,7 +346,9 @@ internal sealed class ProfileCommand : Command
                 int tokens = Math.Max(1, Math.Min(promptTokens, model.MaxPositions - steps - 3));
                 var random = new Random(context.Seed ?? 1);
                 float Token() => random.Next(Math.Min(model.Spec.Vocabulary, 1000));
-                using var decoding = new DecodingContext(rank.Device, 1, tokens + steps + 2, ModelChoices.CacheLayout(choice));   // --kv, else the cache in the run's type
+                // The cache a generator of this model makes for the window (TextGenerator.ChosenCacheLayout), as above.
+                var layout = model.CreateGenerator(ModelChoices.CacheLayout(choice), tokens + steps + 2).ChosenCacheLayout;
+                using var decoding = new DecodingContext(rank.Device, 1, tokens + steps + 2, layout);
                 using var noGrad = Autograd.NoGrad();
                 using (var scope = new TensorScope())
                 {

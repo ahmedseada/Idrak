@@ -21,6 +21,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli measure: bench warm-up settles on a fake clock: the first call apart with the JIT's share of it, rounds until they agree and nothing compiles, the median", d => { CpuOnly(d); CliBenchSettle(); }),
         ("cli measure: bench usage errors exit with 2", d => { CpuOnly(d); CliBenchErrors(); }),
         ("cli measure: tuning show reads the CPU, CUDA and Vulkan caches; --reset clears one", d => { CpuOnly(d); CliTuningShow(); }),
+        ("cli measure: profile --pass prompt holds the KV cache a generator of the model makes for its window (TextGenerator.ChosenCacheLayout: auto the precision gate's choice over the attention layers), the cache bench and run take, and names it", d => { CpuOnly(d); CliProfileCache(); }),
     ];
 
     private static readonly (string Name, Action<Device> Run)[] CliRetrievalGroup =
@@ -72,6 +73,27 @@ internal abstract partial class DesktopTests : Tests
             }
 
             Check(MeasureIdrak(cache, "b", "--help").Output.Contains("idrak bench"), "the alias b selects bench");
+        }
+        finally
+        {
+            Directory.Delete(cache, true);
+        }
+    }
+
+    // The profile's prompt pass against a generator of the same model: one layout. A context made from auto itself holds
+    // float32 (no layers to judge), which the profile once ran while bench and run held the gate's choice.
+    private static void CliProfileCache()
+    {
+        string cache = MeasureTemp();
+        try
+        {
+            const int Prompt = 8;
+            var json = IdrakJson(cache, "profile", MeasureModel, "--pass", "prompt", "--prompt-tokens", "8", "-d", "cpu");
+            using var model = PretrainedModel.Load(MeasureModel, new PretrainedOptions { Device = Device.Cpu, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+            // The profile's window: the prompt, its timed pass and four more (ProfileCommand).
+            var chosen = model.CreateGenerator(Idrak.Abstraction.Generation.KeyValueLayouts.DefaultLayout, Prompt + 1 + 4).ChosenCacheLayout;
+            string expected = Idrak.Abstraction.Generation.KeyValueLayouts.NameOf(chosen);
+            Check(expected != "auto" && (string?)json["kv"] == expected, $"the profile's KV cache {(string?)json["kv"]}, a generator's for its window {expected}");
         }
         finally
         {
